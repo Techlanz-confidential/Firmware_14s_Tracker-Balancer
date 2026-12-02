@@ -75,7 +75,7 @@ static volatile uint32_t core_peakSwiUs;
 
 /* Seqlock: odd while the interrupt writes; a reader retries if it changed. */
 static volatile uint32_t core_seq;
-static BmsAfe_Reading core_snapshot;
+static BmsModel_Result core_model;
 static volatile bool core_haveReading;
 
 /*============================================================================*/
@@ -109,16 +109,18 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
     (void)arg1;
 
     Core_SampleButton(core_tick);
+    core_seq++;
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
     if (BmsAfe_Step(core_tick) == true)
     {
-        core_seq++;
-        core_snapshot = *BmsAfe_Latest();
-        BmsModels_Step(core_snapshot.channelMv, core_snapshot.cellMap, core_tick,
-                       core_connected, core_buttonSeconds, &core_snapshot.model);
-        core_seq++;
+        const BmsAfe_Reading *sample = BmsAfe_Latest();
+        BmsModels_Step(sample->channelMv, sample->cellMap, core_tick,
+                       core_connected, core_buttonSeconds, &core_model);
         core_haveReading = true;
     }
 
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    core_seq++;
     elapsed = HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U) - start;
     if (elapsed > core_peakSwiUs)
     {
@@ -189,7 +191,10 @@ bool BmsCore_GetReading(BmsAfe_Reading *out)
 
         if ((before & 1u) == 0u)
         {
-            *out = core_snapshot;
+            __atomic_signal_fence(__ATOMIC_SEQ_CST);
+            *out = *BmsAfe_Latest();
+            out->model = core_model;
+            __atomic_signal_fence(__ATOMIC_SEQ_CST);
 
             if (core_seq == before)
             {

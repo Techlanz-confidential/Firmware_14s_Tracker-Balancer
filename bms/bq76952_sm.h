@@ -99,7 +99,7 @@ bool BmsAfe_Open(uint_least8_t i2cIndex, const BmsThresholds *thresholds);
  */
 bool BmsAfe_Step(uint32_t tick);
 
-/** @brief The reading as of the last completed cycle (BMS software interrupt only). */
+/** @brief The reading as of the last completed cycle (SWI or core sequence-checked reader). */
 const BmsAfe_Reading *BmsAfe_Latest(void);
 
 /** @brief BLE task: true while the engine waits for the I2C driver to be reopened. */
