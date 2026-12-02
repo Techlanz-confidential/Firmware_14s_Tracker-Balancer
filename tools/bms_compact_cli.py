@@ -1,0 +1,115 @@
+"""Read the BMS compact telemetry (bms/bms_telemetry.h) and send threshold commands.
+
+    python tools/bms_compact_cli.py                      # scan, connect to VouwlBatt, print frames
+    python tools/bms_compact_cli.py --mac F0:10:A5:D0:C9:54
+    python tools/bms_compact_cli.py --read-thresholds
+    python tools/bms_compact_cli.py --set 0 4250         # field id, value (see FIELDS)
+    python tools/bms_compact_cli.py --defaults
+
+Needs: pip install bleak
+"""
+import argparse
+import asyncio
+import struct
+import time
+
+from bleak import BleakClient, BleakScanner
+
+UUID_DATA = "0000fff4-0000-1000-8000-00805f9b34fb"
+UUID_CMD = "0000fff3-0000-1000-8000-00805f9b34fb"
+
+FIELDS = ["covTripMv", "covClearMv", "cuvTripMv", "cuvClearMv", "covDelayMs", "cuvDelayMs",
+          "fullChargeMv", "otTripDc", "otClearDc", "utTripDc", "utClearDc", "cellMap"]
+SIGNED = {"otTripDc", "otClearDc", "utTripDc", "utClearDc"}
+STATES = {0: "IDLE", 1: "PROBE", 2: "CONFIG", 3: "VERIFY", 4: "RUN", 5: "RECOVER", 6: "BACKOFF"}
+ERRORS = {0: "none", 1: "NACK", 2: "timeout", 3: "bus", 4: "device id", 5: "no echo", 6: "checksum",
+          7: "CONFIG_UPDATE", 8: "verify mismatch", 9: "sealed", 10: "driver"}
+SOURCES = {0: "none", 1: "NVM", 2: "defaults (stored)", 3: "defaults (NOT stored)"}
+RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range", 4: "NVM write failed", 5: "unknown command"}
+
+
+def decode(frame, state):
+    """One 20-byte frame into the running state; returns a line to print or None."""
+    kind, seq = frame[0], frame[1]
+    if kind == 0xA1:
+        state["cells"] = list(struct.unpack_from("<8H", frame, 2))
+        state["stack_mv"] = struct.unpack_from("<H", frame, 18)[0] * 10
+        state["seq"] = seq
+    elif kind == 0xA2 and state.get("seq") == seq:
+        state["cells"] = state.get("cells", [])[:8] + list(struct.unpack_from("<6H", frame, 2))
+        die, batt, alarm = struct.unpack_from("<hHH", frame, 14)
+        state.update(die_c=die / 10, batt=batt, alarm=alarm)
+    elif kind == 0xA3:
+        ss = frame[2:5]
+        cfg = frame[7]
+        applied, stored = struct.unpack_from("<HH", frame, 8)
+        failed, up_lo, up_hi = struct.unpack_from("<HHH", frame, 14)
+        cells = state.get("cells", [])
+        used = [c for c in cells if c]
+        return (f"#{seq:3d} cells {' '.join(str(c) for c in cells)} | stack {state.get('stack_mv', 0) / 1000:.2f} V"
+                f" | min {min(used) if used else '-'} max {max(used) if used else '-'} mV"
+                f" | die {state.get('die_c', '-')} C | batt 0x{state.get('batt', 0):04X} alarm 0x{state.get('alarm', 0):04X}"
+                f"\n      safety A/B/C {ss[0]:02X} {ss[1]:02X} {ss[2]:02X} | AFE {STATES.get(frame[5], frame[5])}"
+                f" err {ERRORS.get(frame[6], frame[6])} | config {'applied' if cfg & 1 else 'NOT applied'},"
+                f" {'verified' if cfg & 2 else 'NOT verified'} | CRC applied 0x{applied:04X} stored 0x{stored:04X}"
+                f" ({'match' if applied == stored else 'differ'}) | thresholds from {SOURCES.get(frame[12], frame[12])}"
+                f" | I2C reopens {frame[13]} | failed reads {failed} | up {up_lo | (up_hi << 16)} s")
+    elif kind in (0xA4, 0xA5):
+        first = 0 if kind == 0xA4 else 9
+        count = 9 if kind == 0xA4 else 3
+        for i in range(count):
+            name = FIELDS[first + i]
+            fmt = "<h" if name in SIGNED else "<H"
+            state.setdefault("thr", {})[name] = struct.unpack_from(fmt, frame, 2 + 2 * i)[0]
+        if kind == 0xA5:
+            return "thresholds: " + ", ".join(f"{k}={v}" for k, v in state["thr"].items())
+    elif kind == 0xA6:
+        return f"command 0x{frame[2]:02X}: {RESULTS.get(frame[3], frame[3])}"
+    return None
+
+
+async def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mac")
+    ap.add_argument("--read-thresholds", action="store_true")
+    ap.add_argument("--set", nargs=2, type=int, metavar=("FIELD_ID", "VALUE"))
+    ap.add_argument("--defaults", action="store_true")
+    ap.add_argument("--seconds", type=float, default=0, help="stop after this long (0 = until Ctrl+C)")
+    args = ap.parse_args()
+
+    address = args.mac
+    if not address:
+        device = await BleakScanner.find_device_by_name("VouwlBatt", timeout=10)
+        if device is None:
+            raise SystemExit("VouwlBatt not found")
+        address = device.address
+
+    state = {"last": time.monotonic()}
+
+    def on_frame(_sender, data):
+        state["last"] = time.monotonic()
+        line = decode(bytes(data), state)
+        if line:
+            print(time.strftime("%H:%M:%S"), line, flush=True)
+
+    async with BleakClient(address, timeout=15) as client:
+        print("connected", address)
+        await client.start_notify(UUID_DATA, on_frame)
+        if args.read_thresholds:
+            await client.write_gatt_char(UUID_CMD, bytes([0x10, 0, 0, 0]), response=True)
+        if args.set:
+            fid, value = args.set
+            await client.write_gatt_char(UUID_CMD, bytes([0x11, fid]) + struct.pack("<h" if value < 0 else "<H", value),
+                                         response=True)
+        if args.defaults:
+            await client.write_gatt_char(UUID_CMD, bytes([0x12, 0, 0, 0]), response=True)
+        start = time.monotonic()
+        while client.is_connected and (args.seconds == 0 or time.monotonic() - start < args.seconds):
+            await asyncio.sleep(1)
+            if time.monotonic() - state["last"] > 5:
+                print(time.strftime("%H:%M:%S"), f"STALE: no frame for {time.monotonic() - state['last']:.0f} s", flush=True)
+        print("link lost" if not client.is_connected else "done")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

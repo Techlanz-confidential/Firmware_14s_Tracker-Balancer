@@ -1,0 +1,458 @@
+/**
+ * @file  bms_telemetry.c
+ * @brief BMS GATT service and compact telemetry (see bms_telemetry.h).
+ *
+ * Everything here runs in the BLE application task: the GATT callbacks, the
+ * BLEAppUtil frame timer and the NVM writes. Readings come from the BMS
+ * software interrupt through BmsCore_GetReading (a seqlocked copy).
+ */
+#include "bms_telemetry.h"
+
+#include <stdbool.h>
+#include <string.h>
+
+#include "ti/ble/stack_util/icall/app/icall.h"
+#include "ti/ble/stack_util/icall/app/icall_ble_api.h"
+#include "ti/ble/app_util/framework/bleapputil_api.h"
+#include "ti/ble/app_util/framework/bleapputil_timers.h"
+
+#include "bms_core.h"
+
+/*============================================================================*/
+/*                                CONSTANTS                                   */
+/*============================================================================*/
+
+#define BMS_TLM_SERV_UUID      (0xFFF0u)
+#define BMS_TLM_CMD_UUID       (0xFFF3u)
+#define BMS_TLM_DATA_UUID      (0xFFF4u)
+
+#define BMS_TLM_FRAME_LEN      (20u)
+#define BMS_TLM_CMD_LEN        (4u)
+#define BMS_TLM_PERIOD_MS      (333u)
+
+#define BMS_TLM_FRAME_CELLS_A  (0xA1u)
+#define BMS_TLM_FRAME_CELLS_B  (0xA2u)
+#define BMS_TLM_FRAME_STATUS   (0xA3u)
+#define BMS_TLM_FRAME_THR_A    (0xA4u)
+#define BMS_TLM_FRAME_THR_B    (0xA5u)
+#define BMS_TLM_FRAME_ACK      (0xA6u)
+
+#define BMS_TLM_CMD_READ_THR   (0x10u)
+#define BMS_TLM_CMD_SET_THR    (0x11u)
+#define BMS_TLM_CMD_DEFAULTS   (0x12u)
+
+#define BMS_TLM_OK             (0u)
+#define BMS_TLM_ERR_LENGTH     (1u)
+#define BMS_TLM_ERR_ID         (2u)
+#define BMS_TLM_ERR_RANGE      (3u)
+#define BMS_TLM_ERR_NVM        (4u)
+#define BMS_TLM_ERR_COMMAND    (5u)
+
+#define BMS_TLM_FIELDS         (12u)
+
+/*============================================================================*/
+/*                            GATT ATTRIBUTES                                 */
+/*============================================================================*/
+
+GATT_BT_UUID(bmsTlm_servUuid, BMS_TLM_SERV_UUID);
+GATT_BT_UUID(bmsTlm_cmdUuid, BMS_TLM_CMD_UUID);
+GATT_BT_UUID(bmsTlm_dataUuid, BMS_TLM_DATA_UUID);
+
+static const gattAttrType_t bmsTlm_service = { ATT_BT_UUID_SIZE, bmsTlm_servUuid };
+
+static uint8 bmsTlm_cmdProps = GATT_PROP_WRITE;
+static uint8 bmsTlm_cmdValue[BMS_TLM_CMD_LEN];
+
+static uint8 bmsTlm_dataProps = GATT_PROP_NOTIFY;
+static uint8 bmsTlm_dataValue[BMS_TLM_FRAME_LEN];
+static gattCharCfg_t *bmsTlm_dataCfg;
+
+static gattAttribute_t bmsTlm_attrTbl[] =
+{
+    GATT_BT_ATT(primaryServiceUUID, GATT_PERMIT_READ, (uint8 *)&bmsTlm_service),
+
+    GATT_BT_ATT(characterUUID, GATT_PERMIT_READ, &bmsTlm_cmdProps),
+    GATT_BT_ATT(bmsTlm_cmdUuid, GATT_PERMIT_WRITE, bmsTlm_cmdValue),
+
+    GATT_BT_ATT(characterUUID, GATT_PERMIT_READ, &bmsTlm_dataProps),
+    GATT_BT_ATT(bmsTlm_dataUuid, 0, bmsTlm_dataValue),
+    GATT_BT_ATT(clientCharCfgUUID, GATT_PERMIT_READ | GATT_PERMIT_WRITE, (uint8 *)&bmsTlm_dataCfg),
+};
+
+/*============================================================================*/
+/*                                  STATE                                     */
+/*============================================================================*/
+
+static BmsThresholds bmsTlm_thresholds;
+static BmsThresholds_Source bmsTlm_source;
+static uint16_t bmsTlm_storedCrc;
+static uint8_t bmsTlm_slot;
+static uint8_t bmsTlm_setSeq;
+static bool bmsTlm_sendThr;
+static bool bmsTlm_thrSecond; /* THR_A sent, THR_B next */
+static uint8_t bmsTlm_ackCmd;
+static uint8_t bmsTlm_ackResult;
+static bool bmsTlm_sendAck;
+static uint32_t bmsTlm_notifyFails;
+
+/*============================================================================*/
+/*                                 HELPERS                                    */
+/*============================================================================*/
+
+static void BmsTlm_Put16(uint8_t *out, uint16_t value)
+{
+    out[0] = (uint8_t)value;
+    out[1] = (uint8_t)(value >> 8);
+}
+
+/* Threshold fields in protocol order (see bms_telemetry.h). */
+static uint16_t *BmsTlm_Field(BmsThresholds *t, uint8_t id)
+{
+    switch (id)
+    {
+        case 0u: return &t->covTripMv;
+        case 1u: return &t->covClearMv;
+        case 2u: return &t->cuvTripMv;
+        case 3u: return &t->cuvClearMv;
+        case 4u: return &t->covDelayMs;
+        case 5u: return &t->cuvDelayMs;
+        case 6u: return &t->fullChargeMv;
+        case 7u: return (uint16_t *)&t->otTripDc;
+        case 8u: return (uint16_t *)&t->otClearDc;
+        case 9u: return (uint16_t *)&t->utTripDc;
+        case 10u: return (uint16_t *)&t->utClearDc;
+        case 11u: return &t->cellMap;
+        default: return NULL;
+    }
+}
+
+/* Used AFE channels, in order, from the cell map. */
+static uint8_t BmsTlm_Cells(const BmsAfe_Reading *r, uint16_t cellMap, uint16_t cells[BMS_AFE_CHANNELS])
+{
+    uint8_t count = 0u;
+    uint8_t channel;
+
+    for (channel = 0u; channel < BMS_AFE_CHANNELS; channel++)
+    {
+        if ((cellMap & (uint16_t)(1u << channel)) != 0u)
+        {
+            cells[count] = (r->channelMv[channel] > 0) ? (uint16_t)r->channelMv[channel] : 0u;
+            count++;
+        }
+    }
+
+    return count;
+}
+
+/*============================================================================*/
+/*                                 FRAMES                                     */
+/*============================================================================*/
+
+static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *out)
+{
+    uint16_t cells[BMS_AFE_CHANNELS];
+    uint8_t index;
+    uint32_t uptimeS;
+
+    (void)memset(cells, 0, sizeof(cells));
+    (void)BmsTlm_Cells(r, bmsTlm_thresholds.cellMap, cells); /* unused cells stay 0 */
+
+    switch (type)
+    {
+        case BMS_TLM_FRAME_CELLS_A:
+            for (index = 0u; index < 8u; index++)
+            {
+                BmsTlm_Put16(&out[2u + 2u * index], cells[index]);
+            }
+            BmsTlm_Put16(&out[18], (uint16_t)((r->stackMv / 10u > 65535u) ? 65535u : r->stackMv / 10u));
+            break;
+
+        case BMS_TLM_FRAME_CELLS_B:
+            for (index = 0u; index < 6u; index++)
+            {
+                BmsTlm_Put16(&out[2u + 2u * index], cells[8u + index]);
+            }
+            BmsTlm_Put16(&out[14], (uint16_t)r->dieTempDc);
+            BmsTlm_Put16(&out[16], r->batteryStatus);
+            BmsTlm_Put16(&out[18], r->alarmStatus);
+            break;
+
+        case BMS_TLM_FRAME_STATUS:
+        default:
+            uptimeS = BmsCore_UptimeMs() / 1000u;
+            out[2] = r->safety[1]; /* Safety Status A */
+            out[3] = r->safety[3]; /* Safety Status B */
+            out[4] = r->safety[5]; /* Safety Status C */
+            out[5] = r->state;
+            out[6] = r->lastError;
+            out[7] = r->configFlags;
+            BmsTlm_Put16(&out[8], r->appliedCrc);
+            BmsTlm_Put16(&out[10], bmsTlm_storedCrc);
+            out[12] = (uint8_t)bmsTlm_source;
+            out[13] = r->busRecoveries;
+            BmsTlm_Put16(&out[14], (uint16_t)((r->readsFailed > 65535u) ? 65535u : r->readsFailed));
+            BmsTlm_Put16(&out[16], (uint16_t)uptimeS);
+            BmsTlm_Put16(&out[18], (uint16_t)(uptimeS >> 16));
+            break;
+    }
+}
+
+static void BmsTlm_BuildThresholds(uint8_t type, uint8_t *out)
+{
+    uint8_t first = (type == BMS_TLM_FRAME_THR_A) ? 0u : 9u;
+    uint8_t last = (type == BMS_TLM_FRAME_THR_A) ? 9u : BMS_TLM_FIELDS;
+    uint8_t id;
+
+    for (id = first; id < last; id++)
+    {
+        BmsTlm_Put16(&out[2u + 2u * (id - first)], *BmsTlm_Field(&bmsTlm_thresholds, id));
+    }
+}
+
+static bStatus_t BmsTlm_ReadAttr(uint16_t connHandle, gattAttribute_t *pAttr, uint8_t *pValue, uint16_t *pLen,
+                                 uint16_t offset, uint16_t maxLen, uint8_t method);
+
+static void BmsTlm_Notify(void)
+{
+    bStatus_t status = GATTServApp_ProcessCharCfg(bmsTlm_dataCfg, bmsTlm_dataValue, FALSE, bmsTlm_attrTbl,
+                                                  GATT_NUM_ATTRS(bmsTlm_attrTbl), INVALID_TASK_ID,
+                                                  BmsTlm_ReadAttr);
+
+    if (status != SUCCESS)
+    {
+        bmsTlm_notifyFails++;
+    }
+}
+
+/*============================================================================*/
+/*                                COMMANDS                                    */
+/*============================================================================*/
+
+/* Validate, store, then hand to the AFE engine (applied and read back there). */
+static uint8_t BmsTlm_Apply(const BmsThresholds *candidate)
+{
+    if (BmsThresholds_Valid(candidate) == false)
+    {
+        return BMS_TLM_ERR_RANGE;
+    }
+
+    if (BmsThresholds_Save(candidate) == false)
+    {
+        return BMS_TLM_ERR_NVM;
+    }
+
+    bmsTlm_thresholds = *candidate;
+    bmsTlm_storedCrc = BmsThresholds_Crc(candidate);
+    bmsTlm_source = BMS_THRESHOLDS_FROM_NVM;
+    BmsAfe_RequestConfig(candidate);
+
+    return BMS_TLM_OK;
+}
+
+static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
+{
+    BmsThresholds candidate;
+    uint16_t *field;
+
+    if (len != BMS_TLM_CMD_LEN)
+    {
+        return BMS_TLM_ERR_LENGTH;
+    }
+
+    switch (cmd[0])
+    {
+        case BMS_TLM_CMD_READ_THR:
+            bmsTlm_sendThr = true;
+            return BMS_TLM_OK;
+
+        case BMS_TLM_CMD_SET_THR:
+            candidate = bmsTlm_thresholds;
+            field = BmsTlm_Field(&candidate, cmd[1]);
+
+            if (field == NULL)
+            {
+                return BMS_TLM_ERR_ID;
+            }
+
+            *field = (uint16_t)((uint16_t)cmd[2] | ((uint16_t)cmd[3] << 8));
+            return BmsTlm_Apply(&candidate);
+
+        case BMS_TLM_CMD_DEFAULTS:
+            BmsThresholds_Defaults(&candidate);
+            return BmsTlm_Apply(&candidate);
+
+        default:
+            return BMS_TLM_ERR_COMMAND;
+    }
+}
+
+/*============================================================================*/
+/*                             GATT CALLBACKS                                 */
+/*============================================================================*/
+
+static bStatus_t BmsTlm_ReadAttr(uint16_t connHandle, gattAttribute_t *pAttr, uint8_t *pValue, uint16_t *pLen,
+                                 uint16_t offset, uint16_t maxLen, uint8_t method)
+{
+    (void)connHandle;
+    (void)method;
+
+    if (offset > 0u)
+    {
+        return ATT_ERR_ATTR_NOT_LONG;
+    }
+
+    if ((pAttr->type.len == ATT_BT_UUID_SIZE) &&
+        (BUILD_UINT16(pAttr->type.uuid[0], pAttr->type.uuid[1]) == BMS_TLM_DATA_UUID))
+    {
+        *pLen = (maxLen < BMS_TLM_FRAME_LEN) ? maxLen : BMS_TLM_FRAME_LEN;
+        (void)memcpy(pValue, bmsTlm_dataValue, *pLen);
+        return SUCCESS;
+    }
+
+    *pLen = 0u;
+    return ATT_ERR_ATTR_NOT_FOUND;
+}
+
+static bStatus_t BmsTlm_WriteAttr(uint16_t connHandle, gattAttribute_t *pAttr, uint8_t *pValue, uint16_t len,
+                                  uint16_t offset, uint8_t method)
+{
+    uint16_t uuid;
+
+    (void)method;
+
+    if (pAttr->type.len != ATT_BT_UUID_SIZE)
+    {
+        return ATT_ERR_INVALID_HANDLE;
+    }
+
+    uuid = BUILD_UINT16(pAttr->type.uuid[0], pAttr->type.uuid[1]);
+
+    if (uuid == GATT_CLIENT_CHAR_CFG_UUID)
+    {
+        return GATTServApp_ProcessCCCWriteReq(connHandle, pAttr, pValue, len, offset, GATT_CLIENT_CFG_NOTIFY);
+    }
+
+    if (uuid == BMS_TLM_CMD_UUID)
+    {
+        if (offset != 0u)
+        {
+            return ATT_ERR_ATTR_NOT_LONG;
+        }
+
+        bmsTlm_ackCmd = (len > 0u) ? pValue[0] : 0u;
+        bmsTlm_ackResult = BmsTlm_Command(pValue, len);
+        bmsTlm_sendAck = true;
+        return SUCCESS;
+    }
+
+    return ATT_ERR_ATTR_NOT_FOUND;
+}
+
+static const gattServiceCBs_t bmsTlm_cbs = { BmsTlm_ReadAttr, BmsTlm_WriteAttr, NULL };
+
+/*============================================================================*/
+/*                                  TIMER                                     */
+/*============================================================================*/
+
+/* Every 333 ms, BLE task: task-only BMS work, then one frame. */
+static void BmsTlm_Timer(BLEAppUtil_timerHandle handle, BLEAppUtil_timerTermReason_e reason, void *pData)
+{
+    BmsAfe_Reading reading;
+    uint8_t type;
+
+    (void)handle;
+    (void)pData;
+
+    if (reason != BLEAPPUTIL_TIMER_TIMEOUT)
+    {
+        return;
+    }
+
+    BmsCore_ServiceFromTask();
+
+    (void)memset(bmsTlm_dataValue, 0, sizeof(bmsTlm_dataValue));
+
+    if (bmsTlm_sendAck == true)
+    {
+        bmsTlm_sendAck = false;
+        bmsTlm_dataValue[0] = BMS_TLM_FRAME_ACK;
+        bmsTlm_dataValue[1] = bmsTlm_setSeq;
+        bmsTlm_dataValue[2] = bmsTlm_ackCmd;
+        bmsTlm_dataValue[3] = bmsTlm_ackResult;
+    }
+    else if (bmsTlm_sendThr == true)
+    {
+        /* Both threshold frames, one per tick: A, then B. */
+        type = (bmsTlm_thrSecond == true) ? BMS_TLM_FRAME_THR_B : BMS_TLM_FRAME_THR_A;
+        bmsTlm_dataValue[0] = type;
+        bmsTlm_dataValue[1] = bmsTlm_setSeq;
+        BmsTlm_BuildThresholds(type, bmsTlm_dataValue);
+
+        bmsTlm_thrSecond = (bmsTlm_thrSecond == false);
+        bmsTlm_sendThr = bmsTlm_thrSecond; /* done after THR_B */
+    }
+    else
+    {
+        if (BmsCore_GetReading(&reading) == false)
+        {
+            return; /* nothing measured yet */
+        }
+
+        type = (bmsTlm_slot == 0u) ? BMS_TLM_FRAME_CELLS_A
+             : ((bmsTlm_slot == 1u) ? BMS_TLM_FRAME_CELLS_B : BMS_TLM_FRAME_STATUS);
+
+        if (bmsTlm_slot == 0u)
+        {
+            bmsTlm_setSeq++;
+        }
+
+        bmsTlm_dataValue[0] = type;
+        bmsTlm_dataValue[1] = bmsTlm_setSeq;
+        BmsTlm_BuildReading(type, &reading, bmsTlm_dataValue);
+        bmsTlm_slot = (uint8_t)((bmsTlm_slot + 1u) % 3u);
+    }
+
+    BmsTlm_Notify();
+}
+
+/*============================================================================*/
+/*                                   API                                      */
+/*============================================================================*/
+
+uint8_t BmsTelemetry_Start(const BmsThresholds *thresholds, BmsThresholds_Source source)
+{
+    bStatus_t status;
+
+    if (thresholds == NULL)
+    {
+        return INVALIDPARAMETER;
+    }
+
+    bmsTlm_thresholds = *thresholds;
+    bmsTlm_source = source;
+    bmsTlm_storedCrc = BmsThresholds_Crc(thresholds);
+
+    bmsTlm_dataCfg = (gattCharCfg_t *)ICall_malloc(sizeof(gattCharCfg_t) * MAX_NUM_BLE_CONNS);
+
+    if (bmsTlm_dataCfg == NULL)
+    {
+        return bleMemAllocError;
+    }
+
+    GATTServApp_InitCharCfg(LINKDB_CONNHANDLE_INVALID, bmsTlm_dataCfg);
+
+    status = GATTServApp_RegisterService(bmsTlm_attrTbl, GATT_NUM_ATTRS(bmsTlm_attrTbl), GATT_MAX_ENCRYPT_KEY_SIZE,
+                                         &bmsTlm_cbs);
+
+    if (status != SUCCESS)
+    {
+        return status;
+    }
+
+    if (BLEAppUtil_startTimer(BmsTlm_Timer, BMS_TLM_PERIOD_MS, true, NULL) == BLEAPPUTIL_TIMER_INVALID_HANDLE)
+    {
+        return FAILURE;
+    }
+
+    return SUCCESS;
+}
