@@ -1,6 +1,7 @@
 """Build and run native firmware tests outside the CCS source tree."""
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 here = Path(__file__).resolve().parent
@@ -54,3 +55,4 @@ with tempfile.TemporaryDirectory() as tmp:
                     "-o", str(timer)], check=True)
     subprocess.run([timer], check=True)
     print("BLE telemetry timer cadence and queue coalescing tests passed")
+    subprocess.run([sys.executable, str(here / "test_dashboard.py")], check=True)

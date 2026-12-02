@@ -1,0 +1,230 @@
+"""Dashboard protocol and view tests, plus a C-to-Python layout cross-check.
+
+The fault log record and advertising payload are produced by the firmware's own
+C code (gcc, host stubs) and decoded with tools/bms_dashboard/protocol.py.
+"""
+import queue
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import tkinter as tk
+from concurrent.futures import Future
+from pathlib import Path
+
+here = Path(__file__).resolve().parent
+project = here.parents[1]
+sys.path.insert(0, str(project / "tools"))
+from bms_dashboard import protocol as p  # noqa: E402
+from bms_dashboard.app import Dashboard  # noqa: E402
+
+DUMP_C = r"""
+#include <stdio.h>
+#include <string.h>
+#include "bms_fault_log.h"
+#include "bms_advertise.h"
+#include "ti/ble/stack_util/icall/app/icall_ble_api.h"
+static unsigned char slot[48]; static int have;
+int osal_snv_read(unsigned id, osalSnvLen_t n, void *o) { (void)id; if (!have) return 10; memcpy(o, slot, n); return 0; }
+int osal_snv_write(unsigned id, osalSnvLen_t n, void *d) { (void)id; memcpy(slot, d, n); have = 1; return 0; }
+bStatus_t GapAdv_prepareLoadByHandle(uint8_t h, int f) { (void)h; (void)f; return 0; }
+bStatus_t GapAdv_loadByHandle(uint8_t h, int t, uint16_t l, uint8_t *b) { (void)h; (void)t; (void)l; (void)b; return 0; }
+bStatus_t GapAdv_abortLoad(void) { return 0; }
+bStatus_t GapAdv_enable(uint8_t h, int o, uint16_t n) { (void)h; (void)o; (void)n; return 0; }
+int main(void)
+{
+    BmsAfe_Reading r; uint8_t adv[16]; unsigned i;
+    memset(&r, 0, sizeof(r));
+    r.cellMap = 0x0003; r.channelMv[0] = 3321; r.channelMv[1] = 3456; r.stackMv = 6777;
+    r.activeAfeFaults = 0x00000102u; r.batteryStatus = 0x0208; r.alarmStatus = 0xBEEF;
+    r.safety[1] = 0x04; r.safety[3] = 0x40; r.safety[5] = 0x02; r.dieTempDc = -15;
+    r.ntcMeasured = 1; r.ntcDc[0] = -55; r.ntcDc[2] = 301; r.ntcDc[3] = 0; r.ntcDc[4] = 1; r.ntcDc[5] = 2;
+    r.state = 4; r.lastError = 6; r.busRecoveries = 7; r.reg2Live = 2;
+    r.model.ready = 1; r.model.socPercent = 42; r.model.batteryState = 2;
+    BmsFaultLog_Init(0);
+    BmsFaultLog_Note(0x80000001u); BmsFaultLog_Note(0x2u);
+    if (!BmsFaultLog_Write(&r, 1700000123ull, 10, 0x21)) return 1;
+    for (i = 0; i < 48; i++) printf("%02x", slot[i]);
+    printf("\n");
+    BmsAdv_Encode(adv, &r, 0x12);
+    for (i = 0; i < 16; i++) printf("%02x", adv[i]);
+    printf("\n");
+    return 0;
+}
+"""
+
+
+def c_bytes():
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "dump.c"
+        exe = Path(tmp) / "dump.exe"
+        src.write_text(DUMP_C)
+        subprocess.run(["gcc", "-std=c11", "-Wall", "-Werror", "-Wno-unused-parameter", "-I", str(here),
+                        "-I", str(project / "bms"), str(src), str(project / "bms" / "bms_fault_log.c"),
+                        str(project / "bms" / "bms_advertise.c"), "-o", str(exe)], check=True)
+        out = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split()
+    return bytes.fromhex(out[0]), bytes.fromhex(out[1])
+
+
+def test_layouts_match_firmware():
+    record_bytes, adv_bytes = c_bytes()
+    record = p.log_record(record_bytes)
+    assert record.crc_ok and record.seq == 1 and record.epoch == 1700000123 and record.uptime_s == 10
+    assert record.new_faults == 0x80000003 and record.merged == 1 and record.active_faults == 0x102
+    assert record.battery_status == 0x0208 and record.alarm_status == 0xBEEF
+    assert (record.min_cell_mv, record.max_cell_mv, record.stack_10mv) == (3321, 3456, 677)
+    assert (record.die_dc, record.min_ntc_dc, record.max_ntc_dc) == (-15, -55, 301)
+    assert record.safety == bytes((4, 0x40, 2)) and record.afe_state == 4 and record.last_error == 6
+    assert record.peripheral == 0x21 and record.bus_recoveries == 7 and record.measured and record.reg2_live == 2
+    assert p.describe_mask(record.new_faults) == "Cell overvoltage, Cell undervoltage, I2C driver reopened"
+    damaged = bytearray(record_bytes)
+    damaged[20] ^= 1
+    assert not p.log_record(bytes(damaged)).crc_ok
+
+    summary = p.advert({p.COMPANY_ID: adv_bytes})
+    assert summary is not None and summary.soc == 42 and summary.state == 2 and summary.measured
+    assert summary.fault and not summary.reg2_on and not summary.afe_down
+    assert abs(summary.stack_v - 6.77) < 1e-9 and (summary.min_cell_mv, summary.max_cell_mv) == (3321, 3456)
+    assert summary.faults == 0x102 and summary.peripheral == 0x12
+    assert p.advert({0x1234: adv_bytes}) is None and p.advert({p.COMPANY_ID: adv_bytes[:15]}) is None
+
+
+def test_commands_and_frames():
+    assert p.reg2_command(True) == bytes((0x15, 1, 0, 0)) and p.reg2_command(False) == bytes((0x15, 0, 0, 0))
+    assert p.log_command(31) == bytes((0x16, 31, 0, 0)) and p.log_command(0xFF) == bytes((0x16, 0xFF, 0, 0))
+    for bad in (32, -1, 0x100):
+        try:
+            p.log_command(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("log age range")
+    assert p.decode(b"\xAB" * 19) is None
+    fault_map = struct.pack("<BBIIIBBBBH", 0xAB, 1, 0x8002, 0x8003, 55, 2, 1, 0x0D, 0xDD, 0x1234)
+    body = p.decode(fault_map).body
+    assert (body.active, body.latched, body.cycle, body.reg2_outcome, body.reg2_live) == (0x8002, 0x8003, 55, 2, 1)
+    assert (body.reg12_config, body.reg12_sent, body.log_seq16) == (0x0D, 0xDD, 0x1234)
+    summary_ack = struct.pack("<BBBBIBBHHBBI", 0xA6, 1, 0x16, 0, 77, 32, 32, 3, 9, 2, 2, 1 << 15)
+    summary = p.log_summary(p.decode(summary_ack).body)
+    assert (summary.newest_seq, summary.stored, summary.write_failures, summary.merged, summary.pending) == (77, 32, 3, 9, 1 << 15)
+    assert summary.status_text() == "last write failed"
+    info_ack = struct.pack("<BBBB4BHHBBHHBB", 0xA6, 1, 0x17, 0, 0, 4, 0, 2, 0x7695, 0xCFFF, 3, 0x0D, 0xAAAA, 0xAAAA, 1, 4)
+    info = p.device_info(p.decode(info_ack).body)
+    assert info.firmware == "0.4.0" and info.device_number == 0x7695 and info.cells == 14 and info.config_flags == 3
+
+
+class FakeLink:
+    def __init__(self):
+        self.events = queue.Queue()
+        self.sent = []
+        self.records = {}
+
+    @staticmethod
+    def done(value):
+        future = Future()
+        future.set_result(value)
+        return future
+
+    def start_scan(self):
+        return self.done(None)
+
+    def connect(self, address):
+        self.events.put(("link", f"Connected to {address}", True))
+        return self.done(None)
+
+    def disconnect(self):
+        return self.done(None)
+
+    def summary_ack(self):
+        stored = len(self.records)
+        extra = struct.pack("<IBBHHBBI", max(self.records, default=0), stored, 32, 0, 0, 2, 0, 0)
+        return p.Ack(0x16, 0, extra)
+
+    def send(self, payload):
+        self.sent.append(bytes(payload))
+        if payload[0] == 0x17:
+            extra = bytes((0, 4, 0, 2)) + struct.pack("<HHBBHHBB", 0x7695, 0xCFFF, 3, 0x0D, 0x1111, 0x1111, 1, 4)
+            return self.done(p.Ack(0x17, 0, extra))
+        if payload[0] == 0x16:
+            return self.done(self.summary_ack())
+        return self.done(p.Ack(payload[0], 0, bytes(16)))
+
+    def read_log(self, age):
+        newest = max(self.records)
+        return self.done((self.summary_ack(), self.records.get(newest - age)))
+
+
+def record(seq, faults):
+    raw = struct.pack("<IIIII5H3h3sBBBBBBB", seq, 0, 60 * seq, faults, faults, 0, 0, 3300, 3310, 990,
+                      250, 200, 270, bytes(3), 4, 0, 0, 0, 0, 1, 1)
+    raw += struct.pack("<H", p.crc16_ccitt(raw))
+    return p.log_record(raw)
+
+
+def test_dashboard_view():
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        link = FakeLink()
+        link.records = {1: record(1, 1 << 15), 2: record(2, 1 << 1)}
+        confirmations = []
+        view = Dashboard(root, link, confirm=lambda title, text: confirmations.append(text) or True)
+        link.events.put(("scan", "AA:BB", "VouwlBatt", -60, None))
+        view.pump()
+        view.toggle_connection()
+        view.pump()
+        view.pump()
+        assert view.connected and link.sent[0] == bytes((0x17, 0, 0, 0))
+        assert view.board.get("Settings on the AFE") == "applied, verified"
+        rows = [view.log_table.item(item, "values") for item in view.log_table.get_children()]
+        assert [int(row[0]) for row in rows] == [2, 1] and rows[0][2] == "Cell undervoltage"
+
+        # Faults: chips and events.
+        link.events.put(("frame", p.decode(struct.pack("<BBIIIBBBBH", 0xAB, 1, 0, 0, 5, 0, 0, 0x0D, 0, 2))))
+        link.events.put(("frame", p.decode(struct.pack("<BBIIIBBBBH", 0xAB, 1, 0x2, 0x8002, 6, 2, 1, 0x0D, 0xDD, 2))))
+        view.pump()
+        assert view.afe_chips.state(1) == "active" and view.afe_chips.state(15) == "latched"
+        assert view.afe_chips.state(0) == "clear" and view.reg2.get("Last byte sent") == "0xDD"
+        assert view.reg2.get("Commanded") == "On (commanded)" and "REG1 on 3.3 V" in view.reg2.get("REG12 Config")
+        log_text = view.events.get("1.0", "end")
+        assert "Fault active: Cell undervoltage" in log_text and "REG2: Switched on" in log_text
+
+        # A new log record on the board is fetched by itself.
+        link.records[3] = record(3, 1 << 8)
+        link.events.put(("frame", p.decode(struct.pack("<BBIIIBBBBH", 0xAB, 1, 0x2, 0x8002, 7, 2, 1, 0x0D, 0xDD, 3))))
+        view.pump()
+        view.pump()
+        assert int(view.log_table.item(view.log_table.get_children()[0], "values")[0]) == 3
+
+        # Recovery view: AFE engine, stalled cycles, stale telemetry.
+        status = struct.pack("<BB3BBBBHHBBHHH", 0xA3, 1, 0, 0, 0, 5, 2, 3, 0, 0, 1, 4, 17, 100, 0)
+        link.events.put(("frame", p.decode(status)))
+        link.events.put(("frame", p.decode(struct.pack("<BBIIIHI", 0xA7, 1, 5000, 99, 300, 0, 3))))
+        view.pump()
+        assert view.recovery.get("AFE engine").startswith("Waiting for I2C recovery")
+        assert view.recovery.get("I2C driver reopened") == "4" and view.recovery.get("Failed AFE transactions") == "17"
+        view.cycles_changed -= 10
+        view.refresh()
+        assert view.recovery.get("AFE measuring") == "stalled at cycle 99"
+        view.last_frame = time.monotonic() - 9
+        view.refresh()
+        assert view.recovery.get("Telemetry").startswith("no frame for")
+
+        # REG2 asks first, then sends exactly 0x15 1 0 0.
+        view.request_reg2(True)
+        view.pump()
+        assert confirmations and link.sent[-1] == bytes((0x15, 1, 0, 0))
+        view.confirm = lambda title, text: False
+        sent = len(link.sent)
+        view.request_reg2(False)
+        assert len(link.sent) == sent
+    finally:
+        root.destroy()
+
+
+if __name__ == "__main__":
+    test_layouts_match_firmware()
+    test_commands_and_frames()
+    test_dashboard_view()
+    print("Dashboard protocol, layout cross-check and view tests passed")
