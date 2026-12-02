@@ -1,0 +1,60 @@
+#include "bms_telemetry_clock.h"
+#include <assert.h>
+
+static void (*fire)(uintptr_t);
+static void (*pending)(char *);
+static unsigned posts, calls;
+static bool failPost;
+static uint32_t tickUs = 1;
+
+uint32_t ClockP_getSystemTickPeriod(void) { return tickUs; }
+void ClockP_Params_init(ClockP_Params *p) { *p = (ClockP_Params){0}; }
+ClockP_Struct *ClockP_construct(ClockP_Struct *clock, void (*cb)(uintptr_t),
+                                uint32_t timeout, ClockP_Params *p)
+{
+    assert(p->startFlag && timeout == p->period);
+    assert(timeout * tickUs >= 333000 && timeout * tickUs < 333000 + tickUs);
+    fire = cb;
+    return clock;
+}
+
+unsigned char BLEAppUtil_invokeFunctionNoData(void (*cb)(char *))
+{
+    posts++;
+    if (failPost) return 1;
+    assert(!pending);
+    pending = cb;
+    return SUCCESS;
+}
+
+static void BmsTlm_Service(void)
+{
+    calls++;
+    /* A clock interrupt can also arrive during slow application service. */
+    fire(0);
+}
+
+int main(void)
+{
+    assert(BmsTlm_StartClock());
+    fire(0);
+    fire(0);
+    fire(0);
+    assert(posts == 1 && pending && !calls);
+    pending(NULL);
+    pending = NULL;
+    assert(posts == 1 && calls == 1);
+
+    failPost = true;
+    fire(0);
+    assert(posts == 2 && !pending);
+    failPost = false;
+    fire(0);
+    assert(posts == 3 && pending);
+    pending(NULL);
+    assert(posts == 3 && calls == 2);
+
+    tickUs = 32;
+    assert(BmsTlm_StartClock());
+    return 0;
+}

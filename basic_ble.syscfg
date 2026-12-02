@@ -43,8 +43,9 @@ var needsButtons = false;
 var needsLeds = false;
 var needsNvs = true;
 var needsOad = false;
-/* BMS: 0x5550 on every board (measured peak ~13.4 KB, BLE tasks included). */
-var heapSize = 0x00005550;
+/* CC2340R53: 16.75 KiB shared BLE/RTOS heap. Prior board telemetry
+ * showed roughly 13-14 KiB in use. Track the low watermark in service. */
+var heapSize = 0x4300;
 var timerStackSize = 0x00000190;
 var idleStackSize = 0x00000130;
 
@@ -148,12 +149,6 @@ bleCommon.configureTimerTaskPriority(FreeRTOS);
 if (lpName.match(/CC27\d\d/))
 {
     FreeRTOS.heapSize = 0x00010000;
-}
-if (lpName == "LP_EM_CC2340R53")
-{
-    /* BMS: measured peak about 13.4 KB on the previous firmware (BLE tasks
-     * included); 0x5550 leaves about 8 KB. TI's example default was 0xA000. */
-    FreeRTOS.heapSize = 0x00005550;
 }
 FreeRTOS.timerStackSize = timerStackSize;
 FreeRTOS.idleStackSize = idleStackSize;

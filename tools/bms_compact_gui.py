@@ -24,7 +24,7 @@ class Monitor:
         self.button = ttk.Button(panel, text="Connect", command=self.toggle)
         self.button.grid(row=0, column=2)
         self.rows = {}
-        for row, key in enumerate(("Connection", "AFE sampling", "Cells (mV)", "Pack", "SOC", "Battery chart state", "Temperature", "Thermistors", "Peripheral faults", "AFE fault map", "Board UTC", "Board inputs", "Usage counter",
+        for row, key in enumerate(("Connection", "AFE sampling", "Cells (mV)", "Pack", "SOC", "Battery chart state", "AFE sleep status", "Temperature", "Thermistors", "Peripheral faults", "AFE fault map", "Board UTC", "Board inputs", "Usage counter",
                                    "Simulated current", "MCU uptime", "AFE cycles", "Peak SWI",
                                    "Heap", "BLE app stack", "Notification failures", "Last disconnect",
                                    "Reset register"), start=1):
@@ -247,7 +247,7 @@ class Monitor:
             self.rows["Usage counter"].set(f"{s['usage_seconds'] / 3600:.2f} h ({status})")
             self.rows["Board inputs"].set(f"ALERT edges {s['alert_edges']} · SW1 held {s['button_seconds']} s")
             self.rows["SOC"].set(f"{s['soc']}%" if s["model_ready"] else "Awaiting valid samples")
-            self.rows["Battery chart state"].set(str(s["battery_state"]))
+            self.rows["Battery chart state"].set(s["chart_label"] if s["model_ready"] else "Awaiting valid samples")
         elif data[0] == 0xA8:
             self.rows["Heap"].set(f"{s['heap_free']} B free · minimum {s['heap_min']} B")
             self.rows["BLE app stack"].set(f"{s['stack_min']} B minimum free")
@@ -255,6 +255,7 @@ class Monitor:
                 f"0x{s['disconnect_reason']:02X} · {s['drops']} since boot" if s["drops"] else "None since boot")
             self.rows["Reset register"].set(f"0x{s['reset_register']:08X}")
         elif data[0] == 0xA3 and s.get("cells_complete") and s.get("seq") == data[1]:
+            self.rows["AFE sleep status"].set(s["afe_sleep"])
             self.rows["Cells (mV)"].set("  ".join(str(v) for v in s["cells"]))
             self.rows["Pack"].set(f"{s['stack_mv'] / 1000:.2f} V")
             self.rows["Temperature"].set(f"{s['die_c']:.1f} °C (AFE die)")

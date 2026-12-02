@@ -21,7 +21,9 @@ UUID_CMD = "0000fff3-0000-1000-8000-00805f9b34fb"
 FIELDS = ["covTripMv", "covClearMv", "cuvTripMv", "cuvClearMv", "covDelayMs", "cuvDelayMs",
           "fullChargeMv", "otTripDc", "otClearDc", "utTripDc", "utClearDc", "cellMap"]
 SIGNED = {"otTripDc", "otClearDc", "utTripDc", "utClearDc"}
-STATES = {0: "IDLE", 1: "PROBE", 2: "CONFIG", 3: "VERIFY", 4: "RUN", 5: "RECOVER", 6: "BACKOFF"}
+STATES = {0: "IDLE", 1: "PROBE", 2: "CONFIG", 3: "VERIFY", 4: "RUN", 5: "RECOVER", 6: "BACKOFF", 7: "WAKE"}
+CHART_STATES = {0: "Standby", 2: "Discharge", 3: "Charge", 5: "Configuration confirmation",
+                6: "OTA update", 11: "Sleep", 12: "Storage"}
 ERRORS = {0: "none", 1: "NACK", 2: "timeout", 3: "bus", 4: "device id", 5: "no echo", 6: "checksum",
           7: "CONFIG_UPDATE", 8: "verify mismatch", 9: "sealed", 10: "driver"}
 SOURCES = {0: "none", 1: "NVM", 2: "defaults", 3: "defaults (NOT stored)"}
@@ -67,11 +69,12 @@ def decode(frame, state):
     if kind == 0xA9:
         soc, estimator, battery, ready, cycle = struct.unpack_from("<BBBBI", frame, 2)
         state.update(soc=soc, estimator=estimator, battery_state=battery, model_ready=bool(ready))
+        state["chart_label"] = f"{CHART_STATES.get(battery, 'Unknown')} ({battery})"
         alerts, held = struct.unpack_from("<IH", frame, 10)
         usage = struct.unpack_from("<I", frame, 16)[0]
         state.update(alert_edges=alerts, button_seconds=held, usage_seconds=usage)
         value = f"{soc}%" if ready else "awaiting valid samples"
-        return f"Sample {cycle} | SOC {value} | estimator {estimator} | battery chart state {battery} | ALERT edges {alerts}, SW1 held {held} s | usage counter {usage} s"
+        return f"Sample {cycle} | SOC {value} | estimator {estimator} | battery chart state {state['chart_label']} | ALERT edges {alerts}, SW1 held {held} s | usage counter {usage} s"
     if kind == 0xA8:
         free, lowest, stack, drops, reason, reset = struct.unpack_from("<IIHHBxI", frame, 2)
         state.update(usage_status=frame[15], heap_free=free, heap_min=lowest, stack_min=stack, drops=drops,
@@ -93,6 +96,9 @@ def decode(frame, state):
     elif kind == 0xA2 and state.get("seq") == seq:
         state["cells"] = state.get("cells", [])[:8] + list(struct.unpack_from("<6H", frame, 2))
         die, batt, alarm = struct.unpack_from("<hHH", frame, 14)
+        sleep = "Sleeping" if batt & (1 << 15) else "Awake"
+        allowed = "allowed" if batt & (1 << 2) else "disabled"
+        state["afe_sleep"] = f"{sleep} · autonomous sleep {allowed}"
         state["cells_complete"] = True
         state.update(die_c=die / 10, batt=batt, alarm=alarm)
     elif kind == 0xA3:
@@ -107,7 +113,7 @@ def decode(frame, state):
         used = [c for c in cells if c]
         return (f"#{seq:3d} cells {' '.join(str(c) for c in cells)} | stack {state.get('stack_mv', 0) / 1000:.2f} V"
                 f" | min {min(used) if used else '-'} max {max(used) if used else '-'} mV"
-                f" | die {state.get('die_c', '-')} C | batt 0x{state.get('batt', 0):04X} alarm 0x{state.get('alarm', 0):04X}"
+                f" | die {state.get('die_c', '-')} C | batt 0x{state.get('batt', 0):04X} alarm 0x{state.get('alarm', 0):04X} | {state['afe_sleep']}"
                 f"\n      safety A/B/C {ss[0]:02X} {ss[1]:02X} {ss[2]:02X} | AFE {STATES.get(frame[5], frame[5])}"
                 f" err {ERRORS.get(frame[6], frame[6])} | config {'applied' if cfg & 1 else 'NOT applied'},"
                 f" {'verified' if cfg & 2 else 'NOT verified'} | CRC applied 0x{applied:04X} stored 0x{stored:04X}"
@@ -151,13 +157,16 @@ async def main():
             raise SystemExit("VouwlBatt not found")
         address = device.address
 
-    state = {"last": time.monotonic()}
+    state = {"frames": 0, "max_gap": 0.0}
     acknowledgements = asyncio.Queue()
 
     def on_frame(_sender, data):
         if len(data) != 20:
             return
-        state["last"] = time.monotonic()
+        now = time.monotonic()
+        state["max_gap"] = max(state["max_gap"], now - state["last"])
+        state["last"] = now
+        state["frames"] += 1
         if data[0] == 0xA6:
             acknowledgements.put_nowait((data[2], data[3]))
         line = decode(bytes(data), state)
@@ -166,6 +175,7 @@ async def main():
 
     async with BleakClient(address, timeout=15) as client:
         print("connected", address)
+        state["last"] = time.monotonic()
         await client.start_notify(UUID_DATA, on_frame)
         async def send_command(payload):
             await client.write_gatt_char(UUID_CMD, payload, response=True)
@@ -185,6 +195,13 @@ async def main():
             await asyncio.sleep(1)
             if time.monotonic() - state["last"] > 5:
                 print(time.strftime("%H:%M:%S"), f"STALE: no frame for {time.monotonic() - state['last']:.0f} s", flush=True)
+        if args.seconds > 0:
+            max_gap = max(state["max_gap"], time.monotonic() - state["last"])
+            print(f"Received {state['frames']} frames; longest silence {max_gap:.1f} s; "
+                  f"minimum free heap {state.get('heap_min', 'unreported')} B; "
+                  f"last AFE cycle {state.get('cycles', 'unreported')}.")
+            if not client.is_connected or state["frames"] == 0 or max_gap > 5:
+                raise SystemExit("Continuous BLE telemetry check failed.")
         print("link lost" if not client.is_connected else "done")
 
 
