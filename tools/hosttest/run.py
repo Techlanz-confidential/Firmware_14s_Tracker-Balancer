@@ -28,6 +28,12 @@ with tempfile.TemporaryDirectory() as tmp:
                     str(bms / "bms_fault_log.c"), "-o", str(faultlog)], check=True)
     subprocess.run([faultlog], check=True)
     print("Fault log wear, merge, wrap, reboot and damage tests passed")
+    advertise = Path(tmp) / "advertise.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here),
+                    "-I", str(bms), "-x", "c", str(here / "advertise.test"),
+                    str(bms / "bms_advertise.c"), "-o", str(advertise)], check=True)
+    subprocess.run([advertise], check=True)
+    print("Advertising payload and prepare/load protocol tests passed")
     model_dir = bms.parent / "generated" / "soc_v003"
     models = Path(tmp) / "models.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-I", str(bms),

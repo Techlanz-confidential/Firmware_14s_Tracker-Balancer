@@ -63,6 +63,15 @@
  *                   [10..11] write failures, [12..13] merged batches,
  *                   [14] write tokens, [15] status (bit0 read error at start,
  *                   bit1 last write failed), [16..19] faults waiting to be written.
+ *  0x17 0 0 0       configuration read (no change). ACK [4..6] firmware
+ *                   major.minor.patch, [7] protocol version, [8..9] AFE device
+ *                   number, [10..11] cell map, [12] AFE config flags, [13] REG12
+ *                   Config, [14..15] applied thresholds CRC, [16..17] stored
+ *                   CRC, [18] thresholds source, [19] AFE state; then 0xAD.
+ *  0xAD INFO    : advertising [2..3] payloads published, [4..5] refused,
+ *                 [6..7] re-enabled after a refused load, [8] last refusal
+ *                 status, [9] attached; [10] advertising format, [11] fault
+ *                 log depth. (Answer to 0x17.) Thresholds: command 0x10.
  * Field ids: 0 covTripMv, 1 covClearMv, 2 cuvTripMv, 3 cuvClearMv,
  * 4 covDelayMs, 5 cuvDelayMs, 6 fullChargeMv, 7 otTripDc, 8 otClearDc,
  * 9 utTripDc, 10 utClearDc, 11 cellMap.
