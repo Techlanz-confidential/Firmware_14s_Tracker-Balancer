@@ -9,6 +9,10 @@
 #include "bms_telemetry.h"
 
 #include <stdbool.h>
+#include <FreeRTOS.h>
+#include <task.h>
+#include <ti/devices/DeviceFamily.h>
+#include DeviceFamily_constructPath(driverlib/pmctl.h)
 #include <ti/drivers/dpl/HwiP.h>
 #include <string.h>
 
@@ -36,6 +40,7 @@
 #define BMS_TLM_FRAME_STATUS   (0xA3u)
 #define BMS_TLM_FRAME_THR_A    (0xA4u)
 #define BMS_TLM_FRAME_THR_B    (0xA5u)
+#define BMS_TLM_FRAME_MEMORY   (0xA8u)
 #define BMS_TLM_FRAME_HEALTH   (0xA7u)
 #define BMS_TLM_FRAME_ACK      (0xA6u)
 
@@ -94,6 +99,18 @@ static bool bmsTlm_sendThr;
 static bool bmsTlm_thrSecond; /* THR_A sent, THR_B next */
 static volatile bool bmsTlm_commandPending;
 static uint32_t bmsTlm_notifyFails;
+static uint16_t bmsTlm_disconnects;
+static uint8_t bmsTlm_lastReason;
+static uint8_t bmsTlm_healthCount;
+
+void BmsTelemetry_LinkTerminated(uint8_t reason)
+{
+    bmsTlm_lastReason = reason;
+    if (bmsTlm_disconnects < UINT16_MAX)
+    {
+        bmsTlm_disconnects++;
+    }
+}
 
 /*============================================================================*/
 /*                                 HELPERS                                    */
@@ -202,6 +219,20 @@ static void BmsTlm_Put32(uint8_t *out, uint32_t value)
 {
     BmsTlm_Put16(out, (uint16_t)value);
     BmsTlm_Put16(out + 2, (uint16_t)(value >> 16));
+}
+
+static void BmsTlm_BuildMemory(void)
+{
+    TaskStatus_t task;
+    vTaskGetInfo(NULL, &task, pdTRUE, eRunning);
+    bmsTlm_dataValue[0] = BMS_TLM_FRAME_MEMORY;
+    bmsTlm_dataValue[1] = bmsTlm_setSeq;
+    BmsTlm_Put32(&bmsTlm_dataValue[2], xPortGetFreeHeapSize());
+    BmsTlm_Put32(&bmsTlm_dataValue[6], xPortGetMinimumEverFreeHeapSize());
+    BmsTlm_Put16(&bmsTlm_dataValue[10], (uint16_t)(task.usStackHighWaterMark * sizeof(StackType_t)));
+    BmsTlm_Put16(&bmsTlm_dataValue[12], bmsTlm_disconnects);
+    bmsTlm_dataValue[14] = bmsTlm_lastReason;
+    BmsTlm_Put32(&bmsTlm_dataValue[16], PMCTLGetResetReason());
 }
 
 static void BmsTlm_BuildHealth(uint32_t cycles)
@@ -423,11 +454,17 @@ static void BmsTlm_Timer(BLEAppUtil_timerHandle handle, BLEAppUtil_timerTermReas
         bmsTlm_thrSecond = (bmsTlm_thrSecond == false);
         bmsTlm_sendThr = bmsTlm_thrSecond; /* done after THR_B */
     }
+    else if (bmsTlm_healthCount >= 4u)
+    {
+        BmsTlm_BuildMemory();
+        bmsTlm_healthCount = 0u;
+    }
     else
     {
         if ((bmsTlm_slot == 3u) || ((bmsTlm_slot == 0u) && (BmsCore_GetReading(&reading) == false)))
         {
             BmsTlm_BuildHealth(reading.cycles);
+            bmsTlm_healthCount++;
             bmsTlm_slot = 0u;
             BmsTlm_Notify();
             return;

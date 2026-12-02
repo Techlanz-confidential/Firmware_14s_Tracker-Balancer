@@ -23,6 +23,10 @@
  *                 [14..15] MCU-generated simulated current mA, [16..19]
  *                 notification API failures. Little endian.
  *                 Sent even if the AFE has never produced a sample.
+ *  0xA8 MEMORY  : [2..5] current free RTOS heap bytes, [6..9] lifetime minimum,
+ *                 [10..11] BLE application task stack minimum free bytes,
+ *                 [12..13] disconnect count since boot, [14] last GAP reason,
+ *                 [16..19] raw PMCTL reset reason.
  * Cells are the used AFE inputs (thresholds cellMap) in channel order.
  *
  * Commands, written to 0xFFF3 (4 bytes):
@@ -45,6 +49,9 @@
 extern "C"
 {
 #endif
+
+/** Record the GAP termination reason in RAM for the next connection. */
+void BmsTelemetry_LinkTerminated(uint8_t reason);
 
 /**
  * @brief BLE task, from App_StackInitDoneHandler: register the service and
