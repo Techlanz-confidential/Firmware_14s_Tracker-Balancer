@@ -28,7 +28,10 @@ int main(void)
     const uint64_t hour = 3600ULL * 125000ULL;
     uint64_t start = (1ULL << 48) - 125000;
     BmsUsage_Start(start);
+    assert(!BmsUsage_Epoch() && !BmsUsage_SetEpoch(UINT64_MAX));
+    assert(BmsUsage_SetEpoch(UINT32_MAX));
     BmsUsage_Update(hour - 125001);
+    assert(BmsUsage_Epoch() == (uint64_t)UINT32_MAX + 3599u);
     assert(!writes && BmsUsage_Seconds() == 3599);
     BmsUsage_Update(hour - 125000);
     assert(writes == 1 && BmsUsage_Seconds() == 3600);
@@ -46,5 +49,8 @@ int main(void)
     BmsUsage_Start(0);
     BmsUsage_Update(hour);
     assert(writes == 2 && BmsUsage_StorageStatus() == 1);
+    assert(BmsUsage_SetEpoch(253402300799ULL));
+    BmsUsage_Update(hour + 125000);
+    assert(BmsUsage_Epoch() == 253402300799ULL && writes == 2);
     return 0;
 }

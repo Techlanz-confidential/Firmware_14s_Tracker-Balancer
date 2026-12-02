@@ -154,6 +154,14 @@ static uint8_t afe_subLen;
 
 /* Sequencer. */
 static BmsAfe_State afe_state;
+/* Low nibble active, high nibble seen this boot; byte reads are atomic on M0+. */
+static volatile uint8_t afe_faults;
+static void Afe_RecordState(BmsAfe_State state)
+{
+    uint8_t active = (state == BMS_AFE_ST_BACKOFF) ? 1u : (state == BMS_AFE_ST_RECOVER ? 2u : 0u);
+    afe_faults = (uint8_t)((afe_faults & 0xf0u) | active | (active << 4));
+}
+uint8_t BmsAfe_FaultBits(void) { return afe_faults; }
 static uint8_t afe_seq;
 static uint8_t afe_opActive;
 static uint32_t afe_nextCycle;
@@ -391,6 +399,7 @@ static Afe_RunResult Afe_Poll(uint32_t tick)
         afe_xferPending = false;
         afe_work.lastError = (uint8_t)BMS_AFE_ERR_TIMEOUT;
         afe_work.readsFailed++;
+        Afe_RecordState(BMS_AFE_ST_RECOVER);
         afe_state = BMS_AFE_ST_RECOVER;
         afe_work.state = (uint8_t)BMS_AFE_ST_RECOVER;
         afe_recovered = false;
@@ -774,6 +783,7 @@ static void Afe_Enter(BmsAfe_State state)
     {
         afe_work.ntcMeasured = false;
     }
+    Afe_RecordState(state);
     afe_state = state;
     afe_seq = 0u;
     afe_opActive = 0u;
