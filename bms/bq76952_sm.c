@@ -537,7 +537,8 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
                         sum = (uint8_t)(sum + afe_rx[index]);
                     }
 
-                    if ((uint8_t)(~sum) != afe_result[31])
+                    sum = (uint8_t)~sum;
+                    if (sum != afe_result[31])
                     {
                         afe_work.lastError = (uint8_t)BMS_AFE_ERR_CHECKSUM;
                         return AFE_RUN_FAILED;
@@ -657,7 +658,23 @@ static bool Afe_ProbeOp(uint8_t index, Afe_Op *op)
 
 static bool Afe_ConfigOp(uint8_t index, Afe_Op *op)
 {
-    uint8_t writes = (afe_exitOnly == true) ? 0u : afe_writeCount;
+    uint8_t writes = afe_writeCount;
+
+    if (afe_exitOnly == true)
+    {
+        if (index == 0u)
+        {
+            Afe_Set(op, AFE_OP_SUB_CMD, AFE_SUB_CONFIG_EXIT, 0u);
+            return true;
+        }
+        if (index == 1u)
+        {
+            Afe_Set(op, AFE_OP_WAIT_CFG, AFE_CMD_BATTERY_STATUS, 2u);
+            op->data[0] = 0u;
+            return true;
+        }
+        return false;
+    }
 
     if (index == 0u)
     {

@@ -2,13 +2,14 @@
  * @file  bms_telemetry.c
  * @brief BMS GATT service and compact telemetry (see bms_telemetry.h).
  *
- * Everything here runs in the BLE application task: the GATT callbacks, the
- * BLEAppUtil frame timer and the NVM writes. Readings come from the BMS
+ * The GATT write callback queues one command. The BLE application timer
+ * processes it and owns all NVM writes. Readings come from the BMS
  * software interrupt through BmsCore_GetReading (a seqlocked copy).
  */
 #include "bms_telemetry.h"
 
 #include <stdbool.h>
+#include <ti/drivers/dpl/HwiP.h>
 #include <string.h>
 
 #include "ti/ble/stack_util/icall/app/icall.h"
@@ -35,6 +36,7 @@
 #define BMS_TLM_FRAME_STATUS   (0xA3u)
 #define BMS_TLM_FRAME_THR_A    (0xA4u)
 #define BMS_TLM_FRAME_THR_B    (0xA5u)
+#define BMS_TLM_FRAME_HEALTH   (0xA7u)
 #define BMS_TLM_FRAME_ACK      (0xA6u)
 
 #define BMS_TLM_CMD_READ_THR   (0x10u)
@@ -90,9 +92,7 @@ static uint8_t bmsTlm_slot;
 static uint8_t bmsTlm_setSeq;
 static bool bmsTlm_sendThr;
 static bool bmsTlm_thrSecond; /* THR_A sent, THR_B next */
-static uint8_t bmsTlm_ackCmd;
-static uint8_t bmsTlm_ackResult;
-static bool bmsTlm_sendAck;
+static volatile bool bmsTlm_commandPending;
 static uint32_t bmsTlm_notifyFails;
 
 /*============================================================================*/
@@ -195,6 +195,26 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
             BmsTlm_Put16(&out[18], (uint16_t)(uptimeS >> 16));
             break;
     }
+}
+
+/* Independent of AFE completion. The simulated current is diagnostic only. */
+static void BmsTlm_Put32(uint8_t *out, uint32_t value)
+{
+    BmsTlm_Put16(out, (uint16_t)value);
+    BmsTlm_Put16(out + 2, (uint16_t)(value >> 16));
+}
+
+static void BmsTlm_BuildHealth(uint32_t cycles)
+{
+    uint32_t ms = BmsCore_UptimeMs();
+
+    bmsTlm_dataValue[0] = BMS_TLM_FRAME_HEALTH;
+    bmsTlm_dataValue[1] = bmsTlm_setSeq;
+    BmsTlm_Put32(&bmsTlm_dataValue[16], bmsTlm_notifyFails);
+    BmsTlm_Put32(&bmsTlm_dataValue[2], ms);
+    BmsTlm_Put32(&bmsTlm_dataValue[6], cycles);
+    BmsTlm_Put32(&bmsTlm_dataValue[10], BmsCore_PeakSwiUs());
+    BmsTlm_Put16(&bmsTlm_dataValue[14], (uint16_t)((ms / 100u) % 1000u));
 }
 
 static void BmsTlm_BuildThresholds(uint8_t type, uint8_t *out)
@@ -339,9 +359,20 @@ static bStatus_t BmsTlm_WriteAttr(uint16_t connHandle, gattAttribute_t *pAttr, u
             return ATT_ERR_ATTR_NOT_LONG;
         }
 
-        bmsTlm_ackCmd = (len > 0u) ? pValue[0] : 0u;
-        bmsTlm_ackResult = BmsTlm_Command(pValue, len);
-        bmsTlm_sendAck = true;
+        uintptr_t key;
+        if (len != BMS_TLM_CMD_LEN)
+        {
+            return ATT_ERR_INVALID_VALUE_SIZE;
+        }
+        key = HwiP_disable();
+        if (bmsTlm_commandPending == true)
+        {
+            HwiP_restore(key);
+            return ATT_ERR_INSUFFICIENT_RESOURCES;
+        }
+        memcpy(bmsTlm_cmdValue, pValue, BMS_TLM_CMD_LEN);
+        bmsTlm_commandPending = true;
+        HwiP_restore(key);
         return SUCCESS;
     }
 
@@ -357,7 +388,7 @@ static const gattServiceCBs_t bmsTlm_cbs = { BmsTlm_ReadAttr, BmsTlm_WriteAttr, 
 /* Every 333 ms, BLE task: task-only BMS work, then one frame. */
 static void BmsTlm_Timer(BLEAppUtil_timerHandle handle, BLEAppUtil_timerTermReason_e reason, void *pData)
 {
-    BmsAfe_Reading reading;
+    static BmsAfe_Reading reading;
     uint8_t type;
 
     (void)handle;
@@ -372,13 +403,14 @@ static void BmsTlm_Timer(BLEAppUtil_timerHandle handle, BLEAppUtil_timerTermReas
 
     (void)memset(bmsTlm_dataValue, 0, sizeof(bmsTlm_dataValue));
 
-    if (bmsTlm_sendAck == true)
+    if (bmsTlm_commandPending == true)
     {
-        bmsTlm_sendAck = false;
+
         bmsTlm_dataValue[0] = BMS_TLM_FRAME_ACK;
         bmsTlm_dataValue[1] = bmsTlm_setSeq;
-        bmsTlm_dataValue[2] = bmsTlm_ackCmd;
-        bmsTlm_dataValue[3] = bmsTlm_ackResult;
+        bmsTlm_dataValue[2] = bmsTlm_cmdValue[0];
+        bmsTlm_dataValue[3] = BmsTlm_Command(bmsTlm_cmdValue, BMS_TLM_CMD_LEN);
+        bmsTlm_commandPending = false;
     }
     else if (bmsTlm_sendThr == true)
     {
@@ -393,9 +425,12 @@ static void BmsTlm_Timer(BLEAppUtil_timerHandle handle, BLEAppUtil_timerTermReas
     }
     else
     {
-        if (BmsCore_GetReading(&reading) == false)
+        if ((bmsTlm_slot == 3u) || ((bmsTlm_slot == 0u) && (BmsCore_GetReading(&reading) == false)))
         {
-            return; /* nothing measured yet */
+            BmsTlm_BuildHealth(reading.cycles);
+            bmsTlm_slot = 0u;
+            BmsTlm_Notify();
+            return;
         }
 
         type = (bmsTlm_slot == 0u) ? BMS_TLM_FRAME_CELLS_A
@@ -409,7 +444,7 @@ static void BmsTlm_Timer(BLEAppUtil_timerHandle handle, BLEAppUtil_timerTermReas
         bmsTlm_dataValue[0] = type;
         bmsTlm_dataValue[1] = bmsTlm_setSeq;
         BmsTlm_BuildReading(type, &reading, bmsTlm_dataValue);
-        bmsTlm_slot = (uint8_t)((bmsTlm_slot + 1u) % 3u);
+        bmsTlm_slot = (uint8_t)((bmsTlm_slot + 1u) % 4u);
     }
 
     BmsTlm_Notify();

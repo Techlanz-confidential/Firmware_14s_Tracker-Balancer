@@ -1,0 +1,17 @@
+# Firmware timing and memory
+
+The LGPT interrupt increments the 10 ms tick and posts one SWI. I2C completion also posts that SWI. At 100 kHz a register read clocks two address bytes, a register index and the payload at nine clocks per byte. A 32-byte cell read takes approximately 3.15 ms on the wire before clock stretching and START/STOP overhead. The driver returns while the transfer is pending.
+
+| Path | Budget or calculated time | How to verify |
+| --- | --- | --- |
+| One SWI invocation | 1 ms elapsed budget, including preemption | Frame A7 publishes the maximum SYSTIM TIME1U delta since boot. |
+| One 100 ms measurement cycle | Four reads of 2, 32, 2 and 2 bytes total about 4.50 ms on the wire. A slow cycle adds 6- and 2-byte reads, about 1.26 ms. | Compare completed cycle counts against MCU tick uptime across successive A7 frames. |
+| Transfer deadline | 5 ticks to cancel and 2 further ticks for a missing callback | Task-level reopen runs on a subsequent 333 ms timer pass. Stretching and scheduling add latency. |
+| One BLE timer pass | One 20-byte notification attempt. Four ordinary frames take 1.332 s. Commands and threshold replies consume slots. | A7 reports notification API failures. Measure callback wall time and interrupt latency on the board. |
+| MATLAB SOC and state machine | Awaiting integration | Measure each step on the target before allocating it a SWI budget. |
+
+Peak SWI duration excludes time queued before dispatch. An MCU reset clears the peak and the completed-cycle count. Simulated current in A7 is generated from MCU tick uptime, independently of the AFE. It has no input into protection or SOC. All fields in a cell/status set use one captured reading.
+
+The baseline Release map used 33,346 bytes of SRAM. The FreeRTOS heap reserves 21,840 bytes of that total. Static allocation does not establish the lowest free heap or unused stack during a live connection. The requested SRAM budget is 28,672 bytes. The NVS linker reservation covers 0x7D000 through 0x7FFFF inclusive, six 2 KiB pages on this target. Application FLASH ends at the start of that reservation.
+
+Host fault injection uses the production sequencer with driver responses supplied by the test. The physical bus recovery waveform, interrupt latency, core voltage regulator operation and 60-minute connected run require the dev board.

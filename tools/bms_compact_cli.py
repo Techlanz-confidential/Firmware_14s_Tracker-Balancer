@@ -24,13 +24,19 @@ SIGNED = {"otTripDc", "otClearDc", "utTripDc", "utClearDc"}
 STATES = {0: "IDLE", 1: "PROBE", 2: "CONFIG", 3: "VERIFY", 4: "RUN", 5: "RECOVER", 6: "BACKOFF"}
 ERRORS = {0: "none", 1: "NACK", 2: "timeout", 3: "bus", 4: "device id", 5: "no echo", 6: "checksum",
           7: "CONFIG_UPDATE", 8: "verify mismatch", 9: "sealed", 10: "driver"}
-SOURCES = {0: "none", 1: "NVM", 2: "defaults (stored)", 3: "defaults (NOT stored)"}
+SOURCES = {0: "none", 1: "NVM", 2: "defaults", 3: "defaults (NOT stored)"}
 RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range", 4: "NVM write failed", 5: "unknown command"}
 
 
 def decode(frame, state):
     """One 20-byte frame into the running state; returns a line to print or None."""
+    if len(frame) != 20:
+        return None
     kind, seq = frame[0], frame[1]
+    if kind == 0xA7:
+        ms, cycles, peak, simulated, refused = struct.unpack_from("<IIIHI", frame, 2)
+        return (f"MCU {ms} ms | completed AFE cycles {cycles} | peak SWI {peak} us"
+                f" | simulated current {simulated} mA | notification failures {refused}")
     if kind == 0xA1:
         state["cells"] = list(struct.unpack_from("<8H", frame, 2))
         state["stack_mv"] = struct.unpack_from("<H", frame, 18)[0] * 10
@@ -85,9 +91,14 @@ async def main():
         address = device.address
 
     state = {"last": time.monotonic()}
+    acknowledgements = asyncio.Queue()
 
     def on_frame(_sender, data):
+        if len(data) != 20:
+            return
         state["last"] = time.monotonic()
+        if data[0] == 0xA6:
+            acknowledgements.put_nowait((data[2], data[3]))
         line = decode(bytes(data), state)
         if line:
             print(time.strftime("%H:%M:%S"), line, flush=True)
@@ -95,14 +106,19 @@ async def main():
     async with BleakClient(address, timeout=15) as client:
         print("connected", address)
         await client.start_notify(UUID_DATA, on_frame)
+        async def send_command(payload):
+            await client.write_gatt_char(UUID_CMD, payload, response=True)
+            command, result = await asyncio.wait_for(acknowledgements.get(), timeout=5)
+            if command != payload[0] or result != 0:
+                raise RuntimeError(f"Command {payload[0]:#04x} returned ACK {command:#04x}, result {result}")
+
         if args.read_thresholds:
-            await client.write_gatt_char(UUID_CMD, bytes([0x10, 0, 0, 0]), response=True)
+            await send_command(bytes([0x10, 0, 0, 0]))
         if args.set:
             fid, value = args.set
-            await client.write_gatt_char(UUID_CMD, bytes([0x11, fid]) + struct.pack("<h" if value < 0 else "<H", value),
-                                         response=True)
+            await send_command(bytes([0x11, fid]) + struct.pack("<h" if value < 0 else "<H", value))
         if args.defaults:
-            await client.write_gatt_char(UUID_CMD, bytes([0x12, 0, 0, 0]), response=True)
+            await send_command(bytes([0x12, 0, 0, 0]))
         start = time.monotonic()
         while client.is_connected and (args.seconds == 0 or time.monotonic() - start < args.seconds):
             await asyncio.sleep(1)

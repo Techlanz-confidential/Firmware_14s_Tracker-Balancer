@@ -1,0 +1,22 @@
+"""Build and run native firmware tests outside the CCS source tree."""
+from pathlib import Path
+import subprocess
+import tempfile
+
+here = Path(__file__).resolve().parent
+bms = here.parents[1] / "bms"
+with tempfile.TemporaryDirectory() as tmp:
+    exe = Path(tmp) / "thresholds.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here),
+                    "-I", str(bms), "-x", "c", str(here / "thresholds.test"),
+                    str(bms / "bms_thresholds.c"), "-o", str(exe)], check=True)
+    subprocess.run([exe], check=True)
+    print("Threshold persistence tests passed")
+    afe = Path(tmp) / "afe.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here),
+                    "-I", str(bms), "-x", "c", str(here / "afe.test"),
+                    str(bms / "bq76952_sm.c"), str(bms / "bms_thresholds.c"),
+                    "-o", str(afe)], check=True)
+    for scenario in ("nack", "timeout", "stuck", "checksum", "mismatch", "persistent", "sealed", "por"):
+        subprocess.run([afe, scenario], check=True)
+        print(f"AFE {scenario} passed")

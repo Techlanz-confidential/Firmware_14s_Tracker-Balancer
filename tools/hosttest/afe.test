@@ -1,0 +1,143 @@
+/* Drive the production sequencer via its public entry points. Each scenario
+ * runs in a fresh process, as it would on a freshly booted board. */
+#include "bq76952_sm.h"
+#include "ti/ble/stack_util/icall/app/icall_ble_api.h"
+#include "ti/drivers/GPIO.h"
+#include <assert.h>
+#include <string.h>
+
+static I2C_Params driver;
+static I2C_Transaction *pending;
+static unsigned opens, cancels, configEntries, clocks;
+static uint16_t selected, battery = 0x0100;
+static uint8_t memory[65536], length[65536];
+static bool injected, sawFailed;
+static const char *scenario;
+
+static bool mode(const char *name) { return strcmp(name, scenario) == 0; }
+uint32_t Test_NowUs(void) { static uint32_t now; return ++now; }
+void GPIO_setConfig(unsigned pin, unsigned config) { (void)pin; (void)config; }
+unsigned GPIO_read(unsigned pin) { return pin == 0 || !mode("stuck") || clocks >= 9; }
+void GPIO_write(unsigned pin, unsigned value) { if (pin == 0 && value) clocks++; }
+void I2C_init(void) {}
+void I2C_Params_init(I2C_Params *p) { memset(p, 0, sizeof(*p)); }
+I2C_Handle I2C_open(unsigned index, I2C_Params *p)
+{
+    (void)index;
+    driver = *p;
+    opens++;
+    return &driver;
+}
+void I2C_close(I2C_Handle h) { assert(h == &driver); pending = NULL; }
+void I2C_cancel(I2C_Handle h)
+{
+    cancels++;
+    if (!mode("stuck")) {
+        pending->status = -1;
+        driver.transferCallbackFxn(h, pending, false);
+        pending = NULL;
+    }
+}
+int I2C_transferTimeout(I2C_Handle h, I2C_Transaction *txn, unsigned timeout)
+{
+    assert(h == &driver && pending == NULL && timeout == 0);
+    assert(txn->targetAddress == 8 && txn->writeCount <= 6 && txn->readCount <= 32);
+    pending = txn;
+    return I2C_STATUS_SUCCESS;
+}
+int osal_snv_read(unsigned id, osalSnvLen_t len, void *data)
+{ (void)id; (void)len; (void)data; return 1; }
+int osal_snv_write(unsigned id, osalSnvLen_t len, void *data)
+{ (void)id; (void)len; (void)data; assert(0); return 1; }
+
+static void respond(void)
+{
+    I2C_Transaction *txn = pending;
+    uint8_t *tx = txn->writeBuf, *rx = txn->readBuf;
+    uint8_t reg = tx[0];
+    unsigned i, sum;
+    if (mode("timeout") && !cancels) return;
+    if (mode("stuck") && opens == 1) return;
+    pending = NULL;
+    if (mode("nack") && !injected) {
+        injected = true;
+        txn->status = I2C_STATUS_ADDR_NACK;
+        driver.transferCallbackFxn(&driver, txn, false);
+        return;
+    }
+    memset(rx, 0, txn->readCount);
+    if (reg == 0x3e && txn->writeCount >= 3) {
+        selected = tx[1] | (tx[2] << 8);
+        if (selected == 0x0090) {
+            assert(!mode("sealed"));
+            configEntries++;
+            battery |= 1;
+        } else if (selected == 0x0092) {
+            battery &= (uint16_t)~9u;
+        } else if (txn->writeCount > 3) {
+            length[selected] = (uint8_t)(txn->writeCount - 3);
+            memcpy(memory + selected, tx + 3, length[selected]);
+        }
+    } else if (reg == 0x3e) {
+        rx[0] = (uint8_t)selected;
+        rx[1] = (uint8_t)(selected >> 8);
+    } else if (reg == 0x60 && txn->readCount) {
+        sum = (selected & 255u) + (selected >> 8);
+        for (i = 0; i < length[selected]; i++) sum += memory[selected + i];
+        rx[0] = (uint8_t)~sum;
+        rx[1] = (uint8_t)(4 + length[selected]);
+        if (mode("checksum") && !injected) { rx[0] ^= 1; injected = true; }
+        if (((mode("mismatch") && configEntries == 1 && !injected) || mode("persistent")) &&
+            configEntries && !(battery & 1) && selected != 1 && selected != 0x9303) {
+            memory[selected] ^= 1;
+            rx[0] = (uint8_t)~(sum + ((memory[selected] & 1) ? 1 : -1));
+            injected = true;
+        }
+    } else if (reg == 0x40) {
+        memcpy(rx, memory + selected, txn->readCount);
+    } else if (reg == 0x12) {
+        rx[0] = (uint8_t)battery;
+        rx[1] = (uint8_t)(battery >> 8);
+    }
+    txn->status = I2C_STATUS_SUCCESS;
+    driver.transferCallbackFxn(&driver, txn, true);
+}
+
+int main(int argc, char **argv)
+{
+    BmsThresholds thresholds;
+    uint32_t tick;
+    unsigned wake;
+    assert(argc == 2);
+    scenario = argv[1];
+    length[1] = 2; memory[1] = 0x95; memory[2] = 0x76;
+    length[0x9303] = 1; /* DA Configuration */
+    if (mode("sealed")) battery = 0x0300;
+    BmsThresholds_Defaults(&thresholds);
+    assert(BmsAfe_Open(0, &thresholds));
+    for (tick = 0; tick < 10000; tick++) {
+        for (wake = 0; wake < 24; wake++) {
+            if (BmsAfe_Step(tick)) {
+                const BmsAfe_Reading *r = BmsAfe_Latest();
+                if (r->readsFailed) sawFailed = true;
+                if (mode("por") && !injected) { battery |= 8; injected = true; }
+                if (r->cycles >= 4) {
+                    if (mode("sealed")) assert(configEntries == 0 && !r->configFlags);
+                    else if (mode("persistent")) assert(configEntries == 3 && !r->configFlags);
+                    else assert(r->configFlags == 3 && r->appliedCrc == BmsThresholds_Crc(&thresholds));
+                    if (mode("por") || mode("mismatch")) assert(configEntries == 2 && injected);
+                    if (mode("stuck")) assert(opens == 2 && clocks >= 9);
+                    if (mode("timeout") || mode("stuck")) assert(cancels == 1);
+                    if (!mode("sealed") && !mode("por")) assert(sawFailed);
+                    return 0;
+                }
+            }
+            if (BmsAfe_NeedsRecovery()) BmsAfe_Recover();
+            if (pending == NULL) break;
+            respond();
+            if (pending != NULL) break;
+        }
+    }
+    assert(0 && "engine never published four cycles");
+    return 1;
+}
