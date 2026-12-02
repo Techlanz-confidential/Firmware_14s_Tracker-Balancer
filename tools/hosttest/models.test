@@ -10,15 +10,15 @@ int main(void)
         if ((0xcfffu & (1u << i)) != 0u) cells[i] = 3740;
     }
     for (i = 1; i <= 100; i++) {
-        BmsModels_Step(cells, 0xcfff, 10u*i, true, &result);
+        BmsModels_Step(cells, 0xcfff, 10u*i, true, 0, &result);
         assert(result.ready == (i >= 20));
         assert(result.socPercent <= 100);
     }
     assert(result.socPercent > 0 && result.estimatorState != 0);
-    BmsModels_Step(cells, 0xcfff, 2000, true, &result);
+    BmsModels_Step(cells, 0xcfff, 2000, true, 0, &result);
     assert(!result.ready);
     cells[0] = 0;
-    BmsModels_Step(cells, 0xcfff, 2010, true, &result);
+    BmsModels_Step(cells, 0xcfff, 2010, true, 0, &result);
     assert(!result.ready);
     return 0;
 }

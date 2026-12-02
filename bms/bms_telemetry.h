@@ -28,7 +28,8 @@
  *                 [12..13] disconnect count since boot, [14] last GAP reason,
  *                 [16..19] raw PMCTL reset reason.
  *  0xA9 MODEL   : [2] SOC percent, [3] estimator state, [4] chart state,
- *                 [5] ready after 20 valid samples, [6..9] sample cycle.
+ *                 [5] ready after 20 valid samples, [6..9] sample cycle,
+ *                 [10..13] ALERT falling edges, [14..15] SW1 held seconds.
  *  0xAA NTC     : [2..13] six signed deci-Celsius values in board order,
  *                 [14] measured pin mask, [16..19] parent sample cycle.
  * Cells are the used AFE inputs (thresholds cellMap) in channel order.

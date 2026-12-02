@@ -22,8 +22,9 @@ real32_T rtVxx_bsw_min_cell_volt;
 real32_T rtVxx_bsw_storage_mode_volt;
 boolean_T rtasw_batt_stt_machine_enable;
 
-void BmsChart_Step(uint16_t minMv, uint16_t maxMv, bool connected)
+void BmsChart_Step(uint16_t minMv, uint16_t maxMv, bool connected, uint16_t buttonSeconds)
 {
+    rtVnx_bsw_button_time = buttonSeconds;
     rtVbx_asw_ble_conn = connected;
     rtVxx_bsw_min_cell_volt = minMv / 1000.0F;
     rtVxx_bsw_max_cell_volt = maxMv / 1000.0F;

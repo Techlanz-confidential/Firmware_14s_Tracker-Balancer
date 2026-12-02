@@ -35,6 +35,8 @@ bool BmsCore_Start(const BmsThresholds *thresholds);
  */
 bool BmsCore_GetReading(BmsAfe_Reading *out);
 
+uint16_t BmsCore_ButtonSeconds(void);
+uint32_t BmsCore_AlertEdges(void);
 void BmsCore_SetConnected(bool connected);
 bool BmsCore_IsRunning(void);
 
