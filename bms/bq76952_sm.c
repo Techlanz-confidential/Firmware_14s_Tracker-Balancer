@@ -89,7 +89,7 @@
 #define AFE_CLEAR_HALF_US      (5u)
 #define AFE_CLEAR_PULSES       (9u)
 
-#define AFE_WRITES_MAX         (14u)
+#define AFE_WRITES_MAX         (20u)
 
 /*============================================================================*/
 /*                                  TYPES                                     */
@@ -260,7 +260,7 @@ static void Afe_BuildWrites(const BmsThresholds *t)
 
     Afe_AddWrite(AFE_DM_VCELL_MODE, 2u, t->cellMap);
     Afe_AddWrite(AFE_DM_PROT_A, 1u, AFE_PROT_A_COV_CUV);
-    Afe_AddWrite(AFE_DM_PROT_B, 1u, 0x00u); /* TS pins not fitted: no OT/UT in the AFE */
+    Afe_AddWrite(AFE_DM_PROT_B, 1u, 0x00u); /* Preserve the base image protection mask. */
     Afe_AddWrite(AFE_DM_PROT_C, 1u, 0x00u);
     Afe_AddWrite(AFE_DM_CUV_THRESHOLD, 1u, Afe_Clamp(cuv, 20u, 80u)); /* TRM 13.6.1.1: 20..80 */
     Afe_AddWrite(AFE_DM_CUV_DELAY, 2u, cuvDelay);
@@ -274,6 +274,15 @@ static void Afe_BuildWrites(const BmsThresholds *t)
     Afe_AddWrite(AFE_DM_AUTO_SHUT_MIN, 1u, 0u);
     Afe_AddWrite(AFE_DM_BALANCE_CONFIG, 1u, 0x00u); /* no autonomous balancing */
 
+    /* Production board pin map. TS2 is disabled; only TS1 contributes to
+     * device cell-temperature selection. The other four inputs report only. */
+    Afe_AddWrite(0x92FDu, 1u, 0x07u); /* TS1 */
+    Afe_AddWrite(0x92FEu, 1u, 0x00u); /* TS2 */
+    Afe_AddWrite(0x92FFu, 1u, 0x0Bu); /* TS3 */
+    Afe_AddWrite(0x92FAu, 1u, 0x0Bu); /* CFETOFF */
+    Afe_AddWrite(0x92FBu, 1u, 0x0Bu); /* DFETOFF */
+    Afe_AddWrite(0x9301u, 1u, 0x0Bu); /* DCHG */
+    afe_work.ntcMeasured = false;
     afe_writesCrc = BmsThresholds_Crc(t);
 }
 
@@ -746,7 +755,7 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
         case 5u:
             if (afe_slowCycle == true)
             {
-                Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_INT_TEMP, 2u);
+                Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_INT_TEMP, 18u);
                 return true;
             }
             return false;
@@ -760,6 +769,10 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
 
 static void Afe_Enter(BmsAfe_State state)
 {
+    if (state == BMS_AFE_ST_CONFIG || state == BMS_AFE_ST_PROBE)
+    {
+        afe_work.ntcMeasured = false;
+    }
     afe_state = state;
     afe_seq = 0u;
     afe_opActive = 0u;
@@ -863,7 +876,20 @@ static void Afe_Absorb(void)
                 case 2u: afe_work.stackMv = (uint32_t)Afe_U16(afe_result) * afe_stackUnitMv; break; /* user-volts */
                 case 3u: afe_work.alarmStatus = Afe_U16(afe_result); break;
                 case 4u: (void)memcpy(afe_work.safety, afe_result, sizeof(afe_work.safety)); break;
-                case 5u: afe_work.dieTempDc = (int16_t)((int32_t)Afe_U16(afe_result) - 2731); break; /* 0.1 K */
+                case 5u:
+                {
+                    /* Direct registers 0x68..0x79, two bytes per pin. */
+                    static const uint8_t offsets[] = {8u, 10u, 12u, 2u, 4u, 16u};
+                    _Static_assert(sizeof(offsets) == sizeof(afe_work.ntcDc) / sizeof(int16_t), "NTC map");
+                    afe_work.dieTempDc = (int16_t)((int32_t)Afe_U16(afe_result) - 2731);
+                    for (channel = 0u; channel < sizeof(offsets); channel++)
+                    {
+                        uint16_t raw = Afe_U16(&afe_result[offsets[channel]]);
+                        afe_work.ntcDc[channel] = raw > INT16_MAX ? INT16_MAX : (int16_t)((int32_t)raw - 2731);
+                    }
+                    afe_work.ntcMeasured = (afe_work.configFlags & BMS_AFE_CFG_VERIFIED) != 0u;
+                    break;
+                }
                 default: break;
             }
             break;

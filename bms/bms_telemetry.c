@@ -41,6 +41,7 @@
 #define BMS_TLM_FRAME_STATUS   (0xA3u)
 #define BMS_TLM_FRAME_THR_A    (0xA4u)
 #define BMS_TLM_FRAME_THR_B    (0xA5u)
+#define BMS_TLM_FRAME_NTC      (0xAAu)
 #define BMS_TLM_FRAME_MODEL    (0xA9u)
 #define BMS_TLM_FRAME_MEMORY   (0xA8u)
 #define BMS_TLM_FRAME_HEALTH   (0xA7u)
@@ -105,6 +106,7 @@ static uint16_t bmsTlm_disconnects;
 static uint8_t bmsTlm_lastReason;
 static uint8_t bmsTlm_healthCount;
 static bool bmsTlm_modelDue;
+static bool bmsTlm_ntcDue;
 
 void BmsTelemetry_LinkTerminated(uint8_t reason)
 {
@@ -462,9 +464,23 @@ static void BmsTlm_Timer(BLEAppUtil_timerHandle handle, BLEAppUtil_timerTermReas
         bmsTlm_thrSecond = (bmsTlm_thrSecond == false);
         bmsTlm_sendThr = bmsTlm_thrSecond; /* done after THR_B */
     }
+    else if (bmsTlm_ntcDue == true)
+    {
+        uint8_t pin;
+        bmsTlm_ntcDue = false;
+        bmsTlm_dataValue[0] = BMS_TLM_FRAME_NTC;
+        bmsTlm_dataValue[1] = bmsTlm_setSeq;
+        for (pin = 0; pin < 6u; pin++)
+        {
+            BmsTlm_Put16(&bmsTlm_dataValue[2u + 2u * pin], (uint16_t)reading.ntcDc[pin]);
+        }
+        bmsTlm_dataValue[14] = reading.ntcMeasured ? 0x3Du : 0u;
+        BmsTlm_Put32(&bmsTlm_dataValue[16], reading.cycles);
+    }
     else if (bmsTlm_modelDue == true)
     {
         bmsTlm_modelDue = false;
+        bmsTlm_ntcDue = true;
         bmsTlm_dataValue[0] = BMS_TLM_FRAME_MODEL;
         bmsTlm_dataValue[1] = bmsTlm_setSeq;
         bmsTlm_dataValue[2] = reading.model.socPercent;

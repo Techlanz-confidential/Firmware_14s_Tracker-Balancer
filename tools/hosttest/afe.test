@@ -95,6 +95,13 @@ static void respond(void)
         }
     } else if (reg == 0x40) {
         memcpy(rx, memory + selected, txn->readCount);
+    } else if (reg == 0x68) {
+        assert(txn->readCount == 18);
+        for (unsigned n = 0; n < 9; n++) {
+            uint16_t raw = (uint16_t)(2731 + n * 10);
+            rx[2*n] = (uint8_t)raw;
+            rx[2*n+1] = (uint8_t)(raw >> 8);
+        }
     } else if (reg == 0x12) {
         rx[0] = (uint8_t)battery;
         rx[1] = (uint8_t)(battery >> 8);
@@ -125,7 +132,10 @@ int main(int argc, char **argv)
                     BmsAfe_RequestConfig(&thresholds);
                 }
                 if (mode("por") && !injected) { battery |= 8; injected = true; }
-                if (r->cycles >= 4) {
+                if (r->cycles >= 12) {
+                    assert(r->dieTempDc == 0 && r->ntcDc[0] == 40 && r->ntcDc[1] == 50);
+                    assert(r->ntcDc[2] == 60 && r->ntcDc[3] == 10 && r->ntcDc[4] == 20 && r->ntcDc[5] == 80);
+                    assert(r->ntcMeasured == (!mode("sealed") && !mode("persistent")));
                     if (mode("sealed")) assert(configEntries == 0 && !r->configFlags);
                     else if (mode("persistent")) assert(configEntries == 3 && !r->configFlags);
                     else assert(r->configFlags == 3 && r->appliedCrc == BmsThresholds_Crc(&thresholds));
