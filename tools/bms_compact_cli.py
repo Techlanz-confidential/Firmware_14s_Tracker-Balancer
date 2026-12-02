@@ -54,12 +54,13 @@ def decode(frame, state):
         soc, estimator, battery, ready, cycle = struct.unpack_from("<BBBBI", frame, 2)
         state.update(soc=soc, estimator=estimator, battery_state=battery, model_ready=bool(ready))
         alerts, held = struct.unpack_from("<IH", frame, 10)
-        state.update(alert_edges=alerts, button_seconds=held)
+        usage = struct.unpack_from("<I", frame, 16)[0]
+        state.update(alert_edges=alerts, button_seconds=held, usage_seconds=usage)
         value = f"{soc}%" if ready else "awaiting valid samples"
-        return f"Sample {cycle} | SOC {value} | estimator {estimator} | battery chart state {battery} | ALERT edges {alerts}, SW1 held {held} s"
+        return f"Sample {cycle} | SOC {value} | estimator {estimator} | battery chart state {battery} | ALERT edges {alerts}, SW1 held {held} s | usage counter {usage} s"
     if kind == 0xA8:
         free, lowest, stack, drops, reason, reset = struct.unpack_from("<IIHHBxI", frame, 2)
-        state.update(heap_free=free, heap_min=lowest, stack_min=stack, drops=drops,
+        state.update(usage_status=frame[15], heap_free=free, heap_min=lowest, stack_min=stack, drops=drops,
                      disconnect_reason=reason, reset_register=reset)
         last = f"0x{reason:02X}" if drops else "none"
         return (f"RTOS heap {free} B free, minimum {lowest} B | BLE app stack minimum {stack} B"

@@ -17,3 +17,5 @@ The baseline Release map used 33,346 bytes of SRAM. The FreeRTOS heap reserves 2
 Host fault injection uses the production sequencer with driver responses supplied by the test. The physical bus recovery waveform, interrupt latency, core voltage regulator operation and 60-minute connected run require the dev board.
 
 The board inputs use tracker wiring on the dev-board header. SW1 on DIO2 is active low and debounced for three 10 ms ticks. The DIO5 interrupt counts falling edges on the open-drain ALERT line. The count is since MCU boot and does not identify a fault cause.
+
+Usage accounting runs in the BLE task from the 48-bit RTC. The new record uses customer NV ID +1 and stores a CRC-protected whole-second count once per accumulated hour. Missing records start at zero. Unreadable records suspend writes for that boot. A power loss can discard the uncheckpointed part of the current hour.

@@ -7,6 +7,7 @@
  * software interrupt through BmsCore_GetReading (a seqlocked copy).
  */
 #include "bms_telemetry.h"
+#include "bms_usage.h"
 
 #include <stdbool.h>
 #include <FreeRTOS.h>
@@ -237,6 +238,7 @@ static void BmsTlm_BuildMemory(void)
     BmsTlm_Put16(&bmsTlm_dataValue[10], (uint16_t)(task.usStackHighWaterMark * sizeof(StackType_t)));
     BmsTlm_Put16(&bmsTlm_dataValue[12], bmsTlm_disconnects);
     bmsTlm_dataValue[14] = bmsTlm_lastReason;
+    bmsTlm_dataValue[15] = BmsUsage_StorageStatus();
     BmsTlm_Put32(&bmsTlm_dataValue[16], PMCTLGetResetReason());
 }
 
@@ -441,6 +443,7 @@ static void BmsTlm_Timer(BLEAppUtil_timerHandle handle, BLEAppUtil_timerTermReas
         (void)BmsCore_Start(&bmsTlm_thresholds);
     }
     BmsCore_ServiceFromTask();
+    BmsUsage_Update(RTCGet48BitTime8Us());
 
     (void)memset(bmsTlm_dataValue, 0, sizeof(bmsTlm_dataValue));
 
@@ -490,6 +493,7 @@ static void BmsTlm_Timer(BLEAppUtil_timerHandle handle, BLEAppUtil_timerTermReas
         BmsTlm_Put32(&bmsTlm_dataValue[6], reading.cycles);
         BmsTlm_Put32(&bmsTlm_dataValue[10], BmsCore_AlertEdges());
         BmsTlm_Put16(&bmsTlm_dataValue[14], BmsCore_ButtonSeconds());
+        BmsTlm_Put32(&bmsTlm_dataValue[16], BmsUsage_Seconds());
     }
     else if (bmsTlm_healthCount >= 4u)
     {
@@ -538,6 +542,7 @@ uint8_t BmsTelemetry_Start(const BmsThresholds *thresholds, BmsThresholds_Source
         return INVALIDPARAMETER;
     }
 
+    BmsUsage_Start(RTCGet48BitTime8Us());
     bmsTlm_thresholds = *thresholds;
     bmsTlm_source = source;
     bmsTlm_storedCrc = BmsThresholds_Crc(thresholds);
