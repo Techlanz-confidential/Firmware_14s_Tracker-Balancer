@@ -1,0 +1,16 @@
+# Build output (CCS)
+Release/
+Debug/
+*.out
+*.map
+*.hex
+*.bin
+
+# Python
+__pycache__/
+*.pyc
+
+# Local editor and assistant settings
+.claude/
+.codex/
+.clangd/

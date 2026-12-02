@@ -1,0 +1,1208 @@
+/**
+ * @file  bq76952_sm.c
+ * @brief Non-blocking BQ76952 engine (see bq76952_sm.h).
+ *
+ * Protocol per TI SLUUBY2B (BQ76952 TRM) and SLUAA11 (BQ769x2 Software
+ * Development Guide): direct commands are register reads with clock
+ * stretching; subcommands write 0x3E/0x3F, then 0x3E is read until it echoes
+ * the command (0xFF while busy), then 0x60/0x61 give checksum and length and
+ * the data is read from 0x40. RAM writes put address and data at 0x3E and the
+ * checksum and length at 0x60/0x61. I2C CRC mode is off (device default).
+ *
+ * Every wait is a timer state counted in 10 ms ticks, never a delay loop.
+ */
+#include "bq76952_sm.h"
+
+#include <stddef.h>
+#include <string.h>
+
+#include <ti/drivers/GPIO.h>
+#include <ti/drivers/dpl/HwiP.h>
+#include <ti/drivers/dpl/SemaphoreP.h>
+#include <ti/devices/DeviceFamily.h>
+#include DeviceFamily_constructPath(inc/hw_types.h)
+#include DeviceFamily_constructPath(inc/hw_memmap.h)
+#include DeviceFamily_constructPath(inc/hw_systim.h)
+#include "ti_drivers_config.h"
+
+/*============================================================================*/
+/*                                CONSTANTS                                   */
+/*============================================================================*/
+
+#define AFE_I2C_ADDRESS        (0x08u)   /* 7-bit, device default */
+#define AFE_DEVICE_NUMBER      (0x7695u)
+
+#define AFE_CMD_SAFETY_ALERT_A (0x02u)   /* 6 bytes: alert/status A, B, C */
+#define AFE_CMD_BATTERY_STATUS (0x12u)
+#define AFE_CMD_CELL1          (0x14u)   /* 32 bytes: VC1..VC16 */
+#define AFE_CMD_STACK          (0x34u)
+#define AFE_CMD_SUBCMD         (0x3Eu)
+#define AFE_CMD_DATA           (0x40u)
+#define AFE_CMD_CHECKSUM       (0x60u)
+#define AFE_CMD_ALARM_STATUS   (0x62u)
+#define AFE_CMD_INT_TEMP       (0x68u)
+
+#define AFE_SUB_DEVICE_NUMBER  (0x0001u)
+#define AFE_SUB_CONFIG_ENTER   (0x0090u)
+#define AFE_SUB_CONFIG_EXIT    (0x0092u)
+
+#define AFE_BATT_CFGUPDATE     (1u << 0)
+#define AFE_BATT_POR           (1u << 3)
+#define AFE_BATT_SEC_MASK      (3u << 8)
+#define AFE_BATT_SEC_SEALED    (3u << 8)
+#define AFE_BATT_SEC_NOT_READY (0u << 8)   /* TRM 12.2.16: device has not initialized yet */
+
+/* Data memory (TRM SLUUBY2B 13.3). */
+#define AFE_DM_SHUT_CELL_MV    (0x923Fu) /* 2 bytes, 0 = off */
+#define AFE_DM_SHUT_STACK      (0x9241u) /* 2 bytes, 0 = off */
+#define AFE_DM_AUTO_SHUT_MIN   (0x9254u) /* 1 byte,  0 = off */
+#define AFE_DM_PROT_A          (0x9261u)
+#define AFE_DM_PROT_B          (0x9262u)
+#define AFE_DM_PROT_C          (0x9263u)
+#define AFE_DM_CUV_THRESHOLD   (0x9275u)
+#define AFE_DM_CUV_DELAY       (0x9276u) /* 2 bytes, 3.3 ms units */
+#define AFE_DM_COV_THRESHOLD   (0x9278u)
+#define AFE_DM_COV_DELAY       (0x9279u) /* 2 bytes, 3.3 ms units */
+#define AFE_DM_CUV_HYST        (0x927Bu)
+#define AFE_DM_COV_HYST        (0x927Cu)
+#define AFE_DM_DA_CONFIG       (0x9303u) /* 1 byte; bit 2 USER_VOLTS_CV: 1 = 10 mV units */
+#define AFE_DM_VCELL_MODE      (0x9304u) /* 2 bytes */
+#define AFE_DA_USER_VOLTS_CV   (1u << 2)
+#define AFE_DM_BALANCE_CONFIG  (0x9335u)
+
+#define AFE_PROT_A_COV_CUV     (0x0Cu)   /* COV | CUV: alarms only, no FETs here */
+
+/* Timing, in 10 ms ticks. */
+#define AFE_TICKS_IO_TIMEOUT   (5u)   /* one transaction: 50 ms */
+#define AFE_TICKS_CANCEL_GRACE (2u)   /* a cancel must call back by then */
+#define AFE_TICKS_SUB_WAIT     (2u)   /* >= 10 ms after a subcommand (TI: 2 ms) */
+#define AFE_TICKS_CYCLE        (10u)  /* measure every 100 ms */
+#define AFE_TICKS_BACKOFF      (10u)
+#define AFE_SLOW_EVERY         (10u)  /* safety and die temperature: every 1 s */
+#define AFE_ECHO_POLLS         (10u)
+#define AFE_CFG_POLLS          (20u)
+#define AFE_FAILS_TO_RECOVER   (3u)   /* timeouts/bus errors in a row */
+#define AFE_CFG_ATTEMPTS       (3u)   /* then measure unverified, never loop in CONFIG_UPDATE */
+
+/* Bus clear (task context, driver closed). */
+#define AFE_STUCK_US           (1000u)
+#define AFE_CLEAR_HALF_US      (5u)
+#define AFE_CLEAR_PULSES       (9u)
+
+#define AFE_WRITES_MAX         (14u)
+
+/*============================================================================*/
+/*                                  TYPES                                     */
+/*============================================================================*/
+
+typedef enum
+{
+    AFE_OP_DIRECT_READ = 0, /* read @len bytes from direct command @addr */
+    AFE_OP_SUB_CMD,         /* command-only subcommand @addr */
+    AFE_OP_SUB_READ,        /* subcommand or data-memory read, @len bytes */
+    AFE_OP_RAM_WRITE,       /* data-memory write of @len (1 or 2) bytes */
+    AFE_OP_WAIT_CFG         /* poll Battery Status until CFGUPDATE == @data[0] */
+} Afe_OpKind;
+
+typedef struct
+{
+    uint8_t kind;
+    uint8_t len;
+    uint16_t addr;
+    uint8_t data[2];
+} Afe_Op;
+
+typedef enum
+{
+    AFE_RUN_BUSY = 0,
+    AFE_RUN_DONE,
+    AFE_RUN_FAILED
+} Afe_RunResult;
+
+typedef struct
+{
+    uint16_t addr;
+    uint8_t len;
+    uint8_t data[2];
+} Afe_Write;
+
+/*============================================================================*/
+/*                                  STATE                                     */
+/*============================================================================*/
+
+static I2C_Handle afe_i2c;
+static uint_least8_t afe_i2cIndex;
+static void (*afe_wakeFn)(void);
+
+/* The transaction is static: after a cancel TI still writes its status. */
+static I2C_Transaction afe_txn;
+static uint8_t afe_tx[6];
+static uint8_t afe_rx[32];
+static volatile bool afe_xferDone;
+static volatile bool afe_xferOk;
+static bool afe_xferPending;
+static bool afe_cancelSent;
+static uint32_t afe_xferDeadline;
+
+/* Operation runner. */
+static Afe_Op afe_op;
+static uint8_t afe_phase;
+static uint8_t afe_polls;
+static uint32_t afe_waitUntil;
+static uint8_t afe_result[32];
+static uint8_t afe_subLen;
+
+/* Sequencer. */
+static BmsAfe_State afe_state;
+static uint8_t afe_seq;
+static uint8_t afe_opActive;
+static uint32_t afe_nextCycle;
+static uint32_t afe_backoffUntil;
+static BmsAfe_State afe_backoffTo;
+static uint8_t afe_failsInRow;
+static uint8_t afe_slowCount;
+static bool afe_slowCycle;
+static uint8_t afe_cfgAttempts;
+static bool afe_exitOnly; /* settings would not verify: only leave CONFIG_UPDATE */
+
+/* Settings to write, built from the thresholds. */
+static Afe_Write afe_writes[AFE_WRITES_MAX];
+static uint8_t afe_writeCount;
+static uint16_t afe_writesCrc;
+
+/* Staged by the BLE task; taken by the engine with interrupts off. */
+static BmsThresholds afe_staged;
+static volatile bool afe_stagedPending;
+static volatile bool afe_recovered;
+
+static BmsAfe_Reading afe_reading;
+static BmsAfe_Reading afe_work;
+static uint8_t afe_stackUnitMv = 10u; /* DA Configuration default (centivolts) */
+
+/*============================================================================*/
+/*                              SMALL HELPERS                                 */
+/*============================================================================*/
+
+static uint16_t Afe_U16(const uint8_t *bytes)
+{
+    return (uint16_t)((uint16_t)bytes[0] | ((uint16_t)bytes[1] << 8));
+}
+
+static bool Afe_Reached(uint32_t tick, uint32_t when)
+{
+    return ((int32_t)(tick - when) >= 0);
+}
+
+static uint8_t Afe_Clamp(uint32_t value, uint8_t low, uint8_t high)
+{
+    if (value < low)
+    {
+        return low;
+    }
+
+    if (value > high)
+    {
+        return high;
+    }
+
+    return (uint8_t)value;
+}
+
+static uint32_t Afe_NowUs(void)
+{
+    return HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U);
+}
+
+static void Afe_DelayUs(uint32_t us)
+{
+    uint32_t start = Afe_NowUs();
+
+    while ((Afe_NowUs() - start) < us)
+    {
+    }
+}
+
+/*============================================================================*/
+/*                          SETTINGS FROM THRESHOLDS                          */
+/*============================================================================*/
+
+static void Afe_AddWrite(uint16_t addr, uint8_t len, uint16_t value)
+{
+    if (afe_writeCount < AFE_WRITES_MAX)
+    {
+        afe_writes[afe_writeCount].addr = addr;
+        afe_writes[afe_writeCount].len = len;
+        afe_writes[afe_writeCount].data[0] = (uint8_t)value;
+        afe_writes[afe_writeCount].data[1] = (uint8_t)(value >> 8);
+        afe_writeCount++;
+    }
+}
+
+/*
+ * Codes per TRM: thresholds and hysteresis in 50.6 mV steps (nearest, as the
+ * previous firmware), hysteresis 2..20 steps rounded up so recovery is never
+ * earlier than asked; delays in 3.3 ms steps, 1..2047.
+ */
+static void Afe_BuildWrites(const BmsThresholds *t)
+{
+    uint32_t cuv = ((uint32_t)t->cuvTripMv * 10u + 253u) / 506u;
+    uint32_t cov = ((uint32_t)t->covTripMv * 10u + 253u) / 506u;
+    uint32_t cuvHyst = (((uint32_t)t->cuvClearMv - t->cuvTripMv) * 10u + 505u) / 506u;
+    uint32_t covHyst = (((uint32_t)t->covTripMv - t->covClearMv) * 10u + 505u) / 506u;
+    /* TRM 13.6.1.2: 3.3 ms units with a 6.6 ms offset (1 = 10 ms); 0 disables. */
+    uint32_t cuvSteps = ((uint32_t)t->cuvDelayMs * 10u + 16u) / 33u;
+    uint32_t covSteps = ((uint32_t)t->covDelayMs * 10u + 16u) / 33u;
+    uint16_t cuvDelay = (uint16_t)((cuvSteps <= 3u) ? 1u : ((cuvSteps - 2u > 2047u) ? 2047u : (cuvSteps - 2u)));
+    uint16_t covDelay = (uint16_t)((covSteps <= 3u) ? 1u : ((covSteps - 2u > 2047u) ? 2047u : (covSteps - 2u)));
+
+    afe_writeCount = 0u;
+
+    Afe_AddWrite(AFE_DM_VCELL_MODE, 2u, t->cellMap);
+    Afe_AddWrite(AFE_DM_PROT_A, 1u, AFE_PROT_A_COV_CUV);
+    Afe_AddWrite(AFE_DM_PROT_B, 1u, 0x00u); /* TS pins not fitted: no OT/UT in the AFE */
+    Afe_AddWrite(AFE_DM_PROT_C, 1u, 0x00u);
+    Afe_AddWrite(AFE_DM_CUV_THRESHOLD, 1u, Afe_Clamp(cuv, 20u, 80u)); /* TRM 13.6.1.1: 20..80 */
+    Afe_AddWrite(AFE_DM_CUV_DELAY, 2u, cuvDelay);
+    Afe_AddWrite(AFE_DM_CUV_HYST, 1u, Afe_Clamp(cuvHyst, 2u, 20u));
+    Afe_AddWrite(AFE_DM_COV_THRESHOLD, 1u, Afe_Clamp(cov, 20u, 110u)); /* TRM 13.6.2.1: 20..110 */
+    Afe_AddWrite(AFE_DM_COV_DELAY, 2u, covDelay);
+    Afe_AddWrite(AFE_DM_COV_HYST, 1u, Afe_Clamp(covHyst, 2u, 20u));
+    /* The AFE must never switch itself (and on the tracker, the MCU) off. */
+    Afe_AddWrite(AFE_DM_SHUT_CELL_MV, 2u, 0u);
+    Afe_AddWrite(AFE_DM_SHUT_STACK, 2u, 0u);
+    Afe_AddWrite(AFE_DM_AUTO_SHUT_MIN, 1u, 0u);
+    Afe_AddWrite(AFE_DM_BALANCE_CONFIG, 1u, 0x00u); /* no autonomous balancing */
+
+    afe_writesCrc = BmsThresholds_Crc(t);
+}
+
+/*============================================================================*/
+/*                              I2C TRANSPORT                                 */
+/*============================================================================*/
+
+/* TI I2C callback (the driver's software interrupt). */
+static void Afe_I2cCallback(I2C_Handle handle, I2C_Transaction *transaction, bool ok)
+{
+    (void)handle;
+    (void)transaction;
+
+    afe_xferOk = ok;
+    afe_xferDone = true;
+
+    if (afe_wakeFn != NULL)
+    {
+        afe_wakeFn();
+    }
+}
+
+static I2C_Handle Afe_OpenDriver(void)
+{
+    I2C_Params params;
+
+    I2C_Params_init(&params);
+    params.bitRate = I2C_100kHz;
+    params.transferMode = I2C_MODE_CALLBACK;
+    params.transferCallbackFxn = Afe_I2cCallback;
+
+    return I2C_open(afe_i2cIndex, &params);
+}
+
+/* @return false if the transfer could not start (the caller fails the op). */
+static bool Afe_Start(uint32_t tick, uint8_t txLen, uint8_t rxLen)
+{
+    int_fast16_t started;
+
+    (void)memset(&afe_txn, 0, sizeof(afe_txn));
+    afe_txn.targetAddress = AFE_I2C_ADDRESS;
+    afe_txn.writeBuf = afe_tx;
+    afe_txn.writeCount = txLen;
+    afe_txn.readBuf = afe_rx;
+    afe_txn.readCount = rxLen;
+
+    afe_xferDone = false;
+    afe_xferOk = false;
+    afe_cancelSent = false;
+    afe_xferDeadline = tick + AFE_TICKS_IO_TIMEOUT;
+
+    started = I2C_transferTimeout(afe_i2c, &afe_txn, SemaphoreP_NO_WAIT);
+
+    if (started != I2C_STATUS_SUCCESS)
+    {
+        return false;
+    }
+
+    afe_xferPending = true;
+
+    return true;
+}
+
+/*
+ * Pending transfer: AFE_RUN_DONE when it finished OK, AFE_RUN_FAILED with
+ * lastError set, AFE_RUN_BUSY while waiting. A transfer past its deadline is
+ * cancelled; a cancel that never calls back hands the driver to the BLE task.
+ */
+static Afe_RunResult Afe_Poll(uint32_t tick)
+{
+    if (afe_xferDone == true)
+    {
+        afe_xferPending = false;
+
+        if ((afe_xferOk == true) && (afe_txn.status == I2C_STATUS_SUCCESS))
+        {
+            return AFE_RUN_DONE;
+        }
+
+        if ((afe_txn.status == I2C_STATUS_ADDR_NACK) || (afe_txn.status == I2C_STATUS_DATA_NACK))
+        {
+            afe_work.lastError = (uint8_t)BMS_AFE_ERR_NACK;
+        }
+        else if (afe_cancelSent == true)
+        {
+            afe_work.lastError = (uint8_t)BMS_AFE_ERR_TIMEOUT;
+        }
+        else
+        {
+            afe_work.lastError = (uint8_t)BMS_AFE_ERR_BUS;
+        }
+
+        return AFE_RUN_FAILED;
+    }
+
+    if ((afe_cancelSent == false) && (Afe_Reached(tick, afe_xferDeadline) == true))
+    {
+        afe_cancelSent = true;
+        afe_xferDeadline = tick + AFE_TICKS_CANCEL_GRACE;
+        I2C_cancel(afe_i2c); /* the driver sends STOP and calls back */
+    }
+    else if ((afe_cancelSent == true) && (Afe_Reached(tick, afe_xferDeadline) == true))
+    {
+        /* No callback even to a cancel: a line is held. The BLE task reopens. */
+        afe_xferPending = false;
+        afe_work.lastError = (uint8_t)BMS_AFE_ERR_TIMEOUT;
+        afe_work.readsFailed++;
+        afe_state = BMS_AFE_ST_RECOVER;
+        afe_work.state = (uint8_t)BMS_AFE_ST_RECOVER;
+        afe_recovered = false;
+    }
+    else
+    {
+        /* Still in flight. */
+    }
+
+    return AFE_RUN_BUSY;
+}
+
+/*============================================================================*/
+/*                              OPERATION RUNNER                              */
+/*============================================================================*/
+
+static void Afe_Begin(const Afe_Op *op)
+{
+    afe_op = *op;
+    afe_phase = 0u;
+    afe_polls = 0u;
+    afe_opActive = 1u;
+}
+
+static Afe_RunResult Afe_StartOrFail(uint32_t tick, uint8_t txLen, uint8_t rxLen)
+{
+    if (Afe_Start(tick, txLen, rxLen) == false)
+    {
+        afe_work.lastError = (uint8_t)BMS_AFE_ERR_BUS;
+        return AFE_RUN_FAILED;
+    }
+
+    return AFE_RUN_BUSY;
+}
+
+/* Subcommand / data-memory address to 0x3E, then any data bytes. */
+static uint8_t Afe_FillSubcommand(void)
+{
+    uint8_t len = 3u;
+
+    afe_tx[0] = AFE_CMD_SUBCMD;
+    afe_tx[1] = (uint8_t)afe_op.addr;
+    afe_tx[2] = (uint8_t)(afe_op.addr >> 8);
+
+    if (afe_op.kind == (uint8_t)AFE_OP_RAM_WRITE)
+    {
+        afe_tx[3] = afe_op.data[0];
+        afe_tx[4] = afe_op.data[1];
+        len = (uint8_t)(3u + afe_op.len);
+    }
+
+    return len;
+}
+
+/* One call per wake: starts at most one transaction. */
+static Afe_RunResult Afe_RunOp(uint32_t tick)
+{
+    Afe_RunResult io;
+    uint8_t sum;
+    uint8_t index;
+
+    if (afe_xferPending == true)
+    {
+        io = Afe_Poll(tick);
+
+        if (io != AFE_RUN_DONE)
+        {
+            return io;
+        }
+
+        /* A transfer finished: act on it. */
+        switch (afe_op.kind)
+        {
+            case AFE_OP_DIRECT_READ:
+                (void)memcpy(afe_result, afe_rx, afe_op.len);
+                return AFE_RUN_DONE;
+
+            case AFE_OP_SUB_CMD:
+                afe_phase = 1u;
+                afe_waitUntil = tick + 1u;
+                break;
+
+            case AFE_OP_RAM_WRITE:
+                if (afe_phase == 0u)
+                {
+                    afe_phase = 1u; /* checksum and length next */
+                }
+                else
+                {
+                    afe_phase = 2u;
+                    afe_waitUntil = tick + 1u;
+                }
+                break;
+
+            case AFE_OP_WAIT_CFG:
+                if ((((Afe_U16(afe_rx) & AFE_BATT_CFGUPDATE) != 0u) ? 1u : 0u) == afe_op.data[0])
+                {
+                    return AFE_RUN_DONE;
+                }
+
+                if (++afe_polls >= AFE_CFG_POLLS)
+                {
+                    afe_work.lastError = (uint8_t)BMS_AFE_ERR_CFG_MODE;
+                    return AFE_RUN_FAILED;
+                }
+
+                afe_waitUntil = tick + 1u;
+                afe_phase = 1u;
+                break;
+
+            case AFE_OP_SUB_READ:
+            default:
+                if (afe_phase == 0u)
+                {
+                    afe_phase = 1u;
+                    afe_waitUntil = tick + AFE_TICKS_SUB_WAIT;
+                }
+                else if (afe_phase == 2u)
+                {
+                    if (Afe_U16(afe_rx) == afe_op.addr)
+                    {
+                        afe_phase = 3u; /* echo matches: read checksum and length */
+                    }
+                    else if (++afe_polls >= AFE_ECHO_POLLS)
+                    {
+                        afe_work.lastError = (uint8_t)BMS_AFE_ERR_ECHO;
+                        return AFE_RUN_FAILED;
+                    }
+                    else
+                    {
+                        afe_phase = 1u;
+                        afe_waitUntil = tick + 1u;
+                    }
+                }
+                else if (afe_phase == 3u)
+                {
+                    /* Length counts 0x3E, 0x3F, 0x60 and 0x61 too (TRM 3.2). */
+                    afe_subLen = (uint8_t)(afe_rx[1] - 4u);
+                    afe_result[31] = afe_rx[0]; /* checksum, kept for phase 4 */
+
+                    if ((afe_rx[1] < (uint8_t)(4u + afe_op.len)) || (afe_rx[1] > 36u))
+                    {
+                        afe_work.lastError = (uint8_t)BMS_AFE_ERR_CHECKSUM;
+                        return AFE_RUN_FAILED;
+                    }
+
+                    afe_phase = 4u;
+                }
+                else
+                {
+                    sum = (uint8_t)((uint8_t)afe_op.addr + (uint8_t)(afe_op.addr >> 8));
+
+                    for (index = 0u; index < afe_subLen; index++)
+                    {
+                        sum = (uint8_t)(sum + afe_rx[index]);
+                    }
+
+                    if ((uint8_t)(~sum) != afe_result[31])
+                    {
+                        afe_work.lastError = (uint8_t)BMS_AFE_ERR_CHECKSUM;
+                        return AFE_RUN_FAILED;
+                    }
+
+                    (void)memcpy(afe_result, afe_rx, afe_op.len);
+                    return AFE_RUN_DONE;
+                }
+                break;
+        }
+    }
+
+    /* Nothing in flight (or a sub-step just finished): start the next
+     * transaction now, or keep waiting where the protocol needs a pause. */
+    switch (afe_op.kind)
+    {
+        case AFE_OP_DIRECT_READ:
+            afe_tx[0] = (uint8_t)afe_op.addr;
+            return Afe_StartOrFail(tick, 1u, afe_op.len);
+
+        case AFE_OP_SUB_CMD:
+            if (afe_phase == 0u)
+            {
+                return Afe_StartOrFail(tick, Afe_FillSubcommand(), 0u);
+            }
+            return (Afe_Reached(tick, afe_waitUntil) == true) ? AFE_RUN_DONE : AFE_RUN_BUSY;
+
+        case AFE_OP_RAM_WRITE:
+            if (afe_phase == 0u)
+            {
+                return Afe_StartOrFail(tick, Afe_FillSubcommand(), 0u);
+            }
+
+            if (afe_phase == 1u)
+            {
+                sum = (uint8_t)((uint8_t)afe_op.addr + (uint8_t)(afe_op.addr >> 8) + afe_op.data[0]);
+
+                if (afe_op.len == 2u)
+                {
+                    sum = (uint8_t)(sum + afe_op.data[1]);
+                }
+
+                afe_tx[0] = AFE_CMD_CHECKSUM;
+                afe_tx[1] = (uint8_t)(~sum);
+                afe_tx[2] = (uint8_t)(4u + afe_op.len);
+                return Afe_StartOrFail(tick, 3u, 0u);
+            }
+            return (Afe_Reached(tick, afe_waitUntil) == true) ? AFE_RUN_DONE : AFE_RUN_BUSY;
+
+        case AFE_OP_WAIT_CFG:
+            if ((afe_phase == 1u) && (Afe_Reached(tick, afe_waitUntil) == false))
+            {
+                return AFE_RUN_BUSY;
+            }
+            afe_tx[0] = AFE_CMD_BATTERY_STATUS;
+            return Afe_StartOrFail(tick, 1u, 2u);
+
+        case AFE_OP_SUB_READ:
+        default:
+            if (afe_phase == 0u)
+            {
+                return Afe_StartOrFail(tick, Afe_FillSubcommand(), 0u);
+            }
+
+            if (afe_phase == 1u)
+            {
+                if (Afe_Reached(tick, afe_waitUntil) == false)
+                {
+                    return AFE_RUN_BUSY;
+                }
+                afe_phase = 2u;
+                afe_tx[0] = AFE_CMD_SUBCMD;
+                return Afe_StartOrFail(tick, 1u, 2u);
+            }
+
+            if (afe_phase == 3u)
+            {
+                afe_tx[0] = AFE_CMD_CHECKSUM;
+                return Afe_StartOrFail(tick, 1u, 2u);
+            }
+
+            afe_tx[0] = AFE_CMD_DATA;
+            return Afe_StartOrFail(tick, 1u, afe_subLen);
+    }
+}
+
+/*============================================================================*/
+/*                                 SCRIPTS                                    */
+/*============================================================================*/
+
+static void Afe_Set(Afe_Op *op, Afe_OpKind kind, uint16_t addr, uint8_t len)
+{
+    (void)memset(op, 0, sizeof(*op));
+    op->kind = (uint8_t)kind;
+    op->addr = addr;
+    op->len = len;
+}
+
+/* @return false past the last operation. */
+static bool Afe_ProbeOp(uint8_t index, Afe_Op *op)
+{
+    switch (index)
+    {
+        case 0u: Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_BATTERY_STATUS, 2u); return true;
+        case 1u: Afe_Set(op, AFE_OP_SUB_READ, AFE_SUB_DEVICE_NUMBER, 2u); return true;
+        case 2u:
+            /* Stack voltage units; configuration cannot be read when SEALED. */
+            if ((afe_work.batteryStatus & AFE_BATT_SEC_MASK) == AFE_BATT_SEC_SEALED)
+            {
+                return false;
+            }
+            Afe_Set(op, AFE_OP_SUB_READ, AFE_DM_DA_CONFIG, 1u);
+            return true;
+        default: return false;
+    }
+}
+
+static bool Afe_ConfigOp(uint8_t index, Afe_Op *op)
+{
+    uint8_t writes = (afe_exitOnly == true) ? 0u : afe_writeCount;
+
+    if (index == 0u)
+    {
+        Afe_Set(op, AFE_OP_SUB_CMD, AFE_SUB_CONFIG_ENTER, 0u);
+        return true;
+    }
+
+    if (index == 1u)
+    {
+        Afe_Set(op, AFE_OP_WAIT_CFG, AFE_CMD_BATTERY_STATUS, 2u);
+        op->data[0] = 1u;
+        return true;
+    }
+
+    if (index < (uint8_t)(2u + writes))
+    {
+        const Afe_Write *write = &afe_writes[index - 2u];
+
+        Afe_Set(op, AFE_OP_RAM_WRITE, write->addr, write->len);
+        op->data[0] = write->data[0];
+        op->data[1] = write->data[1];
+        return true;
+    }
+
+    if (index == (uint8_t)(2u + writes))
+    {
+        Afe_Set(op, AFE_OP_SUB_CMD, AFE_SUB_CONFIG_EXIT, 0u);
+        return true;
+    }
+
+    if (index == (uint8_t)(3u + writes))
+    {
+        Afe_Set(op, AFE_OP_WAIT_CFG, AFE_CMD_BATTERY_STATUS, 2u);
+        op->data[0] = 0u;
+        return true;
+    }
+
+    return false;
+}
+
+static bool Afe_VerifyOp(uint8_t index, Afe_Op *op)
+{
+    if (index >= afe_writeCount)
+    {
+        return false;
+    }
+
+    Afe_Set(op, AFE_OP_SUB_READ, afe_writes[index].addr, afe_writes[index].len);
+
+    return true;
+}
+
+static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
+{
+    switch (index)
+    {
+        case 0u: Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_BATTERY_STATUS, 2u); return true;
+        case 1u: Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_CELL1, 32u); return true;
+        case 2u: Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_STACK, 2u); return true;
+        case 3u: Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_ALARM_STATUS, 2u); return true;
+        case 4u:
+            if (afe_slowCycle == true)
+            {
+                Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_SAFETY_ALERT_A, 6u);
+                return true;
+            }
+            return false;
+        case 5u:
+            if (afe_slowCycle == true)
+            {
+                Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_INT_TEMP, 2u);
+                return true;
+            }
+            return false;
+        default: return false;
+    }
+}
+
+/*============================================================================*/
+/*                                SEQUENCER                                   */
+/*============================================================================*/
+
+static void Afe_Enter(BmsAfe_State state)
+{
+    afe_state = state;
+    afe_seq = 0u;
+    afe_opActive = 0u;
+    afe_work.state = (uint8_t)state;
+}
+
+static void Afe_Fail(uint32_t tick)
+{
+    if (afe_work.readsFailed < 0xFFFFFFFFu)
+    {
+        afe_work.readsFailed++;
+    }
+
+    if ((afe_work.lastError == (uint8_t)BMS_AFE_ERR_TIMEOUT) || (afe_work.lastError == (uint8_t)BMS_AFE_ERR_BUS))
+    {
+        afe_failsInRow++;
+    }
+    else
+    {
+        afe_failsInRow = 0u;
+    }
+
+    if (afe_state == BMS_AFE_ST_RECOVER)
+    {
+        return; /* Afe_Poll already handed the driver to the BLE task */
+    }
+
+    if (afe_failsInRow >= AFE_FAILS_TO_RECOVER)
+    {
+        afe_failsInRow = 0u;
+        afe_recovered = false;
+        Afe_Enter(BMS_AFE_ST_RECOVER);
+        return;
+    }
+
+    if ((afe_state == BMS_AFE_ST_CONFIG) || (afe_state == BMS_AFE_ST_VERIFY))
+    {
+        afe_cfgAttempts++;
+
+        if (afe_cfgAttempts >= AFE_CFG_ATTEMPTS)
+        {
+            afe_exitOnly = true; /* next CONFIG pass only leaves CONFIG_UPDATE */
+        }
+    }
+
+    /* A failed measurement just waits for the next cycle; setup steps restart. */
+    afe_backoffTo = (afe_state == BMS_AFE_ST_RUN) ? BMS_AFE_ST_RUN
+                  : ((afe_state == BMS_AFE_ST_VERIFY) ? BMS_AFE_ST_CONFIG : afe_state);
+    afe_backoffUntil = tick + AFE_TICKS_BACKOFF;
+    Afe_Enter(BMS_AFE_ST_BACKOFF);
+}
+
+static void Afe_TakeStaged(void)
+{
+    uintptr_t key;
+    BmsThresholds thresholds;
+
+    key = HwiP_disable();
+    thresholds = afe_staged;
+    afe_stagedPending = false;
+    HwiP_restore(key);
+
+    afe_cfgAttempts = 0u;
+    afe_exitOnly = false;
+
+    Afe_BuildWrites(&thresholds);
+}
+
+/* A finished operation's result, per state. */
+static void Afe_Absorb(void)
+{
+    uint8_t channel;
+
+    switch (afe_state)
+    {
+        case BMS_AFE_ST_PROBE:
+            if (afe_seq == 0u)
+            {
+                afe_work.batteryStatus = Afe_U16(afe_result);
+            }
+            else if (afe_seq == 1u)
+            {
+                afe_work.deviceNumber = Afe_U16(afe_result);
+            }
+            else
+            {
+                afe_stackUnitMv = ((afe_result[0] & AFE_DA_USER_VOLTS_CV) != 0u) ? 10u : 1u;
+            }
+            break;
+
+        case BMS_AFE_ST_RUN:
+            switch (afe_seq)
+            {
+                case 0u: afe_work.batteryStatus = Afe_U16(afe_result); break;
+                case 1u:
+                    for (channel = 0u; channel < BMS_AFE_CHANNELS; channel++)
+                    {
+                        afe_work.channelMv[channel] = (int16_t)Afe_U16(&afe_result[2u * channel]);
+                    }
+                    break;
+                case 2u: afe_work.stackMv = (uint32_t)Afe_U16(afe_result) * afe_stackUnitMv; break; /* user-volts */
+                case 3u: afe_work.alarmStatus = Afe_U16(afe_result); break;
+                case 4u: (void)memcpy(afe_work.safety, afe_result, sizeof(afe_work.safety)); break;
+                case 5u: afe_work.dieTempDc = (int16_t)((int32_t)Afe_U16(afe_result) - 2731); break; /* 0.1 K */
+                default: break;
+            }
+            break;
+
+        default:
+            break;
+    }
+}
+
+/* Next operation of the current state; false when the state's script is done. */
+static bool Afe_NextOp(Afe_Op *op)
+{
+    switch (afe_state)
+    {
+        case BMS_AFE_ST_PROBE: return Afe_ProbeOp(afe_seq, op);
+        case BMS_AFE_ST_CONFIG: return Afe_ConfigOp(afe_seq, op);
+        case BMS_AFE_ST_VERIFY: return Afe_VerifyOp(afe_seq, op);
+        case BMS_AFE_ST_RUN: return Afe_CycleOp(afe_seq, op);
+        default: return false;
+    }
+}
+
+/* The state's script finished. @return true if a measurement cycle completed. */
+static bool Afe_ScriptDone(uint32_t tick)
+{
+    switch (afe_state)
+    {
+        case BMS_AFE_ST_PROBE:
+            if ((afe_work.batteryStatus & AFE_BATT_SEC_MASK) == AFE_BATT_SEC_NOT_READY)
+            {
+                afe_work.lastError = (uint8_t)BMS_AFE_ERR_DEVICE_ID; /* not initialized: probe again */
+                Afe_Fail(tick);
+            }
+            else if (afe_work.deviceNumber != AFE_DEVICE_NUMBER)
+            {
+                afe_work.lastError = (uint8_t)BMS_AFE_ERR_DEVICE_ID;
+                Afe_Fail(tick);
+            }
+            else if ((afe_work.batteryStatus & AFE_BATT_SEC_MASK) == AFE_BATT_SEC_SEALED)
+            {
+                afe_work.lastError = (uint8_t)BMS_AFE_ERR_SEALED; /* measure, but cannot configure */
+                afe_work.configFlags = 0u;
+                afe_nextCycle = tick;
+                Afe_Enter(BMS_AFE_ST_RUN);
+            }
+            else
+            {
+                Afe_Enter(BMS_AFE_ST_CONFIG);
+            }
+            return false;
+
+        case BMS_AFE_ST_CONFIG:
+            if (afe_exitOnly == true)
+            {
+                afe_work.configFlags = 0u; /* settings not applied: measure anyway */
+                afe_nextCycle = tick;
+                Afe_Enter(BMS_AFE_ST_RUN);
+                return false;
+            }
+            afe_work.configFlags = BMS_AFE_CFG_APPLIED;
+            Afe_Enter(BMS_AFE_ST_VERIFY);
+            return false;
+
+        case BMS_AFE_ST_VERIFY:
+            afe_work.configFlags = (uint8_t)(BMS_AFE_CFG_APPLIED | BMS_AFE_CFG_VERIFIED);
+            afe_work.appliedCrc = afe_writesCrc;
+            afe_work.lastError = (uint8_t)BMS_AFE_ERR_NONE;
+            afe_cfgAttempts = 0u;
+            afe_nextCycle = tick;
+            Afe_Enter(BMS_AFE_ST_RUN);
+            return false;
+
+        case BMS_AFE_ST_RUN:
+            afe_work.cycles++;
+            afe_failsInRow = 0u;
+            afe_reading = afe_work;
+            Afe_Enter(BMS_AFE_ST_RUN);
+
+            /* Settings lost (AFE reset) or left in CONFIG_UPDATE: apply again.
+             * A reset earns fresh attempts; a stuck CONFIG_UPDATE keeps the count. */
+            if (((afe_work.batteryStatus & (AFE_BATT_POR | AFE_BATT_CFGUPDATE)) != 0u) &&
+                ((afe_work.batteryStatus & AFE_BATT_SEC_MASK) != AFE_BATT_SEC_SEALED))
+            {
+                if ((afe_work.batteryStatus & AFE_BATT_POR) != 0u)
+                {
+                    afe_cfgAttempts = 0u;
+                    afe_exitOnly = false;
+                }
+                afe_work.configFlags = 0u;
+                Afe_Enter(BMS_AFE_ST_CONFIG);
+            }
+            return true;
+
+        default:
+            return false;
+    }
+}
+
+/* VERIFY: compare a read-back with what was written. */
+static bool Afe_VerifyMatches(void)
+{
+    const Afe_Write *write = &afe_writes[afe_seq];
+
+    return (afe_result[0] == write->data[0]) && ((write->len < 2u) || (afe_result[1] == write->data[1]));
+}
+
+/*============================================================================*/
+/*                                   API                                      */
+/*============================================================================*/
+
+void BmsAfe_SetWakeFn(void (*wakeFn)(void))
+{
+    afe_wakeFn = wakeFn;
+}
+
+bool BmsAfe_Open(uint_least8_t i2cIndex, const BmsThresholds *thresholds)
+{
+    (void)memset(&afe_work, 0, sizeof(afe_work));
+    (void)memset(&afe_reading, 0, sizeof(afe_reading));
+
+    afe_i2cIndex = i2cIndex;
+    Afe_BuildWrites(thresholds);
+
+    I2C_init();
+    afe_i2c = Afe_OpenDriver();
+
+    if (afe_i2c == NULL)
+    {
+        afe_work.lastError = (uint8_t)BMS_AFE_ERR_DRIVER;
+        afe_recovered = false;
+        Afe_Enter(BMS_AFE_ST_RECOVER);
+        return false;
+    }
+
+    Afe_Enter(BMS_AFE_ST_PROBE);
+    return true;
+}
+
+const BmsAfe_Reading *BmsAfe_Latest(void)
+{
+    return &afe_reading;
+}
+
+bool BmsAfe_NeedsRecovery(void)
+{
+    return (afe_state == BMS_AFE_ST_RECOVER) && (afe_recovered == false);
+}
+
+void BmsAfe_RequestConfig(const BmsThresholds *thresholds)
+{
+    uintptr_t key;
+
+    if (thresholds == NULL)
+    {
+        return;
+    }
+
+    key = HwiP_disable();
+    afe_staged = *thresholds;
+    afe_stagedPending = true;
+    HwiP_restore(key);
+}
+
+/*
+ * Free the bus only if a target holds SDA low: both lines as inputs (external
+ * pull-ups), SDA low and SCL high with no clock for 1 ms. Otherwise the lines
+ * are left alone. Then nine clocks and a STOP.
+ */
+static void Afe_BusClear(void)
+{
+    uint32_t start = Afe_NowUs();
+    uint8_t pulse;
+    bool held = true;
+
+    GPIO_setConfig(CONFIG_GPIO_I2C_BMS_SCL, GPIO_CFG_INPUT_INTERNAL | GPIO_CFG_IN_NOPULL);
+    GPIO_setConfig(CONFIG_GPIO_I2C_BMS_SDA, GPIO_CFG_INPUT_INTERNAL | GPIO_CFG_IN_NOPULL);
+
+    do
+    {
+        if ((GPIO_read(CONFIG_GPIO_I2C_BMS_SDA) != 0u) || (GPIO_read(CONFIG_GPIO_I2C_BMS_SCL) == 0u))
+        {
+            held = false;
+            break;
+        }
+
+        Afe_DelayUs(2u);
+    } while ((Afe_NowUs() - start) < AFE_STUCK_US);
+
+    if (held == false)
+    {
+        return;
+    }
+
+    GPIO_setConfig(CONFIG_GPIO_I2C_BMS_SCL, GPIO_CFG_OUTPUT_INTERNAL | GPIO_CFG_OUT_OD_NOPULL | GPIO_CFG_OUT_HIGH);
+
+    for (pulse = 0u; (pulse < AFE_CLEAR_PULSES) && (GPIO_read(CONFIG_GPIO_I2C_BMS_SDA) == 0u); pulse++)
+    {
+        GPIO_write(CONFIG_GPIO_I2C_BMS_SCL, 0u);
+        Afe_DelayUs(AFE_CLEAR_HALF_US);
+        GPIO_write(CONFIG_GPIO_I2C_BMS_SCL, 1u);
+        Afe_DelayUs(AFE_CLEAR_HALF_US);
+    }
+
+    /* STOP: SDA rises while SCL is high. */
+    GPIO_write(CONFIG_GPIO_I2C_BMS_SCL, 0u);
+    Afe_DelayUs(AFE_CLEAR_HALF_US);
+    GPIO_setConfig(CONFIG_GPIO_I2C_BMS_SDA, GPIO_CFG_OUTPUT_INTERNAL | GPIO_CFG_OUT_OD_NOPULL | GPIO_CFG_OUT_LOW);
+    Afe_DelayUs(AFE_CLEAR_HALF_US);
+    GPIO_write(CONFIG_GPIO_I2C_BMS_SCL, 1u);
+    Afe_DelayUs(AFE_CLEAR_HALF_US);
+    GPIO_write(CONFIG_GPIO_I2C_BMS_SDA, 1u);
+    Afe_DelayUs(AFE_CLEAR_HALF_US);
+    GPIO_setConfig(CONFIG_GPIO_I2C_BMS_SDA, GPIO_CFG_INPUT_INTERNAL | GPIO_CFG_IN_NOPULL);
+    GPIO_setConfig(CONFIG_GPIO_I2C_BMS_SCL, GPIO_CFG_INPUT_INTERNAL | GPIO_CFG_IN_NOPULL);
+}
+
+void BmsAfe_Recover(void)
+{
+    I2C_Handle handle;
+
+    if (BmsAfe_NeedsRecovery() == false)
+    {
+        return;
+    }
+
+    /* The engine issues nothing in RECOVER: the driver is ours until afe_recovered. */
+    if (afe_i2c != NULL)
+    {
+        I2C_close(afe_i2c);
+        afe_i2c = NULL;
+    }
+
+    Afe_BusClear();
+
+    handle = Afe_OpenDriver();
+
+    if (handle == NULL)
+    {
+        afe_work.lastError = (uint8_t)BMS_AFE_ERR_DRIVER;
+        return; /* tried again on the next BLE task pass */
+    }
+
+    afe_i2c = handle;
+    afe_xferPending = false;
+
+    if (afe_work.busRecoveries < 255u)
+    {
+        afe_work.busRecoveries++;
+    }
+
+    afe_recovered = true;
+}
+
+bool BmsAfe_Step(uint32_t tick)
+{
+    Afe_Op op;
+    Afe_RunResult result;
+    bool cycleDone = false;
+    uint8_t guard;
+
+    /* Bounded: each pass starts at most one transaction or finishes waiting. */
+    for (guard = 0u; guard < 8u; guard++)
+    {
+        switch (afe_state)
+        {
+            case BMS_AFE_ST_IDLE:
+                return cycleDone;
+
+            case BMS_AFE_ST_RECOVER:
+                if (afe_recovered == true)
+                {
+                    Afe_Enter(BMS_AFE_ST_PROBE);
+                    break;
+                }
+                return cycleDone;
+
+            case BMS_AFE_ST_BACKOFF:
+                if (Afe_Reached(tick, afe_backoffUntil) == false)
+                {
+                    return cycleDone;
+                }
+                afe_nextCycle = tick;
+                Afe_Enter(afe_backoffTo);
+                break;
+
+            case BMS_AFE_ST_RUN:
+                if (afe_opActive == 0u)
+                {
+                    if ((afe_seq == 0u) && (afe_stagedPending == true))
+                    {
+                        Afe_TakeStaged();
+                        Afe_Enter(BMS_AFE_ST_CONFIG);
+                        break;
+                    }
+
+                    if ((afe_seq == 0u) && (Afe_Reached(tick, afe_nextCycle) == false))
+                    {
+                        return cycleDone;
+                    }
+
+                    if (afe_seq == 0u)
+                    {
+                        /* Fixed rate; after an overrun start fresh, never catch up. */
+                        afe_nextCycle = (Afe_Reached(tick, afe_nextCycle + AFE_TICKS_CYCLE) == true)
+                                            ? (tick + AFE_TICKS_CYCLE) : (afe_nextCycle + AFE_TICKS_CYCLE);
+                        afe_slowCount++;
+                        afe_slowCycle = (afe_slowCount >= AFE_SLOW_EVERY);
+
+                        if (afe_slowCycle == true)
+                        {
+                            afe_slowCount = 0u;
+                        }
+                    }
+                }
+                /* fall through to run the script */
+            case BMS_AFE_ST_PROBE:
+            case BMS_AFE_ST_CONFIG:
+            case BMS_AFE_ST_VERIFY:
+            default:
+                if (afe_opActive == 0u)
+                {
+                    if (Afe_NextOp(&op) == false)
+                    {
+                        cycleDone = (Afe_ScriptDone(tick) == true) || cycleDone;
+                        break;
+                    }
+                    Afe_Begin(&op);
+                }
+
+                result = Afe_RunOp(tick);
+
+                if (result == AFE_RUN_BUSY)
+                {
+                    return cycleDone;
+                }
+
+                afe_opActive = 0u;
+
+                if (result == AFE_RUN_FAILED)
+                {
+                    Afe_Fail(tick);
+                    return cycleDone;
+                }
+
+                if ((afe_state == BMS_AFE_ST_VERIFY) && (Afe_VerifyMatches() == false))
+                {
+                    afe_work.lastError = (uint8_t)BMS_AFE_ERR_VERIFY;
+                    afe_work.configFlags = BMS_AFE_CFG_APPLIED;
+                    Afe_Fail(tick);
+                    return cycleDone;
+                }
+
+                Afe_Absorb();
+                afe_seq++;
+                break;
+        }
+    }
+
+    return cycleDone;
+}

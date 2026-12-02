@@ -1,0 +1,56 @@
+/**
+ * @file  bms_telemetry.h
+ * @brief BMS GATT service (0xFFF0) and the compact telemetry format.
+ *
+ * BLE application task only. Notifications on 0xFFF4, 20 bytes each (one
+ * link-layer packet at 27-byte PDUs), one frame every 333 ms in rotation:
+ *
+ *  [0] frame type, [1] set sequence (same for the frames of one set)
+ *  0xA1 CELLS_A : [2..17] cells 1..8 uint16 mV, [18..19] stack uint16 10 mV
+ *  0xA2 CELLS_B : [2..13] cells 9..14 uint16 mV, [14..15] die temp int16 0.1 C,
+ *                 [16..17] Battery Status, [18..19] Alarm Status
+ *  0xA3 STATUS  : [2..4] Safety Status A/B/C, [5] AFE state, [6] last error,
+ *                 [7] config flags (bit0 applied, bit1 verified),
+ *                 [8..9] applied thresholds CRC, [10..11] stored thresholds CRC,
+ *                 [12] thresholds source, [13] I2C driver recoveries,
+ *                 [14..15] failed reads (saturating), [16..19] uptime s
+ *  0xA4 THR_A   : [2..19] thresholds fields 0..8 (uint16/int16 each)
+ *  0xA5 THR_B   : [2..7] thresholds fields 9..11
+ *  0xA6 ACK     : [2] command, [3] result (0 ok, 1 bad length, 2 bad id,
+ *                 3 out of range, 4 NVM write failed, 5 unknown command)
+ * Cells are the used AFE inputs (thresholds cellMap) in channel order.
+ *
+ * Commands, written to 0xFFF3 (4 bytes):
+ *  0x10 0 0 0       read thresholds (answered with 0xA4 and 0xA5)
+ *  0x11 id lo hi    set thresholds field id (0..11) to value; the whole set
+ *                   is validated, stored to NVM, applied and verified on the AFE
+ *  0x12 0 0 0       restore defaults (stored, applied)
+ * Field ids: 0 covTripMv, 1 covClearMv, 2 cuvTripMv, 3 cuvClearMv,
+ * 4 covDelayMs, 5 cuvDelayMs, 6 fullChargeMv, 7 otTripDc, 8 otClearDc,
+ * 9 utTripDc, 10 utClearDc, 11 cellMap.
+ */
+#ifndef BMS_TELEMETRY_H
+#define BMS_TELEMETRY_H
+
+#include <stdint.h>
+
+#include "bms_thresholds.h"
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
+/**
+ * @brief BLE task, from App_StackInitDoneHandler: register the service and
+ *        start the 333 ms frame timer. @p thresholds and @p source are the
+ *        values loaded from NVM at start.
+ * @return SUCCESS or a stack status.
+ */
+uint8_t BmsTelemetry_Start(const BmsThresholds *thresholds, BmsThresholds_Source source);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* BMS_TELEMETRY_H */
