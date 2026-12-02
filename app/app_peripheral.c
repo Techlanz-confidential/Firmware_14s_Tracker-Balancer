@@ -76,7 +76,6 @@ Target Device: cc23xx
 //*****************************************************************************
 //! Prototypes
 //*****************************************************************************
-void Peripheral_AdvEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData);
 void Peripheral_GAPConnEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData);
 
 //*****************************************************************************
@@ -88,16 +87,7 @@ BLEAppUtil_EventHandler_t peripheralConnHandler =
     .handlerType    = BLEAPPUTIL_GAP_CONN_TYPE,
     .pEventHandler  = Peripheral_GAPConnEventHandler,
     .eventMask      = BLEAPPUTIL_LINK_ESTABLISHED_EVENT |
-                      BLEAPPUTIL_LINK_PARAM_UPDATE_REQ_EVENT |
                       BLEAPPUTIL_LINK_TERMINATED_EVENT,
-};
-
-BLEAppUtil_EventHandler_t peripheralAdvHandler =
-{
-    .handlerType    = BLEAPPUTIL_GAP_ADV_TYPE,
-    .pEventHandler  = Peripheral_AdvEventHandler,
-    .eventMask      = BLEAPPUTIL_ADV_START_AFTER_ENABLE |
-                      BLEAPPUTIL_ADV_END_AFTER_DISABLE
 };
 
 //! Stores adv handles
@@ -106,39 +96,6 @@ uint8_t peripheralAdvHandles[BLE_CONFIG_NUM_ADV_SETS];
 //*****************************************************************************
 //! Functions
 //*****************************************************************************
-
-/*********************************************************************
- * @fn      Peripheral_AdvEventHandler
- *
- * @brief   The purpose of this function is to handle advertise events
- *          that rise from the GAP and were registered in
- *          @ref BLEAppUtil_registerEventHandler
- *
- * @param   event - message event.
- * @param   pMsgData - pointer to message data.
- *
- * @return  none
- */
-void Peripheral_AdvEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData)
-{
-    switch(event)
-    {
-        case BLEAPPUTIL_ADV_START_AFTER_ENABLE:
-        {
-            break;
-        }
-
-        case BLEAPPUTIL_ADV_END_AFTER_DISABLE:
-        {
-            break;
-        }
-
-        default:
-        {
-            break;
-        }
-    }
-}
 
 /*********************************************************************
  * @fn      Peripheral_GAPConnEventHandler
@@ -207,12 +164,6 @@ bStatus_t Peripheral_start()
     if(status != SUCCESS)
     {
         // Return status value
-        return(status);
-    }
-
-    status = BLEAppUtil_registerEventHandler(&peripheralAdvHandler);
-    if(status != SUCCESS)
-    {
         return(status);
     }
 

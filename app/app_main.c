@@ -132,12 +132,6 @@ void App_StackInitDoneHandler(gapDeviceInitDoneEvent_t *deviceInitDoneData)
 
     (void)deviceInitDoneData;
 
-    status = DevInfo_start();
-    if (status != SUCCESS)
-    {
-        // TODO: Call Error Handler
-    }
-
     /*
      * BMS, in place of TI's sample GATT service and menu. Thresholds come from
      * NVM (RAM defaults if absent), here in the BLE task as the NV API
