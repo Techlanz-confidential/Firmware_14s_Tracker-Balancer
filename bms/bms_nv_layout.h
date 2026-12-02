@@ -8,7 +8,9 @@ enum {
     BMS_NV_USAGE,
     BMS_NV_THRESHOLDS_A,
     BMS_NV_THRESHOLDS_B,
-    BMS_NV_LAST_ITEM = BMS_NV_THRESHOLDS_B
+    BMS_NV_FAULT_LOG_FIRST,                      /* 32 slots, see bms_fault_log.h */
+    BMS_NV_FAULT_LOG_LAST = BMS_NV_FAULT_LOG_FIRST + 31,
+    BMS_NV_LAST_ITEM = BMS_NV_FAULT_LOG_LAST
 };
 _Static_assert(BMS_NV_LAST_ITEM <= BLE_NVID_CUST_END, "customer NV item range");
 #endif

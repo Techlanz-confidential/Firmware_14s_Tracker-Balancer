@@ -281,6 +281,11 @@ int main(int argc, char **argv)
                     uint32_t pf = (1u << 10) | (1u << 11) | (1u << 28);
                     assert((r->activeAfeFaults & pf) == pf && (r->latchedAfeFaults & pf) == pf);
                     assert(r->faultSampleCycle != 0);
+                    {
+                        uint32_t edges = BmsAfe_TakeFaultEdges();
+                        assert((edges & pf) == pf && BmsAfe_TakeFaultEdges() == 0);
+                        assert(((edges & BMS_AFE_EDGE_I2C_REOPEN) != 0) == mode("stuck"));
+                    }
                     uint8_t faults = BmsAfe_FaultBits();
                     assert((faults & 3u) == 0);
                     if (mode("stuck")) assert((faults & 0x20u) != 0);

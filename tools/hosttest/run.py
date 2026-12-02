@@ -22,6 +22,12 @@ with tempfile.TemporaryDirectory() as tmp:
                      "reg2_cfg", "reg2_por", "reg2_nack", "reg2_nack2", "reg2_expire"):
         subprocess.run([afe, scenario], check=True)
         print(f"AFE {scenario} passed")
+    faultlog = Path(tmp) / "faultlog.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here),
+                    "-I", str(bms), "-x", "c", str(here / "faultlog.test"),
+                    str(bms / "bms_fault_log.c"), "-o", str(faultlog)], check=True)
+    subprocess.run([faultlog], check=True)
+    print("Fault log wear, merge, wrap, reboot and damage tests passed")
     model_dir = bms.parent / "generated" / "soc_v003"
     models = Path(tmp) / "models.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-I", str(bms),
