@@ -1,0 +1,81 @@
+/**
+ * @file  bms_advertise.h
+ * @brief Pack summary in the advertising data, BLE task only.
+ *
+ * Advertising data (27 of the 31 legacy bytes):
+ *   flags (3) | 16-bit UUID 0xFFF0 (4) | manufacturer data (4 + 16)
+ * The flags and UUID are the same as SysConfig's advData1; the scan response
+ * (name, TX power, connection interval) is left exactly as SysConfig made it.
+ *
+ * Manufacturer data, company 0xFFFF (Bluetooth SIG: development use; replace
+ * with an assigned identifier before shipping), payload little endian:
+ *   [0]      format version (2)
+ *   [1]      bits 3..0 chart state (BmsModel_Result.batteryState, 15 = unknown)
+ *            bit 4 an AFE fault is active (fault map less SEALED and POR)
+ *            bit 5 REG2 commanded on
+ *            bit 6 AFE not measuring (engine not in RUN)
+ *            bit 7 measurements present
+ *   [2]      SOC percent, 0xFF until the estimator is ready
+ *   [3..4]   stack, 10 mV
+ *   [5..6]   current, 10 mA signed; 0x8000 = not measured (no shunt here)
+ *   [7]      coldest measured NTC, whole degC signed; 0x80 unknown
+ *   [8]      hottest measured NTC
+ *   [9..10]  lowest used cell, mV
+ *   [11..12] highest used cell, mV
+ *   [13..14] active AFE fault map, bits 0..15 (production numbering)
+ *   [15]     peripheral fault byte (as telemetry 0xAA[15])
+ *
+ * Publishing uses TI's prepare/load on the existing set (gap_advertiser.h):
+ * only while no central is connected, only when the payload changed, at most
+ * every BMS_ADV_MIN_PERIOD_MS. Our buffer is edited only between prepare and
+ * load. A failed load is aborted at once so the app's own advertising start
+ * and stop are never blocked, and the set is enabled again if prepare had
+ * disabled it.
+ */
+#ifndef BMS_ADVERTISE_H
+#define BMS_ADVERTISE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "bq76952_sm.h"
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
+#define BMS_ADV_PAYLOAD_LEN     (16u)
+#define BMS_ADV_DATA_LEN        (27u)
+#define BMS_ADV_FORMAT_VERSION  (2u)
+#define BMS_ADV_COMPANY_ID      (0xFFFFu)
+#define BMS_ADV_MIN_PERIOD_MS   (2000u)
+
+typedef struct
+{
+    uint16_t published;   /**< Loads accepted (saturating).                 */
+    uint16_t failures;    /**< Prepare or load refused (saturating).        */
+    uint16_t reenables;   /**< Set enabled again after an aborted load.     */
+    uint8_t lastStatus;   /**< Last non-SUCCESS stack status, 0 if none.    */
+    uint8_t attached;     /**< 1 once the advertising handle is known.      */
+} BmsAdv_Stats;
+
+/** @brief Pure: the 16-byte payload for @p r (NULL: no reading yet). */
+void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, uint8_t periphFaults);
+
+/** @brief BLE task, after the advertising set is created. */
+void BmsAdv_Attach(uint8_t advHandle);
+
+/**
+ * @brief BLE task, periodically: publish the payload if it changed.
+ * @param connected true while any central is connected (nothing is done).
+ */
+void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connected, uint32_t nowMs);
+
+void BmsAdv_GetStats(BmsAdv_Stats *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* BMS_ADVERTISE_H */

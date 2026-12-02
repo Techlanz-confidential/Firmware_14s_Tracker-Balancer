@@ -69,6 +69,7 @@ Target Device: cc23xx
 //*****************************************************************************
 #include "bms/bms_telemetry.h"
 #include "bms/bms_core.h"
+#include "bms/bms_advertise.h"
 #include "ti_ble_config.h"
 #include "ti/ble/app_util/framework/bleapputil_api.h"
 #include <app_main.h>
@@ -178,7 +179,11 @@ bStatus_t Peripheral_start()
             return(peripheralAdvHandlesStatuses[i]);
         }
     }
-    
+
+    /* The set starts with SysConfig's data; the pack summary replaces it on
+     * the first BLE timer pass (bms_advertise.c, prepare/load). */
+    BmsAdv_Attach(peripheralAdvHandles[0]);
+
     BleConfig_startAdvSets(peripheralAdvHandles, NULL, BLE_CONFIG_NUM_ADV_SETS);
 
     // Return status value
