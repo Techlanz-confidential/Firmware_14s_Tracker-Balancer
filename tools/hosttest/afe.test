@@ -120,6 +120,10 @@ int main(int argc, char **argv)
             if (BmsAfe_Step(tick)) {
                 const BmsAfe_Reading *r = BmsAfe_Latest();
                 if (r->readsFailed) sawFailed = true;
+                if (mode("sealed") && r->cycles == 1) {
+                    thresholds.fullChargeMv--;
+                    BmsAfe_RequestConfig(&thresholds);
+                }
                 if (mode("por") && !injected) { battery |= 8; injected = true; }
                 if (r->cycles >= 4) {
                     if (mode("sealed")) assert(configEntries == 0 && !r->configFlags);

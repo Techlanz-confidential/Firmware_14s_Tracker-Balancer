@@ -1151,7 +1151,8 @@ bool BmsAfe_Step(uint32_t tick)
             case BMS_AFE_ST_RUN:
                 if (afe_opActive == 0u)
                 {
-                    if ((afe_seq == 0u) && (afe_stagedPending == true))
+                    if ((afe_seq == 0u) && (afe_stagedPending == true) &&
+                        ((afe_work.batteryStatus & AFE_BATT_SEC_MASK) != AFE_BATT_SEC_SEALED))
                     {
                         Afe_TakeStaged();
                         Afe_Enter(BMS_AFE_ST_CONFIG);

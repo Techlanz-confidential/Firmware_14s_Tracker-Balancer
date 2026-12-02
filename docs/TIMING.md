@@ -10,7 +10,7 @@ The LGPT interrupt increments the 10 ms tick and posts one SWI. I2C completion a
 | One BLE timer pass | One 20-byte notification attempt. Four ordinary frames take 1.332 s. After four health frames, one additional 333 ms slot reports RTOS memory and GAP disconnect diagnostics. Commands and threshold replies consume slots. | A7 reports notification API failures. Measure callback wall time and interrupt latency on the board. |
 | MATLAB SOC and state machine | Awaiting integration | Measure each step on the target before allocating it a SWI budget. |
 
-Peak SWI duration excludes time queued before dispatch. An MCU reset clears the peak and the completed-cycle count. Simulated current in A7 is generated from MCU tick uptime, independently of the AFE. It has no input into protection or SOC. All fields in a cell/status set use one captured reading.
+Peak SWI duration excludes time queued before dispatch. An MCU reset clears the peak and the completed-cycle count. Simulated current in A7 is generated from the MCU RTC (8 microsecond counts), independently of the LGPT acquisition tick and AFE. It has no input into protection or SOC. All fields in a cell/status set use one captured reading.
 
 The baseline Release map used 33,346 bytes of SRAM. The FreeRTOS heap reserves 21,840 bytes of that total. Static allocation does not establish the lowest free heap or unused stack during a live connection. The requested SRAM budget is 28,672 bytes. The NVS linker reservation covers 0x7D000 through 0x7FFFF inclusive, six 2 KiB pages on this target. Application FLASH ends at the start of that reservation.
 

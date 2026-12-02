@@ -111,9 +111,6 @@ bool BmsCore_Start(const BmsThresholds *thresholds)
         return false;
     }
 
-    BmsAfe_SetWakeFn(Core_Wake);
-    (void)BmsAfe_Open(CONFIG_I2C_BMS, thresholds); /* a failed open is retried via recovery */
-
     LGPTimerLPF3_Params_init(&timerParams);
     timerParams.hwiCallbackFxn = Core_TimerHwi;
     timerParams.prescalerDiv = BMS_CORE_PRESCALER_DIV;
@@ -122,8 +119,12 @@ bool BmsCore_Start(const BmsThresholds *thresholds)
 
     if (core_timer == NULL)
     {
+        SwiP_destruct(&core_swi);
         return false;
     }
+
+    BmsAfe_SetWakeFn(Core_Wake);
+    (void)BmsAfe_Open(CONFIG_I2C_BMS, thresholds); /* a failed open is retried via recovery */
 
     LGPTimerLPF3_setInitialCounterTarget(core_timer, BMS_CORE_TICK_COUNTS, true);
     LGPTimerLPF3_enableInterrupt(core_timer, LGPTimerLPF3_INT_TGT);
@@ -158,6 +159,11 @@ bool BmsCore_GetReading(BmsAfe_Reading *out)
     }
 
     return false; /* the interrupt kept writing; the caller tries next time */
+}
+
+bool BmsCore_IsRunning(void)
+{
+    return core_timer != NULL;
 }
 
 uint32_t BmsCore_UptimeMs(void)

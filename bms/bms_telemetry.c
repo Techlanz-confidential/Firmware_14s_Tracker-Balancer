@@ -13,6 +13,7 @@
 #include <task.h>
 #include <ti/devices/DeviceFamily.h>
 #include DeviceFamily_constructPath(driverlib/pmctl.h)
+#include DeviceFamily_constructPath(driverlib/rtc.h)
 #include <ti/drivers/dpl/HwiP.h>
 #include <string.h>
 
@@ -245,7 +246,7 @@ static void BmsTlm_BuildHealth(uint32_t cycles)
     BmsTlm_Put32(&bmsTlm_dataValue[2], ms);
     BmsTlm_Put32(&bmsTlm_dataValue[6], cycles);
     BmsTlm_Put32(&bmsTlm_dataValue[10], BmsCore_PeakSwiUs());
-    BmsTlm_Put16(&bmsTlm_dataValue[14], (uint16_t)((ms / 100u) % 1000u));
+    BmsTlm_Put16(&bmsTlm_dataValue[14], (uint16_t)((RTCGet32BitTime8Us() / 12500u) % 1000u));
 }
 
 static void BmsTlm_BuildThresholds(uint8_t type, uint8_t *out)
@@ -430,6 +431,11 @@ static void BmsTlm_Timer(BLEAppUtil_timerHandle handle, BLEAppUtil_timerTermReas
         return;
     }
 
+    if (BmsCore_IsRunning() == false)
+    {
+        /* Retry resource acquisition from the BLE task, even without an AFE reading. */
+        (void)BmsCore_Start(&bmsTlm_thresholds);
+    }
     BmsCore_ServiceFromTask();
 
     (void)memset(bmsTlm_dataValue, 0, sizeof(bmsTlm_dataValue));
