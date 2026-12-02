@@ -1,0 +1,50 @@
+#include "bms_usage.h"
+#include <assert.h>
+#include <string.h>
+#include "ti/ble/stack_util/icall/app/icall_ble_api.h"
+#include "ti/common/nv/nvintf.h"
+
+static uint8_t storage[8];
+static unsigned writes;
+static int readStatus = NVINTF_NOTFOUND, writeStatus;
+int osal_snv_read(unsigned id, osalSnvLen_t length, void *data)
+{
+    assert(id == BLE_NVID_CUST_START + 1 && length == sizeof(storage));
+    if (!readStatus) memcpy(data, storage, length);
+    return readStatus;
+}
+int osal_snv_write(unsigned id, osalSnvLen_t length, void *data)
+{
+    assert(id == BLE_NVID_CUST_START + 1 && length == sizeof(storage));
+    writes++;
+    if (!writeStatus) {
+        memcpy(storage, data, length);
+        readStatus = 0;
+    }
+    return writeStatus;
+}
+int main(void)
+{
+    const uint64_t hour = 3600ULL * 125000ULL;
+    uint64_t start = (1ULL << 48) - 125000;
+    BmsUsage_Start(start);
+    BmsUsage_Update(hour - 125001);
+    assert(!writes && BmsUsage_Seconds() == 3599);
+    BmsUsage_Update(hour - 125000);
+    assert(writes == 1 && BmsUsage_Seconds() == 3600);
+    BmsUsage_Start(0);
+    assert(BmsUsage_Seconds() == 3600);
+    writeStatus = 1;
+    BmsUsage_Update(hour);
+    BmsUsage_Update(hour + 125000);
+    assert(writes == 2 && BmsUsage_StorageStatus() == 2);
+    storage[0] ^= 1;
+    BmsUsage_Start(0);
+    BmsUsage_Update(hour);
+    assert(writes == 2 && BmsUsage_StorageStatus() == 1);
+    readStatus = 1;
+    BmsUsage_Start(0);
+    BmsUsage_Update(hour);
+    assert(writes == 2 && BmsUsage_StorageStatus() == 1);
+    return 0;
+}

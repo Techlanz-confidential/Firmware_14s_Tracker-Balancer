@@ -1,0 +1,1 @@
+#define NVINTF_NOTFOUND 10

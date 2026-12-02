@@ -4,6 +4,7 @@
  * @see   bms_thresholds.h
  */
 #include "bms_thresholds.h"
+#include "bms_crc.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -138,27 +139,7 @@ bool BmsThresholds_Valid(const BmsThresholds *t)
 
 uint16_t BmsThresholds_Crc(const BmsThresholds *t)
 {
-    const uint8_t *bms_bytes = (const uint8_t *)t;
-    uint16_t bms_crc = 0xFFFFu;
-    size_t bms_index;
-    uint8_t bms_bit;
-
-    if (t == NULL)
-    {
-        return 0u;
-    }
-
-    for (bms_index = 0u; bms_index < sizeof(*t); bms_index++)
-    {
-        bms_crc = (uint16_t)(bms_crc ^ ((uint16_t)bms_bytes[bms_index] << 8));
-
-        for (bms_bit = 0u; bms_bit < 8u; bms_bit++)
-        {
-            bms_crc = ((bms_crc & 0x8000u) != 0u) ? (uint16_t)((bms_crc << 1) ^ 0x1021u) : (uint16_t)(bms_crc << 1);
-        }
-    }
-
-    return bms_crc;
+    return BmsCrc16(t, sizeof(*t));
 }
 
 _Static_assert(sizeof(BmsThresholds) == 24u, "threshold record payload");

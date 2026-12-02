@@ -28,3 +28,9 @@ with tempfile.TemporaryDirectory() as tmp:
                     "-lm", "-o", str(models)], check=True)
     subprocess.run([models], check=True)
     print("State chart and SOC tests passed")
+    usage = Path(tmp) / "usage.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here),
+                    "-I", str(bms), "-x", "c", str(here / "usage.test"),
+                    str(bms / "bms_usage.c"), "-o", str(usage)], check=True)
+    subprocess.run([usage], check=True)
+    print("Usage checkpoint and RTC rollover tests passed")
