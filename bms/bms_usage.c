@@ -1,10 +1,10 @@
 #include "bms_usage.h"
 #include "bms_crc.h"
 #include <stdbool.h>
-#include "ti/ble/stack_util/icall/app/icall_ble_api.h"
+#include "bms_nv_layout.h"
 #include <ti/common/nv/nvintf.h>
 
-#define USAGE_ID (BLE_NVID_CUST_START + 1u)
+#define USAGE_ID BMS_NV_USAGE
 #define RTC_MASK 0xFFFFFFFFFFFFULL
 #define TICKS_PER_SECOND 125000u
 #define CHECKPOINT_SECONDS 3600u

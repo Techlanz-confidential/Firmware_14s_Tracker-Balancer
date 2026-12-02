@@ -33,6 +33,16 @@ def decode(frame, state):
     if len(frame) != 20:
         return None
     kind, seq = frame[0], frame[1]
+    if kind == 0xAB:
+        active, latched, cycle = struct.unpack_from("<III", frame, 2)
+        names = {0: "COV", 1: "CUV", 8: "die overtemperature", 9: "host watchdog",
+                 10: "VREF", 11: "VSS", 12: "TS protection", 13: "open-wire indication",
+                 14: "sealed", 15: "power-on reset", 28: "other permanent failure"}
+        def describe(mask):
+            return ", ".join(name for bit, name in names.items() if mask & (1 << bit)) or "none"
+        state["afe_fault_map"] = (f"Sample {cycle}: {describe(active)} | since boot: {describe(latched)}"
+                                  if cycle else "Awaiting first fault sample")
+        return state["afe_fault_map"]
     if kind == 0xAA:
         samples = struct.unpack_from("<6h", frame, 2)
         labels = []

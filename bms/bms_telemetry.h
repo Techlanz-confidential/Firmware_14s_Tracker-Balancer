@@ -36,6 +36,8 @@
  *                 [14] measured pin mask, [15] low nibble active and high nibble latched
  *                 faults (retry, recovery, notification error, usage storage),
  *                 [16..19] parent sample cycle.
+ *  0xAB AFE fault map: active [2..5], latched [6..9], sample cycle [10..13].
+ *       Original production bit numbering. A zero cycle means no sample yet.
  * Cells are the used AFE inputs (thresholds cellMap) in channel order.
  *
  * Commands on 0xFFF3 are four bytes except 0x13 (nine bytes).
