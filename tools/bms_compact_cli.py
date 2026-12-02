@@ -100,6 +100,11 @@ def decode(frame, state):
                 f" ({'match' if applied == stored else 'differ'}) | thresholds from {SOURCES.get(frame[12], frame[12])}"
                 f" | I2C reopens {frame[13]} | failed reads {failed} | up {up_lo | (up_hi << 16)} s")
     elif kind in (0xA4, 0xA5):
+        if kind == 0xA4:
+            state["thr"] = {}
+            state["thr_seq"] = seq
+        elif state.get("thr_seq") != seq:
+            return None
         first = 0 if kind == 0xA4 else 9
         count = 9 if kind == 0xA4 else 3
         for i in range(count):

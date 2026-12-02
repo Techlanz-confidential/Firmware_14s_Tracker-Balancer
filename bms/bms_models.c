@@ -36,8 +36,10 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick,
         return;
     }
     for (i = 0; i < 16; i++) {
+
         if ((cellMap & (1u << i)) == 0u) continue;
-        if (cells[i] <= 0 || cells[i] > 5500) {
+        if (cells[i] <= 0 || cells[i] > 5500) 
+        {
             warmup = 0;
             return;
         }
@@ -46,7 +48,8 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick,
         sum += (uint16_t)cells[i];
         count++;
     }
-    if (!started) {
+    if (!started) 
+    {
         asw_batt_soc_vol_based_est_V003_initialize();
         asw_batt_stt_machine_V002_initialize();
         started = true;

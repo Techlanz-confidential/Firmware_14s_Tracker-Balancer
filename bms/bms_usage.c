@@ -19,9 +19,10 @@ _Static_assert(sizeof(UsageRecord) == 8u && offsetof(UsageRecord, crc) == 6u, "u
 _Static_assert(USAGE_ID <= BLE_NVID_CUST_END, "usage NV ID outside customer range");
 
 static uint64_t anchor;
-static uint32_t seconds, lastAttempt;
+static uint32_t seconds;
+static uint16_t secondsToCheckpoint;
 static uint8_t status;
-static bool writable;
+
 
 void BmsUsage_Start(uint64_t now)
 {
@@ -29,14 +30,14 @@ void BmsUsage_Start(uint64_t now)
     uint8_t rc = osal_snv_read(USAGE_ID, sizeof(record), &record);
     anchor = now;
     seconds = 0;
-    writable = rc == NVINTF_NOTFOUND;
+    bool writable = rc == NVINTF_NOTFOUND;
     if (rc == SUCCESS && record.version == 1u &&
         record.crc == BmsCrc16(&record, offsetof(UsageRecord, crc))) {
         seconds = record.seconds;
         writable = true;
     }
     status = writable ? 0u : 1u;
-    lastAttempt = seconds;
+    secondsToCheckpoint = CHECKPOINT_SECONDS;
 }
 
 void BmsUsage_Update(uint64_t now)
@@ -45,13 +46,24 @@ void BmsUsage_Update(uint64_t now)
     UsageRecord record;
     if (elapsed == 0) return;
     anchor = (anchor + elapsed * TICKS_PER_SECOND) & RTC_MASK;
+    if (seconds == UINT32_MAX) return;
     seconds = elapsed > UINT32_MAX - seconds ? UINT32_MAX : seconds + (uint32_t)elapsed;
-    if (!writable || seconds - lastAttempt < CHECKPOINT_SECONDS) return;
-    lastAttempt = seconds;
+    if (status == 1u) return;
+    if (elapsed < secondsToCheckpoint) {
+        secondsToCheckpoint -= (uint16_t)elapsed;
+        return;
+    }
+    secondsToCheckpoint = CHECKPOINT_SECONDS;
     record.seconds = seconds;
     record.version = 1;
     record.crc = BmsCrc16(&record, offsetof(UsageRecord, crc));
-    status = osal_snv_write(USAGE_ID, sizeof(record), &record) == SUCCESS ? 0u : 2u;
+    UsageRecord check;
+    status = 2u;
+    if (osal_snv_write(USAGE_ID, sizeof(record), &record) == SUCCESS &&
+        osal_snv_read(USAGE_ID, sizeof(check), &check) == SUCCESS &&
+        check.version == record.version && check.seconds == record.seconds && check.crc == record.crc) {
+        status = 0u;
+    }
 }
 
 uint32_t BmsUsage_Seconds(void) { return seconds; }

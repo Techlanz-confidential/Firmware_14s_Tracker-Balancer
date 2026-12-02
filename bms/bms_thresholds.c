@@ -5,6 +5,7 @@
  */
 #include "bms_thresholds.h"
 #include "bms_crc.h"
+#include <ti/common/nv/nvintf.h>
 
 #include <stddef.h>
 #include <string.h>
@@ -145,54 +146,97 @@ uint16_t BmsThresholds_Crc(const BmsThresholds *t)
 _Static_assert(sizeof(BmsThresholds) == 24u, "threshold record payload");
 _Static_assert(sizeof(Bms_ThrRecord) == 30u, "version 1 record layout");
 
+/* Keep ID +0 readable for installed V1 images; +1 is the usage record. */
+#define SLOT_FIRST (BLE_NVID_CUST_START + 2u)
+#define SLOT_COUNT 2u
+#define SLOT_VERSION 2u
+_Static_assert(SLOT_FIRST + SLOT_COUNT - 1u <= BLE_NVID_CUST_END, "threshold NV IDs");
+typedef struct {
+    uint16_t version;
+    uint16_t sequence;
+    BmsThresholds values;
+    uint16_t crc;
+} ThresholdSlot;
+_Static_assert(sizeof(ThresholdSlot) == 30u && offsetof(ThresholdSlot, crc) == 28u, "threshold slot ABI");
+
+typedef struct {
+    ThresholdSlot latest;
+    uint8_t next;
+    bool valid;
+    bool readError;
+} SlotSelection;
+
+static void SelectSlots(SlotSelection *selection)
+{
+    ThresholdSlot record;
+    uint8_t i;
+    memset(selection, 0, sizeof(*selection));
+    for (i = 0; i < SLOT_COUNT; i++) {
+        int rc = osal_snv_read(SLOT_FIRST + i, sizeof(record), &record);
+        if (rc == NVINTF_NOTFOUND) continue;
+        if (rc != SUCCESS) {
+            selection->readError = true;
+            continue;
+        }
+        if (record.crc != BmsCrc16(&record, offsetof(ThresholdSlot, crc))) continue;
+        if (record.version != SLOT_VERSION) {
+            selection->readError = true;
+            continue;
+        }
+        if (!BmsThresholds_Valid(&record.values)) continue;
+        if (!selection->valid || (uint16_t)(record.sequence - selection->latest.sequence) == 1u) {
+            selection->latest = record;
+            selection->valid = true;
+            selection->next = (uint8_t)(1u - i);
+        }
+    }
+}
+
+static int ReadLegacy(BmsThresholds *out)
+{
+    Bms_ThrRecord record;
+    int rc = osal_snv_read(BMS_THR_NV_ID, sizeof(record), &record);
+    if (rc != SUCCESS) return rc;
+    if (record.version != BMS_THRESHOLDS_VERSION || record.length != sizeof(*out) ||
+        record.crc != BmsThresholds_Crc(&record.values) || !BmsThresholds_Valid(&record.values)) return -1;
+    *out = record.values;
+    return SUCCESS;
+}
+
 bool BmsThresholds_Save(const BmsThresholds *t)
 {
-    Bms_ThrRecord bms_record;
-
-    if (BmsThresholds_Valid(t) == false)
-    {
-        return false;
+    SlotSelection selection;
+    ThresholdSlot next, verified;
+    if (!BmsThresholds_Valid(t)) return false;
+    SelectSlots(&selection);
+    if (selection.readError) return false;
+    if (selection.valid) {
+        if (memcmp(t, &selection.latest.values, sizeof(*t)) == 0) return true;
+    } else {
+        BmsThresholds legacy;
+        int rc = ReadLegacy(&legacy);
+        if (rc == SUCCESS && memcmp(t, &legacy, sizeof(*t)) == 0) return true;
+        if (rc != NVINTF_NOTFOUND && rc != SUCCESS) return false;
     }
-
-    if ((BmsThresholds_Load(&bms_record.values) == BMS_THRESHOLDS_FROM_NVM) &&
-        (memcmp(t, &bms_record.values, sizeof(*t)) == 0))
-    {
-        return true;
-    }
-
-    bms_record.version = BMS_THRESHOLDS_VERSION;
-    bms_record.length = (uint16_t)sizeof(BmsThresholds);
-    bms_record.values = *t;
-    bms_record.crc = BmsThresholds_Crc(t);
-
-    return (osal_snv_write(BMS_THR_NV_ID, (osalSnvLen_t)sizeof(bms_record), &bms_record) == SUCCESS);
+    next.version = SLOT_VERSION;
+    next.sequence = selection.valid ? (uint16_t)(selection.latest.sequence + 1u) : 0u;
+    next.values = *t;
+    next.crc = BmsCrc16(&next, offsetof(ThresholdSlot, crc));
+    if (osal_snv_write(SLOT_FIRST + selection.next, sizeof(next), &next) != SUCCESS) return false;
+    return osal_snv_read(SLOT_FIRST + selection.next, sizeof(verified), &verified) == SUCCESS &&
+           memcmp(&next, &verified, sizeof(next)) == 0;
 }
 
 BmsThresholds_Source BmsThresholds_Load(BmsThresholds *out)
 {
-    Bms_ThrRecord bms_record;
-    bool bms_ok;
-
-    if (out == NULL)
-    {
-        return BMS_THRESHOLDS_FROM_NONE;
-    }
-
-    (void)memset(&bms_record, 0, sizeof(bms_record));
-
-    bms_ok = (osal_snv_read(BMS_THR_NV_ID, (osalSnvLen_t)sizeof(bms_record), &bms_record) == SUCCESS) &&
-             (bms_record.version == BMS_THRESHOLDS_VERSION) &&
-             (bms_record.length == (uint16_t)sizeof(BmsThresholds)) &&
-             (bms_record.crc == BmsThresholds_Crc(&bms_record.values)) &&
-             (BmsThresholds_Valid(&bms_record.values) == true);
-
-    if (bms_ok == true)
-    {
-        *out = bms_record.values;
+    SlotSelection selection;
+    if (out == NULL) return BMS_THRESHOLDS_FROM_NONE;
+    SelectSlots(&selection);
+    if (selection.valid) {
+        *out = selection.latest.values;
         return BMS_THRESHOLDS_FROM_NVM;
     }
-
+    if (ReadLegacy(out) == SUCCESS) return BMS_THRESHOLDS_FROM_NVM;
     BmsThresholds_Defaults(out);
-
     return BMS_THRESHOLDS_FROM_DEFAULTS;
 }

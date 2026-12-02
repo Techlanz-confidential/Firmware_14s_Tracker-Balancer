@@ -1,4 +1,6 @@
 #include "bms_models.h"
+#include "bms_ocv.h"
+#include <math.h>
 #include <assert.h>
 
 int main(void)
@@ -6,6 +8,15 @@ int main(void)
     int16_t cells[16] = {0};
     BmsModel_Result result = {0};
     unsigned i;
+    const unsigned knots[] = {3000,3170,3220,3280,3340,3400,3450,3490,3530,3570,3610,3650,3690,3730,3770,3810,3850,3900,3970,4050,4200};
+    assert(BmsOcv_Percent(2.0F) == 0 && BmsOcv_Percent(5.0F) == 100);
+    for (i = 0; i < 21; i++) {
+        assert(fabsf(BmsOcv_Percent(knots[i] / 1000.0F) - 5.0F * i) < 0.001F);
+        if (i < 20) {
+            float mid = (knots[i] + knots[i + 1]) / 2000.0F;
+            assert(fabsf(BmsOcv_Percent(mid) - (5.0F * i + 2.5F)) < 0.001F);
+        }
+    }
     for (i = 0; i < 16; i++) {
         if ((0xcfffu & (1u << i)) != 0u) cells[i] = 3740;
     }

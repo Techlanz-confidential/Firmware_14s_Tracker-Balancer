@@ -1,4 +1,5 @@
 """Exercise compact telemetry with deterministic frames and a hidden Tk window."""
+import asyncio
 import struct
 import sys
 import time
@@ -43,6 +44,31 @@ try:
     decode(bytes([0xA1, 1]) + bytes(18), state)
     decode(bytes([0xA2, 2]) + bytes(18), state)
     assert "incomplete" in decode(bytes([0xA3, 1]) + bytes(18), state)
+    async def check_settings():
+        from bms_compact_cli import FIELDS, UUID_CMD
+        values = list(range(12))
+        sent = []
+        class Board:
+            async def write_gatt_char(self, uuid, payload, response):
+                assert uuid == UUID_CMD and response
+                sent.append(payload[0])
+                if payload[0] == 0x11:
+                    values[payload[1]] = int.from_bytes(payload[2:], "little")
+                monitor.receive(None, bytes((0xA6, 3, payload[0], 0)) + bytes(16))
+                if payload[0] == 0x10:
+                    monitor.receive(None, struct.pack("<BB9H", 0xA4, 3, *values[:9]))
+                    monitor.receive(None, struct.pack("<BB3H12x", 0xA5, 3, *values[9:]))
+        monitor.client = Board()
+        await monitor.settings_command(False)
+        assert len(monitor.state["thr"]) == len(FIELDS)
+        await monitor.settings_command(True)
+        assert sent == [0x10]
+        monitor.value.delete(0, tk.END)
+        monitor.value.insert(0, "4250")
+        await monitor.settings_command(True)
+        assert sent == [0x10, 0x11, 0x10]
+        assert monitor.value.get() == "4250"
+    asyncio.run(check_settings())
 finally:
     root.destroy()
 print("Compact GUI and packet checks passed")

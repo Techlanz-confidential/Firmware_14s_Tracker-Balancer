@@ -1,51 +1,64 @@
 #include <assert.h>
 #include <string.h>
 #include "bms_thresholds.h"
+#include "bms_crc.h"
+#include "ti/common/nv/nvintf.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 
-static unsigned char record[30];
-static unsigned writes;
-static bool readable;
-static bool refuseWrite;
-
-int osal_snv_read(unsigned id, osalSnvLen_t length, void *value)
+static uint8_t records[4][30], present[4];
+static unsigned writes, tearAt = 30;
+static int readFault = -1;
+int osal_snv_read(unsigned id, osalSnvLen_t length, void *out)
 {
-    assert(id == BLE_NVID_CUST_START && length == sizeof(record));
-    if (!readable) return 1;
-    memcpy(value, record, length);
+    unsigned slot = id - BLE_NVID_CUST_START;
+    assert(slot < 4 && slot != 1 && length == 30);
+    if ((int)slot == readFault) return 1;
+    if (!present[slot]) return NVINTF_NOTFOUND;
+    memcpy(out, records[slot], length);
     return SUCCESS;
 }
-
-int osal_snv_write(unsigned id, osalSnvLen_t length, void *value)
+int osal_snv_write(unsigned id, osalSnvLen_t length, void *data)
 {
-    assert(id == BLE_NVID_CUST_START && length == sizeof(record));
-    if (refuseWrite) return 1;
+    unsigned slot = id - BLE_NVID_CUST_START;
+    assert(slot >= 2 && slot < 4 && length == 30);
     writes++;
-    memcpy(record, value, length);
-    readable = true;
-    return SUCCESS;
+    present[slot] = 1;
+    memcpy(records[slot], data, tearAt);
+    return SUCCESS; /* Even a falsely successful partial write must be caught. */
 }
-
 int main(void)
 {
-    BmsThresholds settings, loaded;
-    assert(BmsThresholds_Load(&settings) == BMS_THRESHOLDS_FROM_DEFAULTS);
-    assert(writes == 0 && BmsThresholds_Valid(&settings));
-    assert(BmsThresholds_Save(&settings) && writes == 1);
-    assert(BmsThresholds_Save(&settings) && writes == 1);
-    settings.fullChargeMv--;
-    refuseWrite = true;
-    assert(!BmsThresholds_Save(&settings));
+    BmsThresholds a, b, loaded;
+    uint16_t crc;
+    unsigned cut;
+    assert(BmsThresholds_Load(&a) == BMS_THRESHOLDS_FROM_DEFAULTS && writes == 0);
+    assert(BmsThresholds_Save(&a) && writes == 1);
+    assert(BmsThresholds_Save(&a) && writes == 1);
+    b = a;
+    b.fullChargeMv--;
+    for (cut = 0; cut < 30; cut++) {
+        memset(records[3], 0xA5, 30);
+        tearAt = cut;
+        assert(!BmsThresholds_Save(&b));
+        assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM);
+        assert(loaded.fullChargeMv == a.fullChargeMv);
+    }
+    tearAt = 30;
+    assert(BmsThresholds_Save(&b));
+    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.fullChargeMv == b.fullChargeMv);
+    records[3][4] ^= 1;
+    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.fullChargeMv == a.fullChargeMv);
+    readFault = 3;
+    assert(!BmsThresholds_Save(&b));
+    readFault = -1;
+    memset(present, 0, sizeof(present));
+    present[0] = 1;
+    records[0][0] = 1;
+    records[0][2] = sizeof(a);
+    memcpy(records[0]+4, &a, sizeof(a));
+    crc = BmsThresholds_Crc(&a);
+    memcpy(records[0]+28, &crc, sizeof(crc));
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM);
-    assert(loaded.fullChargeMv == settings.fullChargeMv + 1);
-    refuseWrite = false;
-    assert(BmsThresholds_Save(&settings) && writes == 2);
-    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM);
-    assert(memcmp(&settings, &loaded, sizeof(loaded)) == 0);
-    record[4] ^= 1;
-    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_DEFAULTS);
-    assert(writes == 2);
-    settings.covTripMv = 0;
-    assert(!BmsThresholds_Save(&settings) && writes == 2);
+    assert(BmsThresholds_Save(&b) && present[2]);
     return 0;
 }
