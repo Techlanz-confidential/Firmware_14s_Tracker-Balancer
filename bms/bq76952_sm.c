@@ -769,6 +769,9 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
                 return true;
             }
             return false;
+        case 6u:
+            Afe_Set(op, AFE_OP_DIRECT_READ, 0x0Au, 8u); /* PF Alert/Status A..D */
+            return true; /* reached only after the two slow-cycle reads */
         default: return false;
     }
 }
@@ -852,6 +855,27 @@ static void Afe_TakeStaged(void)
     Afe_BuildWrites(&thresholds);
 }
 
+/* Same bit positions as the production voltage-build fault catalogue. */
+static void Afe_UpdateFaultMap(const uint8_t pf[8])
+{
+    uint8_t a = afe_work.safety[1], b = afe_work.safety[3], c = afe_work.safety[5];
+    uint32_t faults = 0;
+    if ((a & 0x08u) || (c & 0x10u)) faults |= 1u << 0; /* COV or COV latch */
+    if (a & 0x04u) faults |= 1u << 1;                  /* CUV */
+    if (b & 0x40u) faults |= 1u << 8;                  /* internal OT */
+    if (c & 0x02u) faults |= 1u << 9;                  /* AFE host watchdog */
+    if (pf[5] & 0x10u) faults |= 1u << 10;             /* VREF */
+    if (pf[5] & 0x20u) faults |= 1u << 11;             /* VSS */
+    if (b & 0xB3u) faults |= 1u << 12;                 /* pin temperature protection */
+    if ((a & 0x0Cu) == 0x0Cu) faults |= 1u << 13;      /* open-wire indication */
+    if ((afe_work.batteryStatus & AFE_BATT_SEC_MASK) == AFE_BATT_SEC_SEALED) faults |= 1u << 14;
+    if (afe_work.batteryStatus & AFE_BATT_POR) faults |= 1u << 15;
+    if (pf[1] || pf[3] || (pf[5] & 0xCFu) || pf[7]) faults |= 1u << 28;
+    afe_work.activeAfeFaults = faults;
+    afe_work.latchedAfeFaults |= faults;
+    afe_work.faultSampleCycle = afe_work.cycles + 1u;
+}
+
 /* A finished operation's result, per state. */
 static void Afe_Absorb(void)
 {
@@ -901,6 +925,7 @@ static void Afe_Absorb(void)
                     afe_work.ntcMeasured = (afe_work.configFlags & BMS_AFE_CFG_VERIFIED) != 0u;
                     break;
                 }
+                case 6u: Afe_UpdateFaultMap(afe_result); break;
                 default: break;
             }
             break;

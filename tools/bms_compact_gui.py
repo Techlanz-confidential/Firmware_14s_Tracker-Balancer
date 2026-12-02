@@ -24,7 +24,7 @@ class Monitor:
         self.button = ttk.Button(panel, text="Connect", command=self.toggle)
         self.button.grid(row=0, column=2)
         self.rows = {}
-        for row, key in enumerate(("Connection", "AFE sampling", "Cells (mV)", "Pack", "SOC", "Battery chart state", "Temperature", "Thermistors", "Peripheral faults", "Board UTC", "Board inputs", "Usage counter",
+        for row, key in enumerate(("Connection", "AFE sampling", "Cells (mV)", "Pack", "SOC", "Battery chart state", "Temperature", "Thermistors", "Peripheral faults", "AFE fault map", "Board UTC", "Board inputs", "Usage counter",
                                    "Simulated current", "MCU uptime", "AFE cycles", "Peak SWI",
                                    "Heap", "BLE app stack", "Notification failures", "Last disconnect",
                                    "Reset register"), start=1):
@@ -236,6 +236,8 @@ class Monitor:
             self.rows["AFE cycles"].set(str(s["cycles"]))
             self.rows["Peak SWI"].set(f"{s['peak_us']} µs")
             self.rows["Notification failures"].set(str(s["notify_failures"]))
+        elif data[0] == 0xAB:
+            self.rows["AFE fault map"].set(s["afe_fault_map"])
         elif data[0] == 0xAA:
             self.rows["Peripheral faults"].set(s["peripheral_faults"])
             self.rows["Thermistors"].set(s["thermistors"])

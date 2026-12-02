@@ -5,14 +5,14 @@ The LGPT interrupt increments the 10 ms tick and posts one SWI. I2C completion a
 | Path | Budget or calculated time | How to verify |
 | --- | --- | --- |
 | One SWI invocation | 1 ms elapsed budget, including preemption | Frame A7 publishes the maximum SYSTIM TIME1U delta since boot. |
-| One 100 ms measurement cycle | Four reads of 2, 32, 2 and 2 bytes total about 4.50 ms on the wire. A slow cycle adds 6- and 18-byte reads, about 2.70 ms. | Compare completed cycle counts against MCU tick uptime across successive A7 frames. |
+| One 100 ms measurement cycle | Four reads of 2, 32, 2 and 2 bytes total about 4.50 ms on the wire. A slow cycle adds 6-, 18- and 8-byte reads, about 3.69 ms. | Compare completed cycle counts against MCU tick uptime across successive A7 frames. |
 | Transfer deadline | 5 ticks to cancel and 2 further ticks for a missing callback | Task-level reopen runs on a subsequent 333 ms timer pass. Stretching and scheduling add latency. |
-| One BLE timer pass | One 20-byte notification attempt. Four ordinary frames take 1.332 s. After four health frames, three additional 333 ms slots report RTOS memory and GAP disconnect diagnostics, model outputs and thermistors. Commands and threshold replies consume slots. | A7 reports notification API failures. Measure callback wall time and interrupt latency on the board. |
+| One BLE timer pass | One 20-byte notification attempt. Four ordinary frames take 1.332 s. After four health frames, four additional 333 ms slots report RTOS memory and GAP disconnect diagnostics, model outputs, thermistors and the AFE fault map. Commands and threshold replies consume slots. | A7 reports notification API failures. Measure callback wall time and interrupt latency on the board. |
 | MATLAB SOC and state machine | One V002 state chart and V003 SOC step per completed 100 ms acquisition cycle | Peak SWI telemetry includes both soft-float steps. Board measurement is pending. |
 
 Peak SWI duration excludes time queued before dispatch. An MCU reset clears the peak and the completed-cycle count. Simulated current in A7 is generated from the MCU RTC (8 microsecond counts), independently of the LGPT acquisition tick and AFE. It has no input into protection or SOC. All fields in a cell/status set use one captured reading.
 
-The baseline Release map used 33,346 bytes of SRAM. The FreeRTOS heap reserves 21,840 bytes of that total. Static allocation does not establish the lowest free heap or unused stack during a live connection. The requested SRAM budget is 28,672 bytes. The NVS linker reservation covers 0x7D000 through 0x7FFFF inclusive, six 2 KiB pages on this target. Application FLASH ends at the start of that reservation.
+The baseline Release map used 33,346 bytes of SRAM. The FreeRTOS heap reserves 21,840 bytes of that total. Static allocation does not establish the lowest free heap or unused stack during a live connection. The requested SRAM budget is 28,672 bytes. The NVS linker reservation covers 0x73000 through 0x75FFF inclusive, six 2 KiB pages on this target. Application FLASH ends at the start of that reservation.
 
 Host fault injection uses the production sequencer with driver responses supplied by the test. The physical bus recovery waveform, interrupt latency, core voltage regulator operation and 60-minute connected run require the dev board.
 

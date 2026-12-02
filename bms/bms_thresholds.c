@@ -10,13 +10,13 @@
 #include <stddef.h>
 #include <string.h>
 
-#include "ti/ble/stack_util/icall/app/icall_ble_api.h"
+#include "bms_nv_layout.h"
 
 /*============================================================================*/
 /*                                 LIMITS                                     */
 /*============================================================================*/
 
-#define BMS_THR_NV_ID          (BLE_NVID_CUST_START)
+#define BMS_THR_NV_ID          BMS_NV_THRESHOLD_V1
 
 #define BMS_THR_COV_MIN_MV     (4100u)
 #define BMS_THR_COV_MAX_MV     (4400u)
@@ -147,7 +147,7 @@ _Static_assert(sizeof(BmsThresholds) == 24u, "threshold record payload");
 _Static_assert(sizeof(Bms_ThrRecord) == 30u, "version 1 record layout");
 
 /* Keep ID +0 readable for installed V1 images; +1 is the usage record. */
-#define SLOT_FIRST (BLE_NVID_CUST_START + 2u)
+#define SLOT_FIRST BMS_NV_THRESHOLDS_A
 #define SLOT_COUNT 2u
 #define SLOT_VERSION 2u
 _Static_assert(SLOT_FIRST + SLOT_COUNT - 1u <= BLE_NVID_CUST_END, "threshold NV IDs");
@@ -164,6 +164,7 @@ typedef struct {
     uint8_t next;
     bool valid;
     bool readError;
+    uint8_t damaged;
 } SlotSelection;
 
 static void SelectSlots(SlotSelection *selection)
@@ -178,12 +179,27 @@ static void SelectSlots(SlotSelection *selection)
             selection->readError = true;
             continue;
         }
-        if (record.crc != BmsCrc16(&record, offsetof(ThresholdSlot, crc))) continue;
+        if (record.crc != BmsCrc16(&record, offsetof(ThresholdSlot, crc))) {
+            selection->damaged++;
+            /* If the other slot is empty, leave this one intact during recovery. */
+            if (!selection->valid) selection->next = (uint8_t)(1u - i);
+            continue;
+        }
         if (record.version != SLOT_VERSION) {
             selection->readError = true;
             continue;
         }
-        if (!BmsThresholds_Valid(&record.values)) continue;
+        if (!BmsThresholds_Valid(&record.values)) {
+            selection->readError = true;
+            continue;
+        }
+        if (selection->valid) {
+            uint16_t delta = (uint16_t)(record.sequence - selection->latest.sequence);
+            if (delta != 1u && delta != UINT16_MAX) {
+                /* Valid CRCs but contradictory history: no safe choice to overwrite. */
+                selection->readError = true;
+            }
+        }
         if (!selection->valid || (uint16_t)(record.sequence - selection->latest.sequence) == 1u) {
             selection->latest = record;
             selection->valid = true;
@@ -209,7 +225,7 @@ bool BmsThresholds_Save(const BmsThresholds *t)
     ThresholdSlot next, verified;
     if (!BmsThresholds_Valid(t)) return false;
     SelectSlots(&selection);
-    if (selection.readError) return false;
+    if (selection.readError || selection.damaged == SLOT_COUNT) return false;
     if (selection.valid) {
         if (memcmp(t, &selection.latest.values, sizeof(*t)) == 0) return true;
     } else {

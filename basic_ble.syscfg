@@ -163,7 +163,8 @@ var NVS = scripting.addModule("/ti/drivers/NVS");
 if (needsNvs)
 {
     var nvs = NVS.addInstance();
-    nvs.internalFlash.regionBase = system.getScript("/ti/ble/ble_common.js").getBondNVBaseAddress();
+    /* Main uses a fresh six-page store below both prior NV layouts. */
+    nvs.internalFlash.regionBase = 0x73000;
     nvs.internalFlash.regionSize = 0x3000;
     nvs.$name = "CONFIG_NVSINTERNAL";
 }

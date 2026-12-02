@@ -51,6 +51,9 @@ int main(void)
     readFault = 3;
     assert(!BmsThresholds_Save(&b));
     readFault = -1;
+    records[2][4] ^= 1;
+    unsigned before = writes;
+    assert(!BmsThresholds_Save(&b) && writes == before);
     memset(present, 0, sizeof(present));
     present[0] = 1;
     records[0][0] = 1;

@@ -1,0 +1,23 @@
+# Main flash layout
+
+The CC2340R53 has 2 KiB flash erase pages. Main reserves six pages from 0x73000 through 0x75FFF. Both CCS configurations set NVOCMP_NVPAGES to six. The application linker region ends immediately before page zero. The linker rejects a missing or changed Main reservation. Run `python tools/check_nvm_layout.py` on the Release map and HEX after building.
+
+| Image | First NV address | Last NV address | Physical pages |
+| --- | --- | --- | --- |
+| Previous OAD production map | 0x76000 | 0x7D7FF | 15 |
+| Previous compact branches | 0x7D000 | 0x7FFFF | 6 |
+| 14S-Traker-Main | 0x73000 | 0x75FFF | 6 |
+
+The two older layouts overlap at 0x7D000 through 0x7D7FF. The old OAD project sets a driver limit of 16 pages, but its map reserves 15. SDK 9.23 clamps the page count to the smaller of the driver limit and the NVS region. Main's reservation matches the driver limit exactly.
+
+NVOCMP owns page rotation and compaction. One page is needed for compaction. Each page has a 4-byte page header and three 4-byte compaction headers. Five data pages therefore provide at most 10,160 bytes before item headers, BLE-owned items, old versions awaiting compaction and packing losses. Actual free space depends on flash contents.
+
+| Main customer item offset | Payload bytes | Purpose |
+| --- | ---: | --- |
+| +0 | 30 | Read compatibility for V1 thresholds if present in the mounted store |
+| +1 | 8 | Hourly usage checkpoint |
+| +2 and +3 | 30 each | Alternating CRC-checked thresholds |
+
+The four live records together would use 98 payload bytes plus 28 item-header bytes. No pages are dedicated to individual records. The previous OAD firmware used the application NV namespace for its configuration, time, cycles and calibration. Main uses customer items in the BLE namespace. Raw page copies cannot migrate the two formats.
+
+A blank Main store uses defaults and starts usage at zero. Main does not import active settings or usage automatically from either previous physical region. Capture settings and back up the device before changing layouts. Page-selective programming must preserve the old stores; mass erase destroys them regardless of the HEX file. On rollback, the old OAD secondary-image download area can overlap Main, so preserve Main data before using an old OAD updater. Hardware power-cut and upgrade verification remain pending.

@@ -102,6 +102,10 @@ static void respond(void)
         }
     } else if (reg == 0x40) {
         memcpy(rx, memory + selected, txn->readCount);
+    } else if (reg == 0x0a) {
+        assert(txn->readCount == 8);
+        rx[5] = 0x30;
+        rx[7] = 1;
     } else if (reg == 0x68) {
         assert(txn->readCount == 18);
         for (unsigned n = 0; n < 9; n++) {
@@ -140,6 +144,9 @@ int main(int argc, char **argv)
                 }
                 if (mode("por") && !injected) { battery |= 8; injected = true; }
                 if (r->cycles >= 12) {
+                    uint32_t pf = (1u << 10) | (1u << 11) | (1u << 28);
+                    assert((r->activeAfeFaults & pf) == pf && (r->latchedAfeFaults & pf) == pf);
+                    assert(r->faultSampleCycle != 0);
                     uint8_t faults = BmsAfe_FaultBits();
                     assert((faults & 3u) == 0);
                     if (mode("stuck")) assert((faults & 0x20u) != 0);

@@ -114,6 +114,7 @@ static uint8_t bmsTlm_lastReason;
 static uint8_t bmsTlm_healthCount;
 static bool bmsTlm_modelDue;
 static bool bmsTlm_ntcDue;
+static bool bmsTlm_faultMapDue;
 
 void BmsTelemetry_LinkTerminated(uint16_t handle, uint8_t reason)
 {
@@ -508,10 +509,20 @@ static void BmsTlm_Timer(BLEAppUtil_timerHandle handle, BLEAppUtil_timerTermReas
         bmsTlm_thrSecond = (bmsTlm_thrSecond == false);
         bmsTlm_sendThr = bmsTlm_thrSecond; /* done after THR_B */
     }
+    else if (bmsTlm_faultMapDue)
+    {
+        bmsTlm_faultMapDue = false;
+        bmsTlm_dataValue[0] = 0xABu;
+        bmsTlm_dataValue[1] = bmsTlm_setSeq;
+        BmsTlm_Put32(&bmsTlm_dataValue[2], reading.activeAfeFaults);
+        BmsTlm_Put32(&bmsTlm_dataValue[6], reading.latchedAfeFaults);
+        BmsTlm_Put32(&bmsTlm_dataValue[10], reading.faultSampleCycle);
+    }
     else if (bmsTlm_ntcDue == true)
     {
         uint8_t pin;
         bmsTlm_ntcDue = false;
+        bmsTlm_faultMapDue = true;
         bmsTlm_dataValue[0] = BMS_TLM_FRAME_NTC;
         bmsTlm_dataValue[1] = bmsTlm_setSeq;
         for (pin = 0; pin < 6u; pin++)
