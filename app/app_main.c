@@ -140,7 +140,7 @@ void App_StackInitDoneHandler(gapDeviceInitDoneEvent_t *deviceInitDoneData)
 
     /*
      * BMS, in place of TI's sample GATT service and menu. Thresholds come from
-     * NVM (defaults stored if absent), here in the BLE task as the NV API
+     * NVM (RAM defaults if absent), here in the BLE task as the NV API
      * requires. Then the telemetry service, then the 10 ms timer and BMS
      * software interrupt, which apply and verify the thresholds on the AFE.
      */

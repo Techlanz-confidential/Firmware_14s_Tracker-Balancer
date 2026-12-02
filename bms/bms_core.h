@@ -35,6 +35,8 @@ bool BmsCore_Start(const BmsThresholds *thresholds);
  */
 bool BmsCore_GetReading(BmsAfe_Reading *out);
 
+bool BmsCore_IsRunning(void);
+
 /** @brief Milliseconds since BmsCore_Start (10 ms resolution). */
 uint32_t BmsCore_UptimeMs(void);
 uint32_t BmsCore_PeakSwiUs(void);
