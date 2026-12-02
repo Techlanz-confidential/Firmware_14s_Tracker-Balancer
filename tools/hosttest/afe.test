@@ -14,15 +14,22 @@ static uint16_t selected, battery = 0x8104;
 static uint8_t memory[65536], length[65536];
 static bool injected, sawFailed;
 static const char *scenario;
+/* REG2: the AFE's live REG12 byte, REG12_CONTROL frames that completed,
+ * and a one-shot CFGUPDATE flag for the next Battery Status read. */
+static uint8_t reg12Live;
+static unsigned reg12Writes;
+static bool cfgOnce;
 
 static bool mode(const char *name) { return strcmp(name, scenario) == 0; }
+static bool reg2(void) { return strncmp(scenario, "reg2", 4) == 0; }
+static bool stuckLike(void) { return mode("stuck") || mode("reg2_expire"); }
 uint32_t Test_NowUs(void) { static uint32_t now; return ++now; }
 void GPIO_setConfig(unsigned pin, unsigned config) { (void)pin; (void)config; }
 void GPIO_getConfig(unsigned pin, GPIO_PinConfig *config) { *config = 32 + pin; }
 unsigned GPIO_getMux(unsigned pin) { return 12 + pin; }
 void GPIO_setConfigAndMux(unsigned pin, GPIO_PinConfig config, unsigned mux)
 { assert(config == 32 + pin && mux == 12 + pin); remux++; }
-unsigned GPIO_read(unsigned pin) { return pin == 0 || !mode("stuck") || clocks >= 9; }
+unsigned GPIO_read(unsigned pin) { return pin == 0 || !stuckLike() || clocks >= 9; }
 void GPIO_write(unsigned pin, unsigned value) { if (pin == 0 && value) clocks++; }
 void I2C_init(void) {}
 void I2C_Params_init(I2C_Params *p) { memset(p, 0, sizeof(*p)); }
@@ -37,7 +44,7 @@ void I2C_close(I2C_Handle h) { assert(h == &driver && pending == NULL); }
 void I2C_cancel(I2C_Handle h)
 {
     cancels++;
-    if (!mode("held") && (!mode("stuck") || (clocks >= 9 && remux >= 2))) {
+    if (!mode("held") && (!stuckLike() || (clocks >= 9 && remux >= 2))) {
         pending->status = -1;
         driver.transferCallbackFxn(h, pending, false);
         pending = NULL;
@@ -62,9 +69,12 @@ static void respond(void)
     uint8_t reg = tx[0];
     unsigned i, sum;
     if (mode("timeout") && !cancels) return;
-    if ((mode("stuck") || mode("held")) && opens == 1) return;
+    if ((stuckLike() || mode("held")) && opens == 1) return;
     pending = NULL;
-    if (mode("nack") && !injected) {
+    if ((mode("nack") && !injected) ||
+        (mode("reg2_nack") && !injected && reg == 0x3e && txn->writeCount == 4 &&
+         (tx[1] | (tx[2] << 8)) == 0x0098) ||
+        (mode("reg2_nack2") && !injected && reg == 0x60 && !txn->readCount && selected == 0x0098)) {
         injected = true;
         txn->status = I2C_STATUS_ADDR_NACK;
         driver.transferCallbackFxn(&driver, txn, false);
@@ -95,6 +105,18 @@ static void respond(void)
     } else if (reg == 0x3e) {
         rx[0] = (uint8_t)selected;
         rx[1] = (uint8_t)(selected >> 8);
+    } else if (reg == 0x60 && !txn->readCount && selected == 0x0098) {
+        /* REG12_CONTROL: one byte, outside CONFIG_UPDATE, never while
+         * unsealed status is unknown, REG1 exactly 3.3 V on, and REG2's
+         * voltage never changed while REG2 is on. */
+        uint8_t value = memory[0x0098];
+        assert(txn->writeCount == 3 && length[0x0098] == 1 && !(battery & 9));
+        assert((battery & 0x0300) == 0x0100 || (battery & 0x0300) == 0x0200);
+        assert(tx[1] == (uint8_t)~(0x98u + value) && tx[2] == 5);
+        assert((value & 0x0f) == 0x0d && (value == 0xdd || value == 0xcd));
+        if (reg12Live & 0x10) assert((value & 0xe0) == (reg12Live & 0xe0));
+        reg12Live = value;
+        reg12Writes++;
     } else if (reg == 0x60 && !txn->readCount) {
         /* TI gauge_level2_bq76952: address + payload checksum and length. */
         assert(txn->writeCount == 3 && (battery & 1));
@@ -128,11 +150,94 @@ static void respond(void)
             rx[2*n+1] = (uint8_t)(raw >> 8);
         }
     } else if (reg == 0x12) {
-        rx[0] = (uint8_t)battery;
-        rx[1] = (uint8_t)(battery >> 8);
+        uint16_t shown = battery;
+        if (cfgOnce) { shown |= 1; cfgOnce = false; }
+        rx[0] = (uint8_t)shown;
+        rx[1] = (uint8_t)(shown >> 8);
     }
     txn->status = I2C_STATUS_SUCCESS;
     driver.transferCallbackFxn(&driver, txn, true);
+}
+
+/* REG2 scenarios: requests at cycle boundaries, checks three cycles later.
+ * @return true when the scenario has passed. */
+static bool reg2Check(const BmsAfe_Reading *r)
+{
+    static uint32_t last;
+    uint8_t power = memory[0x9236];
+    if (r->cycles == last) return false;
+    last = r->cycles;
+    assert(r->state == BMS_AFE_ST_RUN || r->state == BMS_AFE_ST_CONFIG || r->state == BMS_AFE_ST_REG2);
+    if (r->cycles == 3) {
+        assert(r->reg2Outcome == BMS_AFE_REG2_NONE || mode("reg2_expire"));
+        if (mode("reg2_cfg")) cfgOnce = true;
+        if (mode("reg2_up")) BmsAfe_RequestReg2(false);
+        else if (!mode("reg2_expire")) BmsAfe_RequestReg2(true);
+        if (mode("reg2_expire")) {
+            assert(r->reg2Outcome == BMS_AFE_REG2_EXPIRED && reg12Writes == 0);
+            assert(r->reg2Live == BMS_AFE_REG2_LIVE_POWER_UP && r->reg12Sent == 0);
+            return true;
+        }
+        return false;
+    }
+    if (r->cycles == 6) {
+        if (mode("reg2") || mode("reg2_offv") || mode("reg2_por")) {
+            assert(r->reg2Outcome == BMS_AFE_REG2_SWITCHED_ON && r->reg2Live == BMS_AFE_REG2_LIVE_ON);
+            assert(r->reg12Sent == 0xdd && reg12Live == 0xdd && reg12Writes == 1 && r->reg12Config == power);
+            if (mode("reg2_por")) { battery |= 0x0008; reg12Live = power; }
+            else BmsAfe_RequestReg2(false);
+            return false;
+        }
+        if (mode("reg2_up")) {
+            assert(r->reg2Outcome == BMS_AFE_REG2_SWITCHED_OFF && r->reg2Live == BMS_AFE_REG2_LIVE_OFF);
+            assert(r->reg12Sent == 0xcd && reg12Live == 0xcd && reg12Writes == 1);
+            return true;
+        }
+        if (mode("reg2_nack2")) {
+            /* The checksum write failed: the command may have run. Not retried. */
+            assert(r->reg2Outcome == BMS_AFE_REG2_COMM_ERROR && r->reg2Live == BMS_AFE_REG2_LIVE_UNKNOWN);
+            assert(reg12Writes == 0 && r->readsFailed != 0);
+            BmsAfe_RequestReg2(true);
+            return false;
+        }
+        assert(reg12Writes == 0 && reg12Live == power && r->reg2Live == BMS_AFE_REG2_LIVE_POWER_UP);
+        if (mode("reg2_sealed")) assert(r->reg2Outcome == BMS_AFE_REG2_NOT_UNSEALED && r->reg12Sent == 0);
+        else if (mode("reg2_reg1")) assert(r->reg2Outcome == BMS_AFE_REG2_REG1_UNEXPECTED && r->reg12Sent == 0);
+        else if (mode("reg2_voltage")) assert(r->reg2Outcome == BMS_AFE_REG2_VOLTAGE && r->reg12Sent == 0);
+        else if (mode("reg2_cfg")) assert(r->reg2Outcome == BMS_AFE_REG2_CONFIG_PENDING && r->reg12Sent == 0);
+        else if (mode("reg2_nack")) assert(r->reg2Outcome == BMS_AFE_REG2_COMM_ERROR && r->readsFailed != 0);
+        else assert(0 && "unknown REG2 scenario");
+        return false;
+    }
+    if (r->cycles == 9) {
+        if (mode("reg2_por")) {
+            assert(r->reg2Outcome == BMS_AFE_REG2_REVERTED && r->reg2Live == BMS_AFE_REG2_LIVE_POWER_UP);
+            assert(configEntries == 2 && reg12Writes == 1 && r->configFlags == 3);
+            return true;
+        }
+        if (mode("reg2_nack2")) {
+            assert(r->reg2Outcome == BMS_AFE_REG2_SWITCHED_ON && r->reg2Live == BMS_AFE_REG2_LIVE_ON);
+            assert(reg12Writes == 1 && reg12Live == 0xdd);
+            return true;
+        }
+        if (mode("reg2") || mode("reg2_offv")) {
+            assert(r->reg2Outcome == BMS_AFE_REG2_SWITCHED_OFF && r->reg2Live == BMS_AFE_REG2_LIVE_OFF);
+            assert(r->reg12Sent == 0xcd && reg12Live == 0xcd && reg12Writes == 2);
+            /* A newer request replaces one not yet started. */
+            BmsAfe_RequestReg2(true);
+            BmsAfe_RequestReg2(false);
+            return false;
+        }
+        /* Refusals are never retried on their own. */
+        assert(reg12Writes == 0);
+        return true;
+    }
+    if (r->cycles == 12) {
+        assert(r->reg2Outcome == BMS_AFE_REG2_SWITCHED_OFF && reg12Writes == 3 && reg12Live == 0xcd);
+        assert(r->configFlags == 3 && sleepDisables == 1);
+        return true;
+    }
+    return false;
 }
 
 int main(int argc, char **argv)
@@ -144,7 +249,13 @@ int main(int argc, char **argv)
     scenario = argv[1];
     length[1] = 2; memory[1] = 0x95; memory[2] = 0x76;
     length[0x9303] = 1; /* DA Configuration */
-    if (mode("sealed")) battery = 0x8304;
+    if (mode("sealed") || mode("reg2_sealed")) battery = 0x8304;
+    /* REG12 Config as the AFE powers up; the live REG2 starts there. */
+    length[0x9236] = 1;
+    memory[0x9236] = mode("reg2_reg1") ? 0x0b : mode("reg2_voltage") ? 0x1d
+                   : mode("reg2_up") ? 0xdd : mode("reg2_offv") ? 0xed : 0x0d;
+    reg12Live = memory[0x9236];
+    if (mode("reg2_expire")) BmsAfe_RequestReg2(true);
     BmsThresholds_Defaults(&thresholds);
     assert(BmsAfe_Open(0, &thresholds));
     for (tick = 0; tick < 10000; tick++) {
@@ -152,6 +263,11 @@ int main(int argc, char **argv)
             if (BmsAfe_Step(tick)) {
                 const BmsAfe_Reading *r = BmsAfe_Latest();
                 if (r->readsFailed) sawFailed = true;
+                if (reg2()) {
+                    if (reg2Check(r)) return 0;
+                    if (r->cycles > 14) assert(0 && "REG2 scenario never finished");
+                    continue;
+                }
                 if (mode("sealed") && r->cycles == 1) {
                     battery |= 0x8004; /* sealed reset may reload the Power Config default */
                     thresholds.fullChargeMv--;
@@ -183,7 +299,8 @@ int main(int argc, char **argv)
                     return 0;
                 }
             }
-            if (BmsAfe_NeedsRecovery() && tick % 33 == 0 && wake == 0) BmsAfe_Recover();
+            if (BmsAfe_NeedsRecovery() && tick % 33 == 0 && wake == 0 &&
+                (!mode("reg2_expire") || tick > 700)) BmsAfe_Recover();
             if (mode("held") && tick == 1000) {
                 assert(BmsAfe_NeedsRecovery() && pending != NULL && opens == 1 && cancels > 1);
                 return 0;

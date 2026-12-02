@@ -38,6 +38,9 @@
  *                 [16..19] parent sample cycle.
  *  0xAB AFE fault map: active [2..5], latched [6..9], sample cycle [10..13].
  *       Original production bit numbering. A zero cycle means no sample yet.
+ *       REG2: [14] last request outcome (BmsAfe_Reg2Outcome), [15] commanded
+ *       state (BmsAfe_Reg2Live), [16] REG12 Config as read, [17] last
+ *       REG12_CONTROL byte sent (0 = none since boot).
  * Cells are the used AFE inputs (thresholds cellMap) in channel order.
  *
  * Commands on 0xFFF3 are four bytes except 0x13 (nine bytes).
@@ -48,6 +51,8 @@
  *  0x11 id lo hi    set thresholds field id (0..11) to value; the whole set
  *                   is validated, stored to NVM, applied and verified on the AFE
  *  0x12 0 0 0       restore defaults (stored, applied)
+ *  0x15 s 0 0       REG2 off (s = 0) or on (s = 1); the ACK means queued, the
+ *                   result follows in 0xAB (see bq76952_sm.h for the checks)
  * Field ids: 0 covTripMv, 1 covClearMv, 2 cuvTripMv, 3 cuvClearMv,
  * 4 covDelayMs, 5 cuvDelayMs, 6 fullChargeMv, 7 otTripDc, 8 otClearDc,
  * 9 utTripDc, 10 utClearDc, 11 cellMap.

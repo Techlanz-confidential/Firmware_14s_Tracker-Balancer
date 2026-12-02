@@ -6,11 +6,22 @@
  * Contexts:
  *  - BmsAfe_Step(): the BMS software interrupt only (bms_core.c).
  *  - BmsAfe_I2cCallback(): TI I2C driver callback (its SWI); records and wakes.
- *  - BmsAfe_Open()/BmsAfe_Recover()/BmsAfe_RequestConfig(): BLE task only.
+ *  - BmsAfe_Open()/BmsAfe_Recover()/BmsAfe_RequestConfig()/BmsAfe_RequestReg2():
+ *    BLE task only.
  *
- * Never sent: the AFE RESET subcommand, FET commands, REG0/REG1/REG2 changes.
- * On the tracker PCB the MCU runs from REG1, so any of those could cut its
- * own supply. Auto-shutdown is written off for the same reason.
+ * Never sent: the AFE RESET subcommand, FET commands, shutdown commands, any
+ * write to REG0 Config or REG12 Config (data memory). On the tracker PCB the
+ * MCU runs from REG1, so any of those could cut its own supply. Auto-shutdown
+ * is written off for the same reason.
+ *
+ * REG2 is the one supply the firmware switches, live, with REG12_CONTROL
+ * (subcommand 0x0098, RAM only; an AFE reset returns to the power-up setting).
+ * Every byte sent is REG1's power-up nibble exactly as read (it must be 0x0D:
+ * REG1 on at 3.3 V) with REG2 at 3.3 V, on (0xDD) or off (0xCD). It is sent
+ * only when the power-up setting shows REG2 off, or on at 3.3 V, so REG2's
+ * voltage is never changed while REG2 is on (TRM SLUUBY2B 6.3.2), whatever the
+ * AFE's live state is after an MCU reset. Refused when SEALED (REG12 Config
+ * cannot be read), in CONFIG_UPDATE or with an AFE reset not yet handled.
  */
 #ifndef BQ76952_SM_H
 #define BQ76952_SM_H
@@ -40,8 +51,34 @@ typedef enum
     BMS_AFE_ST_RUN = 4,     /**< Measuring every 100 ms.                            */
     BMS_AFE_ST_RECOVER = 5, /**< Waiting for the BLE task to reopen the I2C driver. */
     BMS_AFE_ST_BACKOFF = 6, /**< A failed step: retrying after a pause.             */
-    BMS_AFE_ST_WAKE = 7      /**< Volatile SLEEP_DISABLE command after initialization. */
+    BMS_AFE_ST_WAKE = 7,    /**< Volatile SLEEP_DISABLE command after initialization. */
+    BMS_AFE_ST_REG2 = 8     /**< Guarded REG12_CONTROL for a REG2 request.        */
 } BmsAfe_State;
+
+/** Result of the last REG2 request, sent in telemetry. */
+typedef enum
+{
+    BMS_AFE_REG2_NONE = 0,            /**< No request since boot.                         */
+    BMS_AFE_REG2_PENDING = 1,         /**< Accepted, not finished yet.                    */
+    BMS_AFE_REG2_SWITCHED_ON = 2,     /**< REG12_CONTROL sent with REG2 on.               */
+    BMS_AFE_REG2_SWITCHED_OFF = 3,    /**< REG12_CONTROL sent with REG2 off.              */
+    BMS_AFE_REG2_NOT_UNSEALED = 4,    /**< SEALED or not initialized: nothing sent.       */
+    BMS_AFE_REG2_CONFIG_PENDING = 5,  /**< CONFIG_UPDATE or AFE reset pending: not sent.  */
+    BMS_AFE_REG2_REG1_UNEXPECTED = 6, /**< REG1 not on at 3.3 V in REG12 Config: not sent. */
+    BMS_AFE_REG2_VOLTAGE = 7,         /**< REG2 powers up on at another voltage: not sent. */
+    BMS_AFE_REG2_COMM_ERROR = 8,      /**< An I2C step failed; not retried.               */
+    BMS_AFE_REG2_REVERTED = 9,        /**< AFE reset since: power-up setting applies.     */
+    BMS_AFE_REG2_EXPIRED = 10         /**< AFE not measuring within 5 s: not sent.        */
+} BmsAfe_Reg2Outcome;
+
+/** REG2 as last commanded, sent in telemetry. */
+typedef enum
+{
+    BMS_AFE_REG2_LIVE_POWER_UP = 0, /**< Not commanded since boot or AFE reset.          */
+    BMS_AFE_REG2_LIVE_ON = 1,
+    BMS_AFE_REG2_LIVE_OFF = 2,
+    BMS_AFE_REG2_LIVE_UNKNOWN = 3   /**< The command write failed part way.             */
+} BmsAfe_Reg2Live;
 
 /** Last error, sent in telemetry. */
 typedef enum
@@ -87,6 +124,10 @@ typedef struct
     uint8_t configFlags;                 /**< BMS_AFE_CFG_* bits.                    */
     uint8_t state;                       /**< BmsAfe_State.                          */
     uint8_t lastError;                   /**< BmsAfe_Error.                          */
+    uint8_t reg2Outcome;                 /**< BmsAfe_Reg2Outcome.                    */
+    uint8_t reg2Live;                    /**< BmsAfe_Reg2Live.                       */
+    uint8_t reg12Config;                 /**< REG12 Config (0x9236) as last read.    */
+    uint8_t reg12Sent;                   /**< Last REG12_CONTROL byte sent, 0 = none. */
 } BmsAfe_Reading;
 
 /**
@@ -115,6 +156,15 @@ void BmsAfe_Recover(void);
 
 /** @brief BLE task: new thresholds; applied and verified at the next opportunity. */
 void BmsAfe_RequestConfig(const BmsThresholds *thresholds);
+
+/**
+ * @brief BLE task: switch REG2 on or off. Taken at the start of the next
+ *        measurement cycle (after a pending threshold update), checked against
+ *        the AFE as described at the top of this file, never retried. A request
+ *        not started within 5 s (AFE not measuring) expires. A newer request
+ *        replaces one not yet started. Result in BmsAfe_Reading.reg2Outcome.
+ */
+void BmsAfe_RequestReg2(bool on);
 
 /** @brief Set by bms_core.c: posts the BMS software interrupt. */
 void BmsAfe_SetWakeFn(void (*wakeFn)(void));
