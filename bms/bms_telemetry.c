@@ -102,6 +102,7 @@ static uint8_t bmsTlm_setSeq;
 static bool bmsTlm_sendThr;
 static bool bmsTlm_thrSecond; /* THR_A sent, THR_B next */
 static volatile bool bmsTlm_commandPending;
+static uint16_t bmsTlm_commandOwner;
 static uint32_t bmsTlm_notifyFails;
 static uint16_t bmsTlm_disconnects;
 static uint8_t bmsTlm_lastReason;
@@ -109,8 +110,20 @@ static uint8_t bmsTlm_healthCount;
 static bool bmsTlm_modelDue;
 static bool bmsTlm_ntcDue;
 
-void BmsTelemetry_LinkTerminated(uint8_t reason)
+void BmsTelemetry_LinkTerminated(uint16_t handle, uint8_t reason)
 {
+    uintptr_t key = HwiP_disable();
+    if (bmsTlm_commandOwner == handle)
+    {
+        bmsTlm_commandPending = false;
+        bmsTlm_sendThr = false;
+        bmsTlm_thrSecond = false;
+    }
+    HwiP_restore(key);
+    if (bmsTlm_dataCfg != NULL)
+    {
+        GATTServApp_InitCharCfg(handle, bmsTlm_dataCfg);
+    }
     bmsTlm_lastReason = reason;
     if (bmsTlm_disconnects < UINT16_MAX)
     {
@@ -409,6 +422,7 @@ static bStatus_t BmsTlm_WriteAttr(uint16_t connHandle, gattAttribute_t *pAttr, u
             return ATT_ERR_INSUFFICIENT_RESOURCES;
         }
         memcpy(bmsTlm_cmdValue, pValue, BMS_TLM_CMD_LEN);
+        bmsTlm_commandOwner = connHandle;
         bmsTlm_commandPending = true;
         HwiP_restore(key);
         return SUCCESS;

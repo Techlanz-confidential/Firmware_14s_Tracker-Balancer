@@ -1,11 +1,12 @@
 ﻿"""Live compact BMS telemetry monitor. Run with python tools/bms_compact_gui.py."""
 import asyncio
 import time
+import struct
 import tkinter as tk
 from tkinter import ttk
 
 from bleak import BleakClient, BleakScanner
-from bms_compact_cli import UUID_DATA, decode
+from bms_compact_cli import UUID_DATA, UUID_CMD, FIELDS, SIGNED, RESULTS, decode
 
 
 class Monitor:
@@ -29,6 +30,22 @@ class Monitor:
             self.rows[key] = tk.StringVar(value="—")
             ttk.Label(panel, textvariable=self.rows[key], wraplength=520).grid(
                 row=row, column=1, columnspan=2, sticky="w")
+        settings = ttk.LabelFrame(panel, text="Protection settings", padding=6)
+        settings.grid(row=len(self.rows) + 1, column=0, columnspan=3, sticky="ew")
+        self.field = ttk.Combobox(settings, values=FIELDS, state="readonly", width=16)
+        self.field.current(0)
+        self.field.grid(row=0, column=0)
+        self.field.bind("<<ComboboxSelected>>", lambda _: self.show_value())
+        self.value = ttk.Entry(settings, width=10)
+        self.value.grid(row=0, column=1)
+        ttk.Button(settings, text="Read settings", command=lambda: self.request(False)).grid(row=0, column=2)
+        ttk.Button(settings, text="Save field", command=lambda: self.request(True)).grid(row=0, column=3)
+        self.settings_status = tk.StringVar(value="Read settings before editing.")
+        ttk.Label(settings, textvariable=self.settings_status).grid(row=1, column=0, columnspan=4, sticky="w")
+        self.client = None
+        self.operation = None
+        self.ack = None
+        self.read_done = None
         self.closing = False
         self.session = None
         self.connected = False
@@ -36,6 +53,54 @@ class Monitor:
         self.last_frame = self.last_cycle = None
         self.rows["Connection"].set("Disconnected")
         root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def show_value(self):
+        current = self.state.get("thr", {}).get(self.field.get())
+        self.value.delete(0, tk.END)
+        if current is not None:
+            self.value.insert(0, str(current))
+
+    def request(self, save):
+        if not self.connected or self.client is None:
+            self.settings_status.set("Connect to the board first.")
+            return
+        if self.operation is None or self.operation.done():
+            self.operation = asyncio.create_task(self.settings_command(save))
+
+    async def settings_command(self, save):
+        try:
+            if save:
+                name = self.field.get()
+                if len(self.state.get("thr", {})) != len(FIELDS):
+                    self.settings_status.set("Read the board settings first.")
+                    return
+                value = int(self.value.get(), 0)
+                if value == self.state["thr"][name]:
+                    self.settings_status.set("Value already saved.")
+                    return
+                payload = bytes((0x11, FIELDS.index(name))) + struct.pack("<h" if name in SIGNED else "<H", value)
+                await self.send_settings(payload)
+            self.read_done = asyncio.get_running_loop().create_future()
+            await self.send_settings(bytes((0x10, 0, 0, 0)))
+            await asyncio.wait_for(self.read_done, 5)
+            self.show_value()
+            self.settings_status.set("Settings read back from board.")
+        except (ValueError, struct.error):
+            self.settings_status.set("Enter a valid integer for this field.")
+        except asyncio.TimeoutError:
+            self.settings_status.set("Board response timed out. Read settings to verify.")
+        except Exception as exc:
+            self.settings_status.set(str(exc))
+        finally:
+            self.ack = None
+            self.read_done = None
+
+    async def send_settings(self, payload):
+        self.ack = asyncio.get_running_loop().create_future()
+        await self.client.write_gatt_char(UUID_CMD, payload, response=True)
+        cmd, result = await asyncio.wait_for(self.ack, 5)
+        if cmd != payload[0] or result != 0:
+            raise RuntimeError(RESULTS.get(result, f"Unexpected response {result}"))
 
     def close(self):
         self.closing = True
@@ -63,6 +128,7 @@ class Monitor:
                 for value in self.rows.values():
                     value.set("—")
                 await client.start_notify(UUID_DATA, self.receive)
+                self.client = client
                 self.connected = True
                 self.button.configure(text="Disconnect")
                 self.rows["Connection"].set("Connected · waiting for telemetry")
@@ -73,6 +139,10 @@ class Monitor:
         except Exception as exc:
             self.rows["Connection"].set(f"Connection error · {exc}")
         finally:
+            self.client = None
+            if self.operation and not self.operation.done():
+                self.operation.cancel()
+            self.settings_status.set("Read settings after connecting.")
             self.connected = False
             self.button.configure(text="Connect")
             self.session = None
@@ -82,7 +152,11 @@ class Monitor:
             return
         now = time.monotonic()
         prev = self.state.get("cycles")
-        decode(data, self.state)
+        decoded = decode(data, self.state)
+        if data[0] == 0xA6 and self.ack and not self.ack.done():
+            self.ack.set_result((data[2], data[3]))
+        if data[0] == 0xA5 and decoded and self.read_done and not self.read_done.done():
+            self.read_done.set_result(True)
         self.last_frame = now
         s = self.state
         if data[0] == 0xA7:

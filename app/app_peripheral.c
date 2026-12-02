@@ -177,7 +177,7 @@ void Peripheral_GAPConnEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData)
         {
             const gapTerminateLinkEvent_t *terminated = (const gapTerminateLinkEvent_t *)pMsgData;
             BmsCore_SetConnected(linkDB_NumActive() != 0u);
-            BmsTelemetry_LinkTerminated(terminated->reason);
+            BmsTelemetry_LinkTerminated(terminated->connectionHandle, terminated->reason);
             BleConfig_startAdvSets(peripheralAdvHandles, NULL, BLE_CONFIG_NUM_ADV_SETS);
             break;
         }

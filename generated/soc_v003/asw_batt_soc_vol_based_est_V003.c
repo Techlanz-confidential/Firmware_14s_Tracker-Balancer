@@ -44,69 +44,10 @@ DW_l5 rtDW_l;
 /* Real-time model */
 static RT_MODEL_d rtM_j_;
 RT_MODEL_d *const rtM_j = &rtM_j_;
-static real32_T look1_iflf_binlx(real32_T u0, const real32_T bp0[], const
-  real32_T table[], uint32_T maxIndex);
+#include "../../bms/bms_ocv.h"
 static void socfromocv(real32_T rtasw_batt_soc_vol_base_u_Vcell, real32_T
   *rtasw_batt_soc_vol_based__y_soc);
 static void rate_scheduler(void);
-static real32_T look1_iflf_binlx(real32_T u0, const real32_T bp0[], const
-  real32_T table[], uint32_T maxIndex)
-{
-  real32_T frac;
-  real32_T yL_0d0;
-  uint32_T iLeft;
-
-  /* Column-major Lookup 1-D
-     Search method: 'binary'
-     Use previous index: 'off'
-     Interpolation method: 'Linear point-slope'
-     Extrapolation method: 'Linear'
-     Use last breakpoint for index at or above upper limit: 'off'
-     Remove protection against out-of-range input in generated code: 'off'
-   */
-  /* Prelookup - Index and Fraction
-     Index Search method: 'binary'
-     Extrapolation method: 'Linear'
-     Use previous index: 'off'
-     Use last breakpoint for index at or above upper limit: 'off'
-     Remove protection against out-of-range input in generated code: 'off'
-   */
-  if (u0 <= bp0[0U]) {
-    iLeft = 0U;
-    frac = (u0 - bp0[0U]) / (bp0[1U] - bp0[0U]);
-  } else if (u0 < bp0[maxIndex]) {
-    uint32_T bpIdx;
-    uint32_T iRght;
-
-    /* Binary Search */
-    bpIdx = maxIndex >> 1U;
-    iLeft = 0U;
-    iRght = maxIndex;
-    while (iRght - iLeft > 1U) {
-      if (u0 < bp0[bpIdx]) {
-        iRght = bpIdx;
-      } else {
-        iLeft = bpIdx;
-      }
-
-      bpIdx = (iRght + iLeft) >> 1U;
-    }
-
-    frac = (u0 - bp0[iLeft]) / (bp0[iLeft + 1U] - bp0[iLeft]);
-  } else {
-    iLeft = maxIndex - 1U;
-    frac = (u0 - bp0[maxIndex - 1U]) / (bp0[maxIndex] - bp0[maxIndex - 1U]);
-  }
-
-  /* Column-major Interpolation 1-D
-     Interpolation method: 'Linear point-slope'
-     Use last breakpoint for index at or above upper limit: 'off'
-     Overflow mode: 'wrapping'
-   */
-  yL_0d0 = table[iLeft];
-  return (table[iLeft + 1U] - yL_0d0) * frac + yL_0d0;
-}
-
 /*
  *         This function updates active task flag for each subrate.
  *         The function is called at model base rate, hence the
@@ -129,8 +70,7 @@ static void socfromocv(real32_T rtasw_batt_soc_vol_base_u_Vcell, real32_T
   *rtasw_batt_soc_vol_based__y_soc)
 {
   /* Lookup_n-D: '<S15>/ocv_soc' */
-  *rtasw_batt_soc_vol_based__y_soc = look1_iflf_binlx
-    (rtasw_batt_soc_vol_base_u_Vcell, rtConstP.pooled5, rtConstP.pooled4, 110U);
+  *rtasw_batt_soc_vol_based__y_soc = BmsOcv_Percent(rtasw_batt_soc_vol_base_u_Vcell);
 }
 
 /* Model step function */
@@ -181,8 +121,7 @@ void asw_batt_soc_vol_based_est_V003_step(void)
       /* Lookup_n-D: '<S1>/ocv_soc' incorporates:
        *  Saturate: '<S14>/Saturation'
        */
-      rtDW_l.ocv_soc = look1_iflf_binlx(rtDW_l.Saturation, rtConstP.pooled5,
-        rtConstP.pooled4, 110U);
+      rtDW_l.ocv_soc = BmsOcv_Percent(rtDW_l.Saturation);
     }
 
     /* SampleTimeMath: '<S7>/TSamp' incorporates:

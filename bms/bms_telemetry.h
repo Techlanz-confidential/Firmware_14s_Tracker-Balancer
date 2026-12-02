@@ -58,7 +58,7 @@ extern "C"
 #endif
 
 /** Record the GAP termination reason in RAM for the next connection. */
-void BmsTelemetry_LinkTerminated(uint8_t reason);
+void BmsTelemetry_LinkTerminated(uint16_t handle, uint8_t reason);
 
 /**
  * @brief BLE task, from App_StackInitDoneHandler: register the service and

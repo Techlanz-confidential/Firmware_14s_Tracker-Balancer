@@ -2,11 +2,11 @@
  * @file  bms_thresholds.h
  * @brief Protection thresholds: defaults, range checks and the NVM record.
  *
- * One record in TI's NV store (osal_snv, ID BLE_NVID_CUST_START), with a
- * version, its own length and a CRC-16. Load and save only from the BLE
+ * Two alternating records in TI's NV store (customer IDs +2 and +3).
+ * The original V1 record at customer ID +0 is readable across upgrades. Load and save only from the BLE
  * application task: the NV API runs through ICall, which belongs to it.
  *
- * The AFE engine (bq76952_sm.c) turns these into BQ76952 data-memory codes,
+ * The AFE engine (bq76952_sm.c) turns supported fields into data-memory codes,
  * writes them inside CONFIG_UPDATE and reads them back before trusting them.
  */
 #ifndef BMS_THRESHOLDS_H
