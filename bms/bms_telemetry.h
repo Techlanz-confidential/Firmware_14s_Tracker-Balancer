@@ -27,6 +27,8 @@
  *                 [10..11] BLE application task stack minimum free bytes,
  *                 [12..13] disconnect count since boot, [14] last GAP reason,
  *                 [16..19] raw PMCTL reset reason.
+ *  0xA9 MODEL   : [2] SOC percent, [3] estimator state, [4] chart state,
+ *                 [5] ready after 20 valid samples, [6..9] sample cycle.
  * Cells are the used AFE inputs (thresholds cellMap) in channel order.
  *
  * Commands, written to 0xFFF3 (4 bytes):

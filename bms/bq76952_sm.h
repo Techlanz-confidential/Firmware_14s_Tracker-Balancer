@@ -21,6 +21,7 @@
 #include <ti/drivers/I2C.h>
 
 #include "bms_thresholds.h"
+#include "bms_models.h"
 
 #ifdef __cplusplus
 extern "C"
@@ -64,6 +65,8 @@ typedef enum
 /** One finished measurement cycle (published by bms_core.c). */
 typedef struct
 {
+    uint16_t cellMap;
+    BmsModel_Result model; /* populated by the core on publication */
     int16_t channelMv[BMS_AFE_CHANNELS]; /**< VC1..VC16, mV (raw, signed).           */
     uint16_t batteryStatus;              /**< Battery Status (0x12).                 */
     uint16_t alarmStatus;                /**< Alarm Status (0x62).                   */

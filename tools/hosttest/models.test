@@ -1,0 +1,24 @@
+#include "bms_models.h"
+#include <assert.h>
+
+int main(void)
+{
+    int16_t cells[16] = {0};
+    BmsModel_Result result = {0};
+    unsigned i;
+    for (i = 0; i < 16; i++) {
+        if ((0xcfffu & (1u << i)) != 0u) cells[i] = 3740;
+    }
+    for (i = 1; i <= 100; i++) {
+        BmsModels_Step(cells, 0xcfff, 10u*i, true, &result);
+        assert(result.ready == (i >= 20));
+        assert(result.socPercent <= 100);
+    }
+    assert(result.socPercent > 0 && result.estimatorState != 0);
+    BmsModels_Step(cells, 0xcfff, 2000, true, &result);
+    assert(!result.ready);
+    cells[0] = 0;
+    BmsModels_Step(cells, 0xcfff, 2010, true, &result);
+    assert(!result.ready);
+    return 0;
+}

@@ -20,3 +20,11 @@ with tempfile.TemporaryDirectory() as tmp:
     for scenario in ("nack", "timeout", "stuck", "checksum", "mismatch", "persistent", "sealed", "por"):
         subprocess.run([afe, scenario], check=True)
         print(f"AFE {scenario} passed")
+    model_dir = bms.parent / "generated" / "soc_v003"
+    models = Path(tmp) / "models.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-I", str(bms),
+                    "-x", "c", str(here / "models.test"), str(bms / "bms_models.c"),
+                    str(bms / "bms_chart.c"), *map(str, sorted(model_dir.glob("*.c"))),
+                    "-lm", "-o", str(models)], check=True)
+    subprocess.run([models], check=True)
+    print("State chart and SOC tests passed")

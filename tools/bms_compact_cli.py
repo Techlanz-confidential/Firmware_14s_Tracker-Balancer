@@ -33,6 +33,11 @@ def decode(frame, state):
     if len(frame) != 20:
         return None
     kind, seq = frame[0], frame[1]
+    if kind == 0xA9:
+        soc, estimator, battery, ready, cycle = struct.unpack_from("<BBBBI", frame, 2)
+        state.update(soc=soc, estimator=estimator, battery_state=battery, model_ready=bool(ready))
+        value = f"{soc}%" if ready else "awaiting valid samples"
+        return f"Sample {cycle} | SOC {value} | estimator {estimator} | battery chart state {battery}"
     if kind == 0xA8:
         free, lowest, stack, drops, reason, reset = struct.unpack_from("<IIHHBxI", frame, 2)
         state.update(heap_free=free, heap_min=lowest, stack_min=stack, drops=drops,

@@ -36,6 +36,7 @@
 
 static LGPTimerLPF3_Handle core_timer;
 static SwiP_Struct core_swi;
+static volatile bool core_connected;
 static volatile uint32_t core_tick;
 static volatile uint32_t core_peakSwiUs;
 
@@ -78,6 +79,8 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
     {
         core_seq++;
         core_snapshot = *BmsAfe_Latest();
+        BmsModels_Step(core_snapshot.channelMv, core_snapshot.cellMap, core_tick,
+                       core_connected, &core_snapshot.model);
         core_seq++;
         core_haveReading = true;
     }
@@ -183,4 +186,9 @@ void BmsCore_ServiceFromTask(void)
         BmsAfe_Recover();
         SwiP_post(&core_swi); /* let the engine continue at once */
     }
+}
+
+void BmsCore_SetConnected(bool connected)
+{
+    core_connected = connected;
 }

@@ -41,6 +41,7 @@
 #define BMS_TLM_FRAME_STATUS   (0xA3u)
 #define BMS_TLM_FRAME_THR_A    (0xA4u)
 #define BMS_TLM_FRAME_THR_B    (0xA5u)
+#define BMS_TLM_FRAME_MODEL    (0xA9u)
 #define BMS_TLM_FRAME_MEMORY   (0xA8u)
 #define BMS_TLM_FRAME_HEALTH   (0xA7u)
 #define BMS_TLM_FRAME_ACK      (0xA6u)
@@ -103,6 +104,7 @@ static uint32_t bmsTlm_notifyFails;
 static uint16_t bmsTlm_disconnects;
 static uint8_t bmsTlm_lastReason;
 static uint8_t bmsTlm_healthCount;
+static bool bmsTlm_modelDue;
 
 void BmsTelemetry_LinkTerminated(uint8_t reason)
 {
@@ -173,7 +175,7 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
     uint32_t uptimeS;
 
     (void)memset(cells, 0, sizeof(cells));
-    (void)BmsTlm_Cells(r, bmsTlm_thresholds.cellMap, cells); /* unused cells stay 0 */
+    (void)BmsTlm_Cells(r, r->cellMap, cells); /* unused cells stay 0 */
 
     switch (type)
     {
@@ -460,9 +462,21 @@ static void BmsTlm_Timer(BLEAppUtil_timerHandle handle, BLEAppUtil_timerTermReas
         bmsTlm_thrSecond = (bmsTlm_thrSecond == false);
         bmsTlm_sendThr = bmsTlm_thrSecond; /* done after THR_B */
     }
+    else if (bmsTlm_modelDue == true)
+    {
+        bmsTlm_modelDue = false;
+        bmsTlm_dataValue[0] = BMS_TLM_FRAME_MODEL;
+        bmsTlm_dataValue[1] = bmsTlm_setSeq;
+        bmsTlm_dataValue[2] = reading.model.socPercent;
+        bmsTlm_dataValue[3] = reading.model.estimatorState;
+        bmsTlm_dataValue[4] = reading.model.batteryState;
+        bmsTlm_dataValue[5] = reading.model.ready;
+        BmsTlm_Put32(&bmsTlm_dataValue[6], reading.cycles);
+    }
     else if (bmsTlm_healthCount >= 4u)
     {
         BmsTlm_BuildMemory();
+        bmsTlm_modelDue = true;
         bmsTlm_healthCount = 0u;
     }
     else
