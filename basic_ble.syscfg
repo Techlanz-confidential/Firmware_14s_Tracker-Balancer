@@ -257,3 +257,14 @@ const bmsLGPT = scripting.addModule("/ti/drivers/LGPTimer", {}, false);
 const bmsLGPT1 = bmsLGPT.addInstance();
 bmsLGPT1.$name = "CONFIG_LGPT_BMS";
 bmsLGPT1.timer.$assign = "LGPT0";
+/* Tracker input wiring on the dev-board header. */
+const bmsGpio = scripting.addModule("/ti/drivers/GPIO");
+const bmsSwitch = bmsGpio.addInstance();
+bmsSwitch.$name = "CONFIG_GPIO_PUSH_IN";
+bmsSwitch.pull = "Pull Up";
+bmsSwitch.gpioPin.$assign = "DIO2_A3";
+const bmsAlert = bmsGpio.addInstance();
+bmsAlert.$name = "CONFIG_GPIO_ALERT_IN";
+bmsAlert.pull = "Pull Up";
+bmsAlert.interruptTrigger = "Falling Edge";
+bmsAlert.gpioPin.$assign = "DIO5_A2";

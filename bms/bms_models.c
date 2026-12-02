@@ -2,7 +2,7 @@
 #include "../generated/soc_v003/asw_batt_soc_vol_based_est_V003.h"
 #include <stddef.h>
 
-extern void BmsChart_Step(uint16_t minMv, uint16_t maxMv, bool connected);
+extern void BmsChart_Step(uint16_t minMv, uint16_t maxMv, bool connected, uint16_t buttonSeconds);
 extern void asw_batt_stt_machine_V002_initialize(void);
 extern uint8_T rtVnx_asw_batt_stt;
 real32_T rtVxx_bsw_batt_voltage;
@@ -22,7 +22,7 @@ static float median(float a, float b, float c)
 }
 
 void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick,
-                    bool connected, BmsModel_Result *result)
+                    bool connected, uint16_t buttonSeconds, BmsModel_Result *result)
 {
     uint16_t minMv = UINT16_MAX, maxMv = 0;
     uint32_t sum = 0;
@@ -71,7 +71,7 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick,
     filtered = median(history[0], history[1], mean);
     history[0] = history[1];
     history[1] = mean;
-    BmsChart_Step(minMv, maxMv, connected);
+    BmsChart_Step(minMv, maxMv, connected, buttonSeconds);
     rtVxx_bsw_batt_voltage = filtered;
     rtasw_batt_soc_volt_based_est_e = 1.0F;
     asw_batt_soc_vol_based_est_V003_step();

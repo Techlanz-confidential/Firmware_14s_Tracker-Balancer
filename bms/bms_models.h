@@ -11,5 +11,5 @@ typedef struct {
 } BmsModel_Result;
 
 void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick,
-                    bool connected, BmsModel_Result *result);
+                    bool connected, uint16_t buttonSeconds, BmsModel_Result *result);
 #endif

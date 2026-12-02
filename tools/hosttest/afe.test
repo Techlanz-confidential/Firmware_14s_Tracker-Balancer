@@ -81,6 +81,13 @@ static void respond(void)
     } else if (reg == 0x3e) {
         rx[0] = (uint8_t)selected;
         rx[1] = (uint8_t)(selected >> 8);
+    } else if (reg == 0x60 && !txn->readCount) {
+        /* TI gauge_level2_bq76952: address + payload checksum and length. */
+        assert(txn->writeCount == 3 && (battery & 1));
+        sum = (selected & 255u) + (selected >> 8);
+        for (i = 0; i < length[selected]; i++) sum += memory[selected + i];
+        assert(tx[1] == (uint8_t)(255u - (sum & 255u)));
+        assert(tx[2] == length[selected] + 4u);
     } else if (reg == 0x60 && txn->readCount) {
         sum = (selected & 255u) + (selected >> 8);
         for (i = 0; i < length[selected]; i++) sum += memory[selected + i];

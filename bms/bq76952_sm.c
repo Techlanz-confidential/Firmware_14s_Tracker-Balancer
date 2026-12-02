@@ -89,7 +89,7 @@
 #define AFE_CLEAR_HALF_US      (5u)
 #define AFE_CLEAR_PULSES       (9u)
 
-#define AFE_WRITES_MAX         (20u)
+#define AFE_WRITES_MAX         (21u)
 
 /*============================================================================*/
 /*                                  TYPES                                     */
@@ -276,6 +276,7 @@ static void Afe_BuildWrites(const BmsThresholds *t)
 
     /* Production board pin map. TS2 is disabled; only TS1 contributes to
      * device cell-temperature selection. The other four inputs report only. */
+    Afe_AddWrite(0x92FCu, 1u, 0x82u); /* ALERT open drain, active low */
     Afe_AddWrite(0x92FDu, 1u, 0x07u); /* TS1 */
     Afe_AddWrite(0x92FEu, 1u, 0x00u); /* TS2 */
     Afe_AddWrite(0x92FFu, 1u, 0x0Bu); /* TS3 */

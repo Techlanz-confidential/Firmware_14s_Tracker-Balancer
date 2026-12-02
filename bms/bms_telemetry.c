@@ -488,6 +488,8 @@ static void BmsTlm_Timer(BLEAppUtil_timerHandle handle, BLEAppUtil_timerTermReas
         bmsTlm_dataValue[4] = reading.model.batteryState;
         bmsTlm_dataValue[5] = reading.model.ready;
         BmsTlm_Put32(&bmsTlm_dataValue[6], reading.cycles);
+        BmsTlm_Put32(&bmsTlm_dataValue[10], BmsCore_AlertEdges());
+        BmsTlm_Put16(&bmsTlm_dataValue[14], BmsCore_ButtonSeconds());
     }
     else if (bmsTlm_healthCount >= 4u)
     {

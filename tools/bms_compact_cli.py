@@ -53,8 +53,10 @@ def decode(frame, state):
     if kind == 0xA9:
         soc, estimator, battery, ready, cycle = struct.unpack_from("<BBBBI", frame, 2)
         state.update(soc=soc, estimator=estimator, battery_state=battery, model_ready=bool(ready))
+        alerts, held = struct.unpack_from("<IH", frame, 10)
+        state.update(alert_edges=alerts, button_seconds=held)
         value = f"{soc}%" if ready else "awaiting valid samples"
-        return f"Sample {cycle} | SOC {value} | estimator {estimator} | battery chart state {battery}"
+        return f"Sample {cycle} | SOC {value} | estimator {estimator} | battery chart state {battery} | ALERT edges {alerts}, SW1 held {held} s"
     if kind == 0xA8:
         free, lowest, stack, drops, reason, reset = struct.unpack_from("<IIHHBxI", frame, 2)
         state.update(heap_free=free, heap_min=lowest, stack_min=stack, drops=drops,
