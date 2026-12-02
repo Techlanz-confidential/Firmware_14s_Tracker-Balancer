@@ -1,0 +1,187 @@
+/* Fault log in NV: wear bounds, merging, wrap, reboot, damage, failed writes. */
+#include <assert.h>
+#include <string.h>
+#include "bms_fault_log.h"
+#include "bms_nv_layout.h"
+#include "ti/common/nv/nvintf.h"
+#include "ti/ble/stack_util/icall/app/icall_ble_api.h"
+
+#define DEPTH BMS_FAULT_LOG_DEPTH
+static uint8_t store[DEPTH][48], present[DEPTH];
+static unsigned writes;
+static int failWrite, tearWrite, dropWrite, failRead = -1;
+
+static unsigned slotOf(unsigned id)
+{
+    assert(id >= BMS_NV_FAULT_LOG_FIRST && id <= BMS_NV_FAULT_LOG_LAST);
+    return id - BMS_NV_FAULT_LOG_FIRST;
+}
+int osal_snv_read(unsigned id, osalSnvLen_t length, void *out)
+{
+    unsigned slot = slotOf(id);
+    assert(length == 48);
+    if ((int)slot == failRead) return 1;
+    if (!present[slot]) return NVINTF_NOTFOUND;
+    memcpy(out, store[slot], length);
+    return SUCCESS;
+}
+int osal_snv_write(unsigned id, osalSnvLen_t length, void *data)
+{
+    unsigned slot = slotOf(id);
+    assert(length == 48);
+    writes++;
+    if (failWrite) { failWrite--; return 1; }
+    if (dropWrite) { dropWrite--; return SUCCESS; } /* reports success, keeps the old record */
+    present[slot] = 1;
+    memcpy(store[slot], data, tearWrite ? 20u : length); /* a torn write keeps old bytes */
+    if (tearWrite) tearWrite--;
+    return SUCCESS;
+}
+
+static BmsAfe_Reading reading(void)
+{
+    BmsAfe_Reading r;
+    memset(&r, 0, sizeof(r));
+    r.cellMap = 0x0007;
+    r.channelMv[0] = 3300; r.channelMv[1] = 3100; r.channelMv[2] = 3500; r.channelMv[3] = 4900; /* 3 unused */
+    r.stackMv = 9900;
+    r.activeAfeFaults = 0x8002;
+    r.batteryStatus = 0x0208; r.alarmStatus = 0x1234;
+    r.safety[1] = 0x04; r.safety[3] = 0x40; r.safety[5] = 0x02;
+    r.ntcMeasured = true;
+    r.ntcDc[0] = 250; r.ntcDc[1] = -999 /* TS2 disabled, ignored */; r.ntcDc[2] = 260;
+    r.ntcDc[3] = 200; r.ntcDc[4] = 270; r.ntcDc[5] = 240;
+    r.dieTempDc = 315; r.state = 4; r.lastError = 2; r.busRecoveries = 3;
+    r.reg2Live = BMS_AFE_REG2_LIVE_ON;
+    return r;
+}
+
+static void reboot(uint32_t now) { BmsFaultLog_Init(now); }
+
+int main(void)
+{
+    BmsFaultLog_Summary s;
+    BmsAfe_Reading r = reading();
+    const BmsFaultLog_Record *rec;
+    uint32_t t, noted = 0, logged = 0, seq;
+    unsigned before, i;
+
+    /* Empty store. */
+    reboot(0);
+    BmsFaultLog_GetSummary(&s);
+    assert(s.lastSeq == 0 && s.stored == 0 && s.tokens == BMS_FAULT_LOG_BOOT_TOKENS && s.status == 0);
+    assert(BmsFaultLog_Read(0) == NULL && !BmsFaultLog_Due(100));
+
+    /* First record waits the spacing after start, then carries the reading. */
+    BmsFaultLog_Note(1u << 0);
+    assert(!BmsFaultLog_Due(9) && !BmsFaultLog_Write(&r, 0, 9, 0));
+    assert(writes == 0 && BmsFaultLog_Due(10));
+    assert(BmsFaultLog_Write(&r, 1700000000ull, 10, 0x11));
+    rec = BmsFaultLog_Read(0);
+    assert(rec && rec->seq == 1 && rec->newFaults == 1 && rec->merged == 0 && rec->epoch == 1700000000u);
+    assert(rec->uptimeS == 10 && rec->activeFaults == 0x8002 && rec->minCellMv == 3100 && rec->maxCellMv == 3500);
+    assert(rec->stack10mV == 990 && rec->minNtcDc == 200 && rec->maxNtcDc == 270 && rec->dieTempDc == 315);
+    assert(rec->safety[0] == 0x04 && rec->safety[1] == 0x40 && rec->safety[2] == 0x02);
+    assert(rec->afeState == 4 && rec->lastError == 2 && rec->busRecoveries == 3 && rec->periphFaults == 0x11);
+    assert(rec->flags == (1u | (BMS_AFE_REG2_LIVE_ON << 1)) && rec->version == 1);
+
+    /* Held during read-out: nothing is written until released. */
+    BmsFaultLog_Note(1u << 1);
+    assert(!BmsFaultLog_Due(30));
+    BmsFaultLog_Release();
+
+    /* A second batch before the write merges into the same record. */
+    BmsFaultLog_Note(1u << 2);
+    assert(BmsFaultLog_Write(&r, 0, 30, 0));
+    rec = BmsFaultLog_Read(0);
+    assert(rec && rec->seq == 2 && rec->newFaults == 6 && rec->merged == 1 && rec->epoch == 0);
+    BmsFaultLog_Release();
+
+    /* Boot tokens spent: the next waits for a refill (600 s after start). */
+    BmsFaultLog_Note(1u << 3);
+    assert(!BmsFaultLog_Due(599) && BmsFaultLog_Due(600));
+    assert(BmsFaultLog_Write(NULL, 0, 600, 0)); /* no reading yet: still logged */
+    rec = BmsFaultLog_Read(0);
+    assert(rec && rec->seq == 3 && rec->newFaults == 8 && rec->flags == 0 && rec->activeFaults == 0 && rec->minCellMv == 0);
+    BmsFaultLog_Release();
+
+    /* A fault every second for a day: writes stay bounded, nothing is lost. */
+    before = writes;
+    for (t = 601; t < 601 + 86400; t++) {
+        uint32_t bit = 1u << (t % 29);
+        BmsFaultLog_Note(bit);
+        noted |= bit;
+        if (BmsFaultLog_Due(t)) {
+            assert(BmsFaultLog_Write(&r, 0, t, 0));
+            rec = BmsFaultLog_Read(0);
+            assert(rec != NULL);
+            logged |= rec->newFaults;
+            BmsFaultLog_Release();
+        }
+    }
+    assert(writes - before <= BMS_FAULT_LOG_BURST + 86400 / BMS_FAULT_LOG_REFILL_S + 1);
+    BmsFaultLog_GetSummary(&s);
+    assert((logged | s.pendingFaults) == noted && s.mergedTotal > 1000);
+
+    /* Wrapped many times: a reboot finds the newest, every slot reads back in order. */
+    BmsFaultLog_GetSummary(&s);
+    seq = s.lastSeq;
+    assert(seq > DEPTH);
+    reboot(0);
+    BmsFaultLog_GetSummary(&s);
+    assert(s.lastSeq == seq && s.stored == DEPTH && s.status == 0 && s.pendingFaults == 0);
+    for (i = 0; i < DEPTH; i++) {
+        rec = BmsFaultLog_Read((uint8_t)i);
+        assert(rec && rec->seq == seq - i);
+        BmsFaultLog_Release();
+    }
+    assert(BmsFaultLog_Read(DEPTH) == NULL);
+
+    /* A damaged newest slot is ignored; the one before becomes the newest. */
+    store[seq % DEPTH][13] ^= 0x40;
+    reboot(0);
+    BmsFaultLog_GetSummary(&s);
+    assert(s.lastSeq == seq - 1 && s.stored == DEPTH - 1);
+    assert(BmsFaultLog_Read(0)->seq == seq - 1);
+    BmsFaultLog_Release();
+
+    /* Failed write: reported, faults kept, token spent; the retry succeeds. */
+    BmsFaultLog_Note(1u << 5);
+    failWrite = 1;
+    assert(BmsFaultLog_Due(10) && !BmsFaultLog_Write(&r, 0, 10, 0));
+    BmsFaultLog_GetSummary(&s);
+    assert(s.status == BMS_FAULT_LOG_ST_WRITE_ERROR && s.writeFailures == 1 && s.pendingFaults == (1u << 5) && s.tokens == 1);
+    assert(!BmsFaultLog_Due(15) && BmsFaultLog_Write(&r, 0, 20, 0));
+    BmsFaultLog_GetSummary(&s);
+    assert(s.status == 0 && s.lastSeq == seq && s.pendingFaults == 0 && s.tokens == 0);
+
+    /* Torn write: the read-back catches it, the sequence is not advanced. */
+    BmsFaultLog_Note(1u << 6);
+    tearWrite = 1;
+    assert(BmsFaultLog_Due(600) && !BmsFaultLog_Write(&r, 0, 600, 0));
+    BmsFaultLog_GetSummary(&s);
+    assert(s.lastSeq == seq && s.writeFailures == 2 && s.pendingFaults == (1u << 6));
+    reboot(0);
+    BmsFaultLog_GetSummary(&s);
+    assert(s.lastSeq == seq);
+
+    /* Write reported done but the slot still holds the record from one lap
+     * earlier (valid CRC, same slot): only the sequence check catches it. */
+    BmsFaultLog_Note(1u << 7);
+    assert(BmsFaultLog_Write(&r, 0, 10, 0)); /* rewrites the torn slot */
+    BmsFaultLog_Note(1u << 8);
+    dropWrite = 1;
+    assert(BmsFaultLog_Due(20) && !BmsFaultLog_Write(&r, 0, 20, 0));
+    BmsFaultLog_GetSummary(&s);
+    assert(s.lastSeq == seq + 1 && s.writeFailures == 1 && s.pendingFaults == (1u << 8));
+    reboot(0);
+    BmsFaultLog_GetSummary(&s);
+    assert(s.lastSeq == seq + 1 && s.writeFailures == 0 && s.mergedTotal == 0);
+
+    /* An unreadable slot at start is reported. */
+    failRead = 3;
+    reboot(0);
+    BmsFaultLog_GetSummary(&s);
+    assert(s.status == BMS_FAULT_LOG_ST_READ_ERROR);
+    return 0;
+}

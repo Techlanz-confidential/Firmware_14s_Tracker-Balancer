@@ -40,7 +40,11 @@
  *       Original production bit numbering. A zero cycle means no sample yet.
  *       REG2: [14] last request outcome (BmsAfe_Reg2Outcome), [15] commanded
  *       state (BmsAfe_Reg2Live), [16] REG12 Config as read, [17] last
- *       REG12_CONTROL byte sent (0 = none since boot).
+ *       REG12_CONTROL byte sent (0 = none since boot), [18..19] fault log
+ *       newest sequence, low 16 bits (changes when a record is added).
+ *  0xAC LOG     : [2] age asked for, [3] part 0..2 (0x80 = no such record or
+ *                 damaged), [4..19] bytes 16*part .. +15 of the 48-byte record
+ *                 (BmsFaultLog_Record, bms_fault_log.h, little endian).
  * Cells are the used AFE inputs (thresholds cellMap) in channel order.
  *
  * Commands on 0xFFF3 are four bytes except 0x13 (nine bytes).
@@ -53,6 +57,12 @@
  *  0x12 0 0 0       restore defaults (stored, applied)
  *  0x15 s 0 0       REG2 off (s = 0) or on (s = 1); the ACK means queued, the
  *                   result follows in 0xAB (see bq76952_sm.h for the checks)
+ *  0x16 a 0 0       fault log: record a places back (0 newest .. 31), then
+ *                   three 0xAC frames; a = 0xFF: summary only. The ACK carries
+ *                   the summary: [4..7] newest sequence, [8] stored, [9] depth,
+ *                   [10..11] write failures, [12..13] merged batches,
+ *                   [14] write tokens, [15] status (bit0 read error at start,
+ *                   bit1 last write failed), [16..19] faults waiting to be written.
  * Field ids: 0 covTripMv, 1 covClearMv, 2 cuvTripMv, 3 cuvClearMv,
  * 4 covDelayMs, 5 cuvDelayMs, 6 fullChargeMv, 7 otTripDc, 8 otClearDc,
  * 9 utTripDc, 10 utClearDc, 11 cellMap.

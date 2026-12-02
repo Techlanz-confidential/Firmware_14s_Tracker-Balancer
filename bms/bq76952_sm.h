@@ -96,6 +96,10 @@ typedef enum
     BMS_AFE_ERR_DRIVER = 10      /**< I2C driver would not open.                    */
 } BmsAfe_Error;
 
+/** Log-only fault bit (never in the AFE fault map): the BLE task reopened
+ *  the I2C driver after a stuck or abandoned transfer. */
+#define BMS_AFE_EDGE_I2C_REOPEN (1u << 31)
+
 /** Config result bits, sent in telemetry. */
 #define BMS_AFE_CFG_APPLIED  (1u << 0) /**< Written inside CONFIG_UPDATE.           */
 #define BMS_AFE_CFG_VERIFIED (1u << 1) /**< Every byte read back as written.        */
@@ -165,6 +169,12 @@ void BmsAfe_RequestConfig(const BmsThresholds *thresholds);
  *        replaces one not yet started. Result in BmsAfe_Reading.reg2Outcome.
  */
 void BmsAfe_RequestReg2(bool on);
+
+/**
+ * @brief BLE task: fault-map bits that rose since the last call (plus
+ *        BMS_AFE_EDGE_I2C_REOPEN), cleared as they are taken.
+ */
+uint32_t BmsAfe_TakeFaultEdges(void);
 
 /** @brief Set by bms_core.c: posts the BMS software interrupt. */
 void BmsAfe_SetWakeFn(void (*wakeFn)(void));

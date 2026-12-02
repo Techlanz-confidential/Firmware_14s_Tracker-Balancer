@@ -238,6 +238,8 @@ static volatile bool afe_recovered;
 /* REG2: request written by the BLE task (with interrupts off), taken by the
  * engine. The engine stamps when it first sees a request, for the expiry. */
 static volatile uint8_t afe_reg2Request;
+/* Fault bits that rose, ORed by the engine, taken by the BLE task. */
+static volatile uint32_t afe_faultEdges;
 static volatile bool afe_reg2Stamped;
 static uint32_t afe_reg2Since;
 static bool afe_reg2On; /* the request being carried out */
@@ -1037,6 +1039,7 @@ static void Afe_UpdateFaultMap(const uint8_t pf[8])
     if ((afe_work.batteryStatus & AFE_BATT_SEC_MASK) == AFE_BATT_SEC_SEALED) faults |= 1u << 14;
     if (afe_work.batteryStatus & AFE_BATT_POR) faults |= 1u << 15;
     if (pf[1] || pf[3] || (pf[5] & 0xCFu) || pf[7]) faults |= 1u << 28;
+    afe_faultEdges |= (faults & ~afe_work.activeAfeFaults); /* SWI: the task cannot interleave */
     afe_work.activeAfeFaults = faults;
     afe_work.latchedAfeFaults |= faults;
     afe_work.faultSampleCycle = afe_work.cycles + 1u;
@@ -1296,6 +1299,19 @@ void BmsAfe_RequestConfig(const BmsThresholds *thresholds)
     HwiP_restore(key);
 }
 
+uint32_t BmsAfe_TakeFaultEdges(void)
+{
+    uintptr_t key;
+    uint32_t edges;
+
+    key = HwiP_disable();
+    edges = afe_faultEdges;
+    afe_faultEdges = 0u;
+    HwiP_restore(key);
+
+    return edges;
+}
+
 void BmsAfe_RequestReg2(bool on)
 {
     uintptr_t key;
@@ -1362,6 +1378,7 @@ static void Afe_BusClear(void)
 void BmsAfe_Recover(void)
 {
     I2C_Handle handle;
+    uintptr_t key;
 
     if (BmsAfe_NeedsRecovery() == false)
     {
@@ -1404,6 +1421,10 @@ void BmsAfe_Recover(void)
 
     afe_i2c = handle;
     afe_xferPending = false;
+
+    key = HwiP_disable();
+    afe_faultEdges |= BMS_AFE_EDGE_I2C_REOPEN;
+    HwiP_restore(key);
 
     if (afe_work.busRecoveries < 255u)
     {
