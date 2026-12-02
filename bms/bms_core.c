@@ -8,6 +8,10 @@
 #include <stddef.h>
 #include <string.h>
 
+#include <ti/devices/DeviceFamily.h>
+#include DeviceFamily_constructPath(inc/hw_types.h)
+#include DeviceFamily_constructPath(inc/hw_memmap.h)
+#include DeviceFamily_constructPath(inc/hw_systim.h)
 #include <ti/drivers/dpl/SwiP.h>
 #include <ti/drivers/timer/LGPTimerLPF3.h>
 #include "ti_drivers_config.h"
@@ -33,6 +37,7 @@
 static LGPTimerLPF3_Handle core_timer;
 static SwiP_Struct core_swi;
 static volatile uint32_t core_tick;
+static volatile uint32_t core_peakSwiUs;
 
 /* Seqlock: odd while the interrupt writes; a reader retries if it changed. */
 static volatile uint32_t core_seq;
@@ -63,6 +68,9 @@ static void Core_TimerHwi(LGPTimerLPF3_Handle handle, LGPTimerLPF3_IntMask mask)
 /* The BMS software interrupt: every engine step runs here, one at a time. */
 static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
 {
+    uint32_t start = HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U);
+    uint32_t elapsed;
+
     (void)arg0;
     (void)arg1;
 
@@ -72,6 +80,12 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
         core_snapshot = *BmsAfe_Latest();
         core_seq++;
         core_haveReading = true;
+    }
+
+    elapsed = HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U) - start;
+    if (elapsed > core_peakSwiUs)
+    {
+        core_peakSwiUs = elapsed;
     }
 }
 
@@ -149,6 +163,11 @@ bool BmsCore_GetReading(BmsAfe_Reading *out)
 uint32_t BmsCore_UptimeMs(void)
 {
     return core_tick * BMS_CORE_TICK_MS;
+}
+
+uint32_t BmsCore_PeakSwiUs(void)
+{
+    return core_peakSwiUs;
 }
 
 void BmsCore_ServiceFromTask(void)

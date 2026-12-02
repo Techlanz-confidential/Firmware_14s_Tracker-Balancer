@@ -1,0 +1,51 @@
+#include <assert.h>
+#include <string.h>
+#include "bms_thresholds.h"
+#include "ti/ble/stack_util/icall/app/icall_ble_api.h"
+
+static unsigned char record[30];
+static unsigned writes;
+static bool readable;
+static bool refuseWrite;
+
+int osal_snv_read(unsigned id, osalSnvLen_t length, void *value)
+{
+    assert(id == BLE_NVID_CUST_START && length == sizeof(record));
+    if (!readable) return 1;
+    memcpy(value, record, length);
+    return SUCCESS;
+}
+
+int osal_snv_write(unsigned id, osalSnvLen_t length, void *value)
+{
+    assert(id == BLE_NVID_CUST_START && length == sizeof(record));
+    if (refuseWrite) return 1;
+    writes++;
+    memcpy(record, value, length);
+    readable = true;
+    return SUCCESS;
+}
+
+int main(void)
+{
+    BmsThresholds settings, loaded;
+    assert(BmsThresholds_Load(&settings) == BMS_THRESHOLDS_FROM_DEFAULTS);
+    assert(writes == 0 && BmsThresholds_Valid(&settings));
+    assert(BmsThresholds_Save(&settings) && writes == 1);
+    assert(BmsThresholds_Save(&settings) && writes == 1);
+    settings.fullChargeMv--;
+    refuseWrite = true;
+    assert(!BmsThresholds_Save(&settings));
+    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM);
+    assert(loaded.fullChargeMv == settings.fullChargeMv + 1);
+    refuseWrite = false;
+    assert(BmsThresholds_Save(&settings) && writes == 2);
+    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM);
+    assert(memcmp(&settings, &loaded, sizeof(loaded)) == 0);
+    record[4] ^= 1;
+    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_DEFAULTS);
+    assert(writes == 2);
+    settings.covTripMv = 0;
+    assert(!BmsThresholds_Save(&settings) && writes == 2);
+    return 0;
+}

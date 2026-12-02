@@ -18,6 +18,11 @@
  *  0xA5 THR_B   : [2..7] thresholds fields 9..11
  *  0xA6 ACK     : [2] command, [3] result (0 ok, 1 bad length, 2 bad id,
  *                 3 out of range, 4 NVM write failed, 5 unknown command)
+ *  0xA7 HEALTH  : [2..5] tick uptime ms, [6..9] completed AFE cycles at the
+ *                 start of this set, [10..13] peak SWI elapsed us since boot,
+ *                 [14..15] MCU-generated simulated current mA, [16..19]
+ *                 notification API failures. Little endian.
+ *                 Sent even if the AFE has never produced a sample.
  * Cells are the used AFE inputs (thresholds cellMap) in channel order.
  *
  * Commands, written to 0xFFF3 (4 bytes):

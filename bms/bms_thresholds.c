@@ -161,6 +161,9 @@ uint16_t BmsThresholds_Crc(const BmsThresholds *t)
     return bms_crc;
 }
 
+_Static_assert(sizeof(BmsThresholds) == 24u, "threshold record payload");
+_Static_assert(sizeof(Bms_ThrRecord) == 30u, "version 1 record layout");
+
 bool BmsThresholds_Save(const BmsThresholds *t)
 {
     Bms_ThrRecord bms_record;
@@ -170,7 +173,12 @@ bool BmsThresholds_Save(const BmsThresholds *t)
         return false;
     }
 
-    (void)memset(&bms_record, 0, sizeof(bms_record));
+    if ((BmsThresholds_Load(&bms_record.values) == BMS_THRESHOLDS_FROM_NVM) &&
+        (memcmp(t, &bms_record.values, sizeof(*t)) == 0))
+    {
+        return true;
+    }
+
     bms_record.version = BMS_THRESHOLDS_VERSION;
     bms_record.length = (uint16_t)sizeof(BmsThresholds);
     bms_record.values = *t;
@@ -205,5 +213,5 @@ BmsThresholds_Source BmsThresholds_Load(BmsThresholds *out)
 
     BmsThresholds_Defaults(out);
 
-    return (BmsThresholds_Save(out) == true) ? BMS_THRESHOLDS_FROM_DEFAULTS : BMS_THRESHOLDS_FROM_DEFAULTS_UNSAVED;
+    return BMS_THRESHOLDS_FROM_DEFAULTS;
 }

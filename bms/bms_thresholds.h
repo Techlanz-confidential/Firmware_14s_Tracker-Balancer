@@ -20,7 +20,7 @@ extern "C"
 {
 #endif
 
-/** Bumped when BmsThresholds changes shape; an older record is replaced by defaults. */
+/** Bumped when BmsThresholds changes shape; an older record loads RAM defaults. */
 #define BMS_THRESHOLDS_VERSION (1u)
 
 /** BQ76952 cell inputs used, 14S board: cells 1..12 on VC1..VC12, 13..14 on VC15..VC16. */
@@ -47,8 +47,8 @@ typedef enum
 {
     BMS_THRESHOLDS_FROM_NONE = 0,     /**< Not loaded yet.                            */
     BMS_THRESHOLDS_FROM_NVM = 1,      /**< Valid record read from NVM.                */
-    BMS_THRESHOLDS_FROM_DEFAULTS = 2, /**< No valid record; defaults stored to NVM.   */
-    BMS_THRESHOLDS_FROM_DEFAULTS_UNSAVED = 3 /**< No valid record; storing failed.    */
+    BMS_THRESHOLDS_FROM_DEFAULTS = 2, /**< No valid record; defaults loaded in RAM.   */
+    BMS_THRESHOLDS_FROM_DEFAULTS_UNSAVED = 3 /**< No valid record; legacy write failure.    */
 } BmsThresholds_Source;
 
 /** @brief The defaults (the earlier firmware's values). */
@@ -59,7 +59,7 @@ bool BmsThresholds_Valid(const BmsThresholds *t);
 
 /**
  * @brief BLE task only: read the NVM record into @p out. A missing, damaged or
- *        out-of-range record is replaced by the defaults, which are written back.
+ *        out-of-range record selects RAM defaults without a flash write.
  */
 BmsThresholds_Source BmsThresholds_Load(BmsThresholds *out);
 
