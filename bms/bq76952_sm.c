@@ -255,6 +255,7 @@ static void Afe_BuildWrites(const BmsThresholds *t)
     uint16_t cuvDelay = (uint16_t)((cuvSteps <= 3u) ? 1u : ((cuvSteps - 2u > 2047u) ? 2047u : (cuvSteps - 2u)));
     uint16_t covDelay = (uint16_t)((covSteps <= 3u) ? 1u : ((covSteps - 2u > 2047u) ? 2047u : (covSteps - 2u)));
 
+    afe_work.cellMap = t->cellMap;
     afe_writeCount = 0u;
 
     Afe_AddWrite(AFE_DM_VCELL_MODE, 2u, t->cellMap);
