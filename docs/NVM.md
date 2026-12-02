@@ -21,3 +21,7 @@ NVOCMP owns page rotation and compaction. One page is needed for compaction. Eac
 The four live records together would use 98 payload bytes plus 28 item-header bytes. No pages are dedicated to individual records. The previous OAD firmware used the application NV namespace for its configuration, time, cycles and calibration. Main uses customer items in the BLE namespace. Raw page copies cannot migrate the two formats.
 
 A blank Main store uses defaults and starts usage at zero. Main does not import active settings or usage automatically from either previous physical region. Capture settings and back up the device before changing layouts. Page-selective programming must preserve the old stores; mass erase destroys them regardless of the HEX file. On rollback, the old OAD secondary-image download area can overlap Main, so preserve Main data before using an old OAD updater. Hardware power-cut and upgrade verification remain pending.
+
+## Checking a CCS build
+
+Run `python tools/check_nvm_layout.py` after building Release. For a built Debug configuration use `--build Debug`. The checker compares the generated linker definitions, map, both CCS page-count settings and ELF reservation, then regenerates Intel HEX from the patched OUT with TI objcopy and compares every programmed address and byte. The map counts the uninitialized flashBuf0 reservation as used. Its ELF load segment has zero file bytes. CCFG at 0x4E020000 is a separate initialized device configuration region.
