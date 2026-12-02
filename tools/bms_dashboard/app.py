@@ -1,0 +1,575 @@
+"""Faults and recovery dashboard (dark). Run: python -m tools.bms_dashboard  (from the project root)."""
+from __future__ import annotations
+
+import queue
+import time
+import tkinter as tk
+from concurrent.futures import Future
+from datetime import datetime
+from tkinter import messagebox, ttk
+from typing import Callable, Optional
+
+from . import protocol as p
+
+STALE_FRAME_S = 3.0
+STALE_CYCLES_S = 3.0
+MAX_EVENTS = 300
+
+COLORS = {
+    "bg": "#0e1117", "card": "#161b22", "edge": "#262d36", "text": "#e6edf3", "muted": "#8b949e",
+    "accent": "#58a6ff", "ok": "#3fb950", "warn": "#d29922", "bad": "#f85149",
+    "chip_off": "#21262d", "chip_latched": "#3d2e0a", "chip_active": "#4a1414",
+}
+FONT = ("Segoe UI", 10)
+FONT_SMALL = ("Segoe UI", 9)
+FONT_TITLE = ("Segoe UI Semibold", 15)
+FONT_CARD = ("Segoe UI Semibold", 11)
+FONT_MONO = ("Consolas", 9)
+
+
+def uptime_text(seconds: int) -> str:
+    hours, rest = divmod(int(seconds), 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}h {minutes:02d}m {secs:02d}s"
+
+
+def when_text(record: p.LogRecord) -> str:
+    if record.epoch:
+        return datetime.fromtimestamp(record.epoch).strftime("%Y-%m-%d %H:%M:%S")
+    return f"up {uptime_text(record.uptime_s)}"
+
+
+class Card(tk.Frame):
+    def __init__(self, parent, title: str):
+        super().__init__(parent, bg=COLORS["card"], highlightbackground=COLORS["edge"], highlightthickness=1)
+        tk.Label(self, text=title, bg=COLORS["card"], fg=COLORS["text"], font=FONT_CARD,
+                 anchor="w").pack(fill="x", padx=14, pady=(10, 6))
+        self.body = tk.Frame(self, bg=COLORS["card"])
+        self.body.pack(fill="both", expand=True, padx=14, pady=(0, 12))
+
+
+class KeyValues:
+    """Two-column label grid; values can be recolored."""
+
+    def __init__(self, parent, keys: list[str]):
+        self.values: dict[str, tk.Label] = {}
+        self.keys: list[tk.Label] = []
+        for row, key in enumerate(keys):
+            label = tk.Label(parent, text=key, bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL, anchor="w")
+            label.grid(row=row, column=0, sticky="nw", padx=(0, 14), pady=1)
+            value = tk.Label(parent, text="—", bg=COLORS["card"], fg=COLORS["text"], font=FONT,
+                             anchor="w", justify="left")
+            value.grid(row=row, column=1, sticky="w", pady=1)
+            self.keys.append(label)
+            self.values[key] = value
+        parent.columnconfigure(1, weight=1)
+        parent.bind("<Configure>", self._wrap, add="+")
+
+    def _wrap(self, event) -> None:
+        """Wrap values to the card's current width."""
+        key_width = max(label.winfo_reqwidth() for label in self.keys) + 20
+        for value in self.values.values():
+            value.configure(wraplength=max(120, event.width - key_width))
+
+    def set(self, key: str, text: str, tone: str = "text") -> None:
+        self.values[key].configure(text=text, fg=COLORS[tone])
+
+    def get(self, key: str) -> str:
+        return self.values[key].cget("text")
+
+
+class Chips:
+    """One chip per fault: red while active, amber when seen since boot, dark when clear."""
+
+    def __init__(self, parent, bits: dict[int, str], columns: int = 3):
+        self.chips: dict[int, tk.Label] = {}
+        for index, (bit, name) in enumerate(sorted(bits.items())):
+            chip = tk.Label(parent, text=name, bg=COLORS["chip_off"], fg=COLORS["muted"], font=FONT_SMALL,
+                            padx=8, pady=4, anchor="w")
+            chip.grid(row=index // columns, column=index % columns, sticky="ew", padx=3, pady=3)
+            self.chips[bit] = chip
+        for column in range(columns):
+            parent.columnconfigure(column, weight=1, uniform="chip")
+
+    def show(self, active: int, latched: int) -> None:
+        for bit, chip in self.chips.items():
+            if active & (1 << bit):
+                chip.configure(bg=COLORS["chip_active"], fg=COLORS["bad"])
+            elif latched & (1 << bit):
+                chip.configure(bg=COLORS["chip_latched"], fg=COLORS["warn"])
+            else:
+                chip.configure(bg=COLORS["chip_off"], fg=COLORS["muted"])
+
+    def state(self, bit: int) -> str:
+        bg = self.chips[bit].cget("bg")
+        return {COLORS["chip_active"]: "active", COLORS["chip_latched"]: "latched"}.get(bg, "clear")
+
+
+class Dashboard:
+    def __init__(self, root: tk.Tk, link, confirm: Callable[[str, str], bool] = messagebox.askyesno):
+        self.root = root
+        self.link = link
+        self.confirm = confirm
+        self.callbacks: "queue.Queue[tuple[Callable, Future]]" = queue.Queue()
+        self.connected = False
+        self.scan_rows: dict[str, str] = {}
+        self.last_frame = 0.0
+        self.cycles: Optional[int] = None
+        self.cycles_changed = 0.0
+        self.fault_map: Optional[p.FaultMap] = None
+        self.peripheral: Optional[p.Peripheral] = None
+        self.status: Optional[p.Status] = None
+        self.memory: Optional[p.Memory] = None
+        self.log_seq16: Optional[int] = None
+        self.log_rows: dict[int, str] = {}
+        self.log_busy = False
+        self._build()
+
+    # ------------------------------------------------------------------ layout
+
+    def _build(self) -> None:
+        root = self.root
+        root.title("VouwlBatt — faults and recovery")
+        root.configure(bg=COLORS["bg"])
+        scale = root.winfo_fpixels("1i") / 96
+        width = min(root.winfo_screenwidth() - 40, int(1180 * scale))
+        height = min(root.winfo_screenheight() - int(110 * scale), int(860 * scale))  # clear of the taskbar
+        root.geometry(f"{width}x{height}+20+10")
+        root.minsize(int(900 * scale), int(600 * scale))
+        style = ttk.Style(root)
+        style.theme_use("clam")
+        style.configure("Dark.TCombobox", fieldbackground=COLORS["chip_off"], background=COLORS["chip_off"],
+                        foreground=COLORS["text"], arrowcolor=COLORS["text"], bordercolor=COLORS["edge"],
+                        lightcolor=COLORS["chip_off"], darkcolor=COLORS["chip_off"], padding=4)
+        style.map("Dark.TCombobox",
+                  fieldbackground=[("readonly", COLORS["chip_off"])], foreground=[("readonly", COLORS["text"])],
+                  selectbackground=[("readonly", COLORS["chip_off"])], selectforeground=[("readonly", COLORS["text"])])
+        root.option_add("*TCombobox*Listbox.background", COLORS["card"])
+        root.option_add("*TCombobox*Listbox.foreground", COLORS["text"])
+        root.option_add("*TCombobox*Listbox.selectBackground", "#1f3b5c")
+        root.option_add("*TCombobox*Listbox.font", FONT_SMALL)
+        style.configure("Dark.Treeview", background=COLORS["card"], fieldbackground=COLORS["card"],
+                        foreground=COLORS["text"], rowheight=int(22 * root.winfo_fpixels("1i") / 96),
+                        font=FONT_SMALL, borderwidth=0, bordercolor=COLORS["edge"],
+                        lightcolor=COLORS["card"], darkcolor=COLORS["card"])
+        style.configure("Dark.Treeview.Heading", background=COLORS["chip_off"], foreground=COLORS["muted"],
+                        font=FONT_SMALL, relief="flat")
+        style.map("Dark.Treeview", background=[("selected", "#1f3b5c")])
+
+        header = tk.Frame(root, bg=COLORS["bg"])
+        header.pack(fill="x", padx=18, pady=(14, 8))
+        tk.Label(header, text="Faults and recovery", bg=COLORS["bg"], fg=COLORS["text"],
+                 font=FONT_TITLE).pack(side="left")
+        self.pill = tk.Label(header, text="  Not connected  ", bg=COLORS["chip_off"], fg=COLORS["muted"],
+                             font=FONT_SMALL, padx=6, pady=3)
+        self.pill.pack(side="right", padx=(10, 0))
+        self.connect_button = self._button(header, "Connect", self.toggle_connection)
+        self.connect_button.pack(side="right", padx=4)
+        self._button(header, "Scan", self.scan).pack(side="right", padx=4)
+        self.device = ttk.Combobox(header, width=58, state="readonly", style="Dark.TCombobox")
+        self.device.pack(side="right", padx=4)
+
+        grid = tk.Frame(root, bg=COLORS["bg"])
+        grid.pack(fill="both", expand=True, padx=18, pady=(0, 14))
+        grid.columnconfigure(0, weight=1, uniform="col")
+        grid.columnconfigure(1, weight=1, uniform="col")
+        scale = root.winfo_fpixels("1i") / 96
+        grid.rowconfigure(1, weight=1, minsize=int(190 * scale))  # the fault log never collapses
+
+        faults = Card(grid, "Faults")
+        faults.grid(row=0, column=0, sticky="nsew", padx=(0, 8), pady=(0, 10))
+        afe_box = tk.Frame(faults.body, bg=COLORS["card"])
+        afe_box.pack(fill="x")
+        self.afe_chips = Chips(afe_box, {b: n for b, n in p.FAULT_BITS.items() if b != 31})
+        tk.Label(faults.body, text="Board", bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL,
+                 anchor="w").pack(fill="x", pady=(8, 0))
+        board_box = tk.Frame(faults.body, bg=COLORS["card"])
+        board_box.pack(fill="x")
+        self.board_chips = Chips(board_box, p.PERIPHERAL_BITS, columns=4)
+        self.fault_caption = tk.Label(faults.body, text="Red: active now · amber: seen since boot",
+                                      bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL, anchor="w")
+        self.fault_caption.pack(fill="x", pady=(8, 0))
+
+        recovery = Card(grid, "Recovery")
+        recovery.grid(row=0, column=1, sticky="nsew", padx=(8, 0), pady=(0, 10))
+        self.recovery = KeyValues(recovery.body, [
+            "Telemetry", "AFE engine", "AFE measuring", "I2C driver reopened", "Failed AFE transactions",
+            "Notification failures", "Disconnects", "MCU uptime", "Reset register", "Fault log storage"])
+
+        bottom = tk.Frame(grid, bg=COLORS["bg"])
+        bottom.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(10, 0))
+        for column in range(3):
+            bottom.columnconfigure(column, weight=1, uniform="bottom")
+        bottom.rowconfigure(0, weight=1)
+
+        reg2 = Card(bottom, "REG2 supply")
+        reg2.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        self.reg2 = KeyValues(reg2.body, ["Commanded", "Last request", "REG12 Config", "Last byte sent"])
+        buttons = tk.Frame(reg2.body, bg=COLORS["card"])
+        buttons.grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.reg2_on = self._button(buttons, "Switch on", lambda: self.request_reg2(True))
+        self.reg2_on.pack(side="left", padx=(0, 6))
+        self.reg2_off = self._button(buttons, "Switch off", lambda: self.request_reg2(False))
+        self.reg2_off.pack(side="left")
+
+        board = Card(bottom, "Board configuration")
+        board.grid(row=0, column=1, sticky="nsew", padx=8)
+        self.board = KeyValues(board.body, ["Firmware", "AFE", "Settings on the AFE", "Thresholds",
+                                            "Advertising"])
+        self._button(board.body, "Read configuration", self.read_config).grid(
+            row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
+
+        log = Card(grid, "Fault log")
+        log.grid(row=1, column=0, columnspan=2, sticky="nsew")
+        bar = tk.Frame(log.body, bg=COLORS["card"])
+        bar.pack(fill="x", pady=(0, 6))
+        self._button(bar, "Read all", self.read_log_all).pack(side="left", padx=(0, 6))
+        self.log_caption = tk.Label(bar, text="Connect to read the log", bg=COLORS["card"], fg=COLORS["muted"],
+                                    font=FONT_SMALL, anchor="w")
+        self.log_caption.pack(side="left", fill="x", expand=True)
+        columns = ("seq", "when", "new", "active", "cells", "stack", "ntc", "afe", "merged")
+        self.log_table = ttk.Treeview(log.body, columns=columns, show="headings", height=6, style="Dark.Treeview")
+        widths = (60, 150, 220, 200, 110, 70, 90, 170, 60)
+        titles = ("#", "When", "New faults", "Active then", "Cells mV", "Stack V", "NTC °C", "AFE", "Merged")
+        for column, title, width in zip(columns, titles, widths):
+            self.log_table.heading(column, text=title, anchor="w")
+            self.log_table.column(column, width=int(width * scale), anchor="w", stretch=column in ("new", "active"))
+        scroll = ttk.Scrollbar(log.body, orient="vertical", command=self.log_table.yview)
+        self.log_table.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.log_table.pack(fill="both", expand=True)
+
+        events = Card(bottom, "Events")
+        events.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
+        self.events = tk.Text(events.body, height=8, width=10, bg=COLORS["card"], fg=COLORS["text"], font=FONT_MONO,
+                              relief="flat", insertbackground=COLORS["text"], wrap="word")
+        self.events.pack(fill="both", expand=True)
+        self.events.configure(state="disabled")
+        self._set_controls()
+
+    def _button(self, parent, text: str, command) -> tk.Button:
+        return tk.Button(parent, text=text, command=command, bg=COLORS["chip_off"], fg=COLORS["text"],
+                         activebackground="#30363d", activeforeground=COLORS["text"], relief="flat",
+                         font=FONT_SMALL, padx=12, pady=4, cursor="hand2", disabledforeground="#484f58")
+
+    def _set_controls(self) -> None:
+        state = "normal" if self.connected else "disabled"
+        for button in (self.reg2_on, self.reg2_off):
+            button.configure(state=state)
+        self.connect_button.configure(text="Disconnect" if self.connected else "Connect")
+
+    # ------------------------------------------------------------------ plumbing
+
+    def later(self, future: Future, handler: Callable[[Future], None]) -> None:
+        """Run handler(future) on the Tk thread when the link's future completes."""
+        future.add_done_callback(lambda done: self.callbacks.put((handler, done)))
+
+    def pump(self) -> None:
+        """Drain link events and finished commands; call from Tk every 50 ms."""
+        while True:
+            try:
+                event = self.link.events.get_nowait()
+            except queue.Empty:
+                break
+            self.handle(event)
+        while True:
+            try:
+                handler, done = self.callbacks.get_nowait()
+            except queue.Empty:
+                break
+            handler(done)
+        self.refresh()
+
+    def note(self, text: str) -> None:
+        self.events.configure(state="normal")
+        self.events.insert("1.0", f"{time.strftime('%H:%M:%S')}  {text}\n")
+        self.events.delete(f"{MAX_EVENTS}.0", "end")
+        self.events.configure(state="disabled")
+
+    # ------------------------------------------------------------------ link events
+
+    def handle(self, event: tuple) -> None:
+        kind = event[0]
+        if kind == "scan":
+            self.add_scan(*event[1:])
+        elif kind == "link":
+            self.link_changed(event[1], event[2])
+        elif kind == "frame":
+            self.frame(event[1])
+        elif kind == "error":
+            self.note(event[1])
+
+    def add_scan(self, address: str, name: str, rssi: int, summary: Optional[p.AdvertSummary]) -> None:
+        text = f"{name or 'unnamed'}  {address}  {rssi} dBm"
+        if summary is not None:
+            soc = "SOC —" if summary.soc is None else f"SOC {summary.soc}%"
+            flag = "  FAULT" if summary.fault else ""
+            text += f"  ·  {soc}  {summary.stack_v:.2f} V{flag}"
+        selected = self.scan_rows.get(self.device.get())
+        self.scan_rows = {k: v for k, v in self.scan_rows.items() if v != address}
+        self.scan_rows[text] = address
+        self.device.configure(values=sorted(self.scan_rows))
+        if not self.device.get() or selected == address:
+            self.device.set(text)  # keep the choice when its line is refreshed
+
+    def link_changed(self, text: str, connected: bool) -> None:
+        was = self.connected
+        self.connected = connected
+        self.pill.configure(text=f"  {text}  ", bg=COLORS["chip_off"] if not connected else "#12301c",
+                            fg=COLORS["ok"] if connected else COLORS["muted"])
+        self.note(text)
+        self._set_controls()
+        if connected and not was:
+            self.last_frame = time.monotonic()
+            self.read_config()
+            self.read_log_all()
+
+    def frame(self, frame: p.Frame) -> None:
+        self.last_frame = time.monotonic()
+        body = frame.body
+        if isinstance(body, p.FaultMap):
+            self.fault_map_frame(body)
+        elif isinstance(body, p.Peripheral):
+            if self.peripheral is not None and body.active & ~self.peripheral.active:
+                self.note("Board fault: " + p.describe_mask(body.active & ~self.peripheral.active, p.PERIPHERAL_BITS))
+            self.peripheral = body
+            self.board_chips.show(body.active, body.latched)
+        elif isinstance(body, p.Status):
+            if self.status is not None and body.bus_recoveries > self.status.bus_recoveries:
+                self.note(f"I2C driver reopened (total {body.bus_recoveries})")
+            self.status = body
+        elif isinstance(body, p.Health):
+            if self.cycles != body.cycles:
+                self.cycles, self.cycles_changed = body.cycles, time.monotonic()
+            self.recovery.set("MCU uptime", uptime_text(body.uptime_ms // 1000))
+            self.recovery.set("Notification failures", str(body.notify_failures),
+                              "warn" if body.notify_failures else "text")
+        elif isinstance(body, p.Memory):
+            if self.memory is not None and body.disconnects > self.memory.disconnects:
+                self.note(f"Board saw a disconnect: {p.disconnect_text(body.last_reason)}")
+            self.memory = body
+            last = f", last {p.disconnect_text(body.last_reason)}" if body.disconnects else ""
+            self.recovery.set("Disconnects", f"{body.disconnects} since boot{last}")
+            self.recovery.set("Reset register", f"0x{body.reset_reason:08X}")
+        elif isinstance(body, p.AdvertisingStats):
+            tone = "warn" if body.refused else "text"
+            self.board.set("Advertising", f"{body.published} updates, {body.refused} refused"
+                           f" (last status 0x{body.last_status:02X}), {body.reenabled} restarts", tone)
+
+    def fault_map_frame(self, body: p.FaultMap) -> None:
+        old = self.fault_map
+        if old is not None:
+            rose = body.active & ~old.active
+            cleared = old.active & ~body.active
+            if rose:
+                self.note("Fault active: " + p.describe_mask(rose))
+            if cleared:
+                self.note("Fault cleared: " + p.describe_mask(cleared))
+            if body.reg2_outcome != old.reg2_outcome:
+                self.note("REG2: " + p.REG2_OUTCOMES.get(body.reg2_outcome, str(body.reg2_outcome)))
+        self.fault_map = body
+        self.afe_chips.show(body.active, body.latched)
+        self.fault_caption.configure(
+            text="Waiting for the first fault sample" if body.cycle == 0
+            else f"Sample {body.cycle} · red: active now · amber: seen since boot")
+        outcome = p.REG2_OUTCOMES.get(body.reg2_outcome, str(body.reg2_outcome))
+        refused = body.reg2_outcome >= 4 and body.reg2_outcome != 9
+        self.reg2.set("Commanded", p.REG2_LIVE.get(body.reg2_live, str(body.reg2_live)),
+                      "warn" if body.reg2_live == 3 else "text")
+        self.reg2.set("Last request", outcome, "bad" if refused else "text")
+        self.reg2.set("REG12 Config", self.reg12_text(body.reg12_config))
+        self.reg2.set("Last byte sent", "none since boot" if body.reg12_sent == 0 else f"0x{body.reg12_sent:02X}")
+        if self.log_seq16 is not None and body.log_seq16 != self.log_seq16 and not self.log_busy:
+            self.read_log_newest()
+        self.log_seq16 = body.log_seq16
+
+    @staticmethod
+    def reg12_text(value: int) -> str:
+        volts = {0: "1.8", 1: "1.8", 2: "1.8", 3: "1.8", 4: "2.5", 5: "3.0", 6: "3.3", 7: "5.0"}
+        reg1 = f"REG1 {'on' if value & 1 else 'off'} {volts[(value >> 1) & 7]} V"
+        reg2 = f"REG2 {'on' if value & 0x10 else 'off'} {volts[(value >> 5) & 7]} V"
+        return f"0x{value:02X} · {reg1} · {reg2} (power-up)"
+
+    # ------------------------------------------------------------------ periodic view
+
+    def refresh(self) -> None:
+        now = time.monotonic()
+        if not self.connected:
+            self.recovery.set("Telemetry", "not connected", "muted")
+        elif now - self.last_frame > STALE_FRAME_S:
+            self.recovery.set("Telemetry", f"no frame for {now - self.last_frame:.0f} s", "bad")
+        else:
+            self.recovery.set("Telemetry", "live", "ok")
+        if self.status is not None:
+            state = p.AFE_STATES.get(self.status.afe_state, str(self.status.afe_state))
+            error = p.AFE_ERRORS.get(self.status.last_error, str(self.status.last_error))
+            tone = "ok" if self.status.afe_state == 4 and self.status.last_error == 0 else "warn"
+            self.recovery.set("AFE engine", f"{state} · last error: {error}", tone)
+            self.recovery.set("I2C driver reopened", str(self.status.bus_recoveries),
+                              "warn" if self.status.bus_recoveries else "text")
+            self.recovery.set("Failed AFE transactions", str(self.status.failed_reads),
+                              "warn" if self.status.failed_reads else "text")
+        if self.cycles is not None and self.connected:
+            stalled = now - self.cycles_changed > STALE_CYCLES_S
+            self.recovery.set("AFE measuring", f"stalled at cycle {self.cycles}" if stalled
+                              else f"advancing (cycle {self.cycles})", "bad" if stalled else "ok")
+
+    # ------------------------------------------------------------------ actions
+
+    def scan(self) -> None:
+        self.note("Scanning for boards advertising 0xFFF0")
+        self.link.start_scan()
+
+    def toggle_connection(self) -> None:
+        if self.connected:
+            self.link.disconnect()
+            return
+        address = self.scan_rows.get(self.device.get())
+        if address is None:
+            self.note("Pick a board from the list (Scan first)")
+            return
+        self.link.connect(address)
+
+    def request_reg2(self, on: bool) -> None:
+        verb = "on" if on else "off"
+        question = (f"Switch REG2 {verb}?\n\nThe board sends REG12_CONTROL only after checking the AFE: "
+                    "unsealed, not in CONFIG_UPDATE, REG1 on at 3.3 V and REG2 never at another voltage. "
+                    "It is not retried and an AFE reset returns REG2 to its power-up setting.")
+        if not self.confirm("REG2 supply", question):
+            return
+        self.note(f"REG2 {verb} requested")
+        self.later(self.link.send(p.reg2_command(on)), self._reg2_done)
+
+    def _reg2_done(self, done: Future) -> None:
+        try:
+            ack = done.result()
+        except Exception as exc:
+            self.note(f"REG2 request not delivered: {exc}")
+            return
+        self.note("REG2 request queued on the board" if ack.ok
+                  else f"REG2 request refused: {p.ACK_RESULTS.get(ack.result, ack.result)}")
+
+    def read_config(self) -> None:
+        self.later(self.link.send(p.info_command()), self._config_done)
+
+    def _config_done(self, done: Future) -> None:
+        try:
+            info = p.device_info(done.result())
+        except Exception as exc:
+            self.note(f"Configuration read failed: {exc}")
+            return
+        self.board.set("Firmware", f"{info.firmware} · protocol {info.protocol}",
+                       "text" if info.protocol == p.PROTOCOL else "warn")
+        number = "not read yet" if info.device_number == 0 else f"BQ{info.device_number:04X}"
+        self.board.set("AFE", f"{number} · {info.cells} cells (map 0x{info.cell_map:04X}) · "
+                       f"{p.AFE_STATES.get(info.afe_state, info.afe_state)}")
+        applied = "applied" if info.config_flags & 1 else "NOT applied"
+        verified = "verified" if info.config_flags & 2 else "NOT verified"
+        self.board.set("Settings on the AFE", f"{applied}, {verified}", "ok" if info.config_flags == 3 else "bad")
+        match = info.applied_crc == info.stored_crc
+        self.board.set("Thresholds", f"from {p.THRESHOLD_SOURCES.get(info.source, info.source)} · CRC "
+                       f"0x{info.stored_crc:04X} {'matches the AFE' if match else 'differs from the AFE'}",
+                       "text" if match else "warn")
+
+    def read_log_all(self) -> None:
+        if self.log_busy:
+            return
+        self.log_busy = True
+        self.later(self.link.send(p.log_command(p.LOG_SUMMARY_ONLY)), self._summary_done)
+
+    def _summary_done(self, done: Future) -> None:
+        try:
+            summary = p.log_summary(done.result())
+        except Exception as exc:
+            self.log_busy = False
+            self.note(f"Fault log summary failed: {exc}")
+            return
+        self.show_summary(summary)
+        self._read_ages(list(range(min(summary.stored, summary.newest_seq, p.LOG_DEPTH))))
+
+    def show_summary(self, summary: p.LogSummary) -> None:
+        tone = "text" if summary.status == 0 and summary.write_failures == 0 else "warn"
+        self.recovery.set("Fault log storage", f"{summary.stored}/{summary.depth} records · "
+                          f"{summary.status_text()} · {summary.write_failures} write failures", tone)
+        pending = f" · waiting: {p.describe_mask(summary.pending)}" if summary.pending else ""
+        self.log_caption.configure(text=f"{summary.newest_seq} records written ever · {summary.merged} "
+                                        f"batches merged · {summary.tokens} writes available now{pending}")
+
+    def read_log_newest(self) -> None:
+        self.log_busy = True
+        self._read_ages([0])
+
+    def _read_ages(self, ages: list[int]) -> None:
+        if not ages:
+            self.log_busy = False
+            return
+        age = ages[0]
+        self.later(self.link.read_log(age), lambda done: self._record_done(done, ages[1:]))
+
+    def _record_done(self, done: Future, remaining: list[int]) -> None:
+        try:
+            ack, record = done.result()
+        except Exception as exc:
+            self.log_busy = False
+            self.note(f"Fault log read stopped: {exc}")
+            return
+        self.show_summary(p.log_summary(ack))
+        if record is not None:
+            self.add_record(record)
+        self._read_ages(remaining)
+
+    def add_record(self, record: p.LogRecord) -> None:
+        cells = f"{record.min_cell_mv}–{record.max_cell_mv}" if record.measured else "—"
+        stack = f"{record.stack_10mv / 100:.2f}" if record.measured else "—"
+        ntc = (f"{record.min_ntc_dc / 10:.1f}–{record.max_ntc_dc / 10:.1f}"
+               if record.measured and (record.min_ntc_dc or record.max_ntc_dc) else "—")
+        afe = f"{p.AFE_STATES.get(record.afe_state, record.afe_state)}"
+        if record.last_error:
+            afe += f" · {p.AFE_ERRORS.get(record.last_error, record.last_error)}"
+        values = (record.seq, when_text(record), p.describe_mask(record.new_faults),
+                  p.describe_mask(record.active_faults), cells, stack, ntc, afe,
+                  record.merged if record.merged else "")
+        if not record.crc_ok:
+            values = (record.seq, "damaged record",) + ("",) * 7
+        if record.seq in self.log_rows:
+            self.log_table.item(self.log_rows[record.seq], values=values)
+            return
+        # Newest first.
+        position = 0
+        for index, item in enumerate(self.log_table.get_children()):
+            if int(self.log_table.item(item, "values")[0]) < record.seq:
+                position = index
+                break
+            position = index + 1
+        self.log_rows[record.seq] = self.log_table.insert("", position, values=values)
+
+
+def dpi_aware() -> None:
+    """Sharp text on scaled Windows displays (Tk then scales itself)."""
+    try:
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except (AttributeError, OSError):
+        pass
+
+
+def main() -> None:
+    from .link import BmsLink
+
+    dpi_aware()
+    root = tk.Tk()
+    link = BmsLink()
+    dashboard = Dashboard(root, link)
+
+    def tick() -> None:
+        dashboard.pump()
+        root.after(50, tick)
+
+    def close() -> None:
+        link.close()
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", close)
+    root.after(50, tick)
+    link.start_scan()
+    root.mainloop()
