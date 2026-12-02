@@ -48,8 +48,12 @@ def decode(frame, state):
             else:
                 value = f"{dc / 10:.1f} °C"
             labels.append(f"{name} {value}")
+        names = ("AFE retry", "I2C recovery", "BLE notify error", "usage storage")
+        def faults(mask):
+            return ", ".join(name for bit, name in enumerate(names) if mask & (1 << bit)) or "none"
+        state["peripheral_faults"] = f"Active: {faults(frame[15])} | since boot: {faults(frame[15] >> 4)}"
         state["thermistors"] = " · ".join(labels)
-        return state["thermistors"]
+        return state["thermistors"] + " | " + state["peripheral_faults"]
     if kind == 0xA9:
         soc, estimator, battery, ready, cycle = struct.unpack_from("<BBBBI", frame, 2)
         state.update(soc=soc, estimator=estimator, battery_state=battery, model_ready=bool(ready))
@@ -114,6 +118,9 @@ def decode(frame, state):
         if kind == 0xA5:
             return "thresholds: " + ", ".join(f"{k}={v}" for k, v in state["thr"].items())
     elif kind == 0xA6:
+        if frame[2] in (0x13, 0x14) and frame[3] == 0:
+            state["epoch"] = struct.unpack_from("<Q", frame, 4)[0]
+            return f"Board Unix seconds {state['epoch']}"
         return f"command 0x{frame[2]:02X}: {RESULTS.get(frame[3], frame[3])}"
     return None
 

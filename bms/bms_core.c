@@ -39,6 +39,7 @@ static LGPTimerLPF3_Handle core_timer;
 static SwiP_Struct core_swi;
 static volatile bool core_connected;
 static volatile uint32_t core_tick;
+static volatile uint8_t core_tickWraps;
 static volatile uint32_t core_alertEdges;
 static volatile uint16_t core_buttonSeconds;
 static uint32_t core_buttonChangeTick, core_pressedTick;
@@ -95,6 +96,7 @@ static void Core_TimerHwi(LGPTimerLPF3_Handle handle, LGPTimerLPF3_IntMask mask)
     if ((mask & LGPTimerLPF3_INT_TGT) != 0u)
     {
         core_tick++;
+        if (core_tick == 0u && core_tickWraps < 100u) core_tickWraps++;
         SwiP_post(&core_swi);
     }
 }
@@ -209,6 +211,19 @@ bool BmsCore_GetReading(BmsAfe_Reading *out)
 bool BmsCore_IsRunning(void)
 {
     return core_timer != NULL;
+}
+
+uint32_t BmsCore_UptimeSeconds(void)
+{
+    /* Only the timer interrupt writes this pair. Retry if it crossed a wrap. */
+    uint8_t wraps;
+    uint32_t ticks;
+    do {
+        wraps = core_tickWraps;
+        ticks = core_tick;
+    } while (wraps != core_tickWraps);
+    if (wraps >= 100u) return UINT32_MAX;
+    return (uint32_t)((((uint64_t)wraps << 32) | ticks) / (1000u / BMS_CORE_TICK_MS));
 }
 
 uint32_t BmsCore_UptimeMs(void)

@@ -104,6 +104,7 @@ const BmsAfe_Reading *BmsAfe_Latest(void);
 
 /** @brief BLE task: true while the engine waits for the I2C driver to be reopened. */
 bool BmsAfe_NeedsRecovery(void);
+uint8_t BmsAfe_FaultBits(void);
 
 /** @brief BLE task: close the I2C driver, free a held bus, reopen. */
 void BmsAfe_Recover(void);

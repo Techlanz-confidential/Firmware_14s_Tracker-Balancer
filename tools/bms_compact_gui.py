@@ -24,7 +24,7 @@ class Monitor:
         self.button = ttk.Button(panel, text="Connect", command=self.toggle)
         self.button.grid(row=0, column=2)
         self.rows = {}
-        for row, key in enumerate(("Connection", "AFE sampling", "Cells (mV)", "Pack", "SOC", "Battery chart state", "Temperature", "Thermistors", "Board inputs", "Usage counter",
+        for row, key in enumerate(("Connection", "AFE sampling", "Cells (mV)", "Pack", "SOC", "Battery chart state", "Temperature", "Thermistors", "Peripheral faults", "Board UTC", "Board inputs", "Usage counter",
                                    "Simulated current", "MCU uptime", "AFE cycles", "Peak SWI",
                                    "Heap", "BLE app stack", "Notification failures", "Last disconnect",
                                    "Reset register"), start=1):
@@ -50,6 +50,8 @@ class Monitor:
         self.log_button.grid(row=len(self.rows) + 2, column=0, sticky="w")
         self.log_status = tk.StringVar()
         ttk.Label(panel, textvariable=self.log_status).grid(row=len(self.rows) + 2, column=1, columnspan=2, sticky="w")
+        ttk.Button(panel, text="Sync board clock", command=self.request_clock).grid(
+            row=len(self.rows) + 3, column=0, sticky="w")
         self.client = None
         self.operation = None
         self.ack = None
@@ -97,6 +99,18 @@ class Monitor:
             except OSError as exc:
                 self.stop_log()
                 self.log_status.set(str(exc))
+
+    def request_clock(self):
+        if self.connected and (self.operation is None or self.operation.done()):
+            self.operation = asyncio.create_task(self.sync_clock())
+
+    async def sync_clock(self):
+        try:
+            await self.send_settings(struct.pack("<BQ", 0x13, int(time.time())))
+        except (asyncio.TimeoutError, OSError, RuntimeError) as exc:
+            self.rows["Board UTC"].set(f"Sync failed ({exc})")
+        finally:
+            self.ack = None
 
     def show_value(self):
         current = self.state.get("thr", {}).get(self.field.get())
@@ -203,6 +217,11 @@ class Monitor:
         prev = self.state.get("cycles")
         decoded = decode(data, self.state)
         self.capture("notification", data, decoded)
+        if data[0] == 0xA6 and data[2] in (0x13, 0x14) and data[3] == 0:
+            from datetime import timezone
+            stamp = self.state["epoch"]
+            if 0 < stamp <= 253402300799:
+                self.rows["Board UTC"].set(datetime.fromtimestamp(stamp, timezone.utc).isoformat())
         if data[0] == 0xA6 and self.ack and not self.ack.done():
             self.ack.set_result((data[2], data[3]))
         if data[0] == 0xA5 and decoded and self.read_done and not self.read_done.done():
@@ -218,6 +237,7 @@ class Monitor:
             self.rows["Peak SWI"].set(f"{s['peak_us']} µs")
             self.rows["Notification failures"].set(str(s["notify_failures"]))
         elif data[0] == 0xAA:
+            self.rows["Peripheral faults"].set(s["peripheral_faults"])
             self.rows["Thermistors"].set(s["thermistors"])
         elif data[0] == 0xA9:
             status = {0: "hourly checkpoint", 1: "record unreadable; counting this boot",

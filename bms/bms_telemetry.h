@@ -33,10 +33,15 @@
  *                 [10..13] ALERT falling edges, [14..15] SW1 held seconds,
  *                 [16..19] usage seconds.
  *  0xAA NTC     : [2..13] six signed deci-Celsius values in board order,
- *                 [14] measured pin mask, [16..19] parent sample cycle.
+ *                 [14] measured pin mask, [15] low nibble active and high nibble latched
+ *                 faults (retry, recovery, notification error, usage storage),
+ *                 [16..19] parent sample cycle.
  * Cells are the used AFE inputs (thresholds cellMap) in channel order.
  *
- * Commands, written to 0xFFF3 (4 bytes):
+ * Commands on 0xFFF3 are four bytes except 0x13 (nine bytes).
+ *  0x13 + uint64 LE Unix seconds: synchronize the RAM clock.
+ *  0x14 0 0 0: read the clock. Both return seconds in ACK bytes 4..11.
+ *  Zero time means unsynchronized.
  *  0x10 0 0 0       read thresholds (answered with 0xA4 and 0xA5)
  *  0x11 id lo hi    set thresholds field id (0..11) to value; the whole set
  *                   is validated, stored to NVM, applied and verified on the AFE
