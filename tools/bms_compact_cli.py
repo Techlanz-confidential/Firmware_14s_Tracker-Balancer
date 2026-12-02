@@ -33,19 +33,33 @@ def decode(frame, state):
     if len(frame) != 20:
         return None
     kind, seq = frame[0], frame[1]
+    if kind == 0xA8:
+        free, lowest, stack, drops, reason, reset = struct.unpack_from("<IIHHBxI", frame, 2)
+        state.update(heap_free=free, heap_min=lowest, stack_min=stack, drops=drops,
+                     disconnect_reason=reason, reset_register=reset)
+        last = f"0x{reason:02X}" if drops else "none"
+        return (f"RTOS heap {free} B free, minimum {lowest} B | BLE app stack minimum {stack} B"
+                f" | disconnects {drops}, last reason {last} | reset register 0x{reset:08X}")
     if kind == 0xA7:
         ms, cycles, peak, simulated, refused = struct.unpack_from("<IIIHI", frame, 2)
+        state.update(uptime_ms=ms, cycles=cycles, peak_us=peak, simulated_ma=simulated,
+                     notify_failures=refused)
         return (f"MCU {ms} ms | completed AFE cycles {cycles} | peak SWI {peak} us"
                 f" | simulated current {simulated} mA | notification failures {refused}")
     if kind == 0xA1:
         state["cells"] = list(struct.unpack_from("<8H", frame, 2))
         state["stack_mv"] = struct.unpack_from("<H", frame, 18)[0] * 10
         state["seq"] = seq
+        state["cells_complete"] = False
     elif kind == 0xA2 and state.get("seq") == seq:
         state["cells"] = state.get("cells", [])[:8] + list(struct.unpack_from("<6H", frame, 2))
         die, batt, alarm = struct.unpack_from("<hHH", frame, 14)
+        state["cells_complete"] = True
         state.update(die_c=die / 10, batt=batt, alarm=alarm)
     elif kind == 0xA3:
+        if state.get("seq") != seq or not state.get("cells_complete"):
+            return f"#{seq:3d} incomplete cell set"
+        state.update(afe_state=STATES.get(frame[5], str(frame[5])), afe_error=ERRORS.get(frame[6], str(frame[6])))
         ss = frame[2:5]
         cfg = frame[7]
         applied, stored = struct.unpack_from("<HH", frame, 8)

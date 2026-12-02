@@ -7,7 +7,7 @@ The LGPT interrupt increments the 10 ms tick and posts one SWI. I2C completion a
 | One SWI invocation | 1 ms elapsed budget, including preemption | Frame A7 publishes the maximum SYSTIM TIME1U delta since boot. |
 | One 100 ms measurement cycle | Four reads of 2, 32, 2 and 2 bytes total about 4.50 ms on the wire. A slow cycle adds 6- and 2-byte reads, about 1.26 ms. | Compare completed cycle counts against MCU tick uptime across successive A7 frames. |
 | Transfer deadline | 5 ticks to cancel and 2 further ticks for a missing callback | Task-level reopen runs on a subsequent 333 ms timer pass. Stretching and scheduling add latency. |
-| One BLE timer pass | One 20-byte notification attempt. Four ordinary frames take 1.332 s. Commands and threshold replies consume slots. | A7 reports notification API failures. Measure callback wall time and interrupt latency on the board. |
+| One BLE timer pass | One 20-byte notification attempt. Four ordinary frames take 1.332 s. After four health frames, one additional 333 ms slot reports RTOS memory and GAP disconnect diagnostics. Commands and threshold replies consume slots. | A7 reports notification API failures. Measure callback wall time and interrupt latency on the board. |
 | MATLAB SOC and state machine | Awaiting integration | Measure each step on the target before allocating it a SWI budget. |
 
 Peak SWI duration excludes time queued before dispatch. An MCU reset clears the peak and the completed-cycle count. Simulated current in A7 is generated from MCU tick uptime, independently of the AFE. It has no input into protection or SOC. All fields in a cell/status set use one captured reading.

@@ -67,6 +67,7 @@ Target Device: cc23xx
 //*****************************************************************************
 //! Includes
 //*****************************************************************************
+#include "bms/bms_telemetry.h"
 #include "ti_ble_config.h"
 #include "ti/ble/app_util/framework/bleapputil_api.h"
 #include <app_main.h>
@@ -172,6 +173,8 @@ void Peripheral_GAPConnEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData)
 
         case BLEAPPUTIL_LINK_TERMINATED_EVENT:
         {
+            const gapTerminateLinkEvent_t *terminated = (const gapTerminateLinkEvent_t *)pMsgData;
+            BmsTelemetry_LinkTerminated(terminated->reason);
             BleConfig_startAdvSets(peripheralAdvHandles, NULL, BLE_CONFIG_NUM_ADV_SETS);
             break;
         }
