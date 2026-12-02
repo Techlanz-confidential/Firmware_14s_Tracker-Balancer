@@ -46,6 +46,7 @@
 #define AFE_SUB_CONFIG_ENTER   (0x0090u)
 #define AFE_SUB_CONFIG_EXIT    (0x0092u)
 #define AFE_SUB_SLEEP_DISABLE  (0x009Au)
+#define AFE_SUB_REG12_CONTROL  (0x0098u) /* 1 data byte, REG12 Config layout; RAM only */
 
 #define AFE_BATT_CFGUPDATE     (1u << 0)
 #define AFE_BATT_SLEEP_ALLOWED (1u << 2)
@@ -54,6 +55,17 @@
 #define AFE_BATT_SEC_MASK      (3u << 8)
 #define AFE_BATT_SEC_SEALED    (3u << 8)
 #define AFE_BATT_SEC_NOT_READY (0u << 8)   /* TRM 12.2.16: device has not initialized yet */
+#define AFE_BATT_SEC_FULL      (1u << 8)
+#define AFE_BATT_SEC_UNSEALED  (2u << 8)
+
+/* REG12 Config / REG12_CONTROL byte (TRM 13.3.2.2): REG2V 7..5, REG2_EN 4,
+ * REG1V 3..1, REG1_EN 0; voltage code 6 = 3.3 V. */
+#define AFE_DM_REG12_CONFIG    (0x9236u)
+#define AFE_REG1_MASK          (0x0Fu)
+#define AFE_REG1_ON_3V3        (0x0Du)
+#define AFE_REG2_EN            (0x10u)
+#define AFE_REG2V_MASK         (0xE0u)
+#define AFE_REG2V_3V3          (0xC0u)
 
 /* Data memory (TRM SLUUBY2B 13.3). */
 #define AFE_DM_SHUT_CELL_MV    (0x923Fu) /* 2 bytes, 0 = off */
@@ -86,6 +98,11 @@
 #define AFE_CFG_POLLS          (20u)
 #define AFE_FAILS_TO_RECOVER   (3u)   /* timeouts/bus errors in a row */
 #define AFE_CFG_ATTEMPTS       (3u)   /* then measure unverified, never loop in CONFIG_UPDATE */
+#define AFE_TICKS_REG2_EXPIRY  (500u) /* a REG2 request not started in 5 s is dropped */
+
+#define AFE_REG2_REQ_NONE      (0u)
+#define AFE_REG2_REQ_OFF       (1u)
+#define AFE_REG2_REQ_ON        (2u)
 
 /* Bus clear (task context, driver closed). */
 #define AFE_STUCK_US           (1000u)
@@ -218,6 +235,13 @@ static BmsThresholds afe_staged;
 static volatile bool afe_stagedPending;
 static volatile bool afe_recovered;
 
+/* REG2: request written by the BLE task (with interrupts off), taken by the
+ * engine. The engine stamps when it first sees a request, for the expiry. */
+static volatile uint8_t afe_reg2Request;
+static volatile bool afe_reg2Stamped;
+static uint32_t afe_reg2Since;
+static bool afe_reg2On; /* the request being carried out */
+
 static BmsAfe_Reading afe_reading;
 static BmsAfe_Reading afe_work;
 static uint8_t afe_stackUnitMv = 10u; /* DA Configuration default (centivolts) */
@@ -262,6 +286,38 @@ static void Afe_DelayUs(uint32_t us)
 
     while ((Afe_NowUs() - start) < us)
     {
+    }
+}
+
+/* A failed step inside the REG2 script: report, never retry. Once the data
+ * bytes are written, the checksum write may have reached the AFE, so the
+ * commanded state is no longer known. */
+static void Afe_Reg2Failed(void)
+{
+    if (afe_state != BMS_AFE_ST_REG2)
+    {
+        return;
+    }
+
+    afe_work.reg2Outcome = (uint8_t)BMS_AFE_REG2_COMM_ERROR;
+
+    if ((afe_op.kind == (uint8_t)AFE_OP_RAM_WRITE) && (afe_op.addr == AFE_SUB_REG12_CONTROL) &&
+        (afe_phase >= 1u))
+    {
+        afe_work.reg2Live = (uint8_t)BMS_AFE_REG2_LIVE_UNKNOWN;
+    }
+}
+
+/* Every Battery Status read: an AFE reset returns REG2 to its power-up setting. */
+static void Afe_SetBatteryStatus(uint16_t status)
+{
+    afe_work.batteryStatus = status;
+
+    if (((status & AFE_BATT_POR) != 0u) &&
+        (afe_work.reg2Live != (uint8_t)BMS_AFE_REG2_LIVE_POWER_UP))
+    {
+        afe_work.reg2Live = (uint8_t)BMS_AFE_REG2_LIVE_POWER_UP;
+        afe_work.reg2Outcome = (uint8_t)BMS_AFE_REG2_REVERTED;
     }
 }
 
@@ -406,6 +462,7 @@ static Afe_RunResult Afe_Poll(uint32_t tick)
         /* The transaction still belongs to the driver until its callback. */
         afe_work.lastError = (uint8_t)BMS_AFE_ERR_TIMEOUT;
         if (afe_work.readsFailed < UINT32_MAX) afe_work.readsFailed++;
+        Afe_Reg2Failed();
         Afe_RecordState(BMS_AFE_ST_RECOVER);
         afe_state = BMS_AFE_ST_RECOVER;
         afe_work.state = (uint8_t)BMS_AFE_ST_RECOVER;
@@ -782,6 +839,107 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
     }
 }
 
+/*
+ * REG2 request: Battery Status, REG12 Config, then REG12_CONTROL. Each check
+ * that fails ends the script with nothing sent (outcome set here). See the
+ * rules in bq76952_sm.h.
+ */
+static bool Afe_Reg2Op(uint8_t index, Afe_Op *op)
+{
+    uint16_t security;
+    uint8_t config;
+    uint8_t value;
+
+    if (index == 0u)
+    {
+        Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_BATTERY_STATUS, 2u);
+        return true;
+    }
+
+    if (index == 1u)
+    {
+        security = (uint16_t)(afe_work.batteryStatus & AFE_BATT_SEC_MASK);
+
+        if ((security != AFE_BATT_SEC_FULL) && (security != AFE_BATT_SEC_UNSEALED))
+        {
+            afe_work.reg2Outcome = (uint8_t)BMS_AFE_REG2_NOT_UNSEALED;
+            return false;
+        }
+
+        if ((afe_work.batteryStatus & (AFE_BATT_CFGUPDATE | AFE_BATT_POR)) != 0u)
+        {
+            afe_work.reg2Outcome = (uint8_t)BMS_AFE_REG2_CONFIG_PENDING;
+            return false;
+        }
+
+        Afe_Set(op, AFE_OP_SUB_READ, AFE_DM_REG12_CONFIG, 1u);
+        return true;
+    }
+
+    if (index == 2u)
+    {
+        config = afe_work.reg12Config;
+
+        /* The MCU runs from REG1: its nibble is sent back exactly as it powers up. */
+        if ((config & AFE_REG1_MASK) != AFE_REG1_ON_3V3)
+        {
+            afe_work.reg2Outcome = (uint8_t)BMS_AFE_REG2_REG1_UNEXPECTED;
+            return false;
+        }
+
+        /* Only 3.3 V is ever sent; REG2 must not be on at another voltage. */
+        if (((config & AFE_REG2_EN) != 0u) && ((config & AFE_REG2V_MASK) != AFE_REG2V_3V3))
+        {
+            afe_work.reg2Outcome = (uint8_t)BMS_AFE_REG2_VOLTAGE;
+            return false;
+        }
+
+        value = (uint8_t)(AFE_REG1_ON_3V3 | AFE_REG2V_3V3);
+
+        if (afe_reg2On == true)
+        {
+            value = (uint8_t)(value | AFE_REG2_EN);
+        }
+
+        afe_work.reg12Sent = value;
+        Afe_Set(op, AFE_OP_RAM_WRITE, AFE_SUB_REG12_CONTROL, 1u);
+        op->data[0] = value;
+        return true;
+    }
+
+    return false;
+}
+
+/* @return true when a REG2 request is taken; an expired one is reported and dropped. */
+static bool Afe_TakeReg2(uint32_t tick)
+{
+    uintptr_t key;
+    uint8_t request;
+
+    key = HwiP_disable();
+    request = afe_reg2Request;
+    afe_reg2Request = AFE_REG2_REQ_NONE;
+    HwiP_restore(key);
+
+    afe_reg2Stamped = false;
+
+    if (request == AFE_REG2_REQ_NONE)
+    {
+        return false;
+    }
+
+    if (Afe_Reached(tick, afe_reg2Since + AFE_TICKS_REG2_EXPIRY) == true)
+    {
+        afe_work.reg2Outcome = (uint8_t)BMS_AFE_REG2_EXPIRED;
+        return false;
+    }
+
+    afe_reg2On = (request == AFE_REG2_REQ_ON);
+    afe_work.reg2Outcome = (uint8_t)BMS_AFE_REG2_PENDING;
+
+    return true;
+}
+
 /*============================================================================*/
 /*                                SEQUENCER                                   */
 /*============================================================================*/
@@ -805,6 +963,8 @@ static void Afe_Fail(uint32_t tick)
     {
         afe_work.readsFailed++;
     }
+
+    Afe_Reg2Failed();
 
     if ((afe_work.lastError == (uint8_t)BMS_AFE_ERR_TIMEOUT) || (afe_work.lastError == (uint8_t)BMS_AFE_ERR_BUS))
     {
@@ -839,7 +999,7 @@ static void Afe_Fail(uint32_t tick)
     }
 
     /* A failed measurement just waits for the next cycle; setup steps restart. */
-    afe_backoffTo = (afe_state == BMS_AFE_ST_WAKE) ? BMS_AFE_ST_RUN
+    afe_backoffTo = ((afe_state == BMS_AFE_ST_WAKE) || (afe_state == BMS_AFE_ST_REG2)) ? BMS_AFE_ST_RUN
                   : ((afe_state == BMS_AFE_ST_VERIFY) ? BMS_AFE_ST_CONFIG : afe_state);
     afe_backoffUntil = tick + AFE_TICKS_BACKOFF;
     Afe_Enter(BMS_AFE_ST_BACKOFF);
@@ -892,7 +1052,7 @@ static void Afe_Absorb(void)
         case BMS_AFE_ST_PROBE:
             if (afe_seq == 0u)
             {
-                afe_work.batteryStatus = Afe_U16(afe_rx);
+                Afe_SetBatteryStatus(Afe_U16(afe_rx));
             }
             else if (afe_seq == 1u)
             {
@@ -907,7 +1067,7 @@ static void Afe_Absorb(void)
         case BMS_AFE_ST_RUN:
             switch (afe_seq)
             {
-                case 0u: afe_work.batteryStatus = Afe_U16(afe_rx); break;
+                case 0u: Afe_SetBatteryStatus(Afe_U16(afe_rx)); break;
                 case 1u:
                     for (channel = 0u; channel < BMS_AFE_CHANNELS; channel++)
                     {
@@ -936,6 +1096,24 @@ static void Afe_Absorb(void)
             }
             break;
 
+        case BMS_AFE_ST_REG2:
+            if (afe_seq == 0u)
+            {
+                Afe_SetBatteryStatus(Afe_U16(afe_rx));
+            }
+            else if (afe_seq == 1u)
+            {
+                afe_work.reg12Config = afe_rx[0];
+            }
+            else
+            {
+                /* REG12_CONTROL written, checksum and length accepted. */
+                afe_work.reg2Live = (uint8_t)((afe_reg2On == true) ? BMS_AFE_REG2_LIVE_ON : BMS_AFE_REG2_LIVE_OFF);
+                afe_work.reg2Outcome = (uint8_t)((afe_reg2On == true) ? BMS_AFE_REG2_SWITCHED_ON
+                                                                      : BMS_AFE_REG2_SWITCHED_OFF);
+            }
+            break;
+
         default:
             break;
     }
@@ -955,6 +1133,7 @@ static bool Afe_NextOp(Afe_Op *op)
         case BMS_AFE_ST_CONFIG: return Afe_ConfigOp(afe_seq, op);
         case BMS_AFE_ST_VERIFY: return Afe_VerifyOp(afe_seq, op);
         case BMS_AFE_ST_RUN: return Afe_CycleOp(afe_seq, op);
+        case BMS_AFE_ST_REG2: return Afe_Reg2Op(afe_seq, op);
         default: return false;
     }
 }
@@ -1010,6 +1189,11 @@ static bool Afe_ScriptDone(uint32_t tick)
             return false;
 
         case BMS_AFE_ST_WAKE:
+            Afe_Enter(BMS_AFE_ST_RUN);
+            return false;
+
+        case BMS_AFE_ST_REG2:
+            /* Sent or refused (outcome set): measuring resumes at once. */
             Afe_Enter(BMS_AFE_ST_RUN);
             return false;
 
@@ -1109,6 +1293,16 @@ void BmsAfe_RequestConfig(const BmsThresholds *thresholds)
     key = HwiP_disable();
     afe_staged = *thresholds;
     afe_stagedPending = true;
+    HwiP_restore(key);
+}
+
+void BmsAfe_RequestReg2(bool on)
+{
+    uintptr_t key;
+
+    key = HwiP_disable();
+    afe_reg2Request = (on == true) ? AFE_REG2_REQ_ON : AFE_REG2_REQ_OFF;
+    afe_reg2Stamped = false; /* the expiry counts from this request */
     HwiP_restore(key);
 }
 
@@ -1226,6 +1420,13 @@ bool BmsAfe_Step(uint32_t tick)
     bool cycleDone = false;
     uint8_t guard;
 
+    /* Start the expiry clock of a REG2 request the first time it is seen. */
+    if ((afe_reg2Request != AFE_REG2_REQ_NONE) && (afe_reg2Stamped == false))
+    {
+        afe_reg2Since = tick;
+        afe_reg2Stamped = true;
+    }
+
     /* Bounded: each pass starts at most one transaction or finishes waiting. */
     for (guard = 0u; guard < 8u; guard++)
     {
@@ -1259,6 +1460,14 @@ bool BmsAfe_Step(uint32_t tick)
                     {
                         Afe_TakeStaged();
                         Afe_Enter(BMS_AFE_ST_CONFIG);
+                        break;
+                    }
+
+                    /* Thresholds first; REG2 at the next cycle boundary. */
+                    if ((afe_seq == 0u) && (afe_reg2Request != AFE_REG2_REQ_NONE) &&
+                        (Afe_TakeReg2(tick) == true))
+                    {
+                        Afe_Enter(BMS_AFE_ST_REG2);
                         break;
                     }
 

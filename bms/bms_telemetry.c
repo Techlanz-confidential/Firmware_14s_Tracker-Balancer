@@ -56,6 +56,7 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 #define BMS_TLM_CMD_READ_THR   (0x10u)
 #define BMS_TLM_CMD_SET_THR    (0x11u)
 #define BMS_TLM_CMD_DEFAULTS   (0x12u)
+#define BMS_TLM_CMD_REG2       (0x15u)
 
 #define BMS_TLM_OK             (0u)
 #define BMS_TLM_ERR_LENGTH     (1u)
@@ -387,6 +388,15 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
             BmsThresholds_Defaults(&candidate);
             return BmsTlm_Apply(&candidate);
 
+        case BMS_TLM_CMD_REG2:
+            /* Exactly 0x15 0|1 0 0: anything else switches nothing. */
+            if ((cmd[1] > 1u) || (cmd[2] != 0u) || (cmd[3] != 0u))
+            {
+                return BMS_TLM_ERR_RANGE;
+            }
+            BmsAfe_RequestReg2(cmd[1] == 1u);
+            return BMS_TLM_OK;
+
         default:
             return BMS_TLM_ERR_COMMAND;
     }
@@ -542,6 +552,10 @@ static void BmsTlm_Service(void)
         BmsTlm_Put32(&bmsTlm_dataValue[2], reading.activeAfeFaults);
         BmsTlm_Put32(&bmsTlm_dataValue[6], reading.latchedAfeFaults);
         BmsTlm_Put32(&bmsTlm_dataValue[10], reading.faultSampleCycle);
+        bmsTlm_dataValue[14] = reading.reg2Outcome;
+        bmsTlm_dataValue[15] = reading.reg2Live;
+        bmsTlm_dataValue[16] = reading.reg12Config;
+        bmsTlm_dataValue[17] = reading.reg12Sent;
     }
     else if (bmsTlm_ntcDue == true)
     {
