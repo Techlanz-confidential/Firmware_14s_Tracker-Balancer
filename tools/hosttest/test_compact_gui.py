@@ -29,6 +29,15 @@ try:
     assert "1500 B" in monitor.rows["Heap"].get()
     assert "880 B" in monitor.rows["BLE app stack"].get()
     assert "0x08" in monitor.rows["Last disconnect"].get()
+    ntc = struct.pack("<BB6hBBI", 0xAA, 2, -450, 11, 247, 1400, -120, 180, 0x3d, 0, 120)
+    monitor.receive(None, ntc)
+    assert "TS2 disabled" in monitor.rows["Thermistors"].get()
+    assert "TS3 24.7" in monitor.rows["Thermistors"].get()
+    assert "TS1 open" in monitor.rows["Thermistors"].get()
+    assert "CFETOFF short" in monitor.rows["Thermistors"].get()
+    model = struct.pack("<6BI10x", 0xA9, 2, 60, 1, 0, 1, 120)
+    monitor.receive(None, model)
+    assert monitor.rows["SOC"].get() == "60%"
     state = {}
     assert decode(health[:-1], state) is None
     decode(bytes([0xA1, 1]) + bytes(18), state)

@@ -72,6 +72,8 @@ typedef struct
     uint16_t alarmStatus;                /**< Alarm Status (0x62).                   */
     uint32_t stackMv;                    /**< Stack voltage, mV.                     */
     uint8_t safety[6];                   /**< Safety Alert/Status A, B, C (0x02..07). */
+    int16_t ntcDc[6]; /* TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG */
+    bool ntcMeasured;
     int16_t dieTempDc;                   /**< Internal temperature, 0.1 degC.        */
     uint32_t cycles;                     /**< Completed measurement cycles.          */
     uint32_t readsFailed;                /**< Failed transactions since boot.        */

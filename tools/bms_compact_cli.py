@@ -33,6 +33,23 @@ def decode(frame, state):
     if len(frame) != 20:
         return None
     kind, seq = frame[0], frame[1]
+    if kind == 0xAA:
+        samples = struct.unpack_from("<6h", frame, 2)
+        labels = []
+        for i, (name, dc) in enumerate(zip(("TS1", "TS2", "TS3", "CFETOFF", "DFETOFF", "DCHG"), samples)):
+            if i == 1:
+                value = "disabled"
+            elif not frame[14] & (1 << i):
+                value = "unavailable"
+            elif dc <= -450:
+                value = "open"
+            elif dc >= 1400:
+                value = "short"
+            else:
+                value = f"{dc / 10:.1f} °C"
+            labels.append(f"{name} {value}")
+        state["thermistors"] = " · ".join(labels)
+        return state["thermistors"]
     if kind == 0xA9:
         soc, estimator, battery, ready, cycle = struct.unpack_from("<BBBBI", frame, 2)
         state.update(soc=soc, estimator=estimator, battery_state=battery, model_ready=bool(ready))
