@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     "-I", str(bms), "-x", "c", str(here / "afe.test"),
                     str(bms / "bq76952_sm.c"), str(bms / "bms_thresholds.c"),
                     "-o", str(afe)], check=True)
-    for scenario in ("nack", "timeout", "stuck", "checksum", "mismatch", "persistent", "sealed", "por"):
+    for scenario in ("nack", "timeout", "stuck", "held", "wake_nack", "wake_ignored", "checksum", "mismatch", "persistent", "sealed", "por"):
         subprocess.run([afe, scenario], check=True)
         print(f"AFE {scenario} passed")
     model_dir = bms.parent / "generated" / "soc_v003"
@@ -34,3 +34,9 @@ with tempfile.TemporaryDirectory() as tmp:
                     str(bms / "bms_usage.c"), "-o", str(usage)], check=True)
     subprocess.run([usage], check=True)
     print("Usage checkpoint and RTC rollover tests passed")
+    timer = Path(tmp) / "telemetry_clock.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here),
+                    "-I", str(bms), "-x", "c", str(here / "telemetry_clock.test"),
+                    "-o", str(timer)], check=True)
+    subprocess.run([timer], check=True)
+    print("BLE telemetry timer cadence and queue coalescing tests passed")

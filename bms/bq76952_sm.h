@@ -39,7 +39,8 @@ typedef enum
     BMS_AFE_ST_VERIFY = 3,  /**< Reading the written settings back.                 */
     BMS_AFE_ST_RUN = 4,     /**< Measuring every 100 ms.                            */
     BMS_AFE_ST_RECOVER = 5, /**< Waiting for the BLE task to reopen the I2C driver. */
-    BMS_AFE_ST_BACKOFF = 6  /**< A failed step: retrying after a pause.             */
+    BMS_AFE_ST_BACKOFF = 6, /**< A failed step: retrying after a pause.             */
+    BMS_AFE_ST_WAKE = 7      /**< Volatile SLEEP_DISABLE command after initialization. */
 } BmsAfe_State;
 
 /** Last error, sent in telemetry. */

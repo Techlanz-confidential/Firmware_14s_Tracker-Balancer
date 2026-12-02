@@ -3,3 +3,7 @@ enum { GPIO_CFG_INPUT_INTERNAL=1, GPIO_CFG_IN_NOPULL=2, GPIO_CFG_OUTPUT_INTERNAL
 void GPIO_setConfig(unsigned pin, unsigned config);
 unsigned GPIO_read(unsigned pin);
 void GPIO_write(unsigned pin, unsigned value);
+typedef unsigned GPIO_PinConfig;
+void GPIO_getConfig(unsigned pin, GPIO_PinConfig *config);
+unsigned GPIO_getMux(unsigned pin);
+void GPIO_setConfigAndMux(unsigned pin, GPIO_PinConfig config, unsigned mux);

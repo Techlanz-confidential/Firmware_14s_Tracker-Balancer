@@ -8,8 +8,9 @@
 
 static I2C_Params driver;
 static I2C_Transaction *pending;
-static unsigned opens, cancels, configEntries, clocks;
-static uint16_t selected, battery = 0x0100;
+static unsigned opens, cancels, configEntries, clocks, sleepDisables;
+static unsigned remux;
+static uint16_t selected, battery = 0x8104;
 static uint8_t memory[65536], length[65536];
 static bool injected, sawFailed;
 static const char *scenario;
@@ -17,6 +18,10 @@ static const char *scenario;
 static bool mode(const char *name) { return strcmp(name, scenario) == 0; }
 uint32_t Test_NowUs(void) { static uint32_t now; return ++now; }
 void GPIO_setConfig(unsigned pin, unsigned config) { (void)pin; (void)config; }
+void GPIO_getConfig(unsigned pin, GPIO_PinConfig *config) { *config = 32 + pin; }
+unsigned GPIO_getMux(unsigned pin) { return 12 + pin; }
+void GPIO_setConfigAndMux(unsigned pin, GPIO_PinConfig config, unsigned mux)
+{ assert(config == 32 + pin && mux == 12 + pin); remux++; }
 unsigned GPIO_read(unsigned pin) { return pin == 0 || !mode("stuck") || clocks >= 9; }
 void GPIO_write(unsigned pin, unsigned value) { if (pin == 0 && value) clocks++; }
 void I2C_init(void) {}
@@ -28,11 +33,11 @@ I2C_Handle I2C_open(unsigned index, I2C_Params *p)
     opens++;
     return &driver;
 }
-void I2C_close(I2C_Handle h) { assert(h == &driver); pending = NULL; }
+void I2C_close(I2C_Handle h) { assert(h == &driver && pending == NULL); }
 void I2C_cancel(I2C_Handle h)
 {
     cancels++;
-    if (!mode("stuck")) {
+    if (!mode("held") && (!mode("stuck") || (clocks >= 9 && remux >= 2))) {
         pending->status = -1;
         driver.transferCallbackFxn(h, pending, false);
         pending = NULL;
@@ -57,7 +62,7 @@ static void respond(void)
     uint8_t reg = tx[0];
     unsigned i, sum;
     if (mode("timeout") && !cancels) return;
-    if (mode("stuck") && opens == 1) return;
+    if ((mode("stuck") || mode("held")) && opens == 1) return;
     pending = NULL;
     if (mode("nack") && !injected) {
         injected = true;
@@ -68,7 +73,16 @@ static void respond(void)
     memset(rx, 0, txn->readCount);
     if (reg == 0x3e && txn->writeCount >= 3) {
         selected = tx[1] | (tx[2] << 8);
-        if (selected == 0x0090) {
+        if (selected == 0x009a) {
+            assert(txn->writeCount == 3 && !(battery & 1));
+            sleepDisables++;
+            if (mode("wake_nack") && sleepDisables == 1) {
+                txn->status = I2C_STATUS_ADDR_NACK;
+                driver.transferCallbackFxn(&driver, txn, false);
+                return;
+            }
+            if (!mode("wake_ignored")) battery &= (uint16_t)~0x8004u;
+        } else if (selected == 0x0090) {
             assert(!mode("sealed"));
             configEntries++;
             battery |= 1;
@@ -130,7 +144,7 @@ int main(int argc, char **argv)
     scenario = argv[1];
     length[1] = 2; memory[1] = 0x95; memory[2] = 0x76;
     length[0x9303] = 1; /* DA Configuration */
-    if (mode("sealed")) battery = 0x0300;
+    if (mode("sealed")) battery = 0x8304;
     BmsThresholds_Defaults(&thresholds);
     assert(BmsAfe_Open(0, &thresholds));
     for (tick = 0; tick < 10000; tick++) {
@@ -139,11 +153,15 @@ int main(int argc, char **argv)
                 const BmsAfe_Reading *r = BmsAfe_Latest();
                 if (r->readsFailed) sawFailed = true;
                 if (mode("sealed") && r->cycles == 1) {
+                    battery |= 0x8004; /* sealed reset may reload the Power Config default */
                     thresholds.fullChargeMv--;
                     BmsAfe_RequestConfig(&thresholds);
                 }
-                if (mode("por") && !injected) { battery |= 8; injected = true; }
+                if (mode("por") && !injected) { battery |= 0x800c; injected = true; }
                 if (r->cycles >= 12) {
+                    bool retried = mode("por") || mode("sealed") || mode("wake_nack") || mode("wake_ignored");
+                    assert(sleepDisables == (retried ? 2u : 1u));
+                    assert(((r->batteryStatus & 0x8004u) != 0u) == mode("wake_ignored"));
                     uint32_t pf = (1u << 10) | (1u << 11) | (1u << 28);
                     assert((r->activeAfeFaults & pf) == pf && (r->latchedAfeFaults & pf) == pf);
                     assert(r->faultSampleCycle != 0);
@@ -159,12 +177,17 @@ int main(int argc, char **argv)
                     else assert(r->configFlags == 3 && r->appliedCrc == BmsThresholds_Crc(&thresholds));
                     if (mode("por") || mode("mismatch")) assert(configEntries == 2 && injected);
                     if (mode("stuck")) assert(opens == 2 && clocks >= 9);
-                    if (mode("timeout") || mode("stuck")) assert(cancels == 1);
-                    if (!mode("sealed") && !mode("por")) assert(sawFailed);
+                    if (mode("timeout")) assert(cancels == 1);
+                    if (mode("stuck")) assert(cancels == 2 && remux == 2);
+                    if (!mode("sealed") && !mode("por") && !mode("wake_ignored")) assert(sawFailed);
                     return 0;
                 }
             }
-            if (BmsAfe_NeedsRecovery()) BmsAfe_Recover();
+            if (BmsAfe_NeedsRecovery() && tick % 33 == 0 && wake == 0) BmsAfe_Recover();
+            if (mode("held") && tick == 1000) {
+                assert(BmsAfe_NeedsRecovery() && pending != NULL && opens == 1 && cancels > 1);
+                return 0;
+            }
             if (pending == NULL) break;
             respond();
             if (pending != NULL) break;

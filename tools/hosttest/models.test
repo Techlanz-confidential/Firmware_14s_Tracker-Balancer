@@ -26,10 +26,19 @@ int main(void)
         assert(result.socPercent <= 100);
     }
     assert(result.socPercent > 0 && result.estimatorState != 0);
-    BmsModels_Step(cells, 0xcfff, 2000, true, 0, &result);
+    /* Ten simulated minutes at stable voltage, then a real link-state change. */
+    for (; i <= 6000; i++) {
+        BmsModels_Step(cells, 0xcfff, 10u * i, true, 0, &result);
+        assert(result.batteryState == 0u && result.ready);
+    }
+    BmsModels_Step(cells, 0xcfff, 60010, false, 0, &result);
+    assert(result.batteryState == 11u);
+    BmsModels_Step(cells, 0xcfff, 60020, true, 0, &result);
+    assert(result.batteryState == 0u);
+    BmsModels_Step(cells, 0xcfff, 61000, true, 0, &result);
     assert(!result.ready);
     cells[0] = 0;
-    BmsModels_Step(cells, 0xcfff, 2010, true, 0, &result);
+    BmsModels_Step(cells, 0xcfff, 61010, true, 0, &result);
     assert(!result.ready);
     return 0;
 }

@@ -12,10 +12,20 @@ The LGPT interrupt increments the 10 ms tick and posts one SWI. I2C completion a
 
 Peak SWI duration excludes time queued before dispatch. An MCU reset clears the peak and the completed-cycle count. Simulated current in A7 is generated from the MCU RTC (8 microsecond counts), independently of the LGPT acquisition tick and AFE. It has no input into protection or SOC. All fields in a cell/status set use one captured reading.
 
-The baseline Release map used 33,346 bytes of SRAM. The FreeRTOS heap reserves 21,840 bytes of that total. Static allocation does not establish the lowest free heap or unused stack during a live connection. The requested SRAM budget is 28,672 bytes. The NVS linker reservation covers 0x73000 through 0x75FFF inclusive, six 2 KiB pages on this target. Application FLASH ends at the start of that reservation.
+The Release map on 14S-Traker-Main uses 28,445 bytes of SRAM, including the 17,152-byte shared FreeRTOS heap. The preceding commit used 33,213 bytes, including a 21,840-byte heap. The target is 28,672 bytes. Prior board measurements informed the heap size. Resource use during a live connection on this image still needs measurement, especially during reconnect, threshold saves and hourly checkpoints. A8 reports live heap, minimum free heap and the BLE application task stack watermark. The NVS linker reservation covers 0x73000 through 0x75FFF inclusive, six 2 KiB pages on this target. Application FLASH ends at the start of that reservation.
 
 Host fault injection uses the production sequencer with driver responses supplied by the test. The physical bus recovery waveform, interrupt latency, core voltage regulator operation and 60-minute connected run require the dev board.
 
 The board inputs use tracker wiring on the dev-board header. SW1 on DIO2 is active low and debounced for three 10 ms ticks. The DIO5 interrupt counts falling edges on the open-drain ALERT line. The count is since MCU boot and does not identify a fault cause.
 
 Usage accounting runs in the BLE task from the 48-bit RTC. The new record uses customer NV ID +1 and stores a CRC-protected whole-second count once per accumulated hour. Missing records start at zero. Unreadable records suspend writes for that boot. A power loss can discard the uncheckpointed part of the current hour.
+
+## BLE pacing and sleep
+
+The TI 9.23 BLEAppUtil periodic timer helper in this build assigns a Boolean to the ClockP reload interval. With its 1 us tick this schedules the first event at 333 ms and subsequent events one tick apart. Main uses a static ClockP instance with both intervals set to 333 ms. Its interrupt queues at most one outstanding BLE application callback. A busy queue or a delayed callback does not create a backlog of telemetry. Each service pass can attempt one 20-byte notification. A rejected frame can be retried on the next two passes.
+
+The MATLAB chart counts down 1,200 valid standby steps, nominally 120 s. When the counter expires, BLE is disconnected and balancing is inactive, it may enter Sleep (11). Reconnect, a nonzero button hold, or a sufficiently large filtered voltage change returns it to Standby (0). The countdown can expire while connected, so sleep can follow promptly after a disconnect. This chart state does not issue radio, AFE shutdown or regulator commands.
+
+The BQ76952 has its own sleep control. Main sends volatile SLEEP_DISABLE after AFE setup and monitors Battery Status register 0x12. The GUI decodes bit 15 (currently sleeping) and bit 2 (sleep allowed) in the existing telemetry. The CC2340 uses the TI standby policy with tickless idle. Its running 10 ms LGPT sets the driver constraint that prevents deep standby. The CPU can idle between interrupts.
+
+For a timed board test, run `python tools/bms_compact_cli.py --seconds 3600`. It reports host-observed frame gaps, board-reported minimum free heap and the last observed AFE cycle. A disconnect, no frames or a gap over five seconds fails the continuous-stream check. Watch successive health frames to verify that the AFE cycle advances independently of BLE.

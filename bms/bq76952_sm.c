@@ -45,8 +45,11 @@
 #define AFE_SUB_DEVICE_NUMBER  (0x0001u)
 #define AFE_SUB_CONFIG_ENTER   (0x0090u)
 #define AFE_SUB_CONFIG_EXIT    (0x0092u)
+#define AFE_SUB_SLEEP_DISABLE  (0x009Au)
 
 #define AFE_BATT_CFGUPDATE     (1u << 0)
+#define AFE_BATT_SLEEP_ALLOWED (1u << 2)
+#define AFE_BATT_SLEEP         (1u << 15)
 #define AFE_BATT_POR           (1u << 3)
 #define AFE_BATT_SEC_MASK      (3u << 8)
 #define AFE_BATT_SEC_SEALED    (3u << 8)
@@ -89,7 +92,6 @@
 #define AFE_CLEAR_HALF_US      (5u)
 #define AFE_CLEAR_PULSES       (9u)
 
-#define AFE_WRITES_MAX         (21u)
 
 /*============================================================================*/
 /*                                  TYPES                                     */
@@ -123,8 +125,42 @@ typedef struct
 {
     uint16_t addr;
     uint8_t len;
-    uint8_t data[2];
+    uint8_t defaultValue;
+    uint8_t setting;
 } Afe_Write;
+
+enum {
+    AFE_FIXED, AFE_CELL_MAP, AFE_CUV_TRIP, AFE_CUV_DELAY, AFE_CUV_HYST,
+    AFE_COV_TRIP, AFE_COV_DELAY, AFE_COV_HYST, AFE_SETTING_COUNT
+};
+
+/* The register sequence is identical for CONFIG and VERIFY. Only the seven
+ * user-dependent values occupy RAM. */
+static const Afe_Write afe_writes[] = {
+    {AFE_DM_VCELL_MODE, 2u, 0u, AFE_CELL_MAP},
+    {AFE_DM_PROT_A, 1u, AFE_PROT_A_COV_CUV, AFE_FIXED},
+    {AFE_DM_PROT_B, 1u, 0u, AFE_FIXED},
+    {AFE_DM_PROT_C, 1u, 0u, AFE_FIXED},
+    {AFE_DM_CUV_THRESHOLD, 1u, 0u, AFE_CUV_TRIP},
+    {AFE_DM_CUV_DELAY, 2u, 0u, AFE_CUV_DELAY},
+    {AFE_DM_CUV_HYST, 1u, 0u, AFE_CUV_HYST},
+    {AFE_DM_COV_THRESHOLD, 1u, 0u, AFE_COV_TRIP},
+    {AFE_DM_COV_DELAY, 2u, 0u, AFE_COV_DELAY},
+    {AFE_DM_COV_HYST, 1u, 0u, AFE_COV_HYST},
+    {AFE_DM_SHUT_CELL_MV, 2u, 0u, AFE_FIXED},
+    {AFE_DM_SHUT_STACK, 2u, 0u, AFE_FIXED},
+    {AFE_DM_AUTO_SHUT_MIN, 1u, 0u, AFE_FIXED},
+    {AFE_DM_BALANCE_CONFIG, 1u, 0u, AFE_FIXED},
+    {0x92FCu, 1u, 0x82u, AFE_FIXED}, /* ALERT open drain, active low */
+    {0x92FDu, 1u, 0x07u, AFE_FIXED}, /* TS1 */
+    {0x92FEu, 1u, 0x00u, AFE_FIXED}, /* TS2 disabled */
+    {0x92FFu, 1u, 0x0Bu, AFE_FIXED}, /* TS3 */
+    {0x92FAu, 1u, 0x0Bu, AFE_FIXED}, /* CFETOFF */
+    {0x92FBu, 1u, 0x0Bu, AFE_FIXED}, /* DFETOFF */
+    {0x9301u, 1u, 0x0Bu, AFE_FIXED}, /* DCHG */
+};
+
+#define AFE_WRITE_COUNT (sizeof(afe_writes) / sizeof(afe_writes[0]))
 
 /*============================================================================*/
 /*                                  STATE                                     */
@@ -149,7 +185,7 @@ static Afe_Op afe_op;
 static uint8_t afe_phase;
 static uint8_t afe_polls;
 static uint32_t afe_waitUntil;
-static uint8_t afe_result[32];
+static uint8_t afe_checksum;
 static uint8_t afe_subLen;
 
 /* Sequencer. */
@@ -174,8 +210,7 @@ static uint8_t afe_cfgAttempts;
 static bool afe_exitOnly; /* settings would not verify: only leave CONFIG_UPDATE */
 
 /* Settings to write, built from the thresholds. */
-static Afe_Write afe_writes[AFE_WRITES_MAX];
-static uint8_t afe_writeCount;
+static uint16_t afe_values[AFE_SETTING_COUNT - 1];
 static uint16_t afe_writesCrc;
 
 /* Staged by the BLE task; taken by the engine with interrupts off. */
@@ -234,16 +269,9 @@ static void Afe_DelayUs(uint32_t us)
 /*                          SETTINGS FROM THRESHOLDS                          */
 /*============================================================================*/
 
-static void Afe_AddWrite(uint16_t addr, uint8_t len, uint16_t value)
+static uint16_t Afe_WriteValue(const Afe_Write *write)
 {
-    if (afe_writeCount < AFE_WRITES_MAX)
-    {
-        afe_writes[afe_writeCount].addr = addr;
-        afe_writes[afe_writeCount].len = len;
-        afe_writes[afe_writeCount].data[0] = (uint8_t)value;
-        afe_writes[afe_writeCount].data[1] = (uint8_t)(value >> 8);
-        afe_writeCount++;
-    }
+    return write->setting == AFE_FIXED ? write->defaultValue : afe_values[write->setting - 1u];
 }
 
 /*
@@ -264,33 +292,13 @@ static void Afe_BuildWrites(const BmsThresholds *t)
     uint16_t covDelay = (uint16_t)((covSteps <= 3u) ? 1u : ((covSteps - 2u > 2047u) ? 2047u : (covSteps - 2u)));
 
     afe_work.cellMap = t->cellMap;
-    afe_writeCount = 0u;
-
-    Afe_AddWrite(AFE_DM_VCELL_MODE, 2u, t->cellMap);
-    Afe_AddWrite(AFE_DM_PROT_A, 1u, AFE_PROT_A_COV_CUV);
-    Afe_AddWrite(AFE_DM_PROT_B, 1u, 0x00u); /* Preserve the base image protection mask. */
-    Afe_AddWrite(AFE_DM_PROT_C, 1u, 0x00u);
-    Afe_AddWrite(AFE_DM_CUV_THRESHOLD, 1u, Afe_Clamp(cuv, 20u, 80u)); /* TRM 13.6.1.1: 20..80 */
-    Afe_AddWrite(AFE_DM_CUV_DELAY, 2u, cuvDelay);
-    Afe_AddWrite(AFE_DM_CUV_HYST, 1u, Afe_Clamp(cuvHyst, 2u, 20u));
-    Afe_AddWrite(AFE_DM_COV_THRESHOLD, 1u, Afe_Clamp(cov, 20u, 110u)); /* TRM 13.6.2.1: 20..110 */
-    Afe_AddWrite(AFE_DM_COV_DELAY, 2u, covDelay);
-    Afe_AddWrite(AFE_DM_COV_HYST, 1u, Afe_Clamp(covHyst, 2u, 20u));
-    /* The AFE must never switch itself (and on the tracker, the MCU) off. */
-    Afe_AddWrite(AFE_DM_SHUT_CELL_MV, 2u, 0u);
-    Afe_AddWrite(AFE_DM_SHUT_STACK, 2u, 0u);
-    Afe_AddWrite(AFE_DM_AUTO_SHUT_MIN, 1u, 0u);
-    Afe_AddWrite(AFE_DM_BALANCE_CONFIG, 1u, 0x00u); /* no autonomous balancing */
-
-    /* Production board pin map. TS2 is disabled; only TS1 contributes to
-     * device cell-temperature selection. The other four inputs report only. */
-    Afe_AddWrite(0x92FCu, 1u, 0x82u); /* ALERT open drain, active low */
-    Afe_AddWrite(0x92FDu, 1u, 0x07u); /* TS1 */
-    Afe_AddWrite(0x92FEu, 1u, 0x00u); /* TS2 */
-    Afe_AddWrite(0x92FFu, 1u, 0x0Bu); /* TS3 */
-    Afe_AddWrite(0x92FAu, 1u, 0x0Bu); /* CFETOFF */
-    Afe_AddWrite(0x92FBu, 1u, 0x0Bu); /* DFETOFF */
-    Afe_AddWrite(0x9301u, 1u, 0x0Bu); /* DCHG */
+    afe_values[AFE_CELL_MAP - 1u] = t->cellMap;
+    afe_values[AFE_CUV_TRIP - 1u] = Afe_Clamp(cuv, 20u, 80u);
+    afe_values[AFE_CUV_DELAY - 1u] = cuvDelay;
+    afe_values[AFE_CUV_HYST - 1u] = Afe_Clamp(cuvHyst, 2u, 20u);
+    afe_values[AFE_COV_TRIP - 1u] = Afe_Clamp(cov, 20u, 110u);
+    afe_values[AFE_COV_DELAY - 1u] = covDelay;
+    afe_values[AFE_COV_HYST - 1u] = Afe_Clamp(covHyst, 2u, 20u);
     afe_work.ntcMeasured = false;
     afe_writesCrc = BmsThresholds_Crc(t);
 }
@@ -395,10 +403,9 @@ static Afe_RunResult Afe_Poll(uint32_t tick)
     }
     else if ((afe_cancelSent == true) && (Afe_Reached(tick, afe_xferDeadline) == true))
     {
-        /* No callback even to a cancel: a line is held. The BLE task reopens. */
-        afe_xferPending = false;
+        /* The transaction still belongs to the driver until its callback. */
         afe_work.lastError = (uint8_t)BMS_AFE_ERR_TIMEOUT;
-        afe_work.readsFailed++;
+        if (afe_work.readsFailed < UINT32_MAX) afe_work.readsFailed++;
         Afe_RecordState(BMS_AFE_ST_RECOVER);
         afe_state = BMS_AFE_ST_RECOVER;
         afe_work.state = (uint8_t)BMS_AFE_ST_RECOVER;
@@ -474,7 +481,6 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
         switch (afe_op.kind)
         {
             case AFE_OP_DIRECT_READ:
-                (void)memcpy(afe_result, afe_rx, afe_op.len);
                 return AFE_RUN_DONE;
 
             case AFE_OP_SUB_CMD:
@@ -538,7 +544,7 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
                 {
                     /* Length counts 0x3E, 0x3F, 0x60 and 0x61 too (TRM 3.2). */
                     afe_subLen = (uint8_t)(afe_rx[1] - 4u);
-                    afe_result[31] = afe_rx[0]; /* checksum, kept for phase 4 */
+                    afe_checksum = afe_rx[0]; /* checksum, kept for phase 4 */
 
                     if ((afe_rx[1] < (uint8_t)(4u + afe_op.len)) || (afe_rx[1] > 36u))
                     {
@@ -558,13 +564,12 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
                     }
 
                     sum = (uint8_t)~sum;
-                    if (sum != afe_result[31])
+                    if (sum != afe_checksum)
                     {
                         afe_work.lastError = (uint8_t)BMS_AFE_ERR_CHECKSUM;
                         return AFE_RUN_FAILED;
                     }
 
-                    (void)memcpy(afe_result, afe_rx, afe_op.len);
                     return AFE_RUN_DONE;
                 }
                 break;
@@ -678,7 +683,7 @@ static bool Afe_ProbeOp(uint8_t index, Afe_Op *op)
 
 static bool Afe_ConfigOp(uint8_t index, Afe_Op *op)
 {
-    uint8_t writes = afe_writeCount;
+    uint8_t writes = AFE_WRITE_COUNT;
 
     if (afe_exitOnly == true)
     {
@@ -714,8 +719,9 @@ static bool Afe_ConfigOp(uint8_t index, Afe_Op *op)
         const Afe_Write *write = &afe_writes[index - 2u];
 
         Afe_Set(op, AFE_OP_RAM_WRITE, write->addr, write->len);
-        op->data[0] = write->data[0];
-        op->data[1] = write->data[1];
+        uint16_t value = Afe_WriteValue(write);
+        op->data[0] = (uint8_t)value;
+        op->data[1] = (uint8_t)(value >> 8);
         return true;
     }
 
@@ -737,7 +743,7 @@ static bool Afe_ConfigOp(uint8_t index, Afe_Op *op)
 
 static bool Afe_VerifyOp(uint8_t index, Afe_Op *op)
 {
-    if (index >= afe_writeCount)
+    if (index >= AFE_WRITE_COUNT)
     {
         return false;
     }
@@ -833,7 +839,7 @@ static void Afe_Fail(uint32_t tick)
     }
 
     /* A failed measurement just waits for the next cycle; setup steps restart. */
-    afe_backoffTo = (afe_state == BMS_AFE_ST_RUN) ? BMS_AFE_ST_RUN
+    afe_backoffTo = (afe_state == BMS_AFE_ST_WAKE) ? BMS_AFE_ST_RUN
                   : ((afe_state == BMS_AFE_ST_VERIFY) ? BMS_AFE_ST_CONFIG : afe_state);
     afe_backoffUntil = tick + AFE_TICKS_BACKOFF;
     Afe_Enter(BMS_AFE_ST_BACKOFF);
@@ -886,46 +892,46 @@ static void Afe_Absorb(void)
         case BMS_AFE_ST_PROBE:
             if (afe_seq == 0u)
             {
-                afe_work.batteryStatus = Afe_U16(afe_result);
+                afe_work.batteryStatus = Afe_U16(afe_rx);
             }
             else if (afe_seq == 1u)
             {
-                afe_work.deviceNumber = Afe_U16(afe_result);
+                afe_work.deviceNumber = Afe_U16(afe_rx);
             }
             else
             {
-                afe_stackUnitMv = ((afe_result[0] & AFE_DA_USER_VOLTS_CV) != 0u) ? 10u : 1u;
+                afe_stackUnitMv = ((afe_rx[0] & AFE_DA_USER_VOLTS_CV) != 0u) ? 10u : 1u;
             }
             break;
 
         case BMS_AFE_ST_RUN:
             switch (afe_seq)
             {
-                case 0u: afe_work.batteryStatus = Afe_U16(afe_result); break;
+                case 0u: afe_work.batteryStatus = Afe_U16(afe_rx); break;
                 case 1u:
                     for (channel = 0u; channel < BMS_AFE_CHANNELS; channel++)
                     {
-                        afe_work.channelMv[channel] = (int16_t)Afe_U16(&afe_result[2u * channel]);
+                        afe_work.channelMv[channel] = (int16_t)Afe_U16(&afe_rx[2u * channel]);
                     }
                     break;
-                case 2u: afe_work.stackMv = (uint32_t)Afe_U16(afe_result) * afe_stackUnitMv; break; /* user-volts */
-                case 3u: afe_work.alarmStatus = Afe_U16(afe_result); break;
-                case 4u: (void)memcpy(afe_work.safety, afe_result, sizeof(afe_work.safety)); break;
+                case 2u: afe_work.stackMv = (uint32_t)Afe_U16(afe_rx) * afe_stackUnitMv; break; /* user-volts */
+                case 3u: afe_work.alarmStatus = Afe_U16(afe_rx); break;
+                case 4u: (void)memcpy(afe_work.safety, afe_rx, sizeof(afe_work.safety)); break;
                 case 5u:
                 {
                     /* Direct registers 0x68..0x79, two bytes per pin. */
                     static const uint8_t offsets[] = {8u, 10u, 12u, 2u, 4u, 16u};
                     _Static_assert(sizeof(offsets) == sizeof(afe_work.ntcDc) / sizeof(int16_t), "NTC map");
-                    afe_work.dieTempDc = (int16_t)((int32_t)Afe_U16(afe_result) - 2731);
+                    afe_work.dieTempDc = (int16_t)((int32_t)Afe_U16(afe_rx) - 2731);
                     for (channel = 0u; channel < sizeof(offsets); channel++)
                     {
-                        uint16_t raw = Afe_U16(&afe_result[offsets[channel]]);
+                        uint16_t raw = Afe_U16(&afe_rx[offsets[channel]]);
                         afe_work.ntcDc[channel] = raw > INT16_MAX ? INT16_MAX : (int16_t)((int32_t)raw - 2731);
                     }
                     afe_work.ntcMeasured = (afe_work.configFlags & BMS_AFE_CFG_VERIFIED) != 0u;
                     break;
                 }
-                case 6u: Afe_UpdateFaultMap(afe_result); break;
+                case 6u: Afe_UpdateFaultMap(afe_rx); break;
                 default: break;
             }
             break;
@@ -940,6 +946,11 @@ static bool Afe_NextOp(Afe_Op *op)
 {
     switch (afe_state)
     {
+        case BMS_AFE_ST_WAKE:
+            if (afe_seq != 0u) return false;
+            /* TRM Command-Only Subcommands table permits this volatile command even when sealed. */
+            Afe_Set(op, AFE_OP_SUB_CMD, AFE_SUB_SLEEP_DISABLE, 0u);
+            return true;
         case BMS_AFE_ST_PROBE: return Afe_ProbeOp(afe_seq, op);
         case BMS_AFE_ST_CONFIG: return Afe_ConfigOp(afe_seq, op);
         case BMS_AFE_ST_VERIFY: return Afe_VerifyOp(afe_seq, op);
@@ -969,7 +980,7 @@ static bool Afe_ScriptDone(uint32_t tick)
                 afe_work.lastError = (uint8_t)BMS_AFE_ERR_SEALED; /* measure, but cannot configure */
                 afe_work.configFlags = 0u;
                 afe_nextCycle = tick;
-                Afe_Enter(BMS_AFE_ST_RUN);
+                Afe_Enter(BMS_AFE_ST_WAKE);
             }
             else
             {
@@ -982,7 +993,7 @@ static bool Afe_ScriptDone(uint32_t tick)
             {
                 afe_work.configFlags = 0u; /* settings not applied: measure anyway */
                 afe_nextCycle = tick;
-                Afe_Enter(BMS_AFE_ST_RUN);
+                Afe_Enter(BMS_AFE_ST_WAKE);
                 return false;
             }
             afe_work.configFlags = BMS_AFE_CFG_APPLIED;
@@ -995,6 +1006,10 @@ static bool Afe_ScriptDone(uint32_t tick)
             afe_work.lastError = (uint8_t)BMS_AFE_ERR_NONE;
             afe_cfgAttempts = 0u;
             afe_nextCycle = tick;
+            Afe_Enter(BMS_AFE_ST_WAKE);
+            return false;
+
+        case BMS_AFE_ST_WAKE:
             Afe_Enter(BMS_AFE_ST_RUN);
             return false;
 
@@ -1017,6 +1032,13 @@ static bool Afe_ScriptDone(uint32_t tick)
                 afe_work.configFlags = 0u;
                 Afe_Enter(BMS_AFE_ST_CONFIG);
             }
+            else if (afe_slowCycle &&
+                     (afe_work.batteryStatus & (AFE_BATT_SLEEP_ALLOWED | AFE_BATT_SLEEP)) != 0u)
+            {
+                /* A sealed reset or a rejected command can restore SLEEP_EN.
+                 * Recheck with normal telemetry and retry at most once a second. */
+                Afe_Enter(BMS_AFE_ST_WAKE);
+            }
             return true;
 
         default:
@@ -1029,7 +1051,8 @@ static bool Afe_VerifyMatches(void)
 {
     const Afe_Write *write = &afe_writes[afe_seq];
 
-    return (afe_result[0] == write->data[0]) && ((write->len < 2u) || (afe_result[1] == write->data[1]));
+    uint16_t value = Afe_WriteValue(write);
+    return (afe_rx[0] == (uint8_t)value) && ((write->len < 2u) || (afe_rx[1] == (uint8_t)(value >> 8)));
 }
 
 /*============================================================================*/
@@ -1151,7 +1174,24 @@ void BmsAfe_Recover(void)
         return;
     }
 
-    /* The engine issues nothing in RECOVER: the driver is ours until afe_recovered. */
+    /* SDK I2CLPF3_close requires an empty transaction queue. Cancellation
+     * requests a STOP asynchronously. Free a held bus, restore the I2C pins
+     * and let the driver return the transaction before closing the handle. */
+    if (afe_xferPending && !afe_xferDone)
+    {
+        GPIO_PinConfig sclConfig, sdaConfig;
+        uint32_t sclMux = GPIO_getMux(CONFIG_GPIO_I2C_BMS_SCL);
+        uint32_t sdaMux = GPIO_getMux(CONFIG_GPIO_I2C_BMS_SDA);
+        GPIO_getConfig(CONFIG_GPIO_I2C_BMS_SCL, &sclConfig);
+        GPIO_getConfig(CONFIG_GPIO_I2C_BMS_SDA, &sdaConfig);
+        Afe_BusClear();
+        GPIO_setConfigAndMux(CONFIG_GPIO_I2C_BMS_SDA, sdaConfig, sdaMux);
+        GPIO_setConfigAndMux(CONFIG_GPIO_I2C_BMS_SCL, sclConfig, sclMux);
+        if (!afe_xferDone) I2C_cancel(afe_i2c);
+        return;
+    }
+
+    /* In task context the callback's SWI has completed its queue cleanup. */
     if (afe_i2c != NULL)
     {
         I2C_close(afe_i2c);

@@ -48,11 +48,17 @@ try:
     model = struct.pack("<6BI10x", 0xA9, 2, 60, 1, 0, 1, 120)
     monitor.receive(None, model)
     assert monitor.rows["SOC"].get() == "60%"
+    assert monitor.rows["Battery chart state"].get() == "Standby (0)"
     state = {}
     assert decode(health[:-1], state) is None
     decode(bytes([0xA1, 1]) + bytes(18), state)
     decode(bytes([0xA2, 2]) + bytes(18), state)
     assert "incomplete" in decode(bytes([0xA3, 1]) + bytes(18), state)
+    monitor.receive(None, bytes([0xA1, 7]) + bytes(18))
+    for batt, label in ((0x8004, "Sleeping · autonomous sleep allowed"), (0, "Awake · autonomous sleep disabled")):
+        monitor.receive(None, bytes([0xA2, 7]) + bytes(14) + struct.pack("<HH", batt, 0))
+        monitor.receive(None, bytes([0xA3, 7]) + bytes(18))
+        assert monitor.rows["AFE sleep status"].get() == label
     async def check_settings():
         from bms_compact_cli import FIELDS, UUID_CMD
         values = list(range(12))
