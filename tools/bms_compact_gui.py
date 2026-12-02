@@ -2,8 +2,10 @@
 import asyncio
 import time
 import struct
+import csv
+from datetime import datetime
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, filedialog
 
 from bleak import BleakClient, BleakScanner
 from bms_compact_cli import UUID_DATA, UUID_CMD, FIELDS, SIGNED, RESULTS, decode
@@ -42,6 +44,12 @@ class Monitor:
         ttk.Button(settings, text="Save field", command=lambda: self.request(True)).grid(row=0, column=3)
         self.settings_status = tk.StringVar(value="Read settings before editing.")
         ttk.Label(settings, textvariable=self.settings_status).grid(row=1, column=0, columnspan=4, sticky="w")
+        self.log_file = None
+        self.log_writer = None
+        self.log_button = ttk.Button(panel, text="Start PC log", command=self.toggle_log)
+        self.log_button.grid(row=len(self.rows) + 2, column=0, sticky="w")
+        self.log_status = tk.StringVar()
+        ttk.Label(panel, textvariable=self.log_status).grid(row=len(self.rows) + 2, column=1, columnspan=2, sticky="w")
         self.client = None
         self.operation = None
         self.ack = None
@@ -53,6 +61,42 @@ class Monitor:
         self.last_frame = self.last_cycle = None
         self.rows["Connection"].set("Disconnected")
         root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def stop_log(self):
+        if self.log_file:
+            self.log_file.close()
+        self.log_file = self.log_writer = None
+        self.log_button.configure(text="Start PC log")
+
+    def toggle_log(self):
+        if self.log_file:
+            self.stop_log()
+            self.log_status.set("Capture closed")
+            return
+        path = filedialog.asksaveasfilename(parent=self.root, defaultextension=".csv",
+                                           filetypes=[("CSV capture", "*.csv")])
+        if not path:
+            return
+        try:
+            self.log_file = open(path, "w", encoding="utf-8", newline="")
+            self.log_writer = csv.writer(self.log_file)
+            self.log_writer.writerow(("host_time", "event", "frame_hex", "decoded"))
+            self.log_button.configure(text="Stop PC log")
+            self.capture("capture started")
+            self.log_status.set(path)
+        except OSError as exc:
+            self.stop_log()
+            self.log_status.set(str(exc))
+
+    def capture(self, event, data=b"", decoded=""):
+        if self.log_writer:
+            try:
+                self.log_writer.writerow((datetime.now().astimezone().isoformat(timespec="milliseconds"),
+                                          event, data.hex(), decoded or ""))
+                self.log_file.flush()
+            except OSError as exc:
+                self.stop_log()
+                self.log_status.set(str(exc))
 
     def show_value(self):
         current = self.state.get("thr", {}).get(self.field.get())
@@ -104,6 +148,7 @@ class Monitor:
 
     def close(self):
         self.closing = True
+        self.stop_log()
         if self.session:
             self.session.cancel()
 
@@ -130,13 +175,17 @@ class Monitor:
                 await client.start_notify(UUID_DATA, self.receive)
                 self.client = client
                 self.connected = True
+                self.capture("subscribed")
                 self.button.configure(text="Disconnect")
                 self.rows["Connection"].set("Connected · waiting for telemetry")
                 await dropped.wait()
+                self.capture("link lost")
                 self.rows["Connection"].set("Link lost · showing last received values")
         except asyncio.CancelledError:
+            self.capture("disconnect requested")
             self.rows["Connection"].set("Disconnected")
         except Exception as exc:
+            self.capture("connection error", decoded=str(exc))
             self.rows["Connection"].set(f"Connection error · {exc}")
         finally:
             self.client = None
@@ -153,6 +202,7 @@ class Monitor:
         now = time.monotonic()
         prev = self.state.get("cycles")
         decoded = decode(data, self.state)
+        self.capture("notification", data, decoded)
         if data[0] == 0xA6 and self.ack and not self.ack.done():
             self.ack.set_result((data[2], data[3]))
         if data[0] == 0xA5 and decoded and self.read_done and not self.read_done.done():

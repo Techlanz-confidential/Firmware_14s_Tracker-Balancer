@@ -1,5 +1,7 @@
 """Exercise compact telemetry with deterministic frames and a hidden Tk window."""
 import asyncio
+import csv
+import io
 import struct
 import sys
 import time
@@ -15,8 +17,11 @@ root.withdraw()
 try:
     monitor = Monitor(root)
     monitor.connected = True
+    capture = io.StringIO()
+    monitor.log_file, monitor.log_writer = capture, csv.writer(capture)
     health = struct.pack("<BBIIIHI", 0xA7, 2, 300000, 120, 83, 672, 9)
     monitor.receive(None, health)
+    assert health.hex() in capture.getvalue()
     assert monitor.rows["Simulated current"].get() == "672 mA"
     monitor.last_cycle = time.monotonic() - 7
     monitor.receive(None, health)
