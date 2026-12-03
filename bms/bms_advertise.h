@@ -51,9 +51,10 @@ extern "C"
 #define BMS_ADV_COMPANY_ID     (0xFFFFu)
 #define BMS_ADV_MIN_PERIOD_MS  (2000u)
 #define BMS_ADV_NAME_MAX       (20u)
-#define BMS_ADV_INTERVAL_FAST  (160u)   /* x 0.625 ms = 100 ms, as SysConfig advParams1 */
-#define BMS_ADV_INTERVAL_SLOW  (2056u)  /* 1285 ms: slowest common discoverable interval */
-#define BMS_ADV_SLOW_PERIOD_MS (5000u)  /* slow: at most once per 5 s AFE reading, so a phone
+#define BMS_ADV_INTERVAL_FAST  (160u)  /* x 0.625 ms = 100 ms, as SysConfig advParams1 */
+#define BMS_ADV_INTERVAL_SLOW  (2056u) /* 1285 ms: slowest common discoverable interval */
+#define BMS_ADV_SLOW_PERIOD_MS                                                                                         \
+    (5000u) /* slow: at most once per 5 s AFE reading, so a phone
                                          * scanning many packs sees fresh data */
 
     typedef struct
