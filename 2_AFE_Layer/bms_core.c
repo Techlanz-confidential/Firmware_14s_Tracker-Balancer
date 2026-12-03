@@ -372,10 +372,13 @@ bool BmsCore_Start(const BmsThresholds *thresholds)
 
     GPIO_getConfig(CONFIG_GPIO_ALERT_IN, &core_alertConfig); /* kept to restore after low power */
     GPIO_setCallback(CONFIG_GPIO_ALERT_IN, Core_AlertEdge);  /* ALERT: count falling edges       */
+  
     GPIO_clearInt(CONFIG_GPIO_ALERT_IN);
     GPIO_enableInt(CONFIG_GPIO_ALERT_IN);
+  
     GPIO_setCallback(CONFIG_GPIO_PUSH_IN, Core_ButtonEdge); /* SW1: wake the SWI */
     GPIO_clearInt(CONFIG_GPIO_PUSH_IN);
+  
     GPIO_enableInt(CONFIG_GPIO_PUSH_IN);
     BmsAfe_SetWakeFn(Core_Wake);                   /* I2C completions post this SWI */
     (void)BmsAfe_Open(CONFIG_I2C_BMS, thresholds); /* a failed open is retried via recovery */
