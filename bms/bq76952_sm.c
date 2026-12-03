@@ -28,6 +28,22 @@
 /* clang-format on */
 #include "ti_drivers_config.h"
 
+/* Bus-busy probe and the standby constraint: target only (the gcc host tests
+ * stub ti/drivers without these and supply Test_I2cBusBusy instead). */
+#if defined(__ti__) || defined(__TI_COMPILER_VERSION__)
+#define AFE_HW_BUS_PROBE (1)
+#include <ti/drivers/Power.h>
+#include <ti/drivers/power/PowerCC23X0.h>
+#include <ti/drivers/i2c/I2CLPF3.h>
+/* clang-format off */
+#include DeviceFamily_constructPath(driverlib/i2c.h)
+/* clang-format on */
+#else
+#define AFE_HW_BUS_PROBE (0)
+extern bool Test_I2cBusBusy(void);       /* host test: another master on the bus */
+extern void Test_ReleaseStandby(void);   /* host test: forced close released the constraint */
+#endif
+
 /*============================================================================*/
 /*                                CONSTANTS                                   */
 /*============================================================================*/
@@ -41,7 +57,8 @@
 #define AFE_CMD_STACK          (0x34u) /* 2 bytes: stack voltage, user units */
 #define AFE_CMD_SUBCMD         (0x3Eu) /* 0x3E/0x3F: subcommand address, echo */
 #define AFE_CMD_DATA           (0x40u) /* 0x40..0x5F: 32-byte transfer buffer */
-#define AFE_CMD_CHECKSUM       (0x60u) /* 0x60 checksum, 0x61 length */
+#define AFE_CMD_CHECKSUM       (0x60u) /* 0x60 checksum (read alone, after the data) */
+#define AFE_CMD_LENGTH         (0x61u) /* 0x61 length (read alone, before the data) */
 #define AFE_CMD_ALARM_STATUS   (0x62u) /* 2 bytes, latched; write 1s to clear */
 #define AFE_CMD_INT_TEMP       (0x68u) /* 18 bytes: Int, CFETOFF, DFETOFF, ALERT, TS1..3, HDQ, DCHG */
 
@@ -110,8 +127,22 @@
 #define AFE_REG2_REQ_OFF  (1u) /* switch REG2 off */
 #define AFE_REG2_REQ_ON   (2u) /* switch REG2 on */
 
+/*
+ * Busy bus. TI's driver must never be started on a busy bus: in callback
+ * mode it then returns BUS_BUSY but keeps that transaction at the head of
+ * its queue and its lock, with no callback ever (SDK 9.23 I2C.c), so every
+ * later transfer queues behind it. A busy bus can come from a line low while
+ * the AFE board powers up, a glitch, or another master: J12 still carries
+ * SDA/SCL, although the SOC indicator now uses the UART (user, 2026-12-03)
+ * and nothing is connected there. The old firmware waited for the bus
+ * (30 ms) and retried lost arbitration; the same here, in ticks.
+ */
+#define AFE_TICKS_BUS_FREE (3u) /* busy this long (30 ms) before a transfer: a line is held */
+#define AFE_ARB_TRIES      (4u) /* lost arbitration: the same transfer up to 4 times */
+#define AFE_RECOVER_PASSES (3u) /* BLE task passes (~1 s) a cancelled transfer may take to call back */
+
 /* Bus clear (task context, driver closed). */
-#define AFE_STUCK_US      (1000u) /* SDA low this long (us) = bus stuck */
+#define AFE_STUCK_US     (1000u) /* SDA low this long (us) = bus stuck */
 #define AFE_CLEAR_HALF_US (5u)    /* half clock period: 100 kHz */
 #define AFE_CLEAR_PULSES  (9u)    /* I2C recovery: up to 9 clocks */
 
@@ -219,13 +250,21 @@ static volatile bool afe_xferOk;   /* its result                                
 static bool afe_xferPending;       /* a transfer belongs to the driver             */
 static bool afe_cancelSent;        /* the transfer passed its deadline: cancelled  */
 static uint32_t afe_xferDeadline;  /* tick by which it must finish (or the cancel) */
+static bool afe_startWaiting;      /* the transfer in afe_tx waits to (re)start     */
+static uint8_t afe_startTxLen;     /* its write length                              */
+static uint8_t *afe_startRxBuf;    /* its read buffer                               */
+static uint8_t afe_startRxLen;     /* its read length                               */
+static uint32_t afe_busySince;     /* tick it first found the bus taken             */
+static uint8_t afe_arbTries;       /* lost arbitrations of this transfer            */
+static bool afe_driverWedged;      /* TI's driver took a BUS_BUSY: reopen it        */
+static uint8_t afe_recoverPasses;  /* BLE task passes waiting for a cancel callback */
 
 /* Operation runner. */
 static Afe_Op afe_op;          /* the operation being run                      */
 static uint8_t afe_phase;      /* its sub-step (see Afe_RunOp)                 */
 static uint8_t afe_polls;      /* echo / CONFIG_UPDATE polls so far            */
 static uint32_t afe_waitUntil; /* tick before which the next sub-step waits    */
-static uint8_t afe_checksum;   /* subcommand response checksum (from 0x60)     */
+static uint8_t afe_checksum;   /* subcommand response checksum (0x60, own buffer) */
 static uint8_t afe_subLen;     /* subcommand response data bytes (0x61 - 4)    */
 
 /* Sequencer. */
@@ -435,16 +474,66 @@ static I2C_Handle Afe_OpenDriver(void)
     return I2C_open(afe_i2cIndex, &params);
 }
 
-/* @return false if the transfer could not start (the caller fails the op). */
-static bool Afe_Start(uint32_t tick, uint8_t txLen, uint8_t rxLen)
+static void Afe_BusClear(void); /* bus recovery, defined with BmsAfe_Recover */
+
+/* A START was seen on the bus and no STOP yet: another master owns it. */
+static bool Afe_BusBusy(void)
+{
+#if AFE_HW_BUS_PROBE
+    const I2CLPF3_HWAttrs *hw; /* I2C0 base address */
+
+    if (afe_i2c == NULL) /* closed (never while measuring): treat as taken */
+    {
+        return true;
+    }
+
+    hw = (const I2CLPF3_HWAttrs *)afe_i2c->hwAttrs;
+
+    return I2CControllerBusBusy(hw->baseAddr);
+#else
+    return Test_I2cBusBusy();
+#endif
+}
+
+/*
+ * Start the transfer in afe_tx (or retry it: bus taken, arbitration lost).
+ * @return AFE_RUN_BUSY while started or waiting for a free bus, AFE_RUN_FAILED
+ *         with lastError set if it cannot start.
+ */
+static Afe_RunResult Afe_Start(uint32_t tick, uint8_t txLen, uint8_t *rxBuf, uint8_t rxLen)
 {
     int_fast16_t started; /* driver's answer */
+
+    if (afe_startWaiting == false) /* a new transfer, not a retry of the one waiting */
+    {
+        afe_startTxLen = txLen;
+        afe_startRxBuf = rxBuf;
+        afe_startRxLen = rxLen;
+        afe_busySince = tick;
+        afe_arbTries = 0u;
+    }
+
+    afe_startWaiting = false;
+
+    if (Afe_BusBusy() == true) /* never hand TI's driver a busy bus */
+    {
+        if (Afe_Reached(tick, afe_busySince + AFE_TICKS_BUS_FREE) == true) /* 30 ms: a line is held */
+        {
+            afe_work.lastError = (uint8_t)BMS_AFE_ERR_BUS;
+
+            return AFE_RUN_FAILED;
+        }
+
+        afe_startWaiting = true; /* the same transfer on the next tick */
+
+        return AFE_RUN_BUSY;
+    }
 
     (void)memset(&afe_txn, 0, sizeof(afe_txn));
     afe_txn.targetAddress = AFE_I2C_ADDRESS; /* 0x08 */
     afe_txn.writeBuf = afe_tx;
     afe_txn.writeCount = txLen; /* <= 6 = sizeof(afe_tx)  */
-    afe_txn.readBuf = afe_rx;
+    afe_txn.readBuf = rxBuf;   /* afe_rx, or afe_checksum for the 0x60 read */
     afe_txn.readCount = rxLen; /* <= 32 = sizeof(afe_rx) */
 
     afe_xferDone = false;
@@ -454,14 +543,24 @@ static bool Afe_Start(uint32_t tick, uint8_t txLen, uint8_t rxLen)
 
     started = I2C_transferTimeout(afe_i2c, &afe_txn, SemaphoreP_NO_WAIT); /* callback mode: returns at once */
 
-    if (started != I2C_STATUS_SUCCESS) /* bus busy or driver refused */
+    if (started == I2C_STATUS_SUCCESS) /* on the wire; the callback reports the end */
     {
-        return false;
+        afe_xferPending = true;
+
+        return AFE_RUN_BUSY;
     }
 
-    afe_xferPending = true;
+    afe_work.lastError = (uint8_t)BMS_AFE_ERR_BUS;
 
-    return true;
+    if (started == I2C_STATUS_BUS_BUSY)
+    {
+        /* The other master started between the check and our START. TI's
+         * driver now holds this dead transaction and its lock: only a close
+         * and reopen frees it (the lines themselves are fine). */
+        afe_driverWedged = true;
+    }
+
+    return AFE_RUN_FAILED;
 }
 
 /*
@@ -478,6 +577,19 @@ static Afe_RunResult Afe_Poll(uint32_t tick)
         if ((afe_xferOk == true) && (afe_txn.status == I2C_STATUS_SUCCESS))
         {
             return AFE_RUN_DONE;
+        }
+
+        /* Lost arbitration: the other master won the address phase and has
+         * the bus; ours never reached the AFE (no other master talks to
+         * 0x08), so the same transfer is repeated, not counted as a failure. */
+        if ((afe_txn.status == I2C_STATUS_ARB_LOST) && (afe_cancelSent == false) &&
+            ((afe_arbTries + 1u) < AFE_ARB_TRIES))
+        {
+            afe_arbTries++;
+            afe_busySince = tick;    /* a fresh 30 ms for the bus to come free */
+            afe_startWaiting = true; /* Afe_RunOp restarts it on the next tick */
+
+            return AFE_RUN_BUSY;
         }
 
         if ((afe_txn.status == I2C_STATUS_ADDR_NACK) || (afe_txn.status == I2C_STATUS_DATA_NACK)) /* AFE said no */
@@ -538,19 +650,13 @@ static void Afe_Begin(const Afe_Op *op)
     afe_phase = 0u;
     afe_polls = 0u;
     afe_opActive = 1u;
+    afe_startWaiting = false; /* nothing of a previous operation is retried */
 }
 
-/* Start a transfer; a refusal fails the operation as a bus error. */
+/* Start a transfer; a refusal fails the operation as a bus error (lastError set by Afe_Start). */
 static Afe_RunResult Afe_StartOrFail(uint32_t tick, uint8_t txLen, uint8_t rxLen)
 {
-    if (Afe_Start(tick, txLen, rxLen) == false) /* the driver would not take it */
-    {
-        afe_work.lastError = (uint8_t)BMS_AFE_ERR_BUS;
-
-        return AFE_RUN_FAILED;
-    }
-
-    return AFE_RUN_BUSY;
+    return Afe_Start(tick, txLen, afe_rx, rxLen);
 }
 
 /* Subcommand / data-memory address to 0x3E, then any data bytes. */
@@ -578,6 +684,11 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
     Afe_RunResult io; /* state of the transfer in flight */
     uint8_t sum;      /* subcommand checksum             */
     uint8_t index;
+
+    if (afe_startWaiting == true) /* bus was taken or arbitration lost: the same transfer again */
+    {
+        return Afe_Start(tick, afe_startTxLen, afe_startRxBuf, afe_startRxLen);
+    }
 
     if (afe_xferPending == true) /* a transfer is out: did it finish? */
     {
@@ -630,7 +741,12 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
                 afe_phase = 1u;
                 break;
 
-            case AFE_OP_SUB_READ: /* phases: 0 write address, 1 wait, 2 read echo, 3 read checksum/length, 4 read data */
+            /* Phases: 0 write address, 1 wait, 2 read echo, 3 read length (0x61),
+             * 4 read data (0x40), 5 read checksum (0x60). Length and checksum are
+             * read alone, as the old firmware did: a combined 0x60/0x61 read makes
+             * the AFE advance a data-memory response to its next 32-byte block, so
+             * every data-memory read (DA Configuration, verify) failed its checksum. */
+            case AFE_OP_SUB_READ:
             default:
                 if (afe_phase == 0u) /* address written: wait before polling the echo */
                 {
@@ -641,7 +757,7 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
                 {
                     if (Afe_U16(afe_rx) == afe_op.addr) /* the AFE has the response ready */
                     {
-                        afe_phase = 3u; /* echo matches: read checksum and length */
+                        afe_phase = 3u; /* echo matches: read the length */
                     }
                     else if (++afe_polls >= AFE_ECHO_POLLS) /* 0xFFFF (busy) 10 times: give up */
                     {
@@ -655,24 +771,26 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
                         afe_waitUntil = tick + 1u;
                     }
                 }
-                else if (afe_phase == 3u) /* 0x60 checksum and 0x61 length read */
+                else if (afe_phase == 3u) /* 0x61 length read */
                 {
-                    /* Length counts 0x3E, 0x3F, 0x60 and 0x61 too (TRM 3.2). */
-                    afe_subLen = (uint8_t)(afe_rx[1] - 4u);
-                    afe_checksum = afe_rx[0]; /* checksum, kept for phase 4 */
-
                     /* At least the bytes asked for, at most 32 data bytes (36 - 4): the
-                     * data read must fit afe_rx[32]. */
-                    if ((afe_rx[1] < (uint8_t)(4u + afe_op.len)) || (afe_rx[1] > 36u))
+                     * data read must fit afe_rx[32]. Length counts 0x3E, 0x3F, 0x60
+                     * and 0x61 too (TRM 3.2). */
+                    if ((afe_rx[0] < (uint8_t)(4u + afe_op.len)) || (afe_rx[0] > 36u))
                     {
                         afe_work.lastError = (uint8_t)BMS_AFE_ERR_CHECKSUM;
 
                         return AFE_RUN_FAILED;
                     }
 
-                    afe_phase = 4u;
+                    afe_subLen = (uint8_t)(afe_rx[0] - 4u);
+                    afe_phase = 4u; /* the data next */
                 }
-                else /* phase 4: data read from 0x40; check it */
+                else if (afe_phase == 4u) /* data read from 0x40 into afe_rx */
+                {
+                    afe_phase = 5u; /* the checksum next, into its own byte */
+                }
+                else /* phase 5: 0x60 checksum read into afe_checksum; check the data */
                 {
                     sum = (uint8_t)((uint8_t)afe_op.addr + (uint8_t)(afe_op.addr >> 8)); /* address bytes ...  */
 
@@ -775,16 +893,23 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
                 return Afe_StartOrFail(tick, 1u, 2u);
             }
 
-            if (afe_phase == 3u) /* read checksum (0x60) and length (0x61) */
+            if (afe_phase == 3u) /* read the length (0x61) alone */
             {
-                afe_tx[0] = AFE_CMD_CHECKSUM;
+                afe_tx[0] = AFE_CMD_LENGTH;
 
-                return Afe_StartOrFail(tick, 1u, 2u);
+                return Afe_StartOrFail(tick, 1u, 1u);
             }
 
-            afe_tx[0] = AFE_CMD_DATA; /* phase 4: the data at 0x40, length checked <= 32 */
+            if (afe_phase == 4u) /* the data at 0x40, length checked <= 32 */
+            {
+                afe_tx[0] = AFE_CMD_DATA;
 
-            return Afe_StartOrFail(tick, 1u, afe_subLen);
+                return Afe_StartOrFail(tick, 1u, afe_subLen);
+            }
+
+            afe_tx[0] = AFE_CMD_CHECKSUM; /* phase 5: the checksum (0x60) alone, kept apart from the data */
+
+            return Afe_Start(tick, 1u, &afe_checksum, 1u);
     }
 }
 
@@ -1103,8 +1228,9 @@ static void Afe_Enter(BmsAfe_State state)
 
     Afe_RecordState(state);
     afe_state = state;
-    afe_seq = 0u;      /* script index */
-    afe_opActive = 0u; /* no operation loaded */
+    afe_seq = 0u;             /* script index */
+    afe_opActive = 0u;        /* no operation loaded */
+    afe_startWaiting = false; /* no transfer waits to start */
     afe_work.state = (uint8_t)state;
 }
 
@@ -1136,7 +1262,9 @@ static void Afe_Fail(uint32_t tick)
         return; /* Afe_Poll already handed the driver to the BLE task */
     }
 
-    if (afe_failsInRow >= AFE_FAILS_TO_RECOVER) /* 3 bus failures in a row */
+    /* 3 bus failures in a row, or TI's driver holding a dead BUS_BUSY
+     * transaction (every later transfer would queue behind it): reopen it. */
+    if ((afe_failsInRow >= AFE_FAILS_TO_RECOVER) || (afe_driverWedged == true))
     {
         afe_failsInRow = 0u;
         afe_recovered = false;
@@ -1517,6 +1645,12 @@ bool BmsAfe_Open(uint_least8_t i2cIndex, const BmsThresholds *thresholds)
     afe_i2cIndex = i2cIndex;     /* SysConfig I2C instance */
     Afe_BuildWrites(thresholds); /* settings for CONFIG    */
 
+    /* Clock the bus free first, as the old firmware did. An MCU reset part-way
+     * through a read (flashing, the debugger, a fatal-error reset) leaves the
+     * AFE, still powered by the cells, holding SDA; the first transfer after
+     * boot would then fail. Only a held SDA is clocked (Afe_BusClear). */
+    Afe_BusClear();
+
     I2C_init();
     afe_i2c = Afe_OpenDriver();
 
@@ -1545,6 +1679,29 @@ const BmsAfe_Reading *BmsAfe_Latest(void)
 uint8_t BmsAfe_EngineState(void)
 {
     return (uint8_t)afe_state;
+}
+
+/* BLE task: live engine fields from the cycle being built. Interrupts off for
+ * the copy, so the SWI (and the I2C callback) cannot change them halfway. */
+void BmsAfe_LiveStatus(BmsAfe_Reading *out)
+{
+    uintptr_t key; /* interrupt state to restore */
+
+    if (out == NULL) /* nothing to fill */
+    {
+        return;
+    }
+
+    key = HwiP_disable();
+    out->state = (uint8_t)afe_state;
+    out->lastError = afe_work.lastError;
+    out->batteryStatus = afe_work.batteryStatus;
+    out->configFlags = afe_work.configFlags;
+    out->appliedCrc = afe_work.appliedCrc;
+    out->busRecoveries = afe_work.busRecoveries;
+    out->readsFailed = afe_work.readsFailed;
+    out->deviceNumber = afe_work.deviceNumber;
+    HwiP_restore(key);
 }
 
 /* True while the BLE task must run BmsAfe_Recover. */
@@ -1718,6 +1875,33 @@ void BmsAfe_Recover(void)
         return;
     }
 
+    /*
+     * The cancel was tried on an earlier pass and still never called back:
+     * the driver will not give the transaction back (a line held through the
+     * STOP). Close it anyway, as the old firmware did: I2C_open rebuilds the
+     * queue and lock, and I2C_close's empty-queue check is a DebugP_assert
+     * (compiled out). Closing masks the interrupt and destructs the driver's
+     * Hwi/Swi, so no callback can follow. The standby constraint I2C_transfer
+     * set is released only by the transfer's completion: released here when
+     * that never came.
+     */
+    if (afe_xferPending && !afe_xferDone && (afe_recoverPasses >= (AFE_RECOVER_PASSES - 1u)))
+    {
+        I2C_close(afe_i2c);
+        afe_i2c = NULL;
+
+        if (afe_xferDone == false) /* still not completed: its constraint is held */
+        {
+#if AFE_HW_BUS_PROBE
+            (void)Power_releaseConstraint(PowerLPF3_DISALLOW_STANDBY);
+#else
+            Test_ReleaseStandby();
+#endif
+        }
+
+        afe_xferPending = false; /* the closed driver owns nothing */
+    }
+
     /* SDK I2CLPF3_close requires an empty transaction queue. Cancellation
      * requests a STOP asynchronously. Free a held bus, restore the I2C pins
      * and let the driver return the transaction before closing the handle. */
@@ -1735,6 +1919,11 @@ void BmsAfe_Recover(void)
         if (!afe_xferDone) /* still not called back: cancel it */
         {
             I2C_cancel(afe_i2c);
+        }
+
+        if (afe_recoverPasses < UINT8_MAX) /* the next pass closes it regardless */
+        {
+            afe_recoverPasses++;
         }
 
         return; /* close and reopen on a later pass, after the callback */
@@ -1759,7 +1948,9 @@ void BmsAfe_Recover(void)
     }
 
     afe_i2c = handle;
-    afe_xferPending = false; /* nothing in flight on the new handle */
+    afe_xferPending = false;  /* nothing in flight on the new handle */
+    afe_driverWedged = false; /* a fresh queue and lock               */
+    afe_recoverPasses = 0u;
 
     key = HwiP_disable(); /* report the reopen to the fault log (shared with the SWI) */
     afe_faultEdges |= BMS_AFE_EDGE_I2C_REOPEN;

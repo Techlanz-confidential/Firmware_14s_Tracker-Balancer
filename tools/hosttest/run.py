@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     "-I", str(bms), "-x", "c", str(here / "afe.test"),
                     str(bms / "bq76952_sm.c"), str(bms / "bms_thresholds.c"),
                     "-o", str(afe)], check=True)
-    for scenario in ("nack", "timeout", "stuck", "held", "wake_nack", "wake_ignored", "checksum", "mismatch", "persistent", "sealed", "por",
+    for scenario in ("nack", "timeout", "stuck", "held", "busy", "arb", "wedge", "boot_held", "wake_nack", "wake_ignored", "checksum", "mismatch", "persistent", "sealed", "por",
                      "reg2", "reg2_up", "reg2_offv", "reg2_sealed", "reg2_reg1", "reg2_voltage",
                      "reg2_cfg", "reg2_por", "reg2_nack", "reg2_nack2", "reg2_expire", "lowpower"):
         subprocess.run([afe, scenario], check=True)

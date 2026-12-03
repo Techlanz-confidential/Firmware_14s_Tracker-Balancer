@@ -55,6 +55,10 @@ ble.deviceRole = "PERIPHERAL_CFG";
 ble.basicBLE = true;
 ble.disDevBySerUuid = true;
 ble.maxConnNum = 1;
+/* Public address (as the old firmware): the board keeps one fixed MAC, no RPA.
+ * TI's default ADDRMODE_RP_WITH_PUBLIC_ID makes the advertised address change
+ * every 15 min, so the PC tools lose the device. */
+ble.addressMode = "ADDRMODE_PUBLIC";
 /* No pairing or bonding: the tracker streams open telemetry (as the old firmware). */
 ble.bondManager = false;
 ble.deviceName = "VouwlBatt";

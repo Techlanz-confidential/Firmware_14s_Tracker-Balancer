@@ -20,8 +20,17 @@ static const char *scenario;
 static uint8_t reg12Live;
 static unsigned reg12Writes;
 static bool cfgOnce;
+/* Shared bus (J12 STM8 as a second master): bus-busy checks, the last answer,
+ * transfers started, arbitrations lost, a driver wedged by a BUS_BUSY start,
+ * and standby constraints released by a forced close. */
+static unsigned busyChecks, transfers, arbLosses, standbyReleases;
+static bool lastBusy, wedged, wedgedOnce;
+/* Data-memory reads return a 32-byte block; a combined 0x60/0x61 read moves 0x40 on to the next. */
+static bool pageAdvanced;
+static unsigned respLen(void);
 
 static bool mode(const char *name) { return strcmp(name, scenario) == 0; }
+static unsigned respLen(void) { return selected >= 0x9000u ? 32u : length[selected]; }
 static bool reg2(void) { return strncmp(scenario, "reg2", 4) == 0; }
 static bool stuckLike(void) { return mode("stuck") || mode("reg2_expire"); }
 uint32_t Test_NowUs(void) { static uint32_t now; return ++now; }
@@ -30,18 +39,34 @@ void GPIO_getConfig(unsigned pin, GPIO_PinConfig *config) { *config = 32 + pin; 
 unsigned GPIO_getMux(unsigned pin) { return 12 + pin; }
 void GPIO_setConfigAndMux(unsigned pin, GPIO_PinConfig config, unsigned mux)
 { assert(config == 32 + pin && mux == 12 + pin); remux++; }
-unsigned GPIO_read(unsigned pin) { return pin == 0 || !stuckLike() || clocks >= 9; }
+/* "boot_held": the AFE holds SDA from before the MCU reset (flashing mid-read). */
+unsigned GPIO_read(unsigned pin) { return pin == 0 || !(stuckLike() || mode("boot_held")) || clocks >= 9; }
 void GPIO_write(unsigned pin, unsigned value) { if (pin == 0 && value) clocks++; }
 void I2C_init(void) {}
 void I2C_Params_init(I2C_Params *p) { memset(p, 0, sizeof(*p)); }
+/* "busy": the other master holds the bus for two checks in every five
+ * (20 ms at most, under the 30 ms limit). */
+bool Test_I2cBusBusy(void)
+{
+    busyChecks++;
+    lastBusy = mode("busy") && (busyChecks % 5u) < 2u;
+    return lastBusy;
+}
+void Test_ReleaseStandby(void) { standbyReleases++; }
 I2C_Handle I2C_open(unsigned index, I2C_Params *p)
 {
     (void)index;
     driver = *p;
     opens++;
+    wedged = false; /* TI's open rebuilds the queue and lock */
     return &driver;
 }
-void I2C_close(I2C_Handle h) { assert(h == &driver && pending == NULL); }
+/* Only "held" closes with a transaction the driver never gave back. */
+void I2C_close(I2C_Handle h)
+{
+    assert(h == &driver && (pending == NULL || mode("held")));
+    pending = NULL;
+}
 void I2C_cancel(I2C_Handle h)
 {
     cancels++;
@@ -55,6 +80,15 @@ int I2C_transferTimeout(I2C_Handle h, I2C_Transaction *txn, unsigned timeout)
 {
     assert(h == &driver && pending == NULL && timeout == 0);
     assert(txn->targetAddress == 8 && txn->writeCount <= 6 && txn->readCount <= 32);
+    assert(!lastBusy); /* never started on a bus another master holds */
+    assert(!wedged);   /* never queued behind TI's dead BUS_BUSY transaction */
+    transfers++;
+    if (mode("wedge") && !wedgedOnce && transfers == 40) {
+        /* The other master started between the check and our START. */
+        wedgedOnce = wedged = true;
+        txn->status = I2C_STATUS_BUS_BUSY;
+        return I2C_STATUS_BUS_BUSY;
+    }
     pending = txn;
     return I2C_STATUS_SUCCESS;
 }
@@ -72,6 +106,13 @@ static void respond(void)
     if (mode("timeout") && !cancels) return;
     if ((stuckLike() || mode("held")) && opens == 1) return;
     pending = NULL;
+    if (mode("arb") && transfers % 7u == 0u && arbLosses < transfers / 7u) {
+        /* Both masters started together and the STM8 won the address phase. */
+        arbLosses++;
+        txn->status = I2C_STATUS_ARB_LOST;
+        driver.transferCallbackFxn(&driver, txn, false);
+        return;
+    }
     if ((mode("nack") && !injected) ||
         (mode("reg2_nack") && !injected && reg == 0x3e && txn->writeCount == 4 &&
          (tx[1] | (tx[2] << 8)) == 0x0098) ||
@@ -84,6 +125,7 @@ static void respond(void)
     memset(rx, 0, txn->readCount);
     if (reg == 0x3e && txn->writeCount >= 3) {
         selected = tx[1] | (tx[2] << 8);
+        pageAdvanced = false;
         if (selected == 0x009a) {
             assert(txn->writeCount == 3 && !(battery & 1));
             sleepDisables++;
@@ -129,20 +171,27 @@ static void respond(void)
         for (i = 0; i < length[selected]; i++) sum += memory[selected + i];
         assert(tx[1] == (uint8_t)(255u - (sum & 255u)));
         assert(tx[2] == length[selected] + 4u);
-    } else if (reg == 0x60 && txn->readCount) {
-        sum = (selected & 255u) + (selected >> 8);
-        for (i = 0; i < length[selected]; i++) sum += memory[selected + i];
-        rx[0] = (uint8_t)~sum;
-        rx[1] = (uint8_t)(4 + length[selected]);
-        if (mode("checksum") && !injected) { rx[0] ^= 1; injected = true; }
+    } else if (reg == 0x61 && txn->readCount) {
+        /* Length, read alone before the data. A read-back that will differ
+         * changes the stored byte here, so data and checksum both show it. */
+        assert(txn->readCount == 1);
         if (((mode("mismatch") && configEntries == 1 && !injected) || mode("persistent")) &&
             configEntries && !(battery & 1) && selected != 1 && selected != 0x9303) {
             memory[selected] ^= 1;
-            rx[0] = (uint8_t)~(sum + ((memory[selected] & 1) ? 1 : -1));
             injected = true;
         }
+        rx[0] = (uint8_t)(4 + respLen());
+    } else if (reg == 0x60 && txn->readCount) {
+        /* Like the real AFE: reading on through 0x61 loads a data-memory
+         * response's next 32-byte block into 0x40 (the old firmware's note). */
+        if (txn->readCount > 1 && selected >= 0x9000u) pageAdvanced = true;
+        sum = (selected & 255u) + (selected >> 8);
+        for (i = 0; i < respLen(); i++) sum += memory[selected + i];
+        rx[0] = (uint8_t)~sum;
+        if (txn->readCount > 1) rx[1] = (uint8_t)(4 + respLen());
+        if (mode("checksum") && !injected) { rx[0] ^= 1; injected = true; }
     } else if (reg == 0x40) {
-        memcpy(rx, memory + selected, txn->readCount);
+        memcpy(rx, memory + selected + (pageAdvanced ? 32u : 0u), txn->readCount);
     } else if (reg == 0x0a) {
         assert(txn->readCount == 8);
         rx[5] = 0x30;
@@ -296,6 +345,11 @@ int main(int argc, char **argv)
     unsigned wake;
     assert(argc == 2);
     scenario = argv[1];
+    /* Data memory is never blank: a response from the wrong 32-byte block
+     * cannot pass its checksum by accident. Bytes the engine reads keep
+     * their scenario values below. */
+    for (unsigned at = 0x9180u; at < 0x9400u; at++) memory[at] = (uint8_t)(at * 7u + 3u);
+    memory[0x9303] = 0;
     length[1] = 2; memory[1] = 0x95; memory[2] = 0x76;
     length[0x9303] = 1; /* DA Configuration */
     if (mode("sealed") || mode("reg2_sealed")) battery = 0x8304;
@@ -337,7 +391,8 @@ int main(int argc, char **argv)
                     {
                         uint32_t edges = BmsAfe_TakeFaultEdges();
                         assert((edges & pf) == pf && BmsAfe_TakeFaultEdges() == 0);
-                        assert(((edges & BMS_AFE_EDGE_I2C_REOPEN) != 0) == mode("stuck"));
+                        bool reopened = mode("stuck") || mode("held") || mode("wedge");
+                        assert(((edges & BMS_AFE_EDGE_I2C_REOPEN) != 0) == reopened);
                     }
                     uint8_t faults = BmsAfe_FaultBits();
                     assert((faults & 3u) == 0);
@@ -353,16 +408,25 @@ int main(int argc, char **argv)
                     if (mode("stuck")) assert(opens == 2 && clocks >= 9);
                     if (mode("timeout")) assert(cancels == 1);
                     if (mode("stuck")) assert(cancels == 2 && remux == 2);
-                    if (!mode("sealed") && !mode("por") && !mode("wake_ignored")) assert(sawFailed);
+                    /* Shared bus: waits and lost arbitrations are not failures. */
+                    if (mode("busy")) assert(busyChecks > transfers && opens == 1 && r->readsFailed == 0);
+                    if (mode("arb")) assert(arbLosses >= 10 && opens == 1 && r->readsFailed == 0);
+                    /* A BUS_BUSY start: reopened at once, nothing queued behind it. */
+                    if (mode("wedge")) assert(opens == 2 && r->busRecoveries == 1 && standbyReleases == 0);
+                    /* A cancel that never calls back (deadline cancel + two recovery-pass
+                     * cancels): closed anyway on the third pass, its constraint released once. */
+                    if (mode("held")) assert(opens == 2 && cancels == 3 && standbyReleases == 1);
+                    if (!mode("held")) assert(standbyReleases == 0);
+                    /* Held SDA at boot: clocked free before the driver opens, no failure, no reopen. */
+                    if (mode("boot_held")) assert(clocks >= 9 && opens == 1 && r->readsFailed == 0);
+                    bool clean = mode("sealed") || mode("por") || mode("wake_ignored") || mode("busy") || mode("arb") ||
+                                 mode("boot_held");
+                    if (!clean) assert(sawFailed);
                     return 0;
                 }
             }
             if (BmsAfe_NeedsRecovery() && tick % 33 == 0 && wake == 0 &&
                 (!mode("reg2_expire") || tick > 700)) BmsAfe_Recover();
-            if (mode("held") && tick == 1000) {
-                assert(BmsAfe_NeedsRecovery() && pending != NULL && opens == 1 && cancels > 1);
-                return 0;
-            }
             if (pending == NULL) break;
             respond();
             if (pending != NULL) break;
