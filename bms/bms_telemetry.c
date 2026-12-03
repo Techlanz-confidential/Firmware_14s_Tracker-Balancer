@@ -29,7 +29,7 @@
 #include "bms_fault_log.h"       /* fault log (0x16 / 0xAC)              */
 #include "bms_advertise.h"       /* advertising data and name            */
 #include "bms_version.h"         /* firmware / protocol version (0x17)   */
-#include "bms_soc_display.h"     /* SOC display (compiled out by default) */
+#include "bms_soc_display.h"     /* SOC display and timed REG2 power */
 #include "bms_config.h"          /* configuration record (0x18..0x1A)    */
 #include "bms_models.h"          /* state chart config request input     */
 #include "ti_ble_config.h"       /* attDeviceName (GAP name buffer)      */
@@ -616,7 +616,11 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
                 return BMS_TLM_ERR_RANGE;
             }
 
-            BmsAfe_RequestReg2(cmd[1] == 1u); /* queued; the engine checks the AFE first (bq76952_sm.h) */
+#if BMS_SOC_DISPLAY_UART
+            BmsSocDisplay_RequestPower(cmd[1] == 1u, BmsCore_UptimeMs());
+#else
+            BmsAfe_RequestReg2(cmd[1] == 1u);
+#endif
 
             return BMS_TLM_OK;
 
@@ -1094,7 +1098,6 @@ uint8_t BmsTelemetry_Start(const BmsThresholds *thresholds, BmsThresholds_Source
     BmsFaultLog_Init(BmsCore_UptimeSeconds()); /* find the newest fault record        */
     (void)BmsConfig_Load();                    /* configuration record (or defaults)  */
     BmsTlm_ApplyName();                        /* its name: GAP + scan response       */
-    BmsSocDisplay_Start();                     /* DIO20 parked (when compiled in)     */
     bmsTlm_thresholds = *thresholds;
     bmsTlm_source = source;
     bmsTlm_storedCrc = BmsThresholds_Crc(thresholds);

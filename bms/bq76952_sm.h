@@ -174,6 +174,7 @@ void BmsAfe_RequestConfig(const BmsThresholds *thresholds);
  *        replaces one not yet started. Result in BmsAfe_Reading.reg2Outcome.
  */
 void BmsAfe_RequestReg2(bool on);
+BmsAfe_Reg2Live BmsAfe_Reg2State(void);
 
 /**
  * @brief BLE task: fault-map bits that rose since the last call (plus

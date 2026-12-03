@@ -9,10 +9,10 @@
  * SOC display (J12 indicator, STM8) over UART2 TX on DIO20, 9600 8N2,
  * indicator protocol v5 (bms/indicator/protocol_build.h). Needs SysConfig:
  * UART2 instance CONFIG_UART2_SOC, TX only on DIO20, nonblocking, and the
- * display powered from REG2 (command 0x15). Off until the board is wired.
+ * display powered from REG2 during a timed display session.
  */
 #ifndef BMS_SOC_DISPLAY_UART
-#define BMS_SOC_DISPLAY_UART (0)
+#define BMS_SOC_DISPLAY_UART (1)
 #endif
 
 #endif /* BMS_FEATURES_H */

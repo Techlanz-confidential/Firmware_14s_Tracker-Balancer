@@ -76,7 +76,7 @@ Threshold field ids: 0 covTripMv, 1 covClearMv, 2 cuvTripMv, 3 cuvClearMv, 4 cov
 | 0x12 defaults | `12 00 00 00` | ACK |
 | 0x13 set clock | `13` + uint64 Unix s | ACK [4..11] = clock |
 | 0x14 read clock | `14 00 00 00` | ACK [4..11] = clock (0 = not synchronized) |
-| 0x15 REG2 | `15 s 00 00` (s 0 off, 1 on) | ACK = queued; outcome in 0xAB |
+| 0x15 REG2 | `15 s 00 00` (s 0 off, 1 on) | ACK = queued; outcome in 0xAB; firmware 0.6.3 times out manual ON after 10 s and parks TX before OFF |
 | 0x16 fault log | `16 age 00 00` (0..43, 0xFF summary; firmware up to 0.6.1: 0..31) | ACK [4..19] summary, then three 0xAC |
 | 0x17 info | `17 00 00 00` | ACK [4..19] firmware/protocol/AFE, then 0xAD |
 | 0x18 config read | `18 w 00 00` (0 live, 1 staged, 0xFF summary) | ACK [4..19] status, then ten 0xAE |

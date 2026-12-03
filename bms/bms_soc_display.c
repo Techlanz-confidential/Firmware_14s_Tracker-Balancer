@@ -28,6 +28,7 @@
 typedef enum
 {
     SOCD_OFF = 0, /* REG2 not commanded on: UART closed, DIO20 high impedance */
+    SOCD_WAIT_POWER,
     SOCD_BOOTING, /* REG2 on, STM8 starting                                   */
     SOCD_READY    /* sending on presses                                        */
 } SocD_State;
@@ -40,17 +41,15 @@ static BmsAfe_Reading socd_reading; /* latest reading (copied each service pass)
 /* Message buffer: PROTOCOL_MAX_LENGTH = 58 bytes = a LOAD for 18 cells
  * (22 fixed bytes + 2 per cell); 14S needs 22 + 28 = 50. */
 static uint8_t socd_msg[PROTOCOL_MAX_LENGTH];
-static uint8_t socd_msgLen;     /* bytes in socd_msg, 0 = nothing to send         */
 static UART2_Handle socd_uart;  /* NULL while closed                              */
 static SocD_State socd_state;   /* OFF / BOOTING / READY                          */
 static uint32_t socd_since;     /* ms when REG2 came on (boot delay)              */
 static uint32_t socd_pressBase; /* SW1 press count already handled                */
 static uint32_t socd_lastPress; /* ms of the last press (screen lit 10 s)         */
 static uint32_t socd_lastLoad;  /* ms of the last LOAD (refresh every 5 s)        */
-static uint32_t socd_lastSent;  /* ms of the last UART write (quiet detection)    */
-static bool socd_sentOnce;      /* something sent since the display got power     */
-static bool socd_counting;      /* a first press was shown: presses now advance   */
-static bool socd_repeat;        /* send the last message once more (wake-up loss) */
+static uint32_t socd_lastOffRequest;
+static bool socd_bootGrace, socd_offRequested;
+static bool socd_show, socd_dirty, socd_firstFrame;
 static uint8_t socd_counter;    /* screen counter in the LOAD header              */
 static uint32_t socd_sent;      /* diagnostics: messages written                  */
 static uint32_t socd_failed;    /* diagnostics: not written                       */
@@ -192,129 +191,124 @@ static uint8_t SocD_BuildLoad(bool haveReading, bool connected, uint8_t counter)
     return protocol_build_load(&load, counter, socd_msg); /* length (50 for 14S), 0 if refused */
 }
 
-static void SocD_Send(uint32_t nowMs)
+static bool SocD_Send(bool connected)
 {
-    size_t written = 0u; /* bytes the driver took */
-    /* 25 s or more since the last message: the STM8 may be asleep and lose this one. */
-    bool quiet = (socd_sentOnce == true) && ((uint32_t)(nowMs - socd_lastSent) >= BMS_SOCD_QUIET_MS);
-
-    if ((socd_msgLen == 0u) || (SocD_Open() == false)) /* nothing built, or UART would not open */
+    size_t written = 0u;
+    uint8_t length = SocD_BuildLoad(BmsCore_GetReading(&socd_reading), connected, socd_counter);
+    if (length != 0u && SocD_Open())
     {
-        socd_failed++;
-
-        return;
+        (void)UART2_write(socd_uart, socd_msg, length, &written);
+        if (written == length)
+        {
+            socd_sent++;
+            return true;
+        }
     }
-
-    (void)UART2_write(socd_uart, socd_msg, socd_msgLen, &written); /* nonblocking: copies into the TX ring */
-
-    if (written != (size_t)socd_msgLen) /* ring full: the message was not (all) queued */
-    {
-        socd_failed++;
-
-        return;
-    }
-
-    socd_sent++;
-    socd_sentOnce = true;
-    socd_lastSent = nowMs;
-    socd_repeat = quiet; /* the wake-up copy may have been lost */
+    socd_failed++;
+    return false;
 }
-
-/*============================================================================*/
-/*                                   API                                      */
-/*============================================================================*/
 
 void BmsSocDisplay_Start(void)
 {
-    SocD_ParkPin(); /* GPIO_init drove DIO20 high; the STM8 has no power yet */
+    SocD_Close();
     socd_state = SOCD_OFF;
-    socd_pressBase = BmsCore_ButtonPresses(); /* presses before start are not shown */
+    socd_bootGrace = true;
+    socd_offRequested = false;
+    socd_pressBase = BmsCore_ButtonPresses();
+}
+
+/* BLE task only. Explicit BLE power requests use the same timeout as SW1. */
+void BmsSocDisplay_RequestPower(bool on, uint32_t nowMs)
+{
+    socd_bootGrace = false;
+    if (on)
+    {
+        socd_lastPress = nowMs;
+        if (socd_state == SOCD_OFF)
+        {
+            socd_state = SOCD_WAIT_POWER;
+            socd_show = false;
+            socd_dirty = false;
+            socd_firstFrame = true;
+            socd_offRequested = false;
+            BmsAfe_RequestReg2(true);
+        }
+    }
+    else
+    {
+        SocD_Close(); /* release TX before the AFE can remove display power */
+        socd_state = SOCD_OFF;
+        socd_lastOffRequest = nowMs;
+        socd_offRequested = true;
+        BmsAfe_RequestReg2(false);
+    }
 }
 
 void BmsSocDisplay_Service(bool connected, uint32_t nowMs)
 {
-    bool have = BmsCore_GetReading(&socd_reading); /* latest reading, if any */
-    /* The display runs from REG2: only talk while REG2 is commanded on. */
-    bool powered = (have == true) && (socd_reading.reg2Live == (uint8_t)BMS_AFE_REG2_LIVE_ON);
-    uint32_t presses = BmsCore_ButtonPresses(); /* debounced SW1 presses since start */
-    uint32_t newPresses;                        /* presses not yet shown              */
-
-    switch (socd_state)
+    uint32_t presses = BmsCore_ButtonPresses();
+    uint32_t count = presses - socd_pressBase;
+    socd_pressBase = presses;
+    if (count != 0u)
     {
-        case SOCD_OFF:                /* no display power: UART closed, DIO20 parked */
-            socd_pressBase = presses; /* presses without display power are not kept */
-            if (powered == true)      /* REG2 just came on: wait for the STM8 to start */
-            {
-                socd_state = SOCD_BOOTING;
-                socd_since = nowMs;
-            }
+        BmsSocDisplay_RequestPower(true, nowMs);
+        socd_counter = socd_show ? (uint8_t)(socd_counter + count) : (uint8_t)(count - 1u);
+        socd_show = true;
+        socd_dirty = true;
+    }
 
-            break;
+    BmsAfe_Reg2Live rail = BmsAfe_Reg2State();
+    if (socd_state == SOCD_OFF)
+    {
+        if (socd_bootGrace && nowMs < BMS_SOCD_STARTUP_MS)
+        {
+            return;
+        }
+        socd_bootGrace = false;
+        if (rail == BMS_AFE_REG2_LIVE_OFF)
+        {
+            socd_offRequested = false;
+        }
+        else if (!socd_offRequested || nowMs - socd_lastOffRequest >= BMS_SOCD_OFF_RETRY_MS)
+        {
+            /* Also covers a POR, a config reload, or a failed/expired OFF request. */
+            BmsSocDisplay_RequestPower(false, nowMs);
+        }
+        return;
+    }
 
-        case SOCD_BOOTING:        /* REG2 on, STM8 starting (1.8 s) */
-            if (powered == false) /* REG2 went off again */
-            {
-                socd_state = SOCD_OFF;
-                SocD_Close();
-            }
-            else if ((uint32_t)(nowMs - socd_since) >= BMS_SOCD_BOOT_MS) /* started: ready to show */
-            {
-                socd_state = SOCD_READY;
-                socd_counting = false;
-                socd_sentOnce = false;
-                socd_repeat = false;
-            }
-            else
-            {
-                /* still starting; presses now are shown once ready */
-            }
-
-            break;
-
-        case SOCD_READY: /* sending on presses */
-        default:
-            if (powered == false) /* REG2 off: close and park before the STM8 loses power */
-            {
-                socd_state = SOCD_OFF;
-                SocD_Close();
-                break;
-            }
-
-            if (socd_repeat == true) /* the previous message followed a quiet period: send it again */
-            {
-                socd_repeat = false;
-                SocD_Send(nowMs); /* just sent: not quiet, so no third copy */
-                break;
-            }
-
-            newPresses = presses - socd_pressBase; /* wrap-safe 32-bit difference */
-            socd_pressBase = presses;
-
-            if (newPresses != 0u) /* pressed: show the next screen with live values */
-            {
-                /* First press shows screen 0; every further press, one more. */
-                socd_counter =
-                    (socd_counting == false) ? (uint8_t)(newPresses - 1u) : (uint8_t)(socd_counter + newPresses);
-                socd_counting = true;
-                socd_lastPress = nowMs;
-                socd_lastLoad = nowMs;
-                socd_msgLen = SocD_BuildLoad(have, connected, socd_counter);
-                SocD_Send(nowMs);
-            }
-            /* Screen still lit (10 s from the last press): refresh its values every 5 s. */
-            else if ((socd_counting == true) && ((uint32_t)(nowMs - socd_lastPress) < BMS_SOCD_LIVE_MS) &&
-                     ((uint32_t)(nowMs - socd_lastLoad) >= BMS_SOCD_REFRESH_MS))
-            {
-                socd_lastLoad = nowMs;
-                socd_msgLen = SocD_BuildLoad(have, connected, socd_counter);
-                SocD_Send(nowMs);
-            }
-            else
-            {
-                /* screen off or nothing new */
-            }
-
-            break;
+    if (nowMs - socd_lastPress >= BMS_SOCD_LIVE_MS ||
+        (socd_state != SOCD_WAIT_POWER && rail != BMS_AFE_REG2_LIVE_ON))
+    {
+        BmsSocDisplay_RequestPower(false, nowMs);
+        return;
+    }
+    if (socd_state == SOCD_WAIT_POWER)
+    {
+        if (rail == BMS_AFE_REG2_LIVE_ON)
+        {
+            socd_since = nowMs;
+            socd_state = SOCD_BOOTING;
+        }
+        return;
+    }
+    if (socd_state == SOCD_BOOTING)
+    {
+        if (nowMs - socd_since < BMS_SOCD_BOOT_MS)
+        {
+            return;
+        }
+        socd_state = SOCD_READY;
+    }
+    if (socd_show && (socd_dirty || nowMs - socd_lastLoad >= BMS_SOCD_REFRESH_MS) && SocD_Send(connected))
+    {
+        if (socd_firstFrame)
+        {
+            socd_lastPress = nowMs; /* give the user ten seconds after the first valid LOAD */
+            socd_firstFrame = false;
+        }
+        socd_dirty = false;
+        socd_lastLoad = nowMs;
     }
 }
 

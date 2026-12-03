@@ -3,7 +3,13 @@
 Date 2026-12-03. **Nothing in this report was run on hardware.** Statuses:
 **Verified** (code inspection plus host test or build output), **Partially verified**, **Not verified** (needs the board or a real central), **Not implemented**.
 
-## Build and image
+## J12 update in firmware 0.6.3
+
+The clean CCS Release build reported 0 errors and 128 warnings. Its map uses 174,978 bytes of application FLASH and 29,909 bytes of SRAM. All 177,026 programmed HEX bytes matched the OUT and the six NVS pages remained clear. SysConfig generated a TX-only UART on DIO20 with a 64-byte TX ring for the 50-byte 14S frame.
+
+Host tests exercised the OTP-on startup, a refused rail request, wake-only taps and holds, the actual chart transition from Sleep to Standby, screen selection, refresh, and timed shutdown across clock wrap. Physical REG1/REG2 voltage, UART framing on the wire and the display require board verification. See the J12 procedure in `BMS_TESTER_HANDOVER_GUIDE.md`.
+
+## Build and image for 0.6.2
 
 | Check | Result | Status |
 |---|---|---|

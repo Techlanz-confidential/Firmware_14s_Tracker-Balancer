@@ -15,6 +15,15 @@ static BmsAfe_Reading reading;
 static bool have = true;
 static uint32_t presses;
 static UART2_Params used;
+static BmsAfe_Reg2Live rail;
+static unsigned onRequests, offRequests;
+BmsAfe_Reg2Live BmsAfe_Reg2State(void) { return rail; }
+void BmsAfe_RequestReg2(bool on)
+{
+    if (on) onRequests++;
+    else { assert(!port.open); offRequests++; }
+    rail = BMS_AFE_REG2_LIVE_UNKNOWN; /* the AFE completes asynchronously */
+}
 
 void GPIO_setConfig(unsigned pin, unsigned config) { assert(pin == 20 && config == GPIO_CFG_NO_DIR); parks++; }
 void UART2_Params_init(UART2_Params *p) { memset(p, 0, sizeof(*p)); }
@@ -39,7 +48,7 @@ static void checkLoad(uint8_t counter)
 
 int main(void)
 {
-    uint32_t t = 0, sent;
+    uint32_t t;
     unsigned ch;
     memset(&reading, 0, sizeof(reading));
     reading.cellMap = 0xCFFF;                       /* 14 cells */
@@ -53,71 +62,80 @@ int main(void)
     BmsSocDisplay_Start();
     assert(parks == 1);
 
-    /* REG2 off: presses are not sent and not kept. */
-    presses = 2;
-    for (t = 0; t < 3000; t += 333) BmsSocDisplay_Service(false, t);
-    assert(writes == 0 && opens == 0);
+    BmsSocDisplay_Service(false, 1499);
+    assert(offRequests == 0 && writes == 0);
+    BmsSocDisplay_Service(false, 1500);
+    assert(offRequests == 1 && onRequests == 0);
+    BmsSocDisplay_Service(false, 7499);
+    assert(offRequests == 1);
+    BmsSocDisplay_Service(false, 7500); /* unsuccessful OFF gets retried */
+    assert(offRequests == 2);
+    rail = BMS_AFE_REG2_LIVE_OFF;
+    BmsSocDisplay_Service(false, 8000);
+    rail = BMS_AFE_REG2_LIVE_POWER_UP; /* config exit reapplies OTP-on */
+    BmsSocDisplay_Service(false, 8500);
+    assert(offRequests == 3);
 
-    /* REG2 on: nothing for 1.8 s; a press while it boots is shown once ready. */
-    reading.reg2Live = BMS_AFE_REG2_LIVE_ON;
+    /* Roll the millisecond clock while waiting for rail and receiver boot. */
+    t = UINT32_MAX - 1000u;
+    presses++;
     BmsSocDisplay_Service(false, t);
-    presses = 3;
-    BmsSocDisplay_Service(false, t += 1000);
+    assert(onRequests == 1 && !port.open);
+    BmsSocDisplay_Service(false, t + 1900);
     assert(writes == 0);
-    BmsSocDisplay_Service(false, t += 900);      /* ready */
-    BmsSocDisplay_Service(false, t += 333);      /* the waiting press */
+    rail = BMS_AFE_REG2_LIVE_ON;
+    BmsSocDisplay_Service(false, t += 2000);
+    BmsSocDisplay_Service(false, t + 1799);
+    assert(!port.open);
+    BmsSocDisplay_Service(false, t += 1800);
+    checkLoad(0);
     assert(writes == 1 && used.baudRate == 9600 && used.stopBits == UART2_StopBits_2 &&
            used.writeMode == UART2_Mode_NONBLOCKING);
+    BmsSocDisplay_Service(false, t += 5000);
     checkLoad(0);
+    assert(writes == 2);
+    presses += 2;
+    BmsSocDisplay_Service(true, t += 4900);
+    checkLoad(2);
+    assert(last[15] & 2);
+    BmsSocDisplay_Service(false, t + 9999);
+    assert(port.open && onRequests == 1);
+    BmsSocDisplay_Service(false, t += 10000);
+    assert(!port.open && closes == 1 && offRequests == 4);
 
-    /* Next presses advance the screen; two at once advance two. */
-    presses = 4;
-    BmsSocDisplay_Service(true, t += 333);
-    checkLoad(1);
-    assert((last[15] & 2) != 0);                 /* BLE connected bit */
-    presses = 6;
-    BmsSocDisplay_Service(false, t += 333);
-    checkLoad(3);
+    /* A refused ON cannot drive TX and still expires. */
+    presses++;
+    BmsSocDisplay_Service(false, ++t);
+    rail = BMS_AFE_REG2_LIVE_OFF;
+    BmsSocDisplay_Service(false, t += 10000);
+    assert(onRequests == 2 && offRequests == 5 && opens == 1);
 
-    /* Live refresh every 5 s while the screen is lit (10 s), then silence. */
-    sent = writes;
-    for (uint32_t end = t + 20000; t < end; ) BmsSocDisplay_Service(false, t += 333);
-    assert(writes == sent + 1);                  /* one refresh at 5 s, none after 10 s */
-    checkLoad(3);
-
-    /* After 25 s of silence the next message goes out twice. */
-    t += 30000;
-    sent = writes;
-    presses = 7;
-    BmsSocDisplay_Service(false, t += 333);
-    BmsSocDisplay_Service(false, t += 333);
-    BmsSocDisplay_Service(false, t += 333);
-    assert(writes == sent + 2);
-    checkLoad(4);
-
-    /* An unsupported cell count builds nothing and sends nothing. */
-    reading.cellMap = 0x1FFF;                    /* 13 cells */
-    presses = 8;
-    sent = writes;
-    BmsSocDisplay_Service(false, t += 333);
-    assert(writes == sent && BmsSocDisplay_Failed() == 1);
+    /* Explicit BLE OFF cancels a session while the indicator is booting. */
+    BmsSocDisplay_RequestPower(true, ++t);
+    rail = BMS_AFE_REG2_LIVE_ON;
+    BmsSocDisplay_Service(false, ++t);
+    BmsSocDisplay_RequestPower(false, ++t);
+    BmsSocDisplay_Service(false, t += 2000);
+    assert(!port.open && offRequests == 6);
+    /* Bad cell data and a missing snapshot never queue a malformed frame.
+     * Acquiring the first valid reading inside the window recovers on its own. */
+    presses++;
+    BmsSocDisplay_Service(false, ++t);
+    rail = BMS_AFE_REG2_LIVE_ON;
+    BmsSocDisplay_Service(false, ++t);
+    reading.cellMap = 0x1FFF;
+    BmsSocDisplay_Service(false, t += 1800);
+    assert(!port.open);
     reading.cellMap = 0xCFFF;
-
-    /* REG2 off: UART closed, DIO20 parked again; presses then are dropped. */
-    reading.reg2Live = BMS_AFE_REG2_LIVE_OFF;
-    BmsSocDisplay_Service(false, t += 333);
-    assert(closes == 1 && !port.open && parks == 2);
-    presses = 9;
-    BmsSocDisplay_Service(false, t += 333);
-    reading.reg2Live = BMS_AFE_REG2_LIVE_ON;
-    sent = writes;
-    for (uint32_t end = t + 3000; t < end; ) BmsSocDisplay_Service(false, t += 333);
-    assert(writes == sent);
-
-    /* No reading at all: nothing to show, nothing sent. */
     have = false;
-    presses = 10;
-    BmsSocDisplay_Service(false, t += 333);
-    assert(writes == sent);
+    BmsSocDisplay_Service(false, ++t);
+    assert(!port.open);
+    have = true;
+    BmsSocDisplay_Service(false, ++t);
+    assert(port.open);
+    checkLoad(0);
+    rail = BMS_AFE_REG2_LIVE_POWER_UP; /* AFE reset during active display */
+    BmsSocDisplay_Service(false, ++t);
+    assert(!port.open && offRequests == 7);
     return 0;
 }
