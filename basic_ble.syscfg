@@ -43,9 +43,13 @@ var needsButtons = false;
 var needsLeds = false;
 var needsNvs = true;
 var needsOad = false;
-/* CC2340R53: 16.75 KiB shared BLE/RTOS heap. Prior board telemetry
- * showed roughly 13-14 KiB in use. Track the low watermark in service. */
-var heapSize = 0x4300;
+/* Shared BLE/RTOS heap, 13.75 KiB (was 0x4300, 16.75 KiB). Measured on the
+ * LP-EM-CC2340R53 with this trimmed app (2026-12-03, fw 0.6.4/0.6.5 code):
+ * lowest free ever 6272..6304 B of 0x4300, i.e. about 10.9 KiB used,
+ * including disconnects/reconnects. 0x3700 keeps about 3.2 KiB headroom.
+ * The old "13-14 KiB in use" figure predates the example trim. Watch the
+ * dashboard Heap row (minimum free) after any BLE feature is added. */
+var heapSize = 0x3700;
 var timerStackSize = 0x00000190;
 var idleStackSize = 0x00000130;
 
