@@ -27,8 +27,9 @@ Readings cross from the BMS software interrupt to the BLE task through a seqlock
 | Stale data | One snapshot per cell set; receivers match the set sequence | Verified |
 | Dynamic memory | None in the application; stack buffers only via `GATT_bm_alloc`/`GATT_bm_free` | Verified |
 | **Stalled link** | Missing: a link that stays connected while every notification is refused (the old tracker's wedge) was never dropped — refusals were only counted. **Added** `bms/bms_link_guard.h`: 10 s stale → terminate, then a local immediate disconnect every 10 s; counters in 0xAD [12..14] | Implemented, host-tested (mutation-checked); Not verified on hardware |
-| BLE task hang / stack wedge that ignores the disconnect | No watchdog and no MCU reset on a wedged stack (decision pending, see §6) | Not implemented |
-| Reset reason | Raw PMCTL register in 0xA8; no record of why the firmware reset itself | Partially implemented |
+| BLE task hang / stack wedge that ignores the disconnect | **Added in 0.6.0** (`bms/bms_recovery.h`): hardware watchdog 20 s fed by the BLE service; MCU reset for a link still present after 70 s of refusals and three disconnect attempts | Implemented, host-tested; Not verified on hardware |
+| Reset reason | Raw PMCTL register in 0xA8 (decoded by the dashboard) and, since 0.6.0, the firmware's own reason in 0xAD [15..18] (`.TI.noinit` record) | Implemented; Not verified on hardware |
+| Stack asserts / HCI hardware errors | TI example spun forever (board dead until power cycle); since 0.6.0 recorded and reset, as TI recommends for production | Implemented; Not verified on hardware |
 | Connection loss detection | Supervision timeout (stack) + stalled-link guard | Partially verified |
 
 ## 2. Dashboard (`tools/bms_dashboard`) against the firmware
@@ -113,7 +114,6 @@ The full memory audit (linker regions vs datasheet, 12 KB NVS sizing, per-module
 
 ## 6. Open decisions and risks
 
-* **MCU reset on a wedged stack.** If the stack accepts the immediate disconnect but never ends the link (seen on the old tracker), the guard keeps requesting every 10 s and the board stays unreachable until a power cycle. The old firmware reset the MCU after 70 s; here that is a separate decision, not taken.
-* **No watchdog on the BLE task.** A hung BLE task stops telemetry, advertising and the guard itself.
-* Startup errors in `App_StackInitDoneHandler` are ignored (`// TODO`).
+* Resolved in 0.6.0 (user: "resets only when the issue is legitimate"): wedged-link reset, watchdog, assert handling and start-up retry, all listed with their exact conditions in `bms/bms_recovery.h` and `FIRMWARE_VALIDATION_REPORT.md`.
+* Every MCU reset makes the AFE engine re-run CONFIG_UPDATE at boot (protections briefly paused); deliberate resets therefore wait for the engine to be out of CONFIG_UPDATE first.
 * Real current, SOH and balancing are not implemented in firmware.
