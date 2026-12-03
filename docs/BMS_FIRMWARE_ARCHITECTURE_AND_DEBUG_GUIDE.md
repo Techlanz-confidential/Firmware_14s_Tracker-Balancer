@@ -1,6 +1,8 @@
 # BMS firmware architecture and debug guide
 
 Firmware 0.6.2, branch `14_test`, CC2340R53 + BQ76952 (14S), TI SimpleLink F3 SDK 9.23.00.27, FreeRTOS, TI Clang 5.1.1.
+For a function-by-function walkthrough of the production source tree, see the [firmware reading guide](../README.md).
+
 Related: [BLE_COMMUNICATION_PROTOCOL.md](BLE_COMMUNICATION_PROTOCOL.md), [MEMORY_AND_NVM_REPORT.md](MEMORY_AND_NVM_REPORT.md), [TIMING.md](TIMING.md), [NVM.md](NVM.md).
 
 ## 1. Execution model in one paragraph
@@ -83,7 +85,7 @@ flowchart TD
 | Config | `5_Storage/bms_config.c/.h` | 152-byte device configuration, staging, SW1 confirm | `Load`, `Write`, `Submit`, `Step` | NV | telemetry | |
 | Usage / time | `5_Storage/bms_usage.c` | usage seconds, hourly checkpoint, Unix clock | `Start`, `Update`, `SetEpoch` | NV, RTC | telemetry | |
 | Advertising | `3_BLE/bms_advertise.c` | 16-byte pack summary in adverts | `BmsAdv_Service`, `BmsAdv_Encode` | GAP adv | telemetry, peripheral | |
-| Indicator | `6_SOC_Indicator/bms_soc_display.c`, `bms/indicator/` | Button-operated J12 display and timed REG2 power (0.6.3) | | UART2 | telemetry | |
+| Indicator | `6_SOC_Indicator/bms_soc_display.c`, `6_SOC_Indicator/indicator/` | Button-operated J12 display and timed REG2 power (0.6.3) | | UART2 | telemetry | |
 | NV driver | `common/Drivers/NV/nvocmp.c` (TI) | NV pages, compaction | | flash | BLE NV API | `NVOCMP_NVPAGES=6` |
 | Generated | `Release/syscfg/*` | drivers, BLE config, FreeRTOS config, linker defs | | | | `basic_ble.syscfg` |
 | Dashboard | `tools/bms_dashboard/` | PC dashboard (bleak, Tk) | `link.py`, `protocol.py`, `live.py`, `app.py` | | | |
