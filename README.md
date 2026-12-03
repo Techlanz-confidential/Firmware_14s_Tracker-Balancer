@@ -2,6 +2,14 @@
 
 Start at [main()](1_Init/main_freertos.c), then follow [App_StackInitDoneHandler()](1_Init/app_main.c). Once startup completes, two timers drive most of the application. The acquisition timer posts a software interrupt to advance the AFE. The telemetry timer posts work to the BLE application task, which consumes published readings.
 
+## Timer-scheduled work
+
+| When | Where the timer is armed | Callback and work |
+|---|---|---|
+| Every 10 ms awake | [BmsCore_Start](2_AFE_Layer/bms_core.c) constructs `core_clock` with `Core_Tick`, then calls `ClockP_start`. | `Core_Tick` posts `core_swi`. Open **`Core_Swi`** in the same file for the non-BLE work: sample SW1, advance the AFE and run the models when a reading completes. I²C completions can also post this SWI. |
+| Every 100 ms awake or 5 s in low power | [BmsAfe_Step](2_AFE_Layer/bq76952_sm.c) tracks the next measurement deadline against the core tick. | A completed measurement triggers `BmsModels_Step`. In low power, `Core_PlanClock` can arm a one-shot until the next reading. |
+| Every 333 ms awake or 2 s in low power | [BmsTlm_StartClock](3_BLE/bms_telemetry_clock.h) constructs `bmsTlm_clock` with `startFlag = true`. | `BmsTlm_ClockTick` queues `BmsTlm_Dispatch` in the BLE application task. Open [BmsTlm_Service](3_BLE/bms_telemetry.c) for the service calls, including the J12 timeout check. |
+
 ## Follow one reading from boot to the display
 
 | Step | File and function | What to look for |
