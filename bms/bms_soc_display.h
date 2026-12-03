@@ -32,28 +32,35 @@ extern "C"
 {
 #endif
 
-#define BMS_SOCD_BAUD          (9600u)
-#define BMS_SOCD_BOOT_MS       (1800u)  /* STM8 start-up after REG2 on */
-#define BMS_SOCD_LIVE_MS       (10000u) /* OLED timeout */
-#define BMS_SOCD_REFRESH_MS    (5000u)
-#define BMS_SOCD_QUIET_MS      (25000u)
+#define BMS_SOCD_BAUD       (9600u)
+#define BMS_SOCD_BOOT_MS    (1800u)  /* STM8 start-up after REG2 on */
+#define BMS_SOCD_LIVE_MS    (10000u) /* OLED timeout */
+#define BMS_SOCD_REFRESH_MS (5000u)
+#define BMS_SOCD_QUIET_MS   (25000u)
 
 #if (BMS_SOC_DISPLAY_UART == 1)
 
-/** @brief BLE task, once: DIO20 to high impedance (GPIO_init drives it high). */
-void BmsSocDisplay_Start(void);
+    /** @brief BLE task, once: DIO20 to high impedance (GPIO_init drives it high). */
+    void BmsSocDisplay_Start(void);
 
-/** @brief BLE task, every 333 ms. @p connected: a central is connected. */
-void BmsSocDisplay_Service(bool connected, uint32_t nowMs);
+    /** @brief BLE task, every 333 ms. @p connected: a central is connected. */
+    void BmsSocDisplay_Service(bool connected, uint32_t nowMs);
 
-/** @brief Messages written / refused by the UART driver (diagnostics). */
-uint32_t BmsSocDisplay_Sent(void);
-uint32_t BmsSocDisplay_Failed(void);
+    /** @brief Messages written / refused by the UART driver (diagnostics). */
+    uint32_t BmsSocDisplay_Sent(void);
+    uint32_t BmsSocDisplay_Failed(void);
 
 #else
 
-static inline void BmsSocDisplay_Start(void) {}
-static inline void BmsSocDisplay_Service(bool connected, uint32_t nowMs) { (void)connected; (void)nowMs; }
+static inline void BmsSocDisplay_Start(void)
+{
+}
+
+static inline void BmsSocDisplay_Service(bool connected, uint32_t nowMs)
+{
+    (void)connected;
+    (void)nowMs;
+}
 
 #endif
 

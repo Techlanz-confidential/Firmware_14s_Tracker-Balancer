@@ -104,16 +104,16 @@ extern "C"
 {
 #endif
 
-/** Record the GAP termination reason in RAM for the next connection. */
-void BmsTelemetry_LinkTerminated(uint16_t handle, uint8_t reason);
+    /** Record the GAP termination reason in RAM for the next connection. */
+    void BmsTelemetry_LinkTerminated(uint16_t handle, uint8_t reason);
 
-/**
+    /**
  * @brief BLE task, from App_StackInitDoneHandler: register the service and
  *        start the 333 ms frame timer. @p thresholds and @p source are the
  *        values loaded from NVM at start.
  * @return SUCCESS or a stack status.
  */
-uint8_t BmsTelemetry_Start(const BmsThresholds *thresholds, BmsThresholds_Source source);
+    uint8_t BmsTelemetry_Start(const BmsThresholds *thresholds, BmsThresholds_Source source);
 
 #ifdef __cplusplus
 }

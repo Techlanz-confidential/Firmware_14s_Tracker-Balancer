@@ -3,7 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-typedef struct {
+typedef struct
+{
     uint8_t socPercent;
     uint8_t estimatorState;
     uint8_t batteryState;
@@ -19,6 +20,6 @@ void BmsChart_SetConfigRequest(bool request);
 bool BmsChart_InSleep(void);
 
 /** @param periodTicks 10 ms ticks between readings (10 awake, 500 in low power). */
-void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, uint32_t periodTicks,
-                    bool connected, uint16_t buttonSeconds, BmsModel_Result *result);
+void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, uint32_t periodTicks, bool connected,
+                    uint16_t buttonSeconds, BmsModel_Result *result);
 #endif

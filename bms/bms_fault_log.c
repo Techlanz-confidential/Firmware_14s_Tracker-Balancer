@@ -26,15 +26,15 @@ _Static_assert(offsetof(BmsFaultLog_Record, crc) == 46u, "record layout");
 _Static_assert((BMS_NV_FAULT_LOG_LAST - BMS_NV_FAULT_LOG_FIRST + 1) == BMS_FAULT_LOG_DEPTH, "one NV item per slot");
 _Static_assert(BMS_FAULT_LOG_BOOT_TOKENS <= BMS_FAULT_LOG_BURST, "token bucket");
 
-#define LOG_FLAG_MEASURED  (1u << 0)
+#define LOG_FLAG_MEASURED   (1u << 0)
 #define LOG_FLAG_REG2_SHIFT (1u)
 
 /*============================================================================*/
 /*                                  STATE                                     */
 /*============================================================================*/
 
-static BmsFaultLog_Record log_buf;  /* the one record buffer: write or read-out */
-static bool log_held;               /* read-out in progress: writes wait         */
+static BmsFaultLog_Record log_buf; /* the one record buffer: write or read-out */
+static bool log_held;              /* read-out in progress: writes wait         */
 static uint32_t log_lastSeq;
 static uint32_t log_pending;
 static uint8_t log_pendingBatches;
@@ -43,8 +43,8 @@ static uint8_t log_tokens;
 static uint8_t log_status;
 static uint16_t log_writeFailures;
 static uint16_t log_mergedTotal;
-static uint32_t log_refillAt;       /* uptime s of the next token */
-static uint32_t log_nextWriteAt;    /* uptime s of the earliest write */
+static uint32_t log_refillAt;    /* uptime s of the next token */
+static uint32_t log_nextWriteAt; /* uptime s of the earliest write */
 
 /*============================================================================*/
 /*                                 HELPERS                                    */
@@ -129,6 +129,7 @@ static void Log_Fill(const BmsAfe_Reading *reading, uint64_t epoch, uint32_t now
                     maxDc = (reading->ntcDc[channel] > maxDc) ? reading->ntcDc[channel] : maxDc;
                 }
             }
+
             log_buf.minNtcDc = minDc;
             log_buf.maxNtcDc = maxDc;
         }
@@ -242,19 +243,22 @@ bool BmsFaultLog_Write(const BmsAfe_Reading *reading, uint64_t epoch, uint32_t n
     log_tokens--;
     log_nextWriteAt = nowS + BMS_FAULT_LOG_SPACING_S;
 
-    ok = (osal_snv_write((osalSnvId_t)(BMS_NV_FAULT_LOG_FIRST + slot), (osalSnvLen_t)sizeof(log_buf), &log_buf) == SUCCESS);
+    ok = (osal_snv_write((osalSnvId_t)(BMS_NV_FAULT_LOG_FIRST + slot), (osalSnvLen_t)sizeof(log_buf), &log_buf) ==
+          SUCCESS);
 
     /* Read back: the stored copy must be intact and be this record. */
-    ok = ok && (Log_ReadSlot(slot) == SUCCESS) && (Log_Valid(&log_buf, slot) == true) &&
-         (log_buf.seq == seq) && (log_buf.crc == crc);
+    ok = ok && (Log_ReadSlot(slot) == SUCCESS) && (Log_Valid(&log_buf, slot) == true) && (log_buf.seq == seq) &&
+         (log_buf.crc == crc);
 
     if (ok == false)
     {
         log_status |= BMS_FAULT_LOG_ST_WRITE_ERROR;
+
         if (log_writeFailures < 0xFFFFu)
         {
             log_writeFailures++;
         }
+
         return false;
     }
 
@@ -284,6 +288,7 @@ const BmsFaultLog_Record *BmsFaultLog_Read(uint8_t age)
     if ((Log_ReadSlot(slot) != SUCCESS) || (Log_Valid(&log_buf, slot) == false) || (log_buf.seq != seq))
     {
         log_held = false;
+
         return NULL;
     }
 

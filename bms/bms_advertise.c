@@ -12,32 +12,32 @@
 /*                                 LAYOUT                                     */
 /*============================================================================*/
 
-#define ADV_HEADER_LEN      (7u)  /* flags 3 + UUID 4, as SysConfig advData1 */
-#define ADV_MANUF_LEN       (4u + BMS_ADV_PAYLOAD_LEN)
-#define ADV_PAYLOAD_AT      (ADV_HEADER_LEN + 4u)
-#define ADV_SERVICE_UUID    (0xFFF0u)
+#define ADV_HEADER_LEN   (7u) /* flags 3 + UUID 4, as SysConfig advData1 */
+#define ADV_MANUF_LEN    (4u + BMS_ADV_PAYLOAD_LEN)
+#define ADV_PAYLOAD_AT   (ADV_HEADER_LEN + 4u)
+#define ADV_SERVICE_UUID (0xFFF0u)
 
-#define ADV_STATE_MASK      (0x0Fu)
-#define ADV_STATE_UNKNOWN   (0x0Fu)
-#define ADV_FLAG_FAULT      (1u << 4)
-#define ADV_FLAG_REG2_ON    (1u << 5)
-#define ADV_FLAG_AFE_DOWN   (1u << 6)
-#define ADV_FLAG_MEASURED   (1u << 7)
-#define ADV_SOC_UNKNOWN     (0xFFu)
-#define ADV_TEMP_UNKNOWN    (0x80u)
-#define ADV_CURRENT_NONE    (0x8000u)
+#define ADV_STATE_MASK    (0x0Fu)
+#define ADV_STATE_UNKNOWN (0x0Fu)
+#define ADV_FLAG_FAULT    (1u << 4)
+#define ADV_FLAG_REG2_ON  (1u << 5)
+#define ADV_FLAG_AFE_DOWN (1u << 6)
+#define ADV_FLAG_MEASURED (1u << 7)
+#define ADV_SOC_UNKNOWN   (0xFFu)
+#define ADV_TEMP_UNKNOWN  (0x80u)
+#define ADV_CURRENT_NONE  (0x8000u)
 
 /* SDK 9.23 icall_ble_api.h defines GapAdv_abortLoad(...) with ", ##__VA_ARGS__",
  * which this project's strict C99 cannot expand without arguments. Same ICall
  * call, in the form that header uses for its other no-argument functions. */
 #if defined(IDX_GapAdv_abortLoad)
-#define ADV_ABORT_LOAD()    (icall_directAPI((uint32_t)IDX_GapAdv_abortLoad))
+#define ADV_ABORT_LOAD() (icall_directAPI((uint32_t)IDX_GapAdv_abortLoad))
 #else
-#define ADV_ABORT_LOAD()    GapAdv_abortLoad()
+#define ADV_ABORT_LOAD() GapAdv_abortLoad()
 #endif
 
 /* Fault map bits that are states, not faults: SEALED (14) and POR (15). */
-#define ADV_FAULT_MASK      (~((1u << 14) | (1u << 15)))
+#define ADV_FAULT_MASK (~((1u << 14) | (1u << 15)))
 
 _Static_assert(ADV_HEADER_LEN + ADV_MANUF_LEN == BMS_ADV_DATA_LEN, "advertising data length");
 _Static_assert(BMS_ADV_DATA_LEN <= 31u, "legacy advertising data is 31 bytes at most");
@@ -47,19 +47,25 @@ _Static_assert(BMS_ADV_DATA_LEN <= 31u, "legacy advertising data is 31 bytes at 
 /*============================================================================*/
 
 /* The set's data after the first load. Edited only between prepare and load. */
-static uint8_t adv_live[BMS_ADV_DATA_LEN] =
-{
-    0x02u, GAP_ADTYPE_FLAGS, (uint8_t)(GAP_ADTYPE_FLAGS_BREDR_NOT_SUPPORTED | GAP_ADTYPE_FLAGS_GENERAL),
-    0x03u, GAP_ADTYPE_16BIT_MORE, (uint8_t)(ADV_SERVICE_UUID & 0xFFu), (uint8_t)(ADV_SERVICE_UUID >> 8),
-    (uint8_t)(ADV_MANUF_LEN - 1u), GAP_ADTYPE_MANUFACTURER_SPECIFIC,
-    (uint8_t)(BMS_ADV_COMPANY_ID & 0xFFu), (uint8_t)(BMS_ADV_COMPANY_ID >> 8),
+static uint8_t adv_live[BMS_ADV_DATA_LEN] = {
+    0x02u,
+    GAP_ADTYPE_FLAGS,
+    (uint8_t)(GAP_ADTYPE_FLAGS_BREDR_NOT_SUPPORTED | GAP_ADTYPE_FLAGS_GENERAL),
+    0x03u,
+    GAP_ADTYPE_16BIT_MORE,
+    (uint8_t)(ADV_SERVICE_UUID & 0xFFu),
+    (uint8_t)(ADV_SERVICE_UUID >> 8),
+    (uint8_t)(ADV_MANUF_LEN - 1u),
+    GAP_ADTYPE_MANUFACTURER_SPECIFIC,
+    (uint8_t)(BMS_ADV_COMPANY_ID & 0xFFu),
+    (uint8_t)(BMS_ADV_COMPANY_ID >> 8),
 };
 static uint8_t adv_stage[BMS_ADV_PAYLOAD_LEN];
 
 /* Scan response: name AD, TX power 0 dBm AD, connection interval 80..104 (x1.25 ms),
  * the same as SysConfig's scanResData1. Edited only between prepare and load. */
-#define ADV_SCAN_TAIL_LEN   (9u)
-#define ADV_SCAN_MAX        (2u + BMS_ADV_NAME_MAX + ADV_SCAN_TAIL_LEN)
+#define ADV_SCAN_TAIL_LEN (9u)
+#define ADV_SCAN_MAX      (2u + BMS_ADV_NAME_MAX + ADV_SCAN_TAIL_LEN)
 _Static_assert(ADV_SCAN_MAX <= 31u, "legacy scan response is 31 bytes at most");
 static uint8_t adv_scan[ADV_SCAN_MAX];
 static uint8_t adv_scanLen;
@@ -69,9 +75,9 @@ static bool adv_slowWanted;
 static bool adv_slowApplied;
 static uint8_t adv_handle;
 static bool adv_attached;
-static bool adv_loadedOnce;   /* our buffer is the set's data */
-static bool adv_tried;        /* rate limit covers failed attempts too */
-static bool adv_dirty;        /* adv_live edited but the load was not accepted */
+static bool adv_loadedOnce; /* our buffer is the set's data */
+static bool adv_tried;      /* rate limit covers failed attempts too */
+static bool adv_dirty;      /* adv_live edited but the load was not accepted */
 static uint32_t adv_lastMs;
 static BmsAdv_Stats adv_stats;
 
@@ -115,6 +121,7 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
     if (r == NULL)
     {
         out[1] = (uint8_t)(ADV_STATE_UNKNOWN | ADV_FLAG_AFE_DOWN);
+
         return;
     }
 
@@ -122,7 +129,8 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
     flags |= ((r->activeAfeFaults & ADV_FAULT_MASK) != 0u) ? ADV_FLAG_FAULT : 0u;
     flags |= (r->reg2Live == (uint8_t)BMS_AFE_REG2_LIVE_ON) ? ADV_FLAG_REG2_ON : 0u;
     flags |= (r->state != (uint8_t)BMS_AFE_ST_RUN) ? ADV_FLAG_AFE_DOWN : 0u;
-    out[1] = (uint8_t)(((r->model.batteryState < ADV_STATE_UNKNOWN) ? r->model.batteryState : ADV_STATE_UNKNOWN) | flags);
+    out[1] =
+        (uint8_t)(((r->model.batteryState < ADV_STATE_UNKNOWN) ? r->model.batteryState : ADV_STATE_UNKNOWN) | flags);
     out[2] = ((r->model.ready != 0u) && (r->model.socPercent <= 100u)) ? r->model.socPercent : ADV_SOC_UNKNOWN;
     Adv_Put16(&out[3], (uint16_t)(((r->stackMv / 10u) > 0xFFFFu) ? 0xFFFFu : (r->stackMv / 10u)));
 
@@ -137,6 +145,7 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
                 maxDc = (r->ntcDc[channel] > maxDc) ? r->ntcDc[channel] : maxDc;
             }
         }
+
         out[7] = Adv_Degrees(minDc);
         out[8] = Adv_Degrees(maxDc);
     }
@@ -181,6 +190,7 @@ static void Adv_Publish(void)
     {
         adv_stats.lastStatus = (uint8_t)prepared;
         Adv_Count(&adv_stats.failures);
+
         return;
     }
 
@@ -193,6 +203,7 @@ static void Adv_Publish(void)
         adv_loadedOnce = true;
         adv_dirty = false;
         Adv_Count(&adv_stats.published);
+
         return;
     }
 
@@ -215,10 +226,8 @@ static void Adv_Publish(void)
 /* Scan response with the staged name. @return false if refused (retried). */
 static bool Adv_PublishName(void)
 {
-    static const uint8_t tail[ADV_SCAN_TAIL_LEN] =
-    {
-        0x02u, GAP_ADTYPE_POWER_LEVEL, 0x00u,
-        0x05u, GAP_ADTYPE_PERIPHERAL_CONN_INTERVAL_RANGE, 80u, 0u, 104u, 0u,
+    static const uint8_t tail[ADV_SCAN_TAIL_LEN] = {
+        0x02u, GAP_ADTYPE_POWER_LEVEL, 0x00u, 0x05u, GAP_ADTYPE_PERIPHERAL_CONN_INTERVAL_RANGE, 80u, 0u, 104u, 0u,
     };
     bStatus_t prepared;
     bStatus_t status;
@@ -230,6 +239,7 @@ static bool Adv_PublishName(void)
     {
         adv_stats.lastStatus = (uint8_t)prepared;
         Adv_Count(&adv_stats.failures);
+
         return false;
     }
 
@@ -243,6 +253,7 @@ static bool Adv_PublishName(void)
     if (status == SUCCESS)
     {
         Adv_Count(&adv_stats.published);
+
         return true;
     }
 
@@ -342,6 +353,7 @@ void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connecte
     if (adv_slowWanted != adv_slowApplied)
     {
         Adv_ApplyInterval();
+
         return;
     }
 
@@ -357,6 +369,7 @@ void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connecte
         adv_lastMs = nowMs;
         adv_tried = true;
         adv_nameDirty = (Adv_PublishName() == false);
+
         return;
     }
 
