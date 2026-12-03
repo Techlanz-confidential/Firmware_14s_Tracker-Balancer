@@ -1,4 +1,4 @@
-# Firmware validation report — 0.6.0 (`14_test`)
+# Firmware validation report — 0.6.1 (`14_test`)
 
 Date 2026-12-03. **Nothing in this report was run on hardware.** Statuses:
 **Verified** (code inspection plus host test or build output), **Partially verified**, **Not verified** (needs the board or a real central), **Not implemented**.
@@ -8,9 +8,9 @@ Date 2026-12-03. **Nothing in this report was run on hardware.** Statuses:
 | Check | Result | Status |
 |---|---|---|
 | Clean build (`gmake clean` + `all`, CCS 21 makefile, TI Clang 5.1.1, SDK 9.23.00.27, SysConfig 1.26.4) | 0 errors; no warnings in project sources (`bms/`, `app/`, `main_freertos.c`); remaining warnings are in TI SDK sources; 1 SysConfig warning (default RNG noise-conditioning key) | Verified |
-| HEX ↔ OUT | `tools/check_nvm_layout.py`: all 192,469 HEX bytes equal a fresh `tiarmobjcopy` of the OUT | Verified |
-| HEX address ranges | 0x00000000–0x0002E7DB (application flash) and CCFG only; no data in the NV pages or older stores | Verified |
-| Memory within limits | FLASH 190,421 / 471,040 B; SRAM 29,397 / 65,536 B; no overlaps | Verified |
+| HEX ↔ OUT | `tools/check_nvm_layout.py`: all 192,481 HEX bytes equal a fresh `tiarmobjcopy` of the OUT | Verified |
+| HEX address ranges | 0x00000000–0x0002E7E7 (application flash) and CCFG only; no data in the NV pages or older stores | Verified |
+| Memory within limits | FLASH 190,433 / 471,040 B; SRAM 29,397 / 65,536 B; no overlaps | Verified |
 | `.TI.noinit` reset record | UNINITIALIZED section, outside `.bss` | Verified (map) |
 | Flashing | not done (by instruction) | Not verified |
 

@@ -1,4 +1,4 @@
-# BLE communication protocol (protocol 3, firmware 0.6.0)
+# BLE communication protocol (protocol 3, firmware 0.6.1)
 
 Firmware: `bms/bms_telemetry.c` (layouts are also the comment block in `bms/bms_telemetry.h`).
 Dashboard: `tools/bms_dashboard/` (`protocol.py` + `tools/bms_compact_cli.py` `decode`).
