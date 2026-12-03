@@ -138,19 +138,20 @@ int main(void)
     buttonFn(CONFIG_GPIO_PUSH_IN);
     assert(active && period == 10000u);
     runTo(7040000u);                       /* short tap, debounced in Sleep */
-    assert(!lowPowerReq && BmsCore_ButtonPresses() == 0);
+    assert(!lowPowerReq && BmsCore_ButtonPresses(NULL) == 0);
     buttonLevel = 1;
     lowPower = false;
     runTo(7100000u);                       /* released before next valid sample */
     cycleDone = true;
     runTo(7120000u);
-    assert(!chartSleep && BmsCore_ButtonSeconds() == 0 && BmsCore_ButtonPresses() == 0);
+    assert(!chartSleep && BmsCore_ButtonSeconds() == 0 && BmsCore_ButtonPresses(NULL) == 0);
 
     /* A separate press in standby may show the display. Holding it never repeats. */
     buttonLevel = 0;
     buttonFn(CONFIG_GPIO_PUSH_IN);
     runTo(9200000u);
-    assert(BmsCore_ButtonPresses() == 1 && BmsCore_ButtonSeconds() == 2);
+    uint32_t pressMs;
+    assert(BmsCore_ButtonPresses(&pressMs) == 1 && pressMs == 7120 && BmsCore_ButtonSeconds() == 2);
     buttonLevel = 1;
     runTo(9300000u);
 
@@ -161,7 +162,7 @@ int main(void)
     runTo(9340000u);
     cycleDone = true;
     runTo(12600000u);
-    assert(!chartSleep && BmsCore_ButtonSeconds() == 0 && BmsCore_ButtonPresses() == 1);
+    assert(!chartSleep && BmsCore_ButtonSeconds() == 0 && BmsCore_ButtonPresses(NULL) == 1);
     buttonLevel = 1;
     runTo(12700000u);
 

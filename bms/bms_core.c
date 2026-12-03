@@ -68,6 +68,7 @@ static volatile uint32_t core_tick;                      /* 10 ms ticks since st
 static volatile uint8_t core_tickWraps;                  /* high bits of the tick count (saturates at 100)  */
 static volatile uint32_t core_alertEdges;                /* ALERT falling edges while awake (diagnostics) */
 static volatile uint16_t core_buttonSeconds;             /* SW1 held, whole seconds (0 when released)     */
+static volatile uint32_t core_displayPressMs; /* first stable low edge of the latest display press */
 static volatile uint32_t core_buttonPresses;             /* debounced presses since start */
 static uint32_t core_wakeTick; /* bound fast acquisition if the AFE cannot supply valid cells */
 static bool core_sleepPress, core_wakePending; /* wake gesture belongs to Sleep until release */
@@ -117,6 +118,7 @@ static void Core_SampleButton(uint32_t tick)
         }
         else if (pressed) /* debounced display gesture, tally wraps with the consumer */
         {
+            core_displayPressMs = core_pressedTick * BMS_CORE_TICK_MS;
             core_buttonPresses++;
         }
     }
@@ -482,7 +484,14 @@ uint16_t BmsCore_ButtonSeconds(void)
     return core_buttonSeconds;
 }
 
-uint32_t BmsCore_ButtonPresses(void)
+uint32_t BmsCore_ButtonPresses(uint32_t *lastPressMs)
 {
-    return core_buttonPresses;
+    uintptr_t key = HwiP_disable();
+    uint32_t presses = core_buttonPresses;
+    if (lastPressMs != NULL)
+    {
+        *lastPressMs = core_displayPressMs;
+    }
+    HwiP_restore(key);
+    return presses;
 }
