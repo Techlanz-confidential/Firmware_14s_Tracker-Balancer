@@ -258,7 +258,7 @@ static bool reg2Check(const BmsAfe_Reading *r)
 /* Low power: 5 s cycles with full reads, AFE SLEEP allowed, then back. */
 static bool lowPowerCheck(const BmsAfe_Reading *r, uint32_t tick)
 {
-    static uint32_t last, lastTick, reads, readNowAt;
+    static uint32_t last, lastTick, reads;
     if (r->cycles == last) return false;
     last = r->cycles;
     if (r->cycles == 3) {
@@ -275,18 +275,10 @@ static bool lowPowerCheck(const BmsAfe_Reading *r, uint32_t tick)
         assert(sleepDisables == 1 && sleepEnables == 1);             /* the AFE stays allowed */
         if (r->cycles == 5) alarm = 0x4000;                          /* SSA latches: ALERT low */
         if (r->cycles == 6) {
-            /* Read and cleared with exactly the bits read: ALERT can fall again. */
+            /* Read and cleared with exactly the bits read: ALERT is released. */
             assert(r->alarmStatus == 0x4000 && alarm == 0 && alarmClears == 1);
-            BmsAfe_ReadNow();                                        /* ALERT edge: read at once */
-            assert(BmsAfe_IdleTicks(tick) == 0);
-            lastTick = tick - 500;                                   /* next check expects ~now */
-            readNowAt = tick;
-            return false;
         }
-        if (r->cycles == 7) {
-            assert(tick - readNowAt <= 3);                           /* not 5 s later */
-            BmsAfe_SetLowPower(false);
-        }
+        if (r->cycles == 7) BmsAfe_SetLowPower(false);
     } else if (r->cycles == 8) {
         assert(!BmsAfe_LowPower() && sleepDisables == 2 && (battery & 0x8004) == 0);
     } else if (r->cycles == 9) {

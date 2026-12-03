@@ -40,7 +40,8 @@ int osal_snv_write(unsigned id, osalSnvLen_t n, void *d) { (void)id; (void)n; (v
 
 /* --- GPIO --- */
 static GPIO_CallbackFxn buttonFn, alertFn;
-static unsigned readNows;
+static GPIO_PinConfig alertConfig = 0x1234;   /* "SysConfig" setting */
+static bool alertIntOn = true;
 static unsigned buttonLevel = 1;
 unsigned GPIO_read(unsigned pin) { return pin == CONFIG_GPIO_PUSH_IN ? buttonLevel : 1; }
 void GPIO_setCallback(unsigned pin, GPIO_CallbackFxn f)
@@ -49,7 +50,10 @@ void GPIO_setCallback(unsigned pin, GPIO_CallbackFxn f)
     if (pin == CONFIG_GPIO_ALERT_IN) alertFn = f;
 }
 void GPIO_clearInt(unsigned pin) { (void)pin; }
-void GPIO_enableInt(unsigned pin) { (void)pin; }
+void GPIO_enableInt(unsigned pin) { if (pin == CONFIG_GPIO_ALERT_IN) alertIntOn = true; }
+void GPIO_disableInt(unsigned pin) { if (pin == CONFIG_GPIO_ALERT_IN) alertIntOn = false; }
+void GPIO_getConfig(unsigned pin, GPIO_PinConfig *c) { assert(pin == CONFIG_GPIO_ALERT_IN); *c = alertConfig; }
+void GPIO_setConfig(unsigned pin, unsigned c) { assert(pin == CONFIG_GPIO_ALERT_IN); alertConfig = c; }
 
 /* --- engine and models --- */
 static BmsAfe_Reading reading;
@@ -61,7 +65,6 @@ const BmsAfe_Reading *BmsAfe_Latest(void) { return &reading; }
 bool BmsAfe_NeedsRecovery(void) { return false; }
 void BmsAfe_Recover(void) {}
 bool BmsAfe_LowPower(void) { return lowPower; }
-void BmsAfe_ReadNow(void) { readNows++; nextWork = 0; }
 void BmsAfe_SetLowPower(bool on) { lowPowerReq = on; lpRequests++; }
 uint32_t BmsAfe_IdleTicks(uint32_t tick) { return (nextWork > tick) ? nextWork - tick : 0u; }
 bool BmsAfe_Step(uint32_t tick)
@@ -95,25 +98,21 @@ int main(void)
     runTo(1000000u);
     assert(BmsCore_UptimeMs() == 1000u && period == 10000u && active);
 
-    /* Chart in Sleep but an AFE fault active (CUV): stay awake. */
+    /* Chart in Sleep, no central: low power even with a fault active (CUV):
+     * staying awake would drain an undervoltage pack. */
     chartSleep = true;
     reading.activeAfeFaults = 1u << 1;
     cycleDone = true;
-    runTo(1000000u + 10000u * 0u + 5000u);
-    runTo(1005000u);
-    assert(lpRequests == 0);
-
-    /* SEALED alone is a state, not a fault: low power requested. */
-    reading.activeAfeFaults = 1u << 14;
-    cycleDone = true;
     runTo(1010000u);
     assert(lowPowerReq && lpRequests == 1 && modelPeriod == BMS_CORE_PERIOD_TICKS);
+    assert(alertConfig == 0x1234 && alertIntOn);        /* engine not switched yet */
 
     /* Engine switched; idle 490 ticks: one-shot to the next reading. */
     lowPower = true;
     nextWork = 580u;                         /* armed at tick 102: 478 ticks */
     runTo(1020000u);
     assert(active && period == 0u && timeout == 4780000u && BmsCore_Waits() == 1);
+    assert(alertConfig == GPIO_CFG_NO_DIR && !alertIntOn); /* ALERT parked */
 
     /* It wakes once at the reading, tick exact, then 10 ms ticks for the I2C work. */
     runTo(5800000u);
@@ -123,24 +122,15 @@ int main(void)
     runTo(5810000u);
     assert(period == 0u && timeout == 4990000u && modelPeriod == BMS_CORE_LP_PERIOD_TICKS);
 
-    /* ALERT while waiting: read the AFE at once, 10 ms ticks for it. */
-    runTo(6500000u);
-    alertFn(CONFIG_GPIO_ALERT_IN);
-    assert(readNows == 1 && period == 10000u && BmsCore_AlertEdges() == 1);
-
-    /* A fault found by that reading ends low power. */
+    /* A new fault during low power changes nothing: still low power. */
     reading.activeAfeFaults = 1u << 0;
     cycleDone = true;
-    runTo(6510000u);
-    assert(!lowPowerReq && lpRequests == 2);
-    lowPower = false;
-    reading.activeAfeFaults = 0;
-    cycleDone = true;
-    runTo(6520000u);
-    assert(lowPowerReq && lpRequests == 3);          /* cleared: low power again */
-    lowPower = true;
+    nextWork = 0;
+    runTo(6500000u);
+    assert(lowPowerReq && lpRequests == 1);
     nextWork = 700u + 500u;
     runTo(6530000u);
+    assert(period == 0u && alertConfig == GPIO_CFG_NO_DIR);
 
     /* SW1 while waiting: the edge brings the 10 ms tick back while it is down. */
     runTo(7000000u);
@@ -155,10 +145,13 @@ int main(void)
 
     /* A central connects: low power ends at once, ticks resume. */
     BmsCore_SetConnected(true);
-    assert(!lowPowerReq && lpRequests == 4);
+    assert(!lowPowerReq && lpRequests == 2);
     lowPower = false;
     runTo(20000000u);
     assert(period == 10000u && BmsCore_UptimeSeconds() == 20u);
+    assert(alertConfig == 0x1234 && alertIntOn);         /* ALERT restored on waking */
+    alertFn(CONFIG_GPIO_ALERT_IN);
+    assert(BmsCore_AlertEdges() == 1);                   /* counted while awake */
 
     /* A long sleep keeps the uptime exact. */
     BmsCore_SetConnected(false);
