@@ -319,7 +319,9 @@ static bool lowPowerCheck(const BmsAfe_Reading *r, uint32_t tick)
         assert(BmsAfe_IdleTicks(tick) > 400 && BmsAfe_IdleTicks(tick) <= 500);
         reads = tempReads;
     } else if (r->cycles >= 5 && r->cycles <= 7) {
-        assert(tick - lastTick >= 499 && tick - lastTick <= 502);   /* every 5 s */
+        /* Every 5 s, start to start; publication of the cycle after SLEEP_ENABLE
+         * is up to 2 ticks late (command execution wait), so the gap after it may be 498. */
+        assert(tick - lastTick >= 497 && tick - lastTick <= 502);
         assert(tempReads == reads + (r->cycles - 4));                /* full read each cycle */
         assert(sleepDisables == 1 && sleepEnables == 1);             /* the AFE stays allowed */
         if (r->cycles == 5) alarm = 0x4000;                          /* SSA latches: ALERT low */

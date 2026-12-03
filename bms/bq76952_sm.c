@@ -112,6 +112,10 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_TICKS_IO_TIMEOUT   (5u)  /* one transaction: 50 ms */
 #define AFE_TICKS_CANCEL_GRACE (2u)  /* a cancel must call back by then */
 #define AFE_TICKS_SUB_WAIT     (2u)  /* >= 10 ms after a subcommand (TI: 2 ms) */
+/* After a command or a RAM write: 2 ticks, so at least one whole 10 ms tick
+ * (1 tick can end at once). TRM Table 9-2: SET_CFGUPDATE ~2000 us, EXIT ~1000 us,
+ * REG12_CONTROL ~450 us, SLEEP_* ~500 us; SLUC701 and the old firmware wait 2 ms. */
+#define AFE_TICKS_EXEC_WAIT    (2u)
 #define AFE_TICKS_CYCLE        (10u) /* measure every 100 ms */
 /* Low power: every 5 s, the AFE's own SLEEP measurement interval (Power:Sleep:Voltage Time). */
 #define AFE_TICKS_CYCLE_LP    (500u)
@@ -706,9 +710,9 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
             case AFE_OP_DIRECT_WRITE:
                 return AFE_RUN_DONE;
 
-            case AFE_OP_SUB_CMD: /* command written: let the AFE execute it (>= 1 tick, TRM: <= 2 ms) */
+            case AFE_OP_SUB_CMD: /* command written: let the AFE execute it (>= 10 ms, TRM: <= 2 ms) */
                 afe_phase = 1u;
-                afe_waitUntil = tick + 1u;
+                afe_waitUntil = tick + AFE_TICKS_EXEC_WAIT;
                 break;
 
             case AFE_OP_RAM_WRITE:
@@ -719,7 +723,7 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
                 else /* checksum and length written: the AFE stores the value */
                 {
                     afe_phase = 2u;
-                    afe_waitUntil = tick + 1u; /* >= 10 ms; REG12_CONTROL needs 450 us */
+                    afe_waitUntil = tick + AFE_TICKS_EXEC_WAIT; /* >= 10 ms; REG12_CONTROL needs 450 us */
                 }
 
                 break;
