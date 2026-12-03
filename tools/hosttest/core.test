@@ -1,0 +1,139 @@
+/* bms_core.c clock planning: 10 ms tick awake, one-shot to the next reading in low power. */
+#include <assert.h>
+#include <string.h>
+#include "bms_core.h"
+#include "bms_models.h"
+#include "ti/drivers/GPIO.h"
+#include "ti/drivers/dpl/ClockP.h"
+#include "ti/drivers/dpl/SwiP.h"
+#include "ti_drivers_config.h"
+#include "ti/ble/stack_util/icall/app/icall_ble_api.h"
+
+/* --- time and ClockP --- */
+static uint64_t nowUs;
+static void (*tickFn)(uintptr_t);
+static uint32_t period, timeout;
+static bool active;
+static uint64_t deadline;
+uint32_t Test_NowUs(void) { return (uint32_t)nowUs; }
+uint64_t ClockP_getSystemTicks64(void) { return nowUs; }
+uint32_t ClockP_getSystemTickPeriod(void) { return 1u; }
+void ClockP_Params_init(ClockP_Params *p) { memset(p, 0, sizeof(*p)); }
+ClockP_Struct *ClockP_construct(ClockP_Struct *c, void (*cb)(uintptr_t), uint32_t t, ClockP_Params *p)
+{ tickFn = cb; timeout = t; period = p->period; active = p->startFlag; return c; }
+void ClockP_start(ClockP_Handle h) { (void)h; active = true; deadline = nowUs + timeout; }
+void ClockP_stop(ClockP_Handle h) { (void)h; active = false; }
+void ClockP_setPeriod(ClockP_Handle h, uint32_t p) { (void)h; assert(!active); period = p; }
+void ClockP_setTimeout(ClockP_Handle h, uint32_t t) { (void)h; assert(!active); timeout = t; }
+bool ClockP_isActive(ClockP_Handle h) { (void)h; return active; }
+
+/* --- SwiP: runs at once --- */
+static SwiP_Fxn swiFn;
+void SwiP_Params_init(SwiP_Params *p) { memset(p, 0, sizeof(*p)); }
+SwiP_Struct *SwiP_construct(SwiP_Struct *s, SwiP_Fxn f, SwiP_Params *p) { (void)p; swiFn = f; return s; }
+void SwiP_destruct(SwiP_Struct *s) { (void)s; }
+void SwiP_post(SwiP_Struct *s) { (void)s; swiFn(0, 0); }
+
+/* --- NV (thresholds defaults only) --- */
+int osal_snv_read(unsigned id, osalSnvLen_t n, void *d) { (void)id; (void)n; (void)d; return 1; }
+int osal_snv_write(unsigned id, osalSnvLen_t n, void *d) { (void)id; (void)n; (void)d; return 1; }
+
+/* --- GPIO --- */
+static GPIO_CallbackFxn buttonFn;
+static unsigned buttonLevel = 1;
+unsigned GPIO_read(unsigned pin) { return pin == CONFIG_GPIO_PUSH_IN ? buttonLevel : 1; }
+void GPIO_setCallback(unsigned pin, GPIO_CallbackFxn f) { if (pin == CONFIG_GPIO_PUSH_IN) buttonFn = f; }
+void GPIO_clearInt(unsigned pin) { (void)pin; }
+void GPIO_enableInt(unsigned pin) { (void)pin; }
+
+/* --- engine and models --- */
+static BmsAfe_Reading reading;
+static bool lowPower, lowPowerReq, chartSleep, cycleDone;
+static uint32_t nextWork, lpRequests, modelPeriod;
+bool BmsAfe_Open(uint_least8_t i, const BmsThresholds *t) { (void)i; (void)t; return true; }
+void BmsAfe_SetWakeFn(void (*f)(void)) { (void)f; }
+const BmsAfe_Reading *BmsAfe_Latest(void) { return &reading; }
+bool BmsAfe_NeedsRecovery(void) { return false; }
+void BmsAfe_Recover(void) {}
+bool BmsAfe_LowPower(void) { return lowPower; }
+void BmsAfe_SetLowPower(bool on) { lowPowerReq = on; lpRequests++; }
+uint32_t BmsAfe_IdleTicks(uint32_t tick) { return (nextWork > tick) ? nextWork - tick : 0u; }
+bool BmsAfe_Step(uint32_t tick)
+{
+    (void)tick;
+    if (cycleDone) { cycleDone = false; return true; }
+    return false;
+}
+bool BmsChart_InSleep(void) { return chartSleep; }
+void BmsModels_Step(const int16_t c[16], uint16_t m, uint32_t t, uint32_t p, bool conn, uint16_t b, BmsModel_Result *r)
+{ (void)c; (void)m; (void)t; (void)conn; (void)b; (void)r; modelPeriod = p; }
+
+/* Advance time to @p us, firing the clock whenever its deadline passes. */
+static void runTo(uint64_t us)
+{
+    while (active && deadline <= us) {
+        nowUs = deadline;
+        if (period != 0u) deadline += period; else active = false;
+        tickFn(0);
+    }
+    nowUs = us;
+}
+
+int main(void)
+{
+    BmsThresholds t;
+    BmsThresholds_Defaults(&t);
+    assert(BmsCore_Start(&t) && active && period == 10000u && buttonFn != NULL);
+
+    /* Awake: a 10 ms tick, uptime from system time. */
+    runTo(1000000u);
+    assert(BmsCore_UptimeMs() == 1000u && period == 10000u && active);
+
+    /* A reading with the chart in Sleep and no central: low power requested. */
+    chartSleep = true;
+    cycleDone = true;
+    runTo(1010000u);
+    assert(lowPowerReq && lpRequests == 1 && modelPeriod == BMS_CORE_PERIOD_TICKS);
+
+    /* Engine switched; idle 490 ticks: one-shot to the next reading. */
+    lowPower = true;
+    nextWork = 580u;                         /* armed at tick 102: 478 ticks */
+    runTo(1020000u);
+    assert(active && period == 0u && timeout == 4780000u && BmsCore_Waits() == 1);
+
+    /* It wakes once at the reading, tick exact, then 10 ms ticks for the I2C work. */
+    runTo(5800000u);
+    assert(BmsCore_UptimeMs() == 5800u && active && period == 10000u);
+    nextWork = 580u + 500u;
+    cycleDone = true;
+    runTo(5810000u);
+    assert(period == 0u && timeout == 4990000u && modelPeriod == BMS_CORE_LP_PERIOD_TICKS);
+
+    /* SW1 while waiting: the edge brings the 10 ms tick back while it is down. */
+    runTo(7000000u);
+    buttonLevel = 0;
+    buttonFn(CONFIG_GPIO_PUSH_IN);
+    assert(active && period == 10000u);
+    runTo(9000000u);
+    assert(period == 10000u && BmsCore_ButtonSeconds() == 2);   /* held 2 s, sampled every 10 ms */
+    buttonLevel = 1;
+    runTo(9100000u);                       /* released and debounced: wait again */
+    assert(period == 0u);
+
+    /* A central connects: low power ends at once, ticks resume. */
+    BmsCore_SetConnected(true);
+    assert(!lowPowerReq && lpRequests == 2);
+    lowPower = false;
+    runTo(20000000u);
+    assert(period == 10000u && BmsCore_UptimeSeconds() == 20u);
+
+    /* A long sleep keeps the uptime exact. */
+    BmsCore_SetConnected(false);
+    lowPower = true;
+    nextWork = 2000u + 360000u;             /* one hour away */
+    runTo(20010000u);
+    assert(period == 0u);
+    runTo(3620010000ull);
+    assert(BmsCore_UptimeSeconds() == 3620u && period == 10000u);
+    return 0;
+}

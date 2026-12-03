@@ -27,3 +27,8 @@ bStatus_t GapAdv_prepareLoadByHandle(uint8_t handle, int freeOptions);
 bStatus_t GapAdv_loadByHandle(uint8_t handle, int dataType, uint16_t len, uint8_t *pBuf);
 bStatus_t GapAdv_abortLoad(void);
 bStatus_t GapAdv_enable(uint8_t handle, int options, uint16_t durationOrMaxEvents);
+#define bleNotReady 0x10
+#define GAP_ADV_PARAM_PRIMARY_INTERVAL_MIN 0
+#define GAP_ADV_PARAM_PRIMARY_INTERVAL_MAX 1
+bStatus_t GapAdv_disable(uint8_t handle);
+bStatus_t GapAdv_setParam(uint8_t handle, int paramId, void *value);

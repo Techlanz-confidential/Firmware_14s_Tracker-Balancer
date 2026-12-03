@@ -39,6 +39,19 @@ static void BmsTlm_ClockTick(uintptr_t arg)
     }
 }
 
+/* BLE task: a new period (333 ms awake, longer in low power). */
+static inline void BmsTlm_SetClockPeriod(uint32_t periodMs)
+{
+    ClockP_Handle clock = ClockP_handle(&bmsTlm_clock);
+    uint32_t tickUs = ClockP_getSystemTickPeriod();
+    uint32_t ticks = (periodMs * 1000u + tickUs - 1u) / tickUs;
+
+    ClockP_stop(clock);
+    ClockP_setPeriod(clock, ticks);
+    ClockP_setTimeout(clock, ticks);
+    ClockP_start(clock);
+}
+
 static bool BmsTlm_StartClock(void)
 {
     ClockP_Params params;

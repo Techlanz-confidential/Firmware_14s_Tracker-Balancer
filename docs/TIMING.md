@@ -26,6 +26,20 @@ The TI 9.23 BLEAppUtil periodic timer helper in this build assigns a Boolean to 
 
 The MATLAB chart counts down 1,200 valid standby steps, nominally 120 s. When the counter expires, BLE is disconnected and balancing is inactive, it may enter Sleep (11). Reconnect, a nonzero button hold, or a sufficiently large filtered voltage change returns it to Standby (0). The countdown can expire while connected, so sleep can follow promptly after a disconnect. This chart state does not issue radio, AFE shutdown or regulator commands.
 
-The BQ76952 has its own sleep control. Main sends volatile SLEEP_DISABLE after AFE setup and monitors Battery Status register 0x12. The GUI decodes bit 15 (currently sleeping) and bit 2 (sleep allowed) in the existing telemetry. The CC2340 uses the TI standby policy with tickless idle. The 10 ms tick is a ClockP timer: it runs on the SysTimer while awake, and before standby the Power driver arms RTC channel 0 (low-frequency clock) for the next deadline, so the MCU enters standby between ticks whenever the next event is more than about 0.5 ms away (PowerCC23X0_TOTALTIMESTANDBY). The I2C driver blocks standby only while a transfer is in flight. The Power driver enables only the RTC as a standby wake source, so ALERT and button edges are handled at the next tick wake (within 10 ms); verify on the bench that no edge is lost.
+The BQ76952 has its own sleep control. Main sends volatile SLEEP_DISABLE after AFE setup and monitors Battery Status register 0x12. The GUI decodes bit 15 (currently sleeping) and bit 2 (sleep allowed) in the existing telemetry. The CC2340 uses the TI standby policy with tickless idle. The 10 ms tick is a ClockP timer: it runs on the SysTimer while awake, and before standby the Power driver arms RTC channel 0 (low-frequency clock) for the next deadline, so the MCU enters standby between ticks whenever the next event is more than about 0.5 ms away (PowerCC23X0_TOTALTIMESTANDBY). The I2C driver blocks standby only while a transfer is in flight. TI's GPIO driver enables standby wake-up (IOC WUENSB) on every input pin, so ALERT and SW1 edges wake the MCU from standby.
+
+## Low power (state chart in Sleep, no central connected)
+
+| | Awake | Low power |
+| --- | --- | --- |
+| AFE readings | every 100 ms | every 5 s, everything each time |
+| BQ76952 | NORMAL (SLEEP_DISABLE) | SLEEP allowed (SLEEP_ENABLE, 24..41 uA per TRM 7.3) |
+| MCU between readings | 10 ms ClockP tick | one ClockP timeout to the next reading, standby |
+| BLE task service | 333 ms | 2 s |
+| Advertising | 100 ms, payload at most every 2 s | 1285 ms, payload at most every 30 s |
+
+In SLEEP the BQ76952 keeps its comparator protections, measures voltages and temperatures every Power:Sleep:Voltage Time (default 5 s), and returns to NORMAL by itself on a protection fault, current, or a charger (PACK above top of stack). The board reads it at the same 5 s rate, so the state chart still sees charge and discharge through the voltage slope; the model wrapper judges sample gaps against the current period and re-seeds once when the period changes (generated code unchanged). Leaving low power: the chart leaves Sleep (button, connection, voltage slope) or a central connects; SW1 and any BLE task request wake the core at once.
+
+Not measured yet: board current in low power; the AFE's own SLEEP current is the floor (24..41 uA). Measure on the bench before relying on a figure.
 
 For a timed board test, run `python tools/bms_compact_cli.py --seconds 3600`. It reports host-observed frame gaps, board-reported minimum free heap and the last observed AFE cycle. A disconnect, no frames or a gap over five seconds fails the continuous-stream check. Watch successive health frames to verify that the AFE cycle advances independently of BLE.

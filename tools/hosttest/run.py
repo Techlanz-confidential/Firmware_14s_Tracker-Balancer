@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     "-o", str(afe)], check=True)
     for scenario in ("nack", "timeout", "stuck", "held", "wake_nack", "wake_ignored", "checksum", "mismatch", "persistent", "sealed", "por",
                      "reg2", "reg2_up", "reg2_offv", "reg2_sealed", "reg2_reg1", "reg2_voltage",
-                     "reg2_cfg", "reg2_por", "reg2_nack", "reg2_nack2", "reg2_expire"):
+                     "reg2_cfg", "reg2_por", "reg2_nack", "reg2_nack2", "reg2_expire", "lowpower"):
         subprocess.run([afe, scenario], check=True)
         print(f"AFE {scenario} passed")
     faultlog = Path(tmp) / "faultlog.exe"
@@ -48,6 +48,12 @@ with tempfile.TemporaryDirectory() as tmp:
                     str(bms / "bms_thresholds.c"), "-o", str(config)], check=True)
     subprocess.run([config], check=True)
     print("Configuration record staging, SW1 confirmation, ranges and NV slot tests passed")
+    core = Path(tmp) / "core.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here), "-I", str(bms),
+                    "-x", "c", str(here / "core.test"), str(bms / "bms_core.c"),
+                    str(bms / "bms_thresholds.c"), "-o", str(core)], check=True)
+    subprocess.run([core], check=True)
+    print("Core clock planning: 10 ms awake, one-shot waits in low power, SW1 and link wake-up passed")
     model_dir = bms.parent / "generated" / "soc_v003"
     models = Path(tmp) / "models.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-I", str(bms),

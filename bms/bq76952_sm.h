@@ -176,6 +176,22 @@ void BmsAfe_RequestReg2(bool on);
  */
 uint32_t BmsAfe_TakeFaultEdges(void);
 
+/**
+ * @brief BLE task: low power on/off (state chart in Sleep). On: the AFE is
+ *        allowed into its SLEEP mode (SLEEP_ENABLE, 24..41 uA; it keeps
+ *        measuring every 5 s and leaves SLEEP by itself on a fault or a
+ *        charger) and the engine reads everything every 5 s instead of
+ *        100 ms. Off: SLEEP_DISABLE, 100 ms again. Taken at the next cycle.
+ */
+void BmsAfe_SetLowPower(bool lowPower);
+bool BmsAfe_LowPower(void);
+
+/**
+ * @brief BMS software interrupt: 10 ms ticks until the engine next needs to
+ *        run, or 0 if it is busy now (the core keeps its 10 ms tick then).
+ */
+uint32_t BmsAfe_IdleTicks(uint32_t tick);
+
 /** @brief Set by bms_core.c: posts the BMS software interrupt. */
 void BmsAfe_SetWakeFn(void (*wakeFn)(void));
 

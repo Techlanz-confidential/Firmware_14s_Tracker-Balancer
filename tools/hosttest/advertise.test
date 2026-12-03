@@ -49,6 +49,26 @@ bStatus_t GapAdv_loadByHandle(uint8_t handle, int dataType, uint16_t len, uint8_
     if (disabledByPrepare) advertising = true;
     return SUCCESS;
 }
+static uint32_t intervalMin = 160, intervalMax = 160;
+static unsigned disables, setParams;
+static bStatus_t setParamResult;
+bStatus_t GapAdv_disable(uint8_t handle)
+{
+    assert(handle == 3 && !open_);
+    disables++;
+    if (!advertising) return bleAlreadyInRequestedMode;
+    advertising = false;
+    return SUCCESS;
+}
+bStatus_t GapAdv_setParam(uint8_t handle, int id, void *value)
+{
+    assert(handle == 3 && !open_ && !advertising);  /* TI: only while disabled */
+    setParams++;
+    if (setParamResult != SUCCESS) return setParamResult;
+    if (id == GAP_ADV_PARAM_PRIMARY_INTERVAL_MIN) intervalMin = *(uint32_t *)value;
+    else intervalMax = *(uint32_t *)value;
+    return SUCCESS;
+}
 bStatus_t GapAdv_abortLoad(void) { assert(open_); open_ = false; aborts++; return SUCCESS; }
 bStatus_t GapAdv_enable(uint8_t handle, int options, uint16_t n)
 {
@@ -169,5 +189,28 @@ int main(void)
     assert(scanRsp[21] == 80 && scanRsp[22] == 0 && scanRsp[23] == 104 && scanRsp[24] == 0);
     BmsAdv_Service(&r, 0, false, t += 2000);   /* name done; data unchanged: nothing */
     assert(scanLoads == 1 && prepares == 7);
+
+    /* Low power: slow interval while no central, by disable/setParam/enable. */
+    BmsAdv_SetSlow(true);
+    BmsAdv_Service(&r, 0, true, t += 2000);    /* connected: nothing */
+    assert(disables == 0);
+    BmsAdv_Service(&r, 0, false, t += 2000);
+    assert(disables == 1 && intervalMin == 2056 && intervalMax == 2056 && advertising);
+    BmsAdv_GetStats(&st);
+    assert(st.slow == 1);
+    /* Slow: a changed payload waits 30 s. */
+    r.channelMv[0] = 3000;
+    BmsAdv_Service(&r, 0, false, t += 20000);
+    assert(prepares == 7);
+    BmsAdv_Service(&r, 0, false, t += 10000);
+    assert(prepares == 8);
+    /* A refused parameter: advertising is enabled again anyway, and retried. */
+    setParamResult = bleNotReady;
+    BmsAdv_SetSlow(false);
+    BmsAdv_Service(&r, 0, false, t += 1000);
+    assert(advertising && intervalMin == 2056 && disables == 2);
+    setParamResult = SUCCESS;
+    BmsAdv_Service(&r, 0, false, t += 1000);
+    assert(advertising && intervalMin == 160 && intervalMax == 160 && disables == 3);
     return 0;
 }
