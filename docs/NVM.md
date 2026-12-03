@@ -17,8 +17,8 @@ NVOCMP owns page rotation and compaction. One page is needed for compaction. Eac
 | +0 | 30 | Read compatibility for V1 thresholds if present in the mounted store |
 | +1 | 8 | Hourly usage checkpoint |
 | +2 and +3 | 30 each | Alternating CRC-checked thresholds |
-| +4 .. +35 | 48 each | Fault log slots 0..31, one record per slot (`bms/bms_fault_log.h`) |
-| +36 and +37 | 164 each | Device configuration, two alternating slots with sequence and CRC16 (`bms/bms_config.h`) |
+| +4 .. +35 | 48 each | Fault log slots 0..31, one record per slot (`5_Storage/bms_fault_log.h`) |
+| +36 and +37 | 164 each | Device configuration, two alternating slots with sequence and CRC16 (`5_Storage/bms_config.h`) |
 | +38 .. +49 | 48 each | Fault log slots 32..43 (firmware 0.6.2+). These are the last customer IDs: TI's `bcomdef.h` fixes the customer range at `MAX_NUM_NV_RECORDS` = 50 |
 
 The full fault log is 44 x (48 + 7 item header) = 2,420 bytes (32 slots, 1,760 bytes, up to firmware 0.6.1; records written by that firmware at sequence % 32 stay readable after the upgrade and age out as the ring comes round). Each record is one NV write; there is no header item, and the newest record is the valid one with the highest sequence. A token bucket limits writes: two at start, eight at most, one more every 10 minutes, at least 10 s apart. Faults that rise while a write waits are merged into the next record, never dropped. A fault flapping all day costs about 150 writes (about 8 KB of flash).

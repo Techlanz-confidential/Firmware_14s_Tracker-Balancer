@@ -65,7 +65,7 @@ BLE stack items: bonding is off, so the stack stores no bond records. **Live dat
 
 ### Is 12 KB enough for everything we want to store?
 
-Everything the board keeps in flash is in the table above: the fault log, the parameters received over BLE (thresholds via 0x11/0x12, the 152-byte configuration record via 0x19/0x1A, including the cell/pack/NTC calibration offsets and the shunt calibration), and the usage counter. No flight log is planned (user, 2026-12-03). The OCV-to-SOC table is a fixed 21-point table in code (`bms/bms_ocv.h`, currently not called: SOC comes from the MATLAB V003 estimator), so it takes no NV. Rule used here: keep live data at or below ~60 % of the usable 10,160 B, so NVOCMP has room for superseded copies and compacts rarely.
+Everything the board keeps in flash is in the table above: the fault log, the parameters received over BLE (thresholds via 0x11/0x12, the 152-byte configuration record via 0x19/0x1A, including the cell/pack/NTC calibration offsets and the shunt calibration), and the usage counter. No flight log is planned (user, 2026-12-03). The OCV-to-SOC table is a fixed 21-point table in code (`4_Models/bms/bms_ocv.h`, currently not called: SOC comes from the MATLAB V003 estimator), so it takes no NV. Rule used here: keep live data at or below ~60 % of the usable 10,160 B, so NVOCMP has room for superseded copies and compacts rarely.
 
 | Fault log size (48-byte records) | Live bytes (incl. 7-byte item headers) | Share of 10,160 B | Verdict |
 |---|---:|---:|---|
@@ -75,7 +75,7 @@ Everything the board keeps in flash is in the table above: the fault log, the pa
 
 **Answer: yes, space is not the limit.** The limit is TI's customer NV ID range: `MAX_NUM_NV_RECORDS` = 50 IDs (fixed in the SDK's `bcomdef.h`; changing it would move every ID range and break stored data). Thresholds, usage and configuration use 6 IDs, so one-record-per-ID allows **44 fault records**, and 0.6.2 uses all of them: **no customer NV ID is left** for new stored items. A larger log would need two records per NV item (a different layout) or the BLE stack's NV ID allocation changed.
 
-The IDs never move: slots 0..31 keep +4..+35, the configuration keeps +36/+37, slots 32..43 are +38..+49 (`bms/bms_nv_layout.h`).
+The IDs never move: slots 0..31 keep +4..+35, the configuration keeps +36/+37, slots 32..43 are +38..+49 (`5_Storage/bms_nv_layout.h`).
 
 Write rate and endurance (CC2340R2/R5 data sheet family, SWRS272: 2 KB sectors, 30k erase cycles per bank, 60k for up to 16 designated sectors; this is the closest published table to the R53 and should be confirmed against its own data sheet):
 

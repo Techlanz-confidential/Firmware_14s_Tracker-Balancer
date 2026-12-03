@@ -1,8 +1,8 @@
 /* bms_core.c clock planning: 10 ms tick awake, one-shot to the next reading in low power. */
 #include <assert.h>
 #include <string.h>
-#include "bms_core.h"
-#include "bms_models.h"
+#include "2_AFE_Layer/bms_core.h"
+#include "4_Models/bms/bms_models.h"
 #include "ti/drivers/GPIO.h"
 #include "ti/drivers/dpl/ClockP.h"
 #include "ti/drivers/dpl/SwiP.h"

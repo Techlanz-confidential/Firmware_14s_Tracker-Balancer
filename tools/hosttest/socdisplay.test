@@ -1,9 +1,9 @@
 /* SOC display over UART (compiled with BMS_SOC_DISPLAY_UART=1 and stub drivers). */
 #include <assert.h>
 #include <string.h>
-#include "bms_soc_display.h"
-#include "bms_core.h"
-#include "indicator/protocol_build.h"
+#include "6_SOC_Indicator/bms_soc_display.h"
+#include "2_AFE_Layer/bms_core.h"
+#include "6_SOC_Indicator/indicator/protocol_build.h"
 #include "ti/drivers/GPIO.h"
 #include "ti/drivers/UART2.h"
 

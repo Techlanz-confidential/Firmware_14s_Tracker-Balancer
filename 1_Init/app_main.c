@@ -49,12 +49,12 @@ Target Device: cc23xx
 //*****************************************************************************
 #include "ti_ble_config.h"
 #include "ti/ble/app_util/framework/bleapputil_api.h"
-#include <app_main.h>
+#include "app_main.h"
 
-#include "bms/bms_core.h"
-#include "bms/bms_telemetry.h"
-#include "bms/bms_thresholds.h"
-#include "bms/bms_recovery.h"
+#include "2_AFE_Layer/bms_core.h"
+#include "3_BLE/bms_telemetry.h"
+#include "5_Storage/bms_thresholds.h"
+#include "7_Recovery/bms_recovery.h"
 
 /* Start-up steps in the reset record (BMS_RECOVERY_STARTUP code). */
 #define APP_START_TELEMETRY  (1u) /* GATT service or its timer          */

@@ -17,8 +17,8 @@
 #include <ti/drivers/dpl/HwiP.h>
 #include "ti_drivers_config.h" /* CONFIG_WATCHDOG0 (basic_ble.syscfg) */
 
-#include "bms_core.h"   /* uptime for the record */
-#include "bq76952_sm.h" /* engine state: do not reset inside CONFIG_UPDATE */
+#include "2_AFE_Layer/bms_core.h"   /* uptime for the record */
+#include "2_AFE_Layer/bq76952_sm.h" /* engine state: do not reset inside CONFIG_UPDATE */
 
 /*============================================================================*/
 /*                                  STATE                                     */

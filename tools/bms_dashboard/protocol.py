@@ -1,4 +1,4 @@
-"""Compact BMS telemetry protocol (firmware bms/bms_telemetry.h), faults and recovery subset.
+"""Compact BMS telemetry protocol (firmware 3_BLE/bms_telemetry.h), faults and recovery subset.
 
 Pure functions and dataclasses only: no BLE, no UI, so everything here is unit tested.
 """

@@ -1,1 +1,1 @@
-"""Faults and recovery dashboard for the compact BMS telemetry (bms/bms_telemetry.h)."""
+"""Faults and recovery dashboard for the compact BMS telemetry (3_BLE/bms_telemetry.h)."""

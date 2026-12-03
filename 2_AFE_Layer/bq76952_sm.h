@@ -31,8 +31,8 @@
 
 #include <ti/drivers/I2C.h>
 
-#include "bms_thresholds.h"
-#include "bms_models.h"
+#include "5_Storage/bms_thresholds.h"
+#include "4_Models/bms/bms_models.h"
 
 #ifdef __cplusplus
 extern "C"

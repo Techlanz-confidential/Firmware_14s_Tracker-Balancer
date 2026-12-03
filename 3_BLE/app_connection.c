@@ -53,7 +53,7 @@ Target Device: cc23xx
 #include "ti_ble_config.h"
 #include "ti/ble/app_util/framework/bleapputil_api.h"
 #include "ti/ble/stack_util/health_toolkit/assert.h" /* HAL_ASSERT_CAUSE_HARDWARE_ERROR */
-#include <app_main.h>
+#include "1_Init/app_main.h"
 
 //*****************************************************************************
 //! Prototypes

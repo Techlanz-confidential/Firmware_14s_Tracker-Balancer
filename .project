@@ -24,337 +24,337 @@
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/boards/LP_EM_CC2340R53/Board.html</locationURI>
 		</link>
 		<link>
-			<name>HealthToolkit/ble_sys_stat.c</name>
+			<name>8_TI_SDK/HealthToolkit/ble_sys_stat.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/health_toolkit/src/ble_sys_stat.c</locationURI>
 		</link>
 		<link>
-			<name>HealthToolkit/debugInfo.c</name>
+			<name>8_TI_SDK/HealthToolkit/debugInfo.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/health_toolkit/src/debugInfo.c</locationURI>
 		</link>
 		<link>
-			<name>HealthToolkit/inc/ble_sys_stat.h</name>
+			<name>8_TI_SDK/HealthToolkit/inc/ble_sys_stat.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/health_toolkit/ble_sys_stat.h</locationURI>
 		</link>
 		<link>
-			<name>HealthToolkit/inc/debugInfo.h</name>
+			<name>8_TI_SDK/HealthToolkit/inc/debugInfo.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/health_toolkit/debugInfo.h</locationURI>
 		</link>
 		<link>
-			<name>HealthToolkit/inc/debugInfo_errno.h</name>
+			<name>8_TI_SDK/HealthToolkit/inc/debugInfo_errno.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/health_toolkit/debugInfo_errno.h</locationURI>
 		</link>
 		<link>
-			<name>common/BLEAppUtil/bleapputil_init.c</name>
+			<name>8_TI_SDK/common/BLEAppUtil/bleapputil_init.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/app_util/framework/src/bleapputil_init.c</locationURI>
 		</link>
 		<link>
-			<name>common/BLEAppUtil/bleapputil_process.c</name>
+			<name>8_TI_SDK/common/BLEAppUtil/bleapputil_process.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/app_util/framework/src/bleapputil_process.c</locationURI>
 		</link>
 		<link>
-			<name>common/BLEAppUtil/bleapputil_stack_callbacks.c</name>
+			<name>8_TI_SDK/common/BLEAppUtil/bleapputil_stack_callbacks.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/app_util/framework/src/bleapputil_stack_callbacks.c</locationURI>
 		</link>
 		<link>
-			<name>common/BLEAppUtil/bleapputil_task.c</name>
+			<name>8_TI_SDK/common/BLEAppUtil/bleapputil_task.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/app_util/framework/src/bleapputil_task.c</locationURI>
 		</link>
 		<link>
-			<name>common/BLEAppUtil/bleapputil_timers.c</name>
+			<name>8_TI_SDK/common/BLEAppUtil/bleapputil_timers.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/app_util/framework/src/bleapputil_timers.c</locationURI>
 		</link>
 		<link>
-			<name>common/Startup/rom_init.c</name>
+			<name>8_TI_SDK/common/Startup/rom_init.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/rom_init.c</locationURI>
 		</link>
 		<link>
-			<name>common/Util/util.c</name>
+			<name>8_TI_SDK/common/Util/util.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/app_util/common/src/util.c</locationURI>
 		</link>
 		<link>
-			<name>common/Util/util.h</name>
+			<name>8_TI_SDK/common/Util/util.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/app_util/common/util.h</locationURI>
 		</link>
 		<link>
-			<name>common/config/ble_user_config.c</name>
+			<name>8_TI_SDK/common/config/ble_user_config.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/app_util/config/src/ble_user_config.c</locationURI>
 		</link>
 		<link>
-			<name>common/config/ble_user_config.h</name>
+			<name>8_TI_SDK/common/config/ble_user_config.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/app_util/config/ble_user_config.h</locationURI>
 		</link>
 		<link>
-			<name>common/config/hci_supported_cmd.c</name>
+			<name>8_TI_SDK/common/config/hci_supported_cmd.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/app_util/config/src/hci_supported_cmd.c</locationURI>
 		</link>
 		<link>
-			<name>common/config/hci_supported_cmd.h</name>
+			<name>8_TI_SDK/common/config/hci_supported_cmd.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/controller/hci/hci_supported_cmd.h</locationURI>
 		</link>
 		<link>
-			<name>common/iCall/icall.c</name>
+			<name>8_TI_SDK/common/iCall/icall.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/icall/app/src/icall.c</locationURI>
 		</link>
 		<link>
-			<name>common/iCall/icall.h</name>
+			<name>8_TI_SDK/common/iCall/icall.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/icall/app/icall.h</locationURI>
 		</link>
 		<link>
-			<name>common/iCall/icall_POSIX.c</name>
+			<name>8_TI_SDK/common/iCall/icall_POSIX.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/icall/app/src/icall_POSIX.c</locationURI>
 		</link>
 		<link>
-			<name>common/iCall/icall_addrs.h</name>
+			<name>8_TI_SDK/common/iCall/icall_addrs.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/icall/app/icall_addrs.h</locationURI>
 		</link>
 		<link>
-			<name>common/iCall/icall_platform.h</name>
+			<name>8_TI_SDK/common/iCall/icall_platform.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/icall/app/icall_platform.h</locationURI>
 		</link>
 		<link>
-			<name>common/iCall/icall_user_config.c</name>
+			<name>8_TI_SDK/common/iCall/icall_user_config.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/icall/app/src/icall_user_config.c</locationURI>
 		</link>
 		<link>
-			<name>common/iCall/icall_user_config.h</name>
+			<name>8_TI_SDK/common/iCall/icall_user_config.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/icall/app/icall_user_config.h</locationURI>
 		</link>
 		<link>
-			<name>common/iCallBLE/icall_ble_apimsg.h</name>
+			<name>8_TI_SDK/common/iCallBLE/icall_ble_apimsg.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/icall/app/icall_ble_apimsg.h</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_adaptivity.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_adaptivity.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_adaptivity.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_adv_conn.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_adv_conn.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_adv_conn.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_adv_nconn.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_adv_nconn.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_adv_nconn.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_ae.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_ae.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_ae.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_ble_health.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_ble_health.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_ble_health.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_cm.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_cm.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_cm.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_coex.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_coex.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_coex.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_connectable.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_connectable.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_connectable.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_connection_handover.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_connection_handover.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_connection_handover.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_cs.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_cs.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_cs.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_cs_test.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_cs_test.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_cs_test.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_dmm.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_dmm.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_dmm.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_dmm_dynamic_priority.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_dmm_dynamic_priority.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_dmm_dynamic_priority.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_ext_vendor_specific_cmd.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_ext_vendor_specific_cmd.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_ext_vendor_specific_cmd.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_health_check.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_health_check.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_health_check.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_initiator.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_initiator.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_initiator.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_legacy_cmd.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_legacy_cmd.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_legacy_cmd.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_padv.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_padv.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_padv.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_past_receiver.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_past_receiver.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_past_receiver.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_past_sender.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_past_sender.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_past_sender.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_pawr_advertiser.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_pawr_advertiser.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_pawr_advertiser.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_pawr_scan.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_pawr_scan.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_pawr_scan.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_power_control.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_power_control.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_power_control.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_pscan.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_pscan.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_pscan.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_rssi_monitor.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_rssi_monitor.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_rssi_monitor.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_scanner.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_scanner.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_scanner.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_ts_periodic.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_ts_periodic.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_ts_periodic.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/ctrl_opt_vendor_specific_cmd.c</name>
+			<name>8_TI_SDK/common/lib_opt/ctrl_opt_vendor_specific_cmd.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/ctrl_opt_vendor_specific_cmd.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/host_opt_gap_bond_mgr.c</name>
+			<name>8_TI_SDK/common/lib_opt/host_opt_gap_bond_mgr.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/host_opt_gap_bond_mgr.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/host_opt_gap_past_receiver.c</name>
+			<name>8_TI_SDK/common/lib_opt/host_opt_gap_past_receiver.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/host_opt_gap_past_receiver.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/host_opt_gap_past_sender.c</name>
+			<name>8_TI_SDK/common/lib_opt/host_opt_gap_past_sender.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/host_opt_gap_past_sender.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/host_opt_gap_pawr_adv.c</name>
+			<name>8_TI_SDK/common/lib_opt/host_opt_gap_pawr_adv.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/host_opt_gap_pawr_adv.c</locationURI>
 		</link>
 		<link>
-			<name>common/lib_opt/host_opt_gap_pawr_scan.c</name>
+			<name>8_TI_SDK/common/lib_opt/host_opt_gap_pawr_scan.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/lib_opt/src/host_opt_gap_pawr_scan.c</locationURI>
 		</link>
 		<link>
-			<name>common/BLEAppUtil/inc/bleapputil_api.h</name>
+			<name>8_TI_SDK/common/BLEAppUtil/inc/bleapputil_api.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/app_util/framework/bleapputil_api.h</locationURI>
 		</link>
 		<link>
-			<name>common/BLEAppUtil/inc/bleapputil_timers.h</name>
+			<name>8_TI_SDK/common/BLEAppUtil/inc/bleapputil_timers.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/app_util/framework/bleapputil_timers.h</locationURI>
 		</link>
 		<link>
-			<name>common/Drivers/NV/crc.c</name>
+			<name>8_TI_SDK/common/Drivers/NV/crc.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/common/nv/crc.c</locationURI>
 		</link>
 		<link>
-			<name>common/Drivers/NV/crc.h</name>
+			<name>8_TI_SDK/common/Drivers/NV/crc.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/common/nv/crc.h</locationURI>
 		</link>
 		<link>
-			<name>common/Drivers/NV/nvintf.h</name>
+			<name>8_TI_SDK/common/Drivers/NV/nvintf.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/common/nv/nvintf.h</locationURI>
 		</link>
 		<link>
-			<name>common/Drivers/NV/nvocmp.c</name>
+			<name>8_TI_SDK/common/Drivers/NV/nvocmp.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/common/nv/nvocmp.c</locationURI>
 		</link>
 		<link>
-			<name>common/Drivers/NV/nvocmp.h</name>
+			<name>8_TI_SDK/common/Drivers/NV/nvocmp.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/common/nv/nvocmp.h</locationURI>
 		</link>
 		<link>
-			<name>common/Services/dev_info/dev_info_service.c</name>
+			<name>8_TI_SDK/common/Services/dev_info/dev_info_service.c</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/services/dev_info/src/dev_info_service.c</locationURI>
 		</link>
 		<link>
-			<name>common/Services/dev_info/dev_info_service.h</name>
+			<name>8_TI_SDK/common/Services/dev_info/dev_info_service.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/services/dev_info/dev_info_service.h</locationURI>
 		</link>

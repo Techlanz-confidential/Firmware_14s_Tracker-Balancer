@@ -99,8 +99,8 @@ icall_userCfg_t user0Cfg = BLE_USER_CFG;
 extern void appMain(void);
 extern void AssertHandler(uint8 assertCause, uint8 assertSubcause);
 
-#include "bms/bms_recovery.h" /* why the previous run reset itself; resets on fatal asserts */
-#include "bms/bms_soc_display.h"
+#include "7_Recovery/bms_recovery.h" /* why the previous run reset itself; resets on fatal asserts */
+#include "6_SOC_Indicator/bms_soc_display.h"
 
 /*******************************************************************************
  * @fn          Main

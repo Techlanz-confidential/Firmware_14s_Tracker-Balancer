@@ -1,5 +1,5 @@
-/* Stalled-link recovery policy (bms/bms_link_guard.h), driven at the 333 ms service rate. */
-#include "bms_link_guard.h"
+/* Stalled-link recovery policy (3_BLE/bms_link_guard.h), driven at the 333 ms service rate. */
+#include "3_BLE/bms_link_guard.h"
 #include <assert.h>
 #include <stdio.h>
 

@@ -1,6 +1,6 @@
 # BQ76952 engine audit against TI sources (2026-12-03)
 
-Every I2C sequence in `bms/bq76952_sm.c` checked against:
+Every I2C sequence in `2_AFE_Layer/bq76952_sm.c` checked against:
 
 - **TRM** SLUUBY2B (May 2022), text extracted from the TI PDF: sections 3.1, 6.x pin
   tables, 7.3 SLEEP, 7.6 CONFIG_UPDATE, 9.2 I2C, Table 9-2 timings, 12.2.16/12.2.17,

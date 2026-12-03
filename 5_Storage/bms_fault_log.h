@@ -30,7 +30,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "bq76952_sm.h"
+#include "2_AFE_Layer/bq76952_sm.h"
 
 #ifdef __cplusplus
 extern "C"

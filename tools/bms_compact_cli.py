@@ -1,4 +1,4 @@
-"""Read the BMS compact telemetry (bms/bms_telemetry.h) and send threshold commands.
+"""Read the BMS compact telemetry (3_BLE/bms_telemetry.h) and send threshold commands.
 
     python tools/bms_compact_cli.py                      # scan, connect to VouwlBatt, print frames
     python tools/bms_compact_cli.py --mac F0:10:A5:D0:C9:54

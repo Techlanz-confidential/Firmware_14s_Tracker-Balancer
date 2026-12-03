@@ -317,7 +317,7 @@ bmsCellEn.gpioPin.$assign = "DIO10";
 /*
  * DIO20 -> R40 470R -> SOC display (STM8 PD3, powered from REG2) / XDS110 RX
  * on the dev board; DIO22 <- R54 470R <- UART_TX test point / XDS110 TX.
- * bmsSocDisplayUart must match BMS_SOC_DISPLAY_UART in bms/bms_features.h:
+ * bmsSocDisplayUart must match BMS_SOC_DISPLAY_UART in 6_SOC_Indicator/bms_features.h:
  *   false: DIO20 input with the internal pull-down: never driven, so it
  *          cannot back-power an unpowered display, and never floating (TI's
  *          GPIO driver enables standby wake-up on every SysConfig input, so a

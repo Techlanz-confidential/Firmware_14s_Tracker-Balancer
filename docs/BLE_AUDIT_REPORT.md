@@ -8,7 +8,7 @@ Nothing in this report was tested on hardware.
 
 ## 1. Firmware BLE path (traced, not assumed)
 
-`main()` → `appMain()` → `BLEAppUtil_init` → BLE task → `App_StackInitDoneHandler` (`app/app_main.c`): thresholds from NVM → `BmsTelemetry_Start` (GATT service 0xFFF0, 333 ms ClockP) → `BmsCore_Start` → `Peripheral_start` (advertising) → `Connection_start` (parameter-update replies).
+`main()` → `appMain()` → `BLEAppUtil_init` → BLE task → `App_StackInitDoneHandler` (`1_Init/app_main.c`): thresholds from NVM → `BmsTelemetry_Start` (GATT service 0xFFF0, 333 ms ClockP) → `BmsCore_Start` → `Peripheral_start` (advertising) → `Connection_start` (parameter-update replies).
 Per tick: ClockP ISR `BmsTlm_ClockTick` → `BLEAppUtil_invokeFunctionNoData` → BLE task `BmsTlm_Service` → one frame → `GATT_Notification`.
 Readings cross from the BMS software interrupt to the BLE task through a seqlock (`BmsCore_GetReading`, 8 bounded retries).
 
@@ -17,7 +17,7 @@ Readings cross from the BMS software interrupt to the BLE task through a seqlock
 | Initialization | Service registered before advertising starts; registration and clock failures returned (the caller ignores them: `// TODO` in `app_main.c`) | Verified (error handling partial) |
 | Advertising | Starts at init, restarts on every link end; payload refreshed only with no central (`bms_advertise.c`, prepare/load, host-tested) | Verified |
 | Connection | Single central, latency-0 parameter updates only | Verified |
-| **Failed connection** | `LINK_ESTABLISHED` with an error status was counted as connected: `BmsCore_SetConnected(true)` with no link and no `LINK_TERMINATED` to follow, so low power stayed blocked. **Fixed** (`app/app_peripheral.c`) | Fixed; Not verified on hardware |
+| **Failed connection** | `LINK_ESTABLISHED` with an error status was counted as connected: `BmsCore_SetConnected(true)` with no link and no `LINK_TERMINATED` to follow, so low power stayed blocked. **Fixed** (`3_BLE/app_peripheral.c`) | Fixed; Not verified on hardware |
 | Disconnect | `BmsTelemetry_LinkTerminated`: drops that link's pending command, clears its CCC, resets the stream, counts the reason | Verified |
 | GATT writes | Exact length per command checked before queuing; no long writes; one command at a time (`ATT_ERR_INSUFFICIENT_RESOURCES` otherwise); copy bounded by `BMS_TLM_CMD_MAX` | Verified |
 | GATT reads | 0xFFF4 value has no read permission; callback still bounds the copy by `maxLen` | Verified |
@@ -26,8 +26,8 @@ Readings cross from the BMS software interrupt to the BLE task through a seqlock
 | Race conditions | GATT callback and service both run in the BLE task; the ISR only posts (with a pending gate); seqlock for readings | Verified |
 | Stale data | One snapshot per cell set; receivers match the set sequence | Verified |
 | Dynamic memory | None in the application; stack buffers only via `GATT_bm_alloc`/`GATT_bm_free` | Verified |
-| **Stalled link** | Missing: a link that stays connected while every notification is refused (the old tracker's wedge) was never dropped — refusals were only counted. **Added** `bms/bms_link_guard.h`: 10 s stale → terminate, then a local immediate disconnect every 10 s; counters in 0xAD [12..14] | Implemented, host-tested (mutation-checked); Not verified on hardware |
-| BLE task hang / stack wedge that ignores the disconnect | **Added in 0.6.0** (`bms/bms_recovery.h`): hardware watchdog 20 s fed by the BLE service; MCU reset for a link still present after 70 s of refusals and three disconnect attempts | Implemented, host-tested; Not verified on hardware |
+| **Stalled link** | Missing: a link that stays connected while every notification is refused (the old tracker's wedge) was never dropped — refusals were only counted. **Added** `3_BLE/bms_link_guard.h`: 10 s stale → terminate, then a local immediate disconnect every 10 s; counters in 0xAD [12..14] | Implemented, host-tested (mutation-checked); Not verified on hardware |
+| BLE task hang / stack wedge that ignores the disconnect | **Added in 0.6.0** (`7_Recovery/bms_recovery.h`): hardware watchdog 20 s fed by the BLE service; MCU reset for a link still present after 70 s of refusals and three disconnect attempts | Implemented, host-tested; Not verified on hardware |
 | Reset reason | Raw PMCTL register in 0xA8 (decoded by the dashboard) and, since 0.6.0, the firmware's own reason in 0xAD [15..18] (`.TI.noinit` record) | Implemented; Not verified on hardware |
 | Stack asserts / HCI hardware errors | TI example spun forever (board dead until power cycle); since 0.6.0 recorded and reset, as TI recommends for production | Implemented; Not verified on hardware |
 | Connection loss detection | Supervision timeout (stack) + stalled-link guard | Partially verified |
@@ -114,6 +114,6 @@ The full memory audit (linker regions vs datasheet, 12 KB NVS sizing, per-module
 
 ## 6. Open decisions and risks
 
-* Resolved in 0.6.0 (user: "resets only when the issue is legitimate"): wedged-link reset, watchdog, assert handling and start-up retry, all listed with their exact conditions in `bms/bms_recovery.h` and `FIRMWARE_VALIDATION_REPORT.md`.
+* Resolved in 0.6.0 (user: "resets only when the issue is legitimate"): wedged-link reset, watchdog, assert handling and start-up retry, all listed with their exact conditions in `7_Recovery/bms_recovery.h` and `FIRMWARE_VALIDATION_REPORT.md`.
 * Every MCU reset makes the AFE engine re-run CONFIG_UPDATE at boot (protections briefly paused); deliberate resets therefore wait for the engine to be out of CONFIG_UPDATE first.
 * Real current, SOH and balancing are not implemented in firmware.
