@@ -1,0 +1,100 @@
+/* Stalled-link recovery policy (bms/bms_link_guard.h), driven at the 333 ms service rate. */
+#include "bms_link_guard.h"
+#include <assert.h>
+#include <stdio.h>
+
+#define TICK_MS (333u)
+
+/* Run passes from *now until *now reaches end, returning how many actions of each kind. */
+static void Run(BmsLinkGuard *g, bool subscribed, bool accepted, uint32_t *now, uint32_t end, unsigned counts[3])
+{
+    while ((int32_t)(end - *now) > 0)
+    {
+        BmsLinkGuard_Action action = BmsLinkGuard_Step(g, subscribed, *now);
+
+        counts[action]++;
+
+        if (action != BMS_LINK_ACT_NONE)
+        {
+            BmsLinkGuard_Result(g, (action == BMS_LINK_ACT_TERMINATE) ? 0x3Au : 0x00u);
+        }
+
+        if ((subscribed == true) && (accepted == true))
+        {
+            BmsLinkGuard_Accepted(g, *now);
+        }
+
+        *now += TICK_MS;
+    }
+}
+
+int main(void)
+{
+    BmsLinkGuard g;
+    uint32_t now = 1000u;
+    unsigned counts[3] = {0u, 0u, 0u};
+
+    BmsLinkGuard_Init(&g);
+    assert(g.lastStatus == BMS_LINK_NO_REQUEST && g.requests == 0u);
+
+    /* Healthy link for 10 minutes: never touched. */
+    Run(&g, true, true, &now, now + 600000u, counts);
+    assert(counts[1] == 0u && counts[2] == 0u);
+
+    /* Not subscribed (no CCC) for a minute: nothing is stale, nothing sent. */
+    Run(&g, false, false, &now, now + 60000u, counts);
+    assert(counts[1] == 0u && counts[2] == 0u);
+
+    /* Subscribes, then every notification refused: nothing before 10 s
+     * (literal 9.6 s first, so a shorter BMS_LINK_STALE_MS fails here). */
+    Run(&g, true, false, &now, now + 9600u, counts);
+    assert(counts[1] == 0u && counts[2] == 0u);
+    Run(&g, true, false, &now, now + BMS_LINK_STALE_MS - TICK_MS - 9600u, counts);
+    assert(counts[1] == 0u && counts[2] == 0u);
+
+    /* At 10 s: one normal terminate. */
+    Run(&g, true, false, &now, now + 2u * TICK_MS, counts);
+    assert(counts[1] == 1u && counts[2] == 0u && g.requests == 1u && g.lastStatus == 0x3Au);
+
+    /* Still stale: next request only after 10 s more, and it is the local drop. */
+    Run(&g, true, false, &now, now + BMS_LINK_RETRY_MS - 3u * TICK_MS, counts);
+    assert(counts[1] == 1u && counts[2] == 0u);
+    Run(&g, true, false, &now, now + 4u * TICK_MS, counts);
+    assert(counts[1] == 1u && counts[2] == 1u && g.lastStatus == 0x00u);
+
+    /* Stays wedged for a minute: a local drop every 10 s, never another terminate. */
+    Run(&g, true, false, &now, now + 60000u, counts);
+    assert(counts[1] == 1u && counts[2] >= 6u && counts[2] <= 7u);
+
+    /* The link ends; a new one starts with a normal terminate again if it stalls. */
+    BmsLinkGuard_LinkEnded(&g);
+    counts[1] = counts[2] = 0u;
+    Run(&g, true, true, &now, now + 30000u, counts);
+    assert(counts[1] == 0u && counts[2] == 0u);
+    Run(&g, true, false, &now, now + BMS_LINK_STALE_MS + TICK_MS, counts);
+    assert(counts[1] == 1u && counts[2] == 0u);
+
+    /* A single accepted frame restarts the 10 s. */
+    BmsLinkGuard_LinkEnded(&g);
+    counts[1] = counts[2] = 0u;
+    Run(&g, true, false, &now, now + BMS_LINK_STALE_MS - 2u * TICK_MS, counts);
+    BmsLinkGuard_Accepted(&g, now);
+    Run(&g, true, false, &now, now + BMS_LINK_STALE_MS - TICK_MS, counts);
+    assert(counts[1] == 0u && counts[2] == 0u);
+
+    /* Uptime wrap in the middle of a healthy link: no false alarm. */
+    BmsLinkGuard_LinkEnded(&g);
+    counts[1] = counts[2] = 0u;
+    now = 0xFFFFFFFFu - 5000u;
+    Run(&g, true, true, &now, now + 20000u, counts);
+    assert(counts[1] == 0u && counts[2] == 0u);
+
+    /* Counter saturates instead of wrapping. */
+    g.requests = UINT16_MAX;
+    BmsLinkGuard_LinkEnded(&g);
+    Run(&g, true, false, &now, now + BMS_LINK_STALE_MS + TICK_MS, counts);
+    assert(g.requests == UINT16_MAX);
+
+    printf("Stalled-link guard tests passed\n");
+    return 0;
+}

@@ -87,6 +87,38 @@ def main():
         panel.receive(b)
         panel.receive(status)
         assert panel.cell_values[13].cget("text") == "—"
+
+        # An open wire (0 mV) is shown in red, a good cell in the normal colour.
+        colors = panel.colors
+        zero = struct.pack("<BB9H", 0xA1, 7, 0, *range(3702, 3709), 5219)
+        panel.receive(zero)
+        panel.receive(bytes([0xA2, 7]) + b[2:])
+        panel.receive(bytes([0xA3, 7]) + bytes(18))
+        assert panel.cell_values[0].cget("text") == "0.000 V"
+        assert panel.cell_values[0].cget("fg") == colors["bad"]
+        assert panel.cell_values[1].cget("fg") == colors["text"]
+
+        # Still connected but no complete set for longer than CELL_SET_STALE_S: flagged and dimmed.
+        import bms_dashboard.live as live_module
+        panel.refresh()
+        assert not panel.sample_age.get().startswith("STALE")
+        panel.last_set -= live_module.CELL_SET_STALE_S + 1
+        panel.refresh()
+        assert panel.sample_age.get().startswith("STALE: Last complete set #7")
+        assert panel.cell_values[1].cget("fg") == colors["muted"]
+        assert panel.sample_age_label.cget("fg") == colors["warn"]
+        # The next complete set clears it.
+        panel.receive(zero)
+        panel.receive(bytes([0xA2, 7]) + b[2:])
+        panel.receive(bytes([0xA3, 7]) + bytes(18))
+        panel.refresh()
+        assert not panel.sample_age.get().startswith("STALE")
+        assert panel.cell_values[1].cget("fg") == colors["text"]
+        assert panel.cell_values[0].cget("fg") == colors["bad"]
+        # A disconnect (reset) leaves no old values behind.
+        panel.reset()
+        assert all(v.cget("text") == "—" for v in panel.cell_values)
+        assert panel.pack_values.get("Stack voltage") == "—"
     finally:
         root.destroy()
 

@@ -13,6 +13,9 @@ else:  # python -m tools.bms_dashboard
 
 USAGE_STATUS = {0: "hourly checkpoint", 1: "record unreadable; counting this boot",
                 2: "checkpoint write failed"}
+# A cell set (0xA1, 0xA2, 0xA3) normally completes every 1.3 s, 2.7 s when the
+# 0xA8..0xAB frames run; command answers and fault log reads delay it further.
+CELL_SET_STALE_S = 6.0
 
 
 class LivePanel(tk.Frame):
@@ -59,8 +62,11 @@ class LivePanel(tk.Frame):
             value.grid(row=2 * row + 1, column=col, pady=(0, 4))
             self.cell_values.append(value)
         self.sample_age = tk.StringVar()
-        tk.Label(cells.body, textvariable=self.sample_age, bg=COLORS["card"], fg=COLORS["muted"],
-                 font=FONT_SMALL, anchor="w").grid(row=4, column=0, columnspan=7, sticky="w")
+        self.sample_age_label = tk.Label(cells.body, textvariable=self.sample_age, bg=COLORS["card"],
+                                         fg=COLORS["muted"], font=FONT_SMALL, anchor="w")
+        self.sample_age_label.grid(row=4, column=0, columnspan=7, sticky="w")
+        self.colors = COLORS
+        self.stale = False
 
         temp = Card(self, "Temperatures")
         temp.grid(row=2, column=0, sticky="ew", padx=(10, 4), pady=4)
@@ -87,8 +93,10 @@ class LivePanel(tk.Frame):
         self.last_sequence = None
         self.usage_seconds = None
         self.usage_status = None
+        self.stale = False
         for label in self.cell_values:
-            label.configure(text="—")
+            label.configure(text="—", fg=self.colors["text"])
+        self.sample_age_label.configure(fg=self.colors["muted"])
         for group in (self.pack_values, self.temperature, self.board):
             for key in group.values:
                 group.set(key, "—")
@@ -96,10 +104,22 @@ class LivePanel(tk.Frame):
 
     def refresh(self):
         if self.last_set is not None:
-            age = int(time.monotonic() - self.last_set)
-            text = f"Last complete set #{self.last_sequence} · {age} s ago"
+            age = time.monotonic() - self.last_set
+            stale = age > CELL_SET_STALE_S
+            text = f"Last complete set #{self.last_sequence} · {int(age)} s ago"
+            if stale:
+                text = "STALE: " + text + " (values below are old)"
             if self.sample_age.get() != text:
                 self.sample_age.set(text)
+            if stale != self.stale:  # dim the readings while they are old
+                self.stale = stale
+                self.sample_age_label.configure(fg=self.colors["warn" if stale else "muted"])
+                for label, mv in zip(self.cell_values, self.state.get("cells", [])):
+                    label.configure(fg=self.colors["muted"] if stale else self._cell_color(mv))
+
+    def _cell_color(self, mv):
+        # The firmware sends 0 for an open wire or a channel not in the cell map.
+        return self.colors["bad"] if mv == 0 else self.colors["text"]
 
     def receive(self, raw):
         if len(raw) != 20 or raw[0] not in (0xA1, 0xA2, 0xA3, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA):
@@ -112,7 +132,9 @@ class LivePanel(tk.Frame):
             if s.get("seq") != raw[1] or not s.get("cells_complete"):
                 return
             for value, mv in zip(self.cell_values, s["cells"]):
-                value.configure(text=f"{mv / 1000:.3f} V")
+                value.configure(text=f"{mv / 1000:.3f} V", fg=self._cell_color(mv))
+            self.stale = False
+            self.sample_age_label.configure(fg=self.colors["muted"])
             self.pack_values.set("Stack voltage", f"{s['stack_mv'] / 1000:.2f} V")
             self.pack_values.set("AFE sleep", s["afe_sleep"])
             self.temperature.set("AFE die", f"{s['die_c']:.1f} °C")
