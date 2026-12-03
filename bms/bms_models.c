@@ -9,6 +9,7 @@ real32_T rtVxx_bsw_batt_voltage;
 real32_T rtasw_batt_soc_volt_based_est_e;
 
 static uint32_t lastTick;
+static uint32_t lastPeriod;
 static uint16_t lastMap;
 static uint8_t warmup;
 static float history[2];
@@ -21,7 +22,7 @@ static float median(float a, float b, float c)
     return c;
 }
 
-void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick,
+void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, uint32_t periodTicks,
                     bool connected, uint16_t buttonSeconds, BmsModel_Result *result)
 {
     uint16_t minMv = UINT16_MAX, maxMv = 0;
@@ -55,7 +56,11 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick,
         started = true;
     }
     mean = (float)sum / ((float)count * 1000.0F);
-    if (warmup == 0 || tick - lastTick > 20u || cellMap != lastMap) {
+    /* Wrapper only (generated code unmodified): a "gap" is judged against the
+     * current reading period (100 ms awake, 5 s in low power). A change of
+     * period also re-seeds once, so the first slow sample cannot look like a
+     * step and wake the chart from Sleep by itself. */
+    if (warmup == 0 || (tick - lastTick) > (2u * periodTicks) || periodTicks != lastPeriod || cellMap != lastMap) {
         /* Seed both differentiators at the real operating point after a gap. */
         rtDW_l.UD_DSTATE_i = mean;
         rtDW_l.UD_DSTATE = mean * 10.0F;
@@ -70,6 +75,7 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick,
         warmup = 0;
     }
     lastTick = tick;
+    lastPeriod = periodTicks;
     lastMap = cellMap;
     filtered = median(history[0], history[1], mean);
     history[0] = history[1];

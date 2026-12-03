@@ -45,6 +45,7 @@
 #define AFE_SUB_DEVICE_NUMBER  (0x0001u)
 #define AFE_SUB_CONFIG_ENTER   (0x0090u)
 #define AFE_SUB_CONFIG_EXIT    (0x0092u)
+#define AFE_SUB_SLEEP_ENABLE   (0x0099u) /* TRM 7.3: AFE may enter SLEEP (24..41 uA) */
 #define AFE_SUB_SLEEP_DISABLE  (0x009Au)
 #define AFE_SUB_REG12_CONTROL  (0x0098u) /* 1 data byte, REG12 Config layout; RAM only */
 
@@ -92,6 +93,8 @@
 #define AFE_TICKS_CANCEL_GRACE (2u)   /* a cancel must call back by then */
 #define AFE_TICKS_SUB_WAIT     (2u)   /* >= 10 ms after a subcommand (TI: 2 ms) */
 #define AFE_TICKS_CYCLE        (10u)  /* measure every 100 ms */
+#define AFE_TICKS_CYCLE_LP     (500u) /* low power: every 5 s, the AFE's own SLEEP
+                                       * measurement interval (Power:Sleep:Voltage Time) */
 #define AFE_TICKS_BACKOFF      (10u)
 #define AFE_SLOW_EVERY         (10u)  /* safety and die temperature: every 1 s */
 #define AFE_ECHO_POLLS         (10u)
@@ -223,6 +226,10 @@ static BmsAfe_State afe_backoffTo;
 static uint8_t afe_failsInRow;
 static uint8_t afe_slowCount;
 static bool afe_slowCycle;
+
+/* Low power: requested by the BLE task, taken at a cycle boundary. */
+static volatile bool afe_lowPowerReq;
+static bool afe_lowPower;
 static uint8_t afe_cfgAttempts;
 static bool afe_exitOnly; /* settings would not verify: only leave CONFIG_UPDATE */
 
@@ -1129,8 +1136,10 @@ static bool Afe_NextOp(Afe_Op *op)
     {
         case BMS_AFE_ST_WAKE:
             if (afe_seq != 0u) return false;
-            /* TRM Command-Only Subcommands table permits this volatile command even when sealed. */
-            Afe_Set(op, AFE_OP_SUB_CMD, AFE_SUB_SLEEP_DISABLE, 0u);
+            /* TRM Command-Only Subcommands: both are volatile and allowed when sealed.
+             * Low power lets the AFE sleep; it still measures every 5 s and
+             * wakes itself on a fault or a charger (TRM 7.3). */
+            Afe_Set(op, AFE_OP_SUB_CMD, (afe_lowPower == true) ? AFE_SUB_SLEEP_ENABLE : AFE_SUB_SLEEP_DISABLE, 0u);
             return true;
         case BMS_AFE_ST_PROBE: return Afe_ProbeOp(afe_seq, op);
         case BMS_AFE_ST_CONFIG: return Afe_ConfigOp(afe_seq, op);
@@ -1219,7 +1228,12 @@ static bool Afe_ScriptDone(uint32_t tick)
                 afe_work.configFlags = 0u;
                 Afe_Enter(BMS_AFE_ST_CONFIG);
             }
-            else if (afe_slowCycle &&
+            else if ((afe_lowPower == true) && ((afe_work.batteryStatus & AFE_BATT_SLEEP_ALLOWED) == 0u))
+            {
+                /* Low power but SLEEP not allowed (AFE reset or refused): ask again, once per 5 s cycle. */
+                Afe_Enter(BMS_AFE_ST_WAKE);
+            }
+            else if ((afe_lowPower == false) && afe_slowCycle &&
                      (afe_work.batteryStatus & (AFE_BATT_SLEEP_ALLOWED | AFE_BATT_SLEEP)) != 0u)
             {
                 /* A sealed reset or a rejected command can restore SLEEP_EN.
@@ -1297,6 +1311,11 @@ void BmsAfe_RequestConfig(const BmsThresholds *thresholds)
     afe_staged = *thresholds;
     afe_stagedPending = true;
     HwiP_restore(key);
+
+    if (afe_wakeFn != NULL)
+    {
+        afe_wakeFn(); /* the core may be waiting out a low-power cycle */
+    }
 }
 
 uint32_t BmsAfe_TakeFaultEdges(void)
@@ -1320,6 +1339,42 @@ void BmsAfe_RequestReg2(bool on)
     afe_reg2Request = (on == true) ? AFE_REG2_REQ_ON : AFE_REG2_REQ_OFF;
     afe_reg2Stamped = false; /* the expiry counts from this request */
     HwiP_restore(key);
+
+    if (afe_wakeFn != NULL)
+    {
+        afe_wakeFn();
+    }
+}
+
+void BmsAfe_SetLowPower(bool lowPower)
+{
+    afe_lowPowerReq = lowPower; /* one byte; taken at the next cycle boundary */
+
+    if (afe_wakeFn != NULL)
+    {
+        afe_wakeFn();
+    }
+}
+
+uint32_t BmsAfe_IdleTicks(uint32_t tick)
+{
+    int32_t left;
+
+    /* Idle only between measurement cycles, with nothing requested or in flight. */
+    if ((afe_state != BMS_AFE_ST_RUN) || (afe_opActive != 0u) || (afe_seq != 0u) ||
+        (afe_xferPending == true) || (afe_stagedPending == true) ||
+        (afe_reg2Request != AFE_REG2_REQ_NONE) || (afe_lowPowerReq != afe_lowPower))
+    {
+        return 0u;
+    }
+
+    left = (int32_t)(afe_nextCycle - tick);
+    return (left > 0) ? (uint32_t)left : 0u;
+}
+
+bool BmsAfe_LowPower(void)
+{
+    return afe_lowPower;
 }
 
 /*
@@ -1484,6 +1539,15 @@ bool BmsAfe_Step(uint32_t tick)
                         break;
                     }
 
+                    /* Low power on or off: switch the AFE's SLEEP permission now. */
+                    if ((afe_seq == 0u) && (afe_lowPowerReq != afe_lowPower))
+                    {
+                        afe_lowPower = afe_lowPowerReq;
+                        afe_nextCycle = tick;
+                        Afe_Enter(BMS_AFE_ST_WAKE);
+                        break;
+                    }
+
                     /* Thresholds first; REG2 at the next cycle boundary. */
                     if ((afe_seq == 0u) && (afe_reg2Request != AFE_REG2_REQ_NONE) &&
                         (Afe_TakeReg2(tick) == true))
@@ -1500,10 +1564,13 @@ bool BmsAfe_Step(uint32_t tick)
                     if (afe_seq == 0u)
                     {
                         /* Fixed rate; after an overrun start fresh, never catch up. */
-                        afe_nextCycle = (Afe_Reached(tick, afe_nextCycle + AFE_TICKS_CYCLE) == true)
-                                            ? (tick + AFE_TICKS_CYCLE) : (afe_nextCycle + AFE_TICKS_CYCLE);
+                        uint32_t period = (afe_lowPower == true) ? AFE_TICKS_CYCLE_LP : AFE_TICKS_CYCLE;
+
+                        afe_nextCycle = (Afe_Reached(tick, afe_nextCycle + period) == true)
+                                            ? (tick + period) : (afe_nextCycle + period);
                         afe_slowCount++;
-                        afe_slowCycle = (afe_slowCount >= AFE_SLOW_EVERY);
+                        /* Every low-power cycle reads everything (safety, temperatures). */
+                        afe_slowCycle = (afe_slowCount >= AFE_SLOW_EVERY) || (afe_lowPower == true);
 
                         if (afe_slowCycle == true)
                         {

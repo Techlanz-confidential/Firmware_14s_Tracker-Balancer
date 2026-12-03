@@ -22,6 +22,15 @@ real32_T rtVxx_bsw_min_cell_volt;
 real32_T rtVxx_bsw_storage_mode_volt;
 boolean_T rtasw_batt_stt_machine_enable;
 
+/* Wrapper around the generated chart (asw_batt_stt_machine_V002, unmodified):
+ * battery state 11 = Sleep (NORMAL_SLEEP), 12 = Storage, both inside SLEEP. */
+bool BmsChart_InSleep(void)
+{
+    uint8_T state = rtVnx_asw_batt_stt;
+
+    return (state == 11u) || (state == 12u);
+}
+
 /* Written by the BLE task, read by the chart step (one byte). */
 void BmsChart_SetConfigRequest(bool request)
 {

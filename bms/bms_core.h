@@ -22,6 +22,8 @@ extern "C"
 #endif
 
 #define BMS_CORE_TICK_MS (10u)
+#define BMS_CORE_PERIOD_TICKS    (10u)   /* AFE reading every 100 ms        */
+#define BMS_CORE_LP_PERIOD_TICKS (500u)  /* every 5 s in low power (Sleep)  */
 
 /**
  * @brief BLE task, once: open the AFE driver, stage @p thresholds, start the
@@ -38,6 +40,12 @@ bool BmsCore_GetReading(BmsAfe_Reading *out);
 uint16_t BmsCore_ButtonSeconds(void);
 /** @brief Debounced SW1 presses since start (30 ms debounce), any task. */
 uint32_t BmsCore_ButtonPresses(void);
+
+/** @brief Any task: true while in low power (chart Sleep, no central). */
+bool BmsCore_LowPower(void);
+
+/** @brief One-shot waits armed since start (diagnostics: the MCU really waits). */
+uint32_t BmsCore_Waits(void);
 uint32_t BmsCore_AlertEdges(void);
 void BmsCore_SetConnected(bool connected);
 bool BmsCore_IsRunning(void);

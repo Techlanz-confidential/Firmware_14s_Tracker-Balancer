@@ -65,6 +65,8 @@ static uint8_t adv_scan[ADV_SCAN_MAX];
 static uint8_t adv_scanLen;
 static char adv_name[BMS_ADV_NAME_MAX + 1u];
 static bool adv_nameDirty;
+static bool adv_slowWanted;
+static bool adv_slowApplied;
 static uint8_t adv_handle;
 static bool adv_attached;
 static bool adv_loadedOnce;   /* our buffer is the set's data */
@@ -259,6 +261,48 @@ static bool Adv_PublishName(void)
     return false;
 }
 
+/* Interval change: TI requires the set disabled for GapAdv_setParam. */
+static void Adv_ApplyInterval(void)
+{
+    uint32_t interval = (adv_slowWanted == true) ? BMS_ADV_INTERVAL_SLOW : BMS_ADV_INTERVAL_FAST;
+    bStatus_t status;
+    bool applied;
+
+    status = GapAdv_disable(adv_handle);
+    applied = (status == SUCCESS) || (status == bleAlreadyInRequestedMode);
+
+    if (applied == true)
+    {
+        status = GapAdv_setParam(adv_handle, GAP_ADV_PARAM_PRIMARY_INTERVAL_MIN, &interval);
+        applied = (status == SUCCESS);
+    }
+
+    if (applied == true)
+    {
+        status = GapAdv_setParam(adv_handle, GAP_ADV_PARAM_PRIMARY_INTERVAL_MAX, &interval);
+        applied = (status == SUCCESS);
+    }
+
+    if (applied == false)
+    {
+        adv_stats.lastStatus = (uint8_t)status;
+        Adv_Count(&adv_stats.failures);
+    }
+    else
+    {
+        adv_slowApplied = adv_slowWanted;
+        adv_stats.slow = (adv_slowApplied == true) ? 1u : 0u;
+    }
+
+    /* Advertising on again whatever happened (only called with no central). */
+    (void)GapAdv_enable(adv_handle, GAP_ADV_ENABLE_OPTIONS_USE_MAX, 0u);
+}
+
+void BmsAdv_SetSlow(bool slow)
+{
+    adv_slowWanted = slow;
+}
+
 void BmsAdv_SetName(const char *name)
 {
     size_t length;
@@ -294,7 +338,15 @@ void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connecte
         return;
     }
 
-    if ((adv_tried == true) && ((uint32_t)(nowMs - adv_lastMs) < BMS_ADV_MIN_PERIOD_MS))
+    /* Interval first, in its own pass (one GAP operation per pass). */
+    if (adv_slowWanted != adv_slowApplied)
+    {
+        Adv_ApplyInterval();
+        return;
+    }
+
+    if ((adv_tried == true) &&
+        ((uint32_t)(nowMs - adv_lastMs) < ((adv_slowApplied == true) ? BMS_ADV_SLOW_PERIOD_MS : BMS_ADV_MIN_PERIOD_MS)))
     {
         return;
     }

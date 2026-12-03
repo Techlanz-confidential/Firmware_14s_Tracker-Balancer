@@ -8,7 +8,7 @@
 
 static I2C_Params driver;
 static I2C_Transaction *pending;
-static unsigned opens, cancels, configEntries, clocks, sleepDisables;
+static unsigned opens, cancels, configEntries, clocks, sleepDisables, sleepEnables, tempReads;
 static unsigned remux;
 static uint16_t selected, battery = 0x8104;
 static uint8_t memory[65536], length[65536];
@@ -92,6 +92,10 @@ static void respond(void)
                 return;
             }
             if (!mode("wake_ignored")) battery &= (uint16_t)~0x8004u;
+        } else if (selected == 0x0099) {
+            assert(txn->writeCount == 3 && !(battery & 1));
+            sleepEnables++;
+            battery |= 0x8004; /* allowed, and asleep (no current: RELAX) */
         } else if (selected == 0x0090) {
             assert(!mode("sealed"));
             configEntries++;
@@ -144,6 +148,7 @@ static void respond(void)
         rx[7] = 1;
     } else if (reg == 0x68) {
         assert(txn->readCount == 18);
+        tempReads++;
         for (unsigned n = 0; n < 9; n++) {
             uint16_t raw = (uint16_t)(2731 + n * 10);
             rx[2*n] = (uint8_t)raw;
@@ -240,6 +245,35 @@ static bool reg2Check(const BmsAfe_Reading *r)
     return false;
 }
 
+/* Low power: 5 s cycles with full reads, AFE SLEEP allowed, then back. */
+static bool lowPowerCheck(const BmsAfe_Reading *r, uint32_t tick)
+{
+    static uint32_t last, lastTick, reads;
+    if (r->cycles == last) return false;
+    last = r->cycles;
+    if (r->cycles == 3) {
+        assert(!BmsAfe_LowPower() && sleepDisables == 1 && sleepEnables == 0);
+        BmsAfe_SetLowPower(true);
+    } else if (r->cycles == 4) {
+        /* Switched at the boundary: SLEEP_ENABLE once, no SLEEP_DISABLE after it. */
+        assert(BmsAfe_LowPower() && sleepEnables == 1 && (battery & 0x8004) == 0x8004);
+        assert(BmsAfe_IdleTicks(tick) > 400 && BmsAfe_IdleTicks(tick) <= 500);
+        reads = tempReads;
+    } else if (r->cycles >= 5 && r->cycles <= 7) {
+        assert(tick - lastTick >= 499 && tick - lastTick <= 502);   /* every 5 s */
+        assert(tempReads == reads + (r->cycles - 4));                /* full read each cycle */
+        assert(sleepDisables == 1 && sleepEnables == 1);             /* the AFE stays allowed */
+        if (r->cycles == 7) BmsAfe_SetLowPower(false);
+    } else if (r->cycles == 8) {
+        assert(!BmsAfe_LowPower() && sleepDisables == 2 && (battery & 0x8004) == 0);
+    } else if (r->cycles == 9) {
+        assert(tick - lastTick <= 12);                               /* 100 ms again */
+        return true;
+    }
+    lastTick = tick;
+    return false;
+}
+
 int main(int argc, char **argv)
 {
     BmsThresholds thresholds;
@@ -263,6 +297,10 @@ int main(int argc, char **argv)
             if (BmsAfe_Step(tick)) {
                 const BmsAfe_Reading *r = BmsAfe_Latest();
                 if (r->readsFailed) sawFailed = true;
+                if (mode("lowpower")) {
+                    if (lowPowerCheck(r, tick)) return 0;
+                    continue;
+                }
                 if (reg2()) {
                     if (reg2Check(r)) return 0;
                     if (r->cycles > 14) assert(0 && "REG2 scenario never finished");

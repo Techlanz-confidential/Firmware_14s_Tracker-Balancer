@@ -33,6 +33,8 @@ bStatus_t GapAdv_prepareLoadByHandle(uint8_t h, int f) { (void)h; (void)f; retur
 bStatus_t GapAdv_loadByHandle(uint8_t h, int t, uint16_t l, uint8_t *b) { (void)h; (void)t; (void)l; (void)b; return 0; }
 bStatus_t GapAdv_abortLoad(void) { return 0; }
 bStatus_t GapAdv_enable(uint8_t h, int o, uint16_t n) { (void)h; (void)o; (void)n; return 0; }
+bStatus_t GapAdv_disable(uint8_t h) { (void)h; return 0; }
+bStatus_t GapAdv_setParam(uint8_t h, int id, void *v) { (void)h; (void)id; (void)v; return 0; }
 int main(void)
 {
     BmsAfe_Reading r; uint8_t adv[16]; unsigned i;

@@ -46,6 +46,7 @@
 #define BMS_TLM_READ_TIME      (0x14u)
 #define BMS_TLM_SYNC_LEN       (9u)
 #define BMS_TLM_CMD_MAX        (20u)   /* 0x19: 4 header bytes + up to 16 data bytes */
+#define BMS_TLM_LP_PERIOD_MS   (2000u) /* BLE task service in low power (no central) */
 _Static_assert(BMS_TLM_FRAME_LEN <= 23u - 3u, "notification exceeds default ATT payload");
 #define BMS_TLM_TX_ATTEMPTS    (3u)
 _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
@@ -151,6 +152,7 @@ static bool bmsTlm_logSending;
 static const BmsFaultLog_Record *bmsTlm_logRecord; /* NULL: send one "none" frame */
 static bool bmsTlm_infoDue;                 /* 0xAD after a 0x17 ACK */
 static bool bmsTlm_cfgSending;              /* 0xAE parts after a 0x18 ACK */
+static bool bmsTlm_lowPower;                /* service at BMS_TLM_LP_PERIOD_MS */
 static bool bmsTlm_cfgStaged;               /* send the staged copy, not the live one */
 static uint8_t bmsTlm_cfgPart;
 
@@ -634,6 +636,14 @@ static void BmsTlm_Service(void)
     }
     BmsCore_ServiceFromTask();
     BmsUsage_Update(RTCGet48BitTime8Us());
+
+    /* Low power (chart Sleep, no central): slow advertising and this service. */
+    if (BmsCore_LowPower() != bmsTlm_lowPower)
+    {
+        bmsTlm_lowPower = BmsCore_LowPower();
+        BmsAdv_SetSlow(bmsTlm_lowPower);
+        BmsTlm_SetClockPeriod((bmsTlm_lowPower == true) ? BMS_TLM_LP_PERIOD_MS : BMS_TLM_PERIOD_MS);
+    }
 
     /* Fault log: always, connected or not. Only between telemetry sets, so
      * refreshing the shared reading never splits a CELLS_A/B/STATUS set. */

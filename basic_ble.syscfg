@@ -255,6 +255,7 @@ const bmsGpio = scripting.addModule("/ti/drivers/GPIO");
 const bmsSwitch = bmsGpio.addInstance();
 bmsSwitch.$name = "CONFIG_GPIO_PUSH_IN";
 bmsSwitch.pull = "Pull Up";
+bmsSwitch.interruptTrigger = "Falling Edge"; /* wakes the BMS SWI from low power */
 bmsSwitch.gpioPin.$assign = "DIO2_A3";
 const bmsAlert = bmsGpio.addInstance();
 bmsAlert.$name = "CONFIG_GPIO_ALERT_IN";
