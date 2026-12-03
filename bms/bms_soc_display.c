@@ -27,9 +27,9 @@
 
 typedef enum
 {
-    SOCD_OFF = 0,  /* REG2 not commanded on: UART closed, DIO20 high impedance */
-    SOCD_BOOTING,  /* REG2 on, STM8 starting                                   */
-    SOCD_READY     /* sending on presses                                        */
+    SOCD_OFF = 0, /* REG2 not commanded on: UART closed, DIO20 high impedance */
+    SOCD_BOOTING, /* REG2 on, STM8 starting                                   */
+    SOCD_READY    /* sending on presses                                        */
 } SocD_State;
 
 /*============================================================================*/
@@ -70,6 +70,7 @@ static void SocD_Close(void)
         UART2_close(socd_uart); /* returns DIO20 to its SysConfig GPIO setting */
         socd_uart = NULL;
     }
+
     SocD_ParkPin();
 }
 
@@ -94,6 +95,7 @@ static bool SocD_Open(void)
     if (socd_uart == NULL)
     {
         SocD_ParkPin();
+
         return false;
     }
 
@@ -152,8 +154,8 @@ static uint8_t SocD_BuildLoad(bool haveReading, bool connected, uint8_t counter)
 
     load.cell_count = cell;
     load.soc_percent = ((r->model.ready != 0u) && (r->model.socPercent <= 100u)) ? r->model.socPercent : 0u;
-    load.soh_percent = 100u;                    /* no SOH estimate */
-    load.cycle_count = 0u;                      /* no cycle counter on this board yet */
+    load.soh_percent = 100u; /* no SOH estimate */
+    load.cycle_count = 0u;   /* no cycle counter on this board yet */
     load.pack_voltage_cv = SocD_Cv((int32_t)((r->stackMv > 0x7FFFFFFFu) ? 0x7FFFFFFFu : r->stackMv));
     load.imbalance_cv = (cell != 0u) ? SocD_Cv((int32_t)maxMv - minMv) : 0xFFFFu;
     load.temp_max_c = (int8_t)-128;
@@ -169,6 +171,7 @@ static uint8_t SocD_BuildLoad(bool haveReading, bool connected, uint8_t counter)
                 maxDc = (r->ntcDc[channel] > maxDc) ? r->ntcDc[channel] : maxDc;
             }
         }
+
         load.temp_min_c = SocD_DegC(minDc);
         load.temp_max_c = SocD_DegC(maxDc);
     }
@@ -190,6 +193,7 @@ static void SocD_Send(uint32_t nowMs)
     if ((socd_msgLen == 0u) || (SocD_Open() == false))
     {
         socd_failed++;
+
         return;
     }
 
@@ -198,6 +202,7 @@ static void SocD_Send(uint32_t nowMs)
     if (written != (size_t)socd_msgLen)
     {
         socd_failed++;
+
         return;
     }
 
@@ -234,6 +239,7 @@ void BmsSocDisplay_Service(bool connected, uint32_t nowMs)
                 socd_state = SOCD_BOOTING;
                 socd_since = nowMs;
             }
+
             break;
 
         case SOCD_BOOTING:
@@ -253,6 +259,7 @@ void BmsSocDisplay_Service(bool connected, uint32_t nowMs)
             {
                 /* still starting; presses now are shown once ready */
             }
+
             break;
 
         case SOCD_READY:
@@ -277,8 +284,8 @@ void BmsSocDisplay_Service(bool connected, uint32_t nowMs)
             if (newPresses != 0u)
             {
                 /* First press shows screen 0; every further press, one more. */
-                socd_counter = (socd_counting == false) ? (uint8_t)(newPresses - 1u)
-                                                        : (uint8_t)(socd_counter + newPresses);
+                socd_counter =
+                    (socd_counting == false) ? (uint8_t)(newPresses - 1u) : (uint8_t)(socd_counter + newPresses);
                 socd_counting = true;
                 socd_lastPress = nowMs;
                 socd_lastLoad = nowMs;
@@ -296,6 +303,7 @@ void BmsSocDisplay_Service(bool connected, uint32_t nowMs)
             {
                 /* screen off or nothing new */
             }
+
             break;
     }
 }

@@ -21,45 +21,45 @@ extern "C"
 {
 #endif
 
-#define BMS_CORE_TICK_MS (10u)
-#define BMS_CORE_PERIOD_TICKS    (10u)   /* AFE reading every 100 ms        */
-#define BMS_CORE_LP_PERIOD_TICKS (500u)  /* every 5 s in low power (Sleep)  */
+#define BMS_CORE_TICK_MS         (10u)
+#define BMS_CORE_PERIOD_TICKS    (10u)  /* AFE reading every 100 ms        */
+#define BMS_CORE_LP_PERIOD_TICKS (500u) /* every 5 s in low power (Sleep)  */
 
-/**
+    /**
  * @brief BLE task, once: open the AFE driver, stage @p thresholds, start the
  *        10 ms timer. @return false if the timer would not start.
  */
-bool BmsCore_Start(const BmsThresholds *thresholds);
+    bool BmsCore_Start(const BmsThresholds *thresholds);
 
-/**
+    /**
  * @brief Any task: copy of the latest finished reading.
  * @return false if none has completed yet.
  */
-bool BmsCore_GetReading(BmsAfe_Reading *out);
+    bool BmsCore_GetReading(BmsAfe_Reading *out);
 
-uint16_t BmsCore_ButtonSeconds(void);
-/** @brief Debounced SW1 presses since start (30 ms debounce), any task. */
-uint32_t BmsCore_ButtonPresses(void);
+    uint16_t BmsCore_ButtonSeconds(void);
+    /** @brief Debounced SW1 presses since start (30 ms debounce), any task. */
+    uint32_t BmsCore_ButtonPresses(void);
 
-/** @brief Any task: true while in low power (chart Sleep, no central). */
-bool BmsCore_LowPower(void);
+    /** @brief Any task: true while in low power (chart Sleep, no central). */
+    bool BmsCore_LowPower(void);
 
-/** @brief One-shot waits armed since start (diagnostics: the MCU really waits). */
-uint32_t BmsCore_Waits(void);
-uint32_t BmsCore_AlertEdges(void);
-void BmsCore_SetConnected(bool connected);
-bool BmsCore_IsRunning(void);
+    /** @brief One-shot waits armed since start (diagnostics: the MCU really waits). */
+    uint32_t BmsCore_Waits(void);
+    uint32_t BmsCore_AlertEdges(void);
+    void BmsCore_SetConnected(bool connected);
+    bool BmsCore_IsRunning(void);
 
-/** @brief Milliseconds since BmsCore_Start (10 ms resolution). */
-uint32_t BmsCore_UptimeMs(void);
-uint32_t BmsCore_UptimeSeconds(void);
-uint32_t BmsCore_PeakSwiUs(void);
+    /** @brief Milliseconds since BmsCore_Start (10 ms resolution). */
+    uint32_t BmsCore_UptimeMs(void);
+    uint32_t BmsCore_UptimeSeconds(void);
+    uint32_t BmsCore_PeakSwiUs(void);
 
-/**
+    /**
  * @brief BLE task, periodically: work that must not run in an interrupt
  *        (reopening the I2C driver after a stuck transfer).
  */
-void BmsCore_ServiceFromTask(void);
+    void BmsCore_ServiceFromTask(void);
 
 #ifdef __cplusplus
 }

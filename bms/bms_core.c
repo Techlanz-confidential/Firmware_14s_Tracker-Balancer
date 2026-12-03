@@ -24,9 +24,12 @@
 #include <string.h>
 
 #include <ti/devices/DeviceFamily.h>
+/* TI include path macro: the argument is a path, not a division. */
+/* clang-format off */
 #include DeviceFamily_constructPath(inc/hw_types.h)
 #include DeviceFamily_constructPath(inc/hw_memmap.h)
 #include DeviceFamily_constructPath(inc/hw_systim.h)
+/* clang-format on */
 #include <ti/drivers/GPIO.h>
 #include <ti/drivers/dpl/ClockP.h>
 #include <ti/drivers/dpl/HwiP.h>
@@ -37,14 +40,14 @@
 /*                                CONSTANTS                                   */
 /*============================================================================*/
 
-#define BMS_CORE_TICK_US       (BMS_CORE_TICK_MS * 1000u)
+#define BMS_CORE_TICK_US (BMS_CORE_TICK_MS * 1000u)
 
 /* Lowest software-interrupt priority, the same as TI's I2C driver: the I2C
  * driver finishes its own bookkeeping before the engine starts a transfer. */
-#define BMS_CORE_SWI_PRIORITY  (0u)
+#define BMS_CORE_SWI_PRIORITY (0u)
 
-#define BMS_CORE_READ_TRIES    (8u)
-#define BMS_CORE_MIN_WAIT      (3u)    /* only wait out gaps of 30 ms or more */
+#define BMS_CORE_READ_TRIES (8u)
+#define BMS_CORE_MIN_WAIT   (3u) /* only wait out gaps of 30 ms or more */
 
 /*============================================================================*/
 /*                                  STATE                                     */
@@ -52,10 +55,10 @@
 
 static ClockP_Struct core_clock;
 static bool core_running;
-static uint32_t core_clockPeriod;  /* ClockP ticks per 10 ms */
-static uint64_t core_startTicks;   /* ClockP system ticks at start */
-static bool core_waiting;          /* one-shot to the next reading armed */
-static bool core_lowPowerWanted;   /* last request given to the engine */
+static uint32_t core_clockPeriod;    /* ClockP ticks per 10 ms */
+static uint64_t core_startTicks;     /* ClockP system ticks at start */
+static bool core_waiting;            /* one-shot to the next reading armed */
+static bool core_lowPowerWanted;     /* last request given to the engine */
 static volatile uint32_t core_waits; /* one-shot waits armed (diagnostics) */
 static SwiP_Struct core_swi;
 static volatile bool core_connected;
@@ -70,27 +73,38 @@ static bool core_rawPressed, core_pressed;
 static void Core_AlertEdge(uint_least8_t index)
 {
     (void)index;
-    if (core_alertEdges < UINT32_MAX) core_alertEdges++;
+
+    if (core_alertEdges < UINT32_MAX)
+    {
+        core_alertEdges++;
+    }
 }
 
 static void Core_SampleButton(uint32_t tick)
 {
     bool pressed = GPIO_read(CONFIG_GPIO_PUSH_IN) == 0u;
+
     if (pressed != core_rawPressed)
     {
         core_rawPressed = pressed;
         core_buttonChangeTick = tick;
     }
+
     if (pressed != core_pressed && tick - core_buttonChangeTick >= 3u)
     {
         core_pressed = pressed;
         core_pressedTick = core_buttonChangeTick;
+
         if ((pressed == true) && (core_buttonPresses < UINT32_MAX))
         {
             core_buttonPresses++;
         }
     }
-    if (!core_pressed) core_buttonSeconds = 0;
+
+    if (!core_pressed)
+    {
+        core_buttonSeconds = 0;
+    }
     else if (core_buttonSeconds < UINT16_MAX)
     {
         uint32_t seconds = (tick - core_pressedTick) / 100u;
@@ -200,16 +214,18 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
     Core_SampleButton(core_tick);
     core_seq++;
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
+
     if (BmsAfe_Step(core_tick) == true)
     {
         const BmsAfe_Reading *sample = BmsAfe_Latest();
         BmsModels_Step(sample->channelMv, sample->cellMap, core_tick,
-                       (BmsAfe_LowPower() == true) ? BMS_CORE_LP_PERIOD_TICKS : BMS_CORE_PERIOD_TICKS,
-                       core_connected, core_buttonSeconds, &core_model);
+                       (BmsAfe_LowPower() == true) ? BMS_CORE_LP_PERIOD_TICKS : BMS_CORE_PERIOD_TICKS, core_connected,
+                       core_buttonSeconds, &core_model);
         core_haveReading = true;
 
         /* Chart in Sleep (wrapper reads its output) and no central: low power. */
         wanted = (BmsChart_InSleep() == true) && (core_connected == false);
+
         if (wanted != core_lowPowerWanted)
         {
             core_lowPowerWanted = wanted;
@@ -229,6 +245,7 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
     core_seq++;
     elapsed = HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U) - start;
+
     if (elapsed > core_peakSwiUs)
     {
         core_peakSwiUs = elapsed;
@@ -253,10 +270,12 @@ bool BmsCore_Start(const BmsThresholds *thresholds)
 
     /* ClockP ticks of TickPeriod us; 10 ms must be a whole number of them. */
     tickUs = ClockP_getSystemTickPeriod();
+
     if ((tickUs == 0u) || ((BMS_CORE_TICK_US % tickUs) != 0u))
     {
         return false;
     }
+
     period = BMS_CORE_TICK_US / tickUs;
     core_clockPeriod = period;
     core_startTicks = ClockP_getSystemTicks64();
@@ -276,6 +295,7 @@ bool BmsCore_Start(const BmsThresholds *thresholds)
     if (ClockP_construct(&core_clock, Core_Tick, period, &clockParams) == NULL)
     {
         SwiP_destruct(&core_swi);
+
         return false;
     }
 
@@ -335,14 +355,20 @@ uint32_t BmsCore_UptimeSeconds(void)
     /* Only the timer interrupt writes this pair. Retry if it crossed a wrap. */
     uint8_t wraps;
     uint32_t ticks;
-    do 
+
+    do
     {
         wraps = core_tickWraps;
         ticks = core_tick;
-    } 
-    
+    }
+
     while (wraps != core_tickWraps);
-    if (wraps >= 100u) return UINT32_MAX;
+
+    if (wraps >= 100u)
+    {
+        return UINT32_MAX;
+    }
+
     return (uint32_t)((((uint64_t)wraps << 32) | ticks) / (1000u / BMS_CORE_TICK_MS));
 }
 

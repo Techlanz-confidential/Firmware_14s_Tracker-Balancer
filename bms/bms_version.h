@@ -5,11 +5,11 @@
 #ifndef BMS_VERSION_H
 #define BMS_VERSION_H
 
-#define BMS_FW_VERSION_MAJOR   (0u)
-#define BMS_FW_VERSION_MINOR   (5u)
-#define BMS_FW_VERSION_PATCH   (0u)
+#define BMS_FW_VERSION_MAJOR (0u)
+#define BMS_FW_VERSION_MINOR (5u)
+#define BMS_FW_VERSION_PATCH (0u)
 
 /* Bumped whenever a frame or command layout in bms_telemetry.h changes. */
-#define BMS_TLM_PROTOCOL       (3u)
+#define BMS_TLM_PROTOCOL (3u)
 
 #endif /* BMS_VERSION_H */

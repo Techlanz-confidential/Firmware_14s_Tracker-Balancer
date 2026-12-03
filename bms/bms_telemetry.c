@@ -13,8 +13,11 @@
 #include <FreeRTOS.h>
 #include <task.h>
 #include <ti/devices/DeviceFamily.h>
+/* TI include path macro: the argument is a path, not a division. */
+/* clang-format off */
 #include DeviceFamily_constructPath(driverlib/pmctl.h)
 #include DeviceFamily_constructPath(driverlib/rtc.h)
+/* clang-format on */
 #include <ti/drivers/dpl/HwiP.h>
 #include <string.h>
 
@@ -36,31 +39,31 @@
 /*                                CONSTANTS                                   */
 /*============================================================================*/
 
-#define BMS_TLM_SERV_UUID      (0xFFF0u)
-#define BMS_TLM_CMD_UUID       (0xFFF3u)
-#define BMS_TLM_DATA_UUID      (0xFFF4u)
+#define BMS_TLM_SERV_UUID (0xFFF0u)
+#define BMS_TLM_CMD_UUID  (0xFFF3u)
+#define BMS_TLM_DATA_UUID (0xFFF4u)
 
-#define BMS_TLM_FRAME_LEN      (20u)
-#define BMS_TLM_CMD_LEN        (4u)
-#define BMS_TLM_SYNC_TIME      (0x13u)
-#define BMS_TLM_READ_TIME      (0x14u)
-#define BMS_TLM_SYNC_LEN       (9u)
-#define BMS_TLM_CMD_MAX        (20u)   /* 0x19: 4 header bytes + up to 16 data bytes */
-#define BMS_TLM_LP_PERIOD_MS   (2000u) /* BLE task service in low power (no central) */
+#define BMS_TLM_FRAME_LEN    (20u)
+#define BMS_TLM_CMD_LEN      (4u)
+#define BMS_TLM_SYNC_TIME    (0x13u)
+#define BMS_TLM_READ_TIME    (0x14u)
+#define BMS_TLM_SYNC_LEN     (9u)
+#define BMS_TLM_CMD_MAX      (20u)   /* 0x19: 4 header bytes + up to 16 data bytes */
+#define BMS_TLM_LP_PERIOD_MS (2000u) /* BLE task service in low power (no central) */
 _Static_assert(BMS_TLM_FRAME_LEN <= 23u - 3u, "notification exceeds default ATT payload");
-#define BMS_TLM_TX_ATTEMPTS    (3u)
+#define BMS_TLM_TX_ATTEMPTS (3u)
 _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 
-#define BMS_TLM_FRAME_CELLS_A  (0xA1u)
-#define BMS_TLM_FRAME_CELLS_B  (0xA2u)
-#define BMS_TLM_FRAME_STATUS   (0xA3u)
-#define BMS_TLM_FRAME_THR_A    (0xA4u)
-#define BMS_TLM_FRAME_THR_B    (0xA5u)
-#define BMS_TLM_FRAME_NTC      (0xAAu)
-#define BMS_TLM_FRAME_MODEL    (0xA9u)
-#define BMS_TLM_FRAME_MEMORY   (0xA8u)
-#define BMS_TLM_FRAME_HEALTH   (0xA7u)
-#define BMS_TLM_FRAME_ACK      (0xA6u)
+#define BMS_TLM_FRAME_CELLS_A (0xA1u)
+#define BMS_TLM_FRAME_CELLS_B (0xA2u)
+#define BMS_TLM_FRAME_STATUS  (0xA3u)
+#define BMS_TLM_FRAME_THR_A   (0xA4u)
+#define BMS_TLM_FRAME_THR_B   (0xA5u)
+#define BMS_TLM_FRAME_NTC     (0xAAu)
+#define BMS_TLM_FRAME_MODEL   (0xA9u)
+#define BMS_TLM_FRAME_MEMORY  (0xA8u)
+#define BMS_TLM_FRAME_HEALTH  (0xA7u)
+#define BMS_TLM_FRAME_ACK     (0xA6u)
 
 #define BMS_TLM_CMD_READ_THR   (0x10u)
 #define BMS_TLM_CMD_SET_THR    (0x11u)
@@ -75,21 +78,21 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 #define BMS_TLM_CFG_PARTS      ((sizeof(BmsConfig) + 15u) / 16u)
 #define BMS_TLM_CFG_SUMMARY    (0xFFu)
 _Static_assert(BMS_TLM_CMD_MAX == 4u + BMS_CFG_WRITE_MAX, "config write fits one command");
-#define BMS_TLM_FRAME_INFO     (0xADu)
-#define BMS_TLM_FRAME_LOG      (0xACu)
-#define BMS_TLM_LOG_PARTS      (3u)    /* 48-byte record, 16 bytes per frame */
-#define BMS_TLM_LOG_NONE       (0x80u) /* part byte: record missing or damaged */
-#define BMS_TLM_LOG_SUMMARY    (0xFFu) /* age: summary in the ACK only */
+#define BMS_TLM_FRAME_INFO  (0xADu)
+#define BMS_TLM_FRAME_LOG   (0xACu)
+#define BMS_TLM_LOG_PARTS   (3u)    /* 48-byte record, 16 bytes per frame */
+#define BMS_TLM_LOG_NONE    (0x80u) /* part byte: record missing or damaged */
+#define BMS_TLM_LOG_SUMMARY (0xFFu) /* age: summary in the ACK only */
 _Static_assert(sizeof(BmsFaultLog_Record) == BMS_TLM_LOG_PARTS * 16u, "log record frames");
 
-#define BMS_TLM_OK             (0u)
-#define BMS_TLM_ERR_LENGTH     (1u)
-#define BMS_TLM_ERR_ID         (2u)
-#define BMS_TLM_ERR_RANGE      (3u)
-#define BMS_TLM_ERR_NVM        (4u)
-#define BMS_TLM_ERR_COMMAND    (5u)
+#define BMS_TLM_OK          (0u)
+#define BMS_TLM_ERR_LENGTH  (1u)
+#define BMS_TLM_ERR_ID      (2u)
+#define BMS_TLM_ERR_RANGE   (3u)
+#define BMS_TLM_ERR_NVM     (4u)
+#define BMS_TLM_ERR_COMMAND (5u)
 
-#define BMS_TLM_FIELDS         (12u)
+#define BMS_TLM_FIELDS (12u)
 
 /*============================================================================*/
 /*                            GATT ATTRIBUTES                                 */
@@ -99,7 +102,7 @@ GATT_BT_UUID(bmsTlm_servUuid, BMS_TLM_SERV_UUID);
 GATT_BT_UUID(bmsTlm_cmdUuid, BMS_TLM_CMD_UUID);
 GATT_BT_UUID(bmsTlm_dataUuid, BMS_TLM_DATA_UUID);
 
-static const gattAttrType_t bmsTlm_service = { ATT_BT_UUID_SIZE, bmsTlm_servUuid };
+static const gattAttrType_t bmsTlm_service = {ATT_BT_UUID_SIZE, bmsTlm_servUuid};
 
 static uint8 bmsTlm_cmdProps = GATT_PROP_WRITE;
 static uint8 bmsTlm_cmdValue[BMS_TLM_CMD_MAX];
@@ -109,11 +112,14 @@ static uint8 bmsTlm_dataProps = GATT_PROP_NOTIFY;
 static uint8 bmsTlm_dataValue[BMS_TLM_FRAME_LEN];
 static gattCharCfg_t bmsTlm_cfgEntry;
 /* TI's CCC descriptor stores a pointer to the configuration table. */
-static gattCharCfg_t * const bmsTlm_dataCfg = &bmsTlm_cfgEntry;
+static gattCharCfg_t *const bmsTlm_dataCfg = &bmsTlm_cfgEntry;
 
-enum { BMS_TLM_DATA_VALUE_INDEX = 4 };
-static gattAttribute_t bmsTlm_attrTbl[] =
+enum
 {
+    BMS_TLM_DATA_VALUE_INDEX = 4
+};
+
+static gattAttribute_t bmsTlm_attrTbl[] = {
     GATT_BT_ATT(primaryServiceUUID, GATT_PERMIT_READ, (uint8 *)&bmsTlm_service),
 
     GATT_BT_ATT(characterUUID, GATT_PERMIT_READ, &bmsTlm_cmdProps),
@@ -147,13 +153,13 @@ static bool bmsTlm_ntcDue;
 static bool bmsTlm_faultMapDue;
 static uint8_t bmsTlm_txAttemptsLeft;
 static uint8_t bmsTlm_logAge;
-static uint8_t bmsTlm_logPart;              /* next part to send */
+static uint8_t bmsTlm_logPart; /* next part to send */
 static bool bmsTlm_logSending;
 static const BmsFaultLog_Record *bmsTlm_logRecord; /* NULL: send one "none" frame */
-static bool bmsTlm_infoDue;                 /* 0xAD after a 0x17 ACK */
-static bool bmsTlm_cfgSending;              /* 0xAE parts after a 0x18 ACK */
-static bool bmsTlm_lowPower;                /* service at BMS_TLM_LP_PERIOD_MS */
-static bool bmsTlm_cfgStaged;               /* send the staged copy, not the live one */
+static bool bmsTlm_infoDue;                        /* 0xAD after a 0x17 ACK */
+static bool bmsTlm_cfgSending;                     /* 0xAE parts after a 0x18 ACK */
+static bool bmsTlm_lowPower;                       /* service at BMS_TLM_LP_PERIOD_MS */
+static bool bmsTlm_cfgStaged;                      /* send the staged copy, not the live one */
 static uint8_t bmsTlm_cfgPart;
 
 static void BmsTlm_StopLog(void)
@@ -162,6 +168,7 @@ static void BmsTlm_StopLog(void)
     {
         BmsFaultLog_Release();
     }
+
     bmsTlm_logSending = false;
     bmsTlm_logRecord = NULL;
 }
@@ -182,16 +189,19 @@ static void BmsTlm_ResetStream(void)
 void BmsTelemetry_LinkTerminated(uint16_t handle, uint8_t reason)
 {
     uintptr_t key = HwiP_disable();
+
     if (bmsTlm_commandOwner == handle)
     {
         bmsTlm_commandPending = false;
         bmsTlm_sendThr = false;
         bmsTlm_thrSecond = false;
     }
+
     HwiP_restore(key);
     GATTServApp_InitCharCfg(handle, bmsTlm_dataCfg);
     BmsTlm_ResetStream();
     bmsTlm_lastReason = reason;
+
     if (bmsTlm_disconnects < UINT16_MAX)
     {
         bmsTlm_disconnects++;
@@ -213,19 +223,32 @@ static uint16_t *BmsTlm_Field(BmsThresholds *t, uint8_t id)
 {
     switch (id)
     {
-        case 0u: return &t->covTripMv;
-        case 1u: return &t->covClearMv;
-        case 2u: return &t->cuvTripMv;
-        case 3u: return &t->cuvClearMv;
-        case 4u: return &t->covDelayMs;
-        case 5u: return &t->cuvDelayMs;
-        case 6u: return &t->fullChargeMv;
-        case 7u: return (uint16_t *)&t->otTripDc;
-        case 8u: return (uint16_t *)&t->otClearDc;
-        case 9u: return (uint16_t *)&t->utTripDc;
-        case 10u: return (uint16_t *)&t->utClearDc;
-        case 11u: return &t->cellMap;
-        default: return NULL;
+        case 0u:
+            return &t->covTripMv;
+        case 1u:
+            return &t->covClearMv;
+        case 2u:
+            return &t->cuvTripMv;
+        case 3u:
+            return &t->cuvClearMv;
+        case 4u:
+            return &t->covDelayMs;
+        case 5u:
+            return &t->cuvDelayMs;
+        case 6u:
+            return &t->fullChargeMv;
+        case 7u:
+            return (uint16_t *)&t->otTripDc;
+        case 8u:
+            return (uint16_t *)&t->otClearDc;
+        case 9u:
+            return (uint16_t *)&t->utTripDc;
+        case 10u:
+            return (uint16_t *)&t->utClearDc;
+        case 11u:
+            return &t->cellMap;
+        default:
+            return NULL;
     }
 }
 
@@ -233,16 +256,19 @@ static uint16_t *BmsTlm_Field(BmsThresholds *t, uint8_t id)
 static void BmsTlm_PackCells(const BmsAfe_Reading *r, uint8_t first, uint8_t count, uint8_t *out)
 {
     uint8_t cell = 0u;
+
     for (uint8_t channel = 0u; channel < BMS_AFE_CHANNELS; channel++)
     {
         if ((r->cellMap & (1u << channel)) == 0u)
         {
             continue;
         }
+
         if (cell >= first && cell < first + count && r->channelMv[channel] > 0)
         {
             BmsTlm_Put16(&out[2u * (cell - first)], (uint16_t)r->channelMv[channel]);
         }
+
         cell++;
     }
 }
@@ -345,6 +371,7 @@ static void BmsTlm_Notify(void)
     uint16_t allocated = 0u;
     bStatus_t status = bleNoResources;
     packet.pValue = GATT_bm_alloc(handle, ATT_HANDLE_VALUE_NOTI, BMS_TLM_FRAME_LEN, &allocated);
+
     if (packet.pValue != NULL && allocated >= BMS_TLM_FRAME_LEN)
     {
         packet.len = BMS_TLM_FRAME_LEN;
@@ -359,6 +386,7 @@ static void BmsTlm_Notify(void)
         {
             GATT_bm_free((gattMsg_t *)&packet, ATT_HANDLE_VALUE_NOTI);
         }
+
         bmsTlm_txAttemptsLeft--;
         bmsTlm_notifyFails++;
         bmsTlm_faults |= 0x44u;
@@ -402,14 +430,17 @@ static uint16_t BmsTlm_CommandLength(const uint8_t *cmd, uint16_t len)
     {
         return 0u;
     }
+
     if (cmd[0] == BMS_TLM_SYNC_TIME)
     {
         return BMS_TLM_SYNC_LEN;
     }
+
     if (cmd[0] == BMS_TLM_CMD_CFG_WRITE)
     {
         return ((len >= 4u) && (cmd[3] <= BMS_CFG_WRITE_MAX)) ? (uint16_t)(4u + cmd[3]) : 0u;
     }
+
     return BMS_TLM_CMD_LEN;
 }
 
@@ -423,6 +454,7 @@ static void BmsTlm_ApplyName(void)
     {
         return;
     }
+
     (void)memset(attDeviceName, 0, GAP_DEVICE_NAME_LEN);
     (void)memcpy(attDeviceName, name, length);
     (void)GGS_SetParameter(GGS_DEVICE_NAME_ATT, GAP_DEVICE_NAME_LEN, attDeviceName);
@@ -437,9 +469,15 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
     if (cmd[0] == BMS_TLM_SYNC_TIME && len == BMS_TLM_SYNC_LEN)
     {
         uint64_t value = 0;
-        for (unsigned i = 0; i < 8u; ++i) value |= (uint64_t)cmd[1u + i] << (8u * i);
+
+        for (unsigned i = 0; i < 8u; ++i)
+        {
+            value |= (uint64_t)cmd[1u + i] << (8u * i);
+        }
+
         return BmsUsage_SetEpoch(value) ? BMS_TLM_OK : BMS_TLM_ERR_RANGE;
     }
+
     if (cmd[0] == BMS_TLM_CMD_CFG_WRITE)
     {
         /* 0x19 field index len data[len] (see bms_config.h for the field ids). */
@@ -447,8 +485,10 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
         {
             return BMS_TLM_ERR_LENGTH;
         }
+
         return (uint8_t)BmsConfig_Write(cmd[1], cmd[2], &cmd[4], cmd[3], BmsCore_UptimeMs());
     }
+
     if (len != BMS_TLM_CMD_LEN)
     {
         return BMS_TLM_ERR_LENGTH;
@@ -460,6 +500,7 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
             return BMS_TLM_OK;
         case BMS_TLM_CMD_READ_THR:
             bmsTlm_sendThr = true;
+
             return BMS_TLM_OK;
 
         case BMS_TLM_CMD_SET_THR:
@@ -476,16 +517,19 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
 
         case BMS_TLM_CMD_DEFAULTS:
             BmsThresholds_Defaults(&candidate);
+
             return BmsTlm_Apply(&candidate);
 
         case BMS_TLM_CMD_FAULT_LOG:
             /* 0x16 age 0 0: age 0 newest .. depth-1, or 0xFF for the summary only. */
-            if (((cmd[1] >= BMS_FAULT_LOG_DEPTH) && (cmd[1] != BMS_TLM_LOG_SUMMARY)) ||
-                (cmd[2] != 0u) || (cmd[3] != 0u))
+            if (((cmd[1] >= BMS_FAULT_LOG_DEPTH) && (cmd[1] != BMS_TLM_LOG_SUMMARY)) || (cmd[2] != 0u) ||
+                (cmd[3] != 0u))
             {
                 return BMS_TLM_ERR_RANGE;
             }
+
             BmsTlm_StopLog();
+
             if (cmd[1] != BMS_TLM_LOG_SUMMARY)
             {
                 bmsTlm_logAge = cmd[1];
@@ -493,6 +537,7 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
                 bmsTlm_logRecord = BmsFaultLog_Read(cmd[1]);
                 bmsTlm_logSending = true;
             }
+
             return BMS_TLM_OK;
 
         case BMS_TLM_CMD_CFG_READ:
@@ -501,9 +546,11 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
             {
                 return BMS_TLM_ERR_RANGE;
             }
+
             bmsTlm_cfgSending = (cmd[1] != BMS_TLM_CFG_SUMMARY);
             bmsTlm_cfgStaged = (cmd[1] == 1u);
             bmsTlm_cfgPart = 0u;
+
             return BMS_TLM_OK;
 
         case BMS_TLM_CMD_CFG_COMMIT:
@@ -512,11 +559,14 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
             {
                 return BMS_TLM_ERR_RANGE;
             }
+
             if (cmd[1] == 0u)
             {
                 BmsConfig_Discard();
+
                 return BMS_TLM_OK;
             }
+
             return (uint8_t)BmsConfig_Submit(&bmsTlm_thresholds, BmsCore_UptimeMs());
 
         case BMS_TLM_CMD_INFO:
@@ -525,7 +575,9 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
             {
                 return BMS_TLM_ERR_RANGE;
             }
+
             bmsTlm_infoDue = true;
+
             return BMS_TLM_OK;
 
         case BMS_TLM_CMD_REG2:
@@ -534,7 +586,9 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
             {
                 return BMS_TLM_ERR_RANGE;
             }
+
             BmsAfe_RequestReg2(cmd[1] == 1u);
+
             return BMS_TLM_OK;
 
         default:
@@ -562,6 +616,7 @@ static bStatus_t BmsTlm_ReadAttr(uint16_t connHandle, gattAttribute_t *pAttr, ui
     {
         *pLen = (maxLen < BMS_TLM_FRAME_LEN) ? maxLen : BMS_TLM_FRAME_LEN;
         (void)memcpy(pValue, bmsTlm_dataValue, *pLen);
+
         return SUCCESS;
     }
 
@@ -596,28 +651,34 @@ static bStatus_t BmsTlm_WriteAttr(uint16_t connHandle, gattAttribute_t *pAttr, u
         }
 
         uintptr_t key;
+
         if ((len == 0u) || (len > BMS_TLM_CMD_MAX) || (len != BmsTlm_CommandLength(pValue, len)))
         {
             return ATT_ERR_INVALID_VALUE_SIZE;
         }
+
         key = HwiP_disable();
+
         if (bmsTlm_commandPending == true)
         {
             HwiP_restore(key);
+
             return ATT_ERR_INSUFFICIENT_RESOURCES;
         }
+
         memcpy(bmsTlm_cmdValue, pValue, len);
         bmsTlm_cmdLen = len;
         bmsTlm_commandOwner = connHandle;
         bmsTlm_commandPending = true;
         HwiP_restore(key);
+
         return SUCCESS;
     }
 
     return ATT_ERR_ATTR_NOT_FOUND;
 }
 
-static const gattServiceCBs_t bmsTlm_cbs = { BmsTlm_ReadAttr, BmsTlm_WriteAttr, NULL };
+static const gattServiceCBs_t bmsTlm_cbs = {BmsTlm_ReadAttr, BmsTlm_WriteAttr, NULL};
 
 /*============================================================================*/
 /*                                  TIMER                                     */
@@ -634,6 +695,7 @@ static void BmsTlm_Service(void)
         /* Retry resource acquisition from the BLE task, even without an AFE reading. */
         (void)BmsCore_Start(&bmsTlm_thresholds);
     }
+
     BmsCore_ServiceFromTask();
     BmsUsage_Update(RTCGet48BitTime8Us());
 
@@ -648,11 +710,12 @@ static void BmsTlm_Service(void)
     /* Fault log: always, connected or not. Only between telemetry sets, so
      * refreshing the shared reading never splits a CELLS_A/B/STATUS set. */
     BmsFaultLog_Note(BmsAfe_TakeFaultEdges());
+
     if ((bmsTlm_slot == 0u) && (BmsFaultLog_Due(BmsCore_UptimeSeconds()) == true))
     {
         bool have = BmsCore_GetReading(&reading);
-        (void)BmsFaultLog_Write((have == true) ? &reading : NULL, BmsUsage_Epoch(),
-                                BmsCore_UptimeSeconds(), (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()));
+        (void)BmsFaultLog_Write((have == true) ? &reading : NULL, BmsUsage_Epoch(), BmsCore_UptimeSeconds(),
+                                (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()));
     }
 
     /* Configuration: SW1 confirmation and expiry; the chart shows the request. */
@@ -660,6 +723,7 @@ static void BmsTlm_Service(void)
     {
         BmsTlm_ApplyName();
     }
+
     BmsChart_SetConfigRequest(BmsConfig_Awaiting());
 
     /* SOC display (compiled out unless BMS_SOC_DISPLAY_UART). */
@@ -670,17 +734,25 @@ static void BmsTlm_Service(void)
     if ((linkDB_NumActive() == 0u) && (bmsTlm_slot == 0u))
     {
         bool have = BmsCore_GetReading(&reading);
-        BmsAdv_Service((have == true) ? &reading : NULL, (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()),
-                       false, BmsCore_UptimeMs());
+        BmsAdv_Service((have == true) ? &reading : NULL, (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()), false,
+                       BmsCore_UptimeMs());
     }
-    if (BmsUsage_StorageStatus() != 0u) bmsTlm_faults |= 0x88u;
-    else bmsTlm_faults &= (uint8_t)~8u;
+
+    if (BmsUsage_StorageStatus() != 0u)
+    {
+        bmsTlm_faults |= 0x88u;
+    }
+    else
+    {
+        bmsTlm_faults &= (uint8_t)~8u;
+    }
 
     bool subscribed = bmsTlm_cfgEntry.connHandle != LINKDB_CONNHANDLE_INVALID &&
                       (bmsTlm_cfgEntry.value & GATT_CLIENT_CFG_NOTIFY) != 0u;
     if (!subscribed)
     {
         BmsTlm_ResetStream();
+
         if (!bmsTlm_commandPending)
         {
             return;
@@ -690,18 +762,20 @@ static void BmsTlm_Service(void)
     {
         /* Retry the exact payload on a later tick, without reapplying a command. */
         BmsTlm_Notify();
+
         return;
     }
+
     bmsTlm_txAttemptsLeft = subscribed ? BMS_TLM_TX_ATTEMPTS : 0u;
     (void)memset(bmsTlm_dataValue, 0, sizeof(bmsTlm_dataValue));
 
     if (bmsTlm_commandPending == true)
     {
-
         bmsTlm_dataValue[0] = BMS_TLM_FRAME_ACK;
         bmsTlm_dataValue[1] = bmsTlm_setSeq;
         bmsTlm_dataValue[2] = bmsTlm_cmdValue[0];
         bmsTlm_dataValue[3] = BmsTlm_Command(bmsTlm_cmdValue, bmsTlm_cmdLen);
+
         if ((bmsTlm_cmdValue[0] == BMS_TLM_CMD_FAULT_LOG) && (bmsTlm_dataValue[3] == BMS_TLM_OK))
         {
             BmsFaultLog_Summary summary;
@@ -754,6 +828,7 @@ static void BmsTlm_Service(void)
             BmsTlm_Put32(&bmsTlm_dataValue[4], (uint32_t)value);
             BmsTlm_Put32(&bmsTlm_dataValue[8], (uint32_t)(value >> 32));
         }
+
         bmsTlm_commandPending = false;
     }
     else if (bmsTlm_cfgSending == true)
@@ -767,12 +842,14 @@ static void BmsTlm_Service(void)
         bmsTlm_dataValue[1] = bmsTlm_setSeq;
         bmsTlm_dataValue[2] = bmsTlm_cfgStaged ? 1u : 0u;
         bmsTlm_dataValue[3] = bmsTlm_cfgPart;
+
         for (i = 0u; (i < 16u) && ((first + i) < sizeof(BmsConfig)); i++)
         {
             bool secret = ((first + i) >= offsetof(BmsConfig, password)) &&
                           ((first + i) < (offsetof(BmsConfig, password) + BMS_CFG_PASSWORD_LEN));
             bmsTlm_dataValue[4u + i] = secret ? 0u : record[first + i];
         }
+
         bmsTlm_cfgPart++;
         bmsTlm_cfgSending = (bmsTlm_cfgPart < BMS_TLM_CFG_PARTS);
     }
@@ -807,6 +884,7 @@ static void BmsTlm_Service(void)
             bmsTlm_dataValue[3] = bmsTlm_logPart;
             (void)memcpy(&bmsTlm_dataValue[4], (const uint8_t *)bmsTlm_logRecord + (16u * bmsTlm_logPart), 16u);
             bmsTlm_logPart++;
+
             if (bmsTlm_logPart >= BMS_TLM_LOG_PARTS)
             {
                 BmsTlm_StopLog();
@@ -849,10 +927,12 @@ static void BmsTlm_Service(void)
         bmsTlm_faultMapDue = true;
         bmsTlm_dataValue[0] = BMS_TLM_FRAME_NTC;
         bmsTlm_dataValue[1] = bmsTlm_setSeq;
+
         for (pin = 0; pin < 6u; pin++)
         {
             BmsTlm_Put16(&bmsTlm_dataValue[2u + 2u * pin], (uint16_t)reading.ntcDc[pin]);
         }
+
         bmsTlm_dataValue[15] = bmsTlm_faults | BmsAfe_FaultBits();
         bmsTlm_dataValue[14] = reading.ntcMeasured ? 0x3Du : 0u;
         BmsTlm_Put32(&bmsTlm_dataValue[16], reading.cycles);
@@ -886,11 +966,12 @@ static void BmsTlm_Service(void)
             bmsTlm_healthCount++;
             bmsTlm_slot = 0u;
             BmsTlm_Notify();
+
             return;
         }
 
         type = (bmsTlm_slot == 0u) ? BMS_TLM_FRAME_CELLS_A
-             : ((bmsTlm_slot == 1u) ? BMS_TLM_FRAME_CELLS_B : BMS_TLM_FRAME_STATUS);
+                                   : ((bmsTlm_slot == 1u) ? BMS_TLM_FRAME_CELLS_B : BMS_TLM_FRAME_STATUS);
 
         if (bmsTlm_slot == 0u)
         {

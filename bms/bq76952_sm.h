@@ -41,60 +41,60 @@ extern "C"
 
 #define BMS_AFE_CHANNELS (16u)
 
-/** Engine state, sent in telemetry. */
-typedef enum
-{
-    BMS_AFE_ST_IDLE = 0,    /**< Not opened.                                       */
-    BMS_AFE_ST_PROBE = 1,   /**< Reading the device number.                        */
-    BMS_AFE_ST_CONFIG = 2,  /**< Writing thresholds inside CONFIG_UPDATE.           */
-    BMS_AFE_ST_VERIFY = 3,  /**< Reading the written settings back.                 */
-    BMS_AFE_ST_RUN = 4,     /**< Measuring every 100 ms.                            */
-    BMS_AFE_ST_RECOVER = 5, /**< Waiting for the BLE task to reopen the I2C driver. */
-    BMS_AFE_ST_BACKOFF = 6, /**< A failed step: retrying after a pause.             */
-    BMS_AFE_ST_WAKE = 7,    /**< Volatile SLEEP_DISABLE command after initialization. */
-    BMS_AFE_ST_REG2 = 8     /**< Guarded REG12_CONTROL for a REG2 request.        */
-} BmsAfe_State;
+    /** Engine state, sent in telemetry. */
+    typedef enum
+    {
+        BMS_AFE_ST_IDLE = 0,    /**< Not opened.                                       */
+        BMS_AFE_ST_PROBE = 1,   /**< Reading the device number.                        */
+        BMS_AFE_ST_CONFIG = 2,  /**< Writing thresholds inside CONFIG_UPDATE.           */
+        BMS_AFE_ST_VERIFY = 3,  /**< Reading the written settings back.                 */
+        BMS_AFE_ST_RUN = 4,     /**< Measuring every 100 ms.                            */
+        BMS_AFE_ST_RECOVER = 5, /**< Waiting for the BLE task to reopen the I2C driver. */
+        BMS_AFE_ST_BACKOFF = 6, /**< A failed step: retrying after a pause.             */
+        BMS_AFE_ST_WAKE = 7,    /**< Volatile SLEEP_DISABLE command after initialization. */
+        BMS_AFE_ST_REG2 = 8     /**< Guarded REG12_CONTROL for a REG2 request.        */
+    } BmsAfe_State;
 
-/** Result of the last REG2 request, sent in telemetry. */
-typedef enum
-{
-    BMS_AFE_REG2_NONE = 0,            /**< No request since boot.                         */
-    BMS_AFE_REG2_PENDING = 1,         /**< Accepted, not finished yet.                    */
-    BMS_AFE_REG2_SWITCHED_ON = 2,     /**< REG12_CONTROL sent with REG2 on.               */
-    BMS_AFE_REG2_SWITCHED_OFF = 3,    /**< REG12_CONTROL sent with REG2 off.              */
-    BMS_AFE_REG2_NOT_UNSEALED = 4,    /**< SEALED or not initialized: nothing sent.       */
-    BMS_AFE_REG2_CONFIG_PENDING = 5,  /**< CONFIG_UPDATE or AFE reset pending: not sent.  */
-    BMS_AFE_REG2_REG1_UNEXPECTED = 6, /**< REG1 not on at 3.3 V in REG12 Config: not sent. */
-    BMS_AFE_REG2_VOLTAGE = 7,         /**< REG2 powers up on at another voltage: not sent. */
-    BMS_AFE_REG2_COMM_ERROR = 8,      /**< An I2C step failed; not retried.               */
-    BMS_AFE_REG2_REVERTED = 9,        /**< AFE reset since: power-up setting applies.     */
-    BMS_AFE_REG2_EXPIRED = 10         /**< AFE not measuring within 5 s: not sent.        */
-} BmsAfe_Reg2Outcome;
+    /** Result of the last REG2 request, sent in telemetry. */
+    typedef enum
+    {
+        BMS_AFE_REG2_NONE = 0,            /**< No request since boot.                         */
+        BMS_AFE_REG2_PENDING = 1,         /**< Accepted, not finished yet.                    */
+        BMS_AFE_REG2_SWITCHED_ON = 2,     /**< REG12_CONTROL sent with REG2 on.               */
+        BMS_AFE_REG2_SWITCHED_OFF = 3,    /**< REG12_CONTROL sent with REG2 off.              */
+        BMS_AFE_REG2_NOT_UNSEALED = 4,    /**< SEALED or not initialized: nothing sent.       */
+        BMS_AFE_REG2_CONFIG_PENDING = 5,  /**< CONFIG_UPDATE or AFE reset pending: not sent.  */
+        BMS_AFE_REG2_REG1_UNEXPECTED = 6, /**< REG1 not on at 3.3 V in REG12 Config: not sent. */
+        BMS_AFE_REG2_VOLTAGE = 7,         /**< REG2 powers up on at another voltage: not sent. */
+        BMS_AFE_REG2_COMM_ERROR = 8,      /**< An I2C step failed; not retried.               */
+        BMS_AFE_REG2_REVERTED = 9,        /**< AFE reset since: power-up setting applies.     */
+        BMS_AFE_REG2_EXPIRED = 10         /**< AFE not measuring within 5 s: not sent.        */
+    } BmsAfe_Reg2Outcome;
 
-/** REG2 as last commanded, sent in telemetry. */
-typedef enum
-{
-    BMS_AFE_REG2_LIVE_POWER_UP = 0, /**< Not commanded since boot or AFE reset.          */
-    BMS_AFE_REG2_LIVE_ON = 1,
-    BMS_AFE_REG2_LIVE_OFF = 2,
-    BMS_AFE_REG2_LIVE_UNKNOWN = 3   /**< The command write failed part way.             */
-} BmsAfe_Reg2Live;
+    /** REG2 as last commanded, sent in telemetry. */
+    typedef enum
+    {
+        BMS_AFE_REG2_LIVE_POWER_UP = 0, /**< Not commanded since boot or AFE reset.          */
+        BMS_AFE_REG2_LIVE_ON = 1,
+        BMS_AFE_REG2_LIVE_OFF = 2,
+        BMS_AFE_REG2_LIVE_UNKNOWN = 3 /**< The command write failed part way.             */
+    } BmsAfe_Reg2Live;
 
-/** Last error, sent in telemetry. */
-typedef enum
-{
-    BMS_AFE_ERR_NONE = 0,
-    BMS_AFE_ERR_NACK = 1,        /**< Address or data not acknowledged.             */
-    BMS_AFE_ERR_TIMEOUT = 2,     /**< Transfer passed its deadline (cancelled).     */
-    BMS_AFE_ERR_BUS = 3,         /**< Bus busy, arbitration lost or driver refused. */
-    BMS_AFE_ERR_DEVICE_ID = 4,   /**< Device number is not 0x7695.                  */
-    BMS_AFE_ERR_ECHO = 5,        /**< Subcommand never echoed back.                 */
-    BMS_AFE_ERR_CHECKSUM = 6,    /**< Subcommand response checksum wrong.           */
-    BMS_AFE_ERR_CFG_MODE = 7,    /**< CONFIG_UPDATE never entered or left.          */
-    BMS_AFE_ERR_VERIFY = 8,      /**< A written setting read back different.        */
-    BMS_AFE_ERR_SEALED = 9,      /**< Device sealed: settings cannot be written.    */
-    BMS_AFE_ERR_DRIVER = 10      /**< I2C driver would not open.                    */
-} BmsAfe_Error;
+    /** Last error, sent in telemetry. */
+    typedef enum
+    {
+        BMS_AFE_ERR_NONE = 0,
+        BMS_AFE_ERR_NACK = 1,      /**< Address or data not acknowledged.             */
+        BMS_AFE_ERR_TIMEOUT = 2,   /**< Transfer passed its deadline (cancelled).     */
+        BMS_AFE_ERR_BUS = 3,       /**< Bus busy, arbitration lost or driver refused. */
+        BMS_AFE_ERR_DEVICE_ID = 4, /**< Device number is not 0x7695.                  */
+        BMS_AFE_ERR_ECHO = 5,      /**< Subcommand never echoed back.                 */
+        BMS_AFE_ERR_CHECKSUM = 6,  /**< Subcommand response checksum wrong.           */
+        BMS_AFE_ERR_CFG_MODE = 7,  /**< CONFIG_UPDATE never entered or left.          */
+        BMS_AFE_ERR_VERIFY = 8,    /**< A written setting read back different.        */
+        BMS_AFE_ERR_SEALED = 9,    /**< Device sealed: settings cannot be written.    */
+        BMS_AFE_ERR_DRIVER = 10    /**< I2C driver would not open.                    */
+    } BmsAfe_Error;
 
 /** Log-only fault bit (never in the AFE fault map): the BLE task reopened
  *  the I2C driver after a stuck or abandoned transfer. */
@@ -104,96 +104,96 @@ typedef enum
 #define BMS_AFE_CFG_APPLIED  (1u << 0) /**< Written inside CONFIG_UPDATE.           */
 #define BMS_AFE_CFG_VERIFIED (1u << 1) /**< Every byte read back as written.        */
 
-/** One finished measurement cycle (published by bms_core.c). */
-typedef struct
-{
-    uint16_t cellMap;
-    BmsModel_Result model; /* populated by the core on publication */
-    int16_t channelMv[BMS_AFE_CHANNELS]; /**< VC1..VC16, mV (raw, signed).           */
-    uint16_t batteryStatus;              /**< Battery Status (0x12).                 */
-    uint16_t alarmStatus;                /**< Alarm Status (0x62).                   */
-    uint32_t stackMv;                    /**< Stack voltage, mV.                     */
-    uint8_t safety[6];                   /**< Safety Alert/Status A, B, C (0x02..07). */
-    int16_t ntcDc[6]; /* TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG */
-    bool ntcMeasured;
-    int16_t dieTempDc;                   /**< Internal temperature, 0.1 degC.        */
-    uint32_t activeAfeFaults;
-    uint32_t latchedAfeFaults;
-    uint32_t faultSampleCycle;
-    uint32_t cycles;                     /**< Completed measurement cycles.          */
-    uint32_t readsFailed;                /**< Failed transactions since boot.        */
-    uint16_t deviceNumber;               /**< From PROBE (0x7695).                   */
-    uint16_t appliedCrc;                 /**< Thresholds CRC last applied.           */
-    uint8_t busRecoveries;               /**< Driver reopens (saturating).           */
-    uint8_t configFlags;                 /**< BMS_AFE_CFG_* bits.                    */
-    uint8_t state;                       /**< BmsAfe_State.                          */
-    uint8_t lastError;                   /**< BmsAfe_Error.                          */
-    uint8_t reg2Outcome;                 /**< BmsAfe_Reg2Outcome.                    */
-    uint8_t reg2Live;                    /**< BmsAfe_Reg2Live.                       */
-    uint8_t reg12Config;                 /**< REG12 Config (0x9236) as last read.    */
-    uint8_t reg12Sent;                   /**< Last REG12_CONTROL byte sent, 0 = none. */
-} BmsAfe_Reading;
+    /** One finished measurement cycle (published by bms_core.c). */
+    typedef struct
+    {
+        uint16_t cellMap;
+        BmsModel_Result model;               /* populated by the core on publication */
+        int16_t channelMv[BMS_AFE_CHANNELS]; /**< VC1..VC16, mV (raw, signed).           */
+        uint16_t batteryStatus;              /**< Battery Status (0x12).                 */
+        uint16_t alarmStatus;                /**< Alarm Status (0x62).                   */
+        uint32_t stackMv;                    /**< Stack voltage, mV.                     */
+        uint8_t safety[6];                   /**< Safety Alert/Status A, B, C (0x02..07). */
+        int16_t ntcDc[6];                    /* TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG */
+        bool ntcMeasured;
+        int16_t dieTempDc; /**< Internal temperature, 0.1 degC.        */
+        uint32_t activeAfeFaults;
+        uint32_t latchedAfeFaults;
+        uint32_t faultSampleCycle;
+        uint32_t cycles;       /**< Completed measurement cycles.          */
+        uint32_t readsFailed;  /**< Failed transactions since boot.        */
+        uint16_t deviceNumber; /**< From PROBE (0x7695).                   */
+        uint16_t appliedCrc;   /**< Thresholds CRC last applied.           */
+        uint8_t busRecoveries; /**< Driver reopens (saturating).           */
+        uint8_t configFlags;   /**< BMS_AFE_CFG_* bits.                    */
+        uint8_t state;         /**< BmsAfe_State.                          */
+        uint8_t lastError;     /**< BmsAfe_Error.                          */
+        uint8_t reg2Outcome;   /**< BmsAfe_Reg2Outcome.                    */
+        uint8_t reg2Live;      /**< BmsAfe_Reg2Live.                       */
+        uint8_t reg12Config;   /**< REG12 Config (0x9236) as last read.    */
+        uint8_t reg12Sent;     /**< Last REG12_CONTROL byte sent, 0 = none. */
+    } BmsAfe_Reading;
 
-/**
+    /**
  * @brief BLE task, once, before the BMS timer starts: open the I2C driver in
  *        callback mode and stage the thresholds to apply.
  * @return false if the driver will not open (the engine retries via Recover).
  */
-bool BmsAfe_Open(uint_least8_t i2cIndex, const BmsThresholds *thresholds);
+    bool BmsAfe_Open(uint_least8_t i2cIndex, const BmsThresholds *thresholds);
 
-/**
+    /**
  * @brief BMS software interrupt: advance by as much as possible without waiting.
  * @param tick 10 ms ticks since start.
  * @return true when a measurement cycle has just completed (read BmsAfe_Latest).
  */
-bool BmsAfe_Step(uint32_t tick);
+    bool BmsAfe_Step(uint32_t tick);
 
-/** @brief The reading as of the last completed cycle (SWI or core sequence-checked reader). */
-const BmsAfe_Reading *BmsAfe_Latest(void);
+    /** @brief The reading as of the last completed cycle (SWI or core sequence-checked reader). */
+    const BmsAfe_Reading *BmsAfe_Latest(void);
 
-/** @brief BLE task: true while the engine waits for the I2C driver to be reopened. */
-bool BmsAfe_NeedsRecovery(void);
-uint8_t BmsAfe_FaultBits(void);
+    /** @brief BLE task: true while the engine waits for the I2C driver to be reopened. */
+    bool BmsAfe_NeedsRecovery(void);
+    uint8_t BmsAfe_FaultBits(void);
 
-/** @brief BLE task: close the I2C driver, free a held bus, reopen. */
-void BmsAfe_Recover(void);
+    /** @brief BLE task: close the I2C driver, free a held bus, reopen. */
+    void BmsAfe_Recover(void);
 
-/** @brief BLE task: new thresholds; applied and verified at the next opportunity. */
-void BmsAfe_RequestConfig(const BmsThresholds *thresholds);
+    /** @brief BLE task: new thresholds; applied and verified at the next opportunity. */
+    void BmsAfe_RequestConfig(const BmsThresholds *thresholds);
 
-/**
+    /**
  * @brief BLE task: switch REG2 on or off. Taken at the start of the next
  *        measurement cycle (after a pending threshold update), checked against
  *        the AFE as described at the top of this file, never retried. A request
  *        not started within 5 s (AFE not measuring) expires. A newer request
  *        replaces one not yet started. Result in BmsAfe_Reading.reg2Outcome.
  */
-void BmsAfe_RequestReg2(bool on);
+    void BmsAfe_RequestReg2(bool on);
 
-/**
+    /**
  * @brief BLE task: fault-map bits that rose since the last call (plus
  *        BMS_AFE_EDGE_I2C_REOPEN), cleared as they are taken.
  */
-uint32_t BmsAfe_TakeFaultEdges(void);
+    uint32_t BmsAfe_TakeFaultEdges(void);
 
-/**
+    /**
  * @brief BLE task: low power on/off (state chart in Sleep). On: the AFE is
  *        allowed into its SLEEP mode (SLEEP_ENABLE, 24..41 uA; it keeps
  *        measuring every 5 s and leaves SLEEP by itself on a fault or a
  *        charger) and the engine reads everything every 5 s instead of
  *        100 ms. Off: SLEEP_DISABLE, 100 ms again. Taken at the next cycle.
  */
-void BmsAfe_SetLowPower(bool lowPower);
-bool BmsAfe_LowPower(void);
+    void BmsAfe_SetLowPower(bool lowPower);
+    bool BmsAfe_LowPower(void);
 
-/**
+    /**
  * @brief BMS software interrupt: 10 ms ticks until the engine next needs to
  *        run, or 0 if it is busy now (the core keeps its 10 ms tick then).
  */
-uint32_t BmsAfe_IdleTicks(uint32_t tick);
+    uint32_t BmsAfe_IdleTicks(uint32_t tick);
 
-/** @brief Set by bms_core.c: posts the BMS software interrupt. */
-void BmsAfe_SetWakeFn(void (*wakeFn)(void));
+    /** @brief Set by bms_core.c: posts the BMS software interrupt. */
+    void BmsAfe_SetWakeFn(void (*wakeFn)(void));
 
 #ifdef __cplusplus
 }

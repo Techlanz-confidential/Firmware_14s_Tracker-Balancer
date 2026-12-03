@@ -2,11 +2,11 @@
 #include <stdint.h>
 /* Both models export the same generated private state names. Scope the chart's
  * names in this translation unit, preserving the files received from MATLAB. */
-#define rtDW_l rtDW_stt
-#define rtM_j rtM_stt
-#define DW_l5 DW_stt_t
+#define rtDW_l     rtDW_stt
+#define rtM_j      rtM_stt
+#define DW_l5      DW_stt_t
 #define RT_MODEL_d RT_MODEL_stt_t
-#define tag_RTM_j tag_RTM_stt
+#define tag_RTM_j  tag_RTM_stt
 #include "../generated/stt_v002/asw_batt_stt_machine_V002.c"
 
 boolean_T rtVbx_asw_ble_conn;
