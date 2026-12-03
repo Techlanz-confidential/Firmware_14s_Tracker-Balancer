@@ -40,92 +40,94 @@
 /*                                CONSTANTS                                   */
 /*============================================================================*/
 
-#define BMS_CORE_TICK_US (BMS_CORE_TICK_MS * 1000u)
+#define BMS_CORE_TICK_US (BMS_CORE_TICK_MS * 1000u) /* 10 000 us per BMS tick */
 
 /* Lowest software-interrupt priority, the same as TI's I2C driver: the I2C
  * driver finishes its own bookkeeping before the engine starts a transfer. */
 #define BMS_CORE_SWI_PRIORITY (0u)
 
-#define BMS_CORE_READ_TRIES (8u)
+#define BMS_CORE_READ_TRIES (8u) /* seqlock retries before a reader gives up for this pass */
 #define BMS_CORE_MIN_WAIT   (3u) /* only wait out gaps of 30 ms or more */
 
 /*============================================================================*/
 /*                                  STATE                                     */
 /*============================================================================*/
 
-static ClockP_Struct core_clock;
-static bool core_running;
-static uint32_t core_clockPeriod;       /* ClockP ticks per 10 ms */
-static uint64_t core_startTicks;        /* ClockP system ticks at start */
-static bool core_waiting;               /* one-shot to the next reading armed */
-static bool core_lowPowerWanted;        /* last request given to the engine */
-static volatile uint32_t core_waits;    /* one-shot waits armed (diagnostics) */
-static GPIO_PinConfig core_alertConfig; /* ALERT's SysConfig setting, restored on waking */
-static bool core_alertParked;           /* ALERT pin off while in low power */
-static SwiP_Struct core_swi;
-static volatile bool core_connected;
-static volatile uint32_t core_tick;
-static volatile uint8_t core_tickWraps;
-static volatile uint32_t core_alertEdges;
-static volatile uint16_t core_buttonSeconds;
-static volatile uint32_t core_buttonPresses; /* debounced presses since start */
-static uint32_t core_buttonChangeTick, core_pressedTick;
-static bool core_rawPressed, core_pressed;
+static ClockP_Struct core_clock;                         /* the 10 ms tick, or a one-shot to the next reading */
+static bool core_running;                                /* BmsCore_Start succeeded                         */
+static uint32_t core_clockPeriod;                        /* ClockP ticks per 10 ms */
+static uint64_t core_startTicks;                         /* ClockP system ticks at start */
+static bool core_waiting;                                /* one-shot to the next reading armed */
+static bool core_lowPowerWanted;                         /* last request given to the engine */
+static volatile uint32_t core_waits;                     /* one-shot waits armed (diagnostics) */
+static GPIO_PinConfig core_alertConfig;                  /* ALERT's SysConfig setting, restored on waking */
+static bool core_alertParked;                            /* ALERT pin off while in low power */
+static SwiP_Struct core_swi;                             /* the BMS software interrupt                      */
+static volatile bool core_connected;                     /* a central is connected (BLE task writes)        */
+static volatile uint32_t core_tick;                      /* 10 ms ticks since start (low 32 bits)           */
+static volatile uint8_t core_tickWraps;                  /* high bits of the tick count (saturates at 100)  */
+static volatile uint32_t core_alertEdges;                /* ALERT falling edges while awake (diagnostics) */
+static volatile uint16_t core_buttonSeconds;             /* SW1 held, whole seconds (0 when released)     */
+static volatile uint32_t core_buttonPresses;             /* debounced presses since start */
+static uint32_t core_buttonChangeTick, core_pressedTick; /* tick of the last raw change / of the press */
+static bool core_rawPressed, core_pressed;               /* raw pin level / debounced state           */
 
 /* ALERT falling edge (AFE alarm: a new safety or permanent-fail flag), awake only. */
 static void Core_AlertEdge(uint_least8_t index)
 {
-    (void)index;
+    (void)index; /* one ALERT pin: the index is not needed */
 
-    if (core_alertEdges < UINT32_MAX)
+    if (core_alertEdges < UINT32_MAX) /* saturating count */
     {
         core_alertEdges++;
     }
 }
 
+/* SW1, sampled every 10 ms tick in the SWI: 30 ms debounce, press count, held seconds. */
 static void Core_SampleButton(uint32_t tick)
 {
-    bool pressed = GPIO_read(CONFIG_GPIO_PUSH_IN) == 0u;
+    bool pressed = GPIO_read(CONFIG_GPIO_PUSH_IN) == 0u; /* active low, pull-up */
 
-    if (pressed != core_rawPressed)
+    if (pressed != core_rawPressed) /* the pin changed: restart the debounce */
     {
         core_rawPressed = pressed;
         core_buttonChangeTick = tick;
     }
 
-    if (pressed != core_pressed && tick - core_buttonChangeTick >= 3u)
+    if (pressed != core_pressed && tick - core_buttonChangeTick >= 3u) /* stable for 3 ticks (30 ms) */
     {
         core_pressed = pressed;
-        core_pressedTick = core_buttonChangeTick;
+        core_pressedTick = core_buttonChangeTick; /* the hold counts from the first edge */
 
-        if ((pressed == true) && (core_buttonPresses < UINT32_MAX))
+        if ((pressed == true) && (core_buttonPresses < UINT32_MAX)) /* a new press */
         {
             core_buttonPresses++;
         }
     }
 
-    if (!core_pressed)
+    if (!core_pressed) /* released */
     {
         core_buttonSeconds = 0;
     }
-    else if (core_buttonSeconds < UINT16_MAX)
+    else if (core_buttonSeconds < UINT16_MAX) /* held: whole seconds, saturating at 16 bits */
     {
-        uint32_t seconds = (tick - core_pressedTick) / 100u;
+        uint32_t seconds = (tick - core_pressedTick) / 100u; /* 100 ticks per second */
         core_buttonSeconds = seconds > UINT16_MAX ? UINT16_MAX : (uint16_t)seconds;
     }
 }
 
-static volatile uint32_t core_peakSwiUs;
+static volatile uint32_t core_peakSwiUs; /* longest SWI pass since start, us (telemetry 0xA7) */
 
 /* Seqlock: odd while the interrupt writes; a reader retries if it changed. */
 static volatile uint32_t core_seq;
-static BmsModel_Result core_model;
-static volatile bool core_haveReading;
+static BmsModel_Result core_model;     /* model outputs of the latest reading             */
+static volatile bool core_haveReading; /* at least one reading completed                  */
 
 /*============================================================================*/
 /*                                 CONTEXTS                                   */
 /*============================================================================*/
 
+/* Given to the engine: its I2C callback and BLE task requests post the SWI. */
 static void Core_Wake(void)
 {
     SwiP_post(&core_swi);
@@ -134,18 +136,18 @@ static void Core_Wake(void)
 /* SW1 falling edge: wake the SWI (it samples the button on the 10 ms tick). */
 static void Core_ButtonEdge(uint_least8_t index)
 {
-    (void)index;
-    SwiP_post(&core_swi);
+    (void)index;          /* one button */
+    SwiP_post(&core_swi); /* the SWI samples it and keeps the 10 ms tick while it is down */
 }
 
 /* 10 ms ticks from the 64-bit ClockP system time (exact across standby). */
 static void Core_Advance(void)
 {
-    uint64_t elapsed = (ClockP_getSystemTicks64() - core_startTicks) / core_clockPeriod;
-    uintptr_t key = HwiP_disable();
+    uint64_t elapsed = (ClockP_getSystemTicks64() - core_startTicks) / core_clockPeriod; /* whole 10 ms ticks */
+    uintptr_t key = HwiP_disable(); /* the pair is written together (ClockP interrupt and SWI) */
 
-    core_tick = (uint32_t)elapsed;
-    core_tickWraps = (uint8_t)(((elapsed >> 32) > 100u) ? 100u : (elapsed >> 32));
+    core_tick = (uint32_t)elapsed;                                                 /* low 32 bits  */
+    core_tickWraps = (uint8_t)(((elapsed >> 32) > 100u) ? 100u : (elapsed >> 32)); /* high bits     */
     HwiP_restore(key);
 }
 
@@ -153,35 +155,37 @@ static void Core_Advance(void)
  * The clock itself is only reprogrammed in the SWI, never in here. */
 static void Core_Tick(uintptr_t arg)
 {
-    (void)arg;
+    (void)arg; /* no argument */
 
     Core_Advance();
     SwiP_post(&core_swi);
 }
 
+/* The 10 ms periodic tick (awake, or while the engine is busy). */
 static void Core_Periodic(void)
 {
     ClockP_Handle clock = ClockP_handle(&core_clock);
 
-    if ((core_waiting == false) && (ClockP_isActive(clock) == true))
+    if ((core_waiting == false) && (ClockP_isActive(clock) == true)) /* already ticking: nothing to change */
     {
         return;
     }
 
-    ClockP_stop(clock);
+    ClockP_stop(clock); /* TI: change period/timeout only while stopped */
     ClockP_setPeriod(clock, core_clockPeriod);
     ClockP_setTimeout(clock, core_clockPeriod);
     ClockP_start(clock);
     core_waiting = false;
 }
 
+/* Low power: one timeout @p ticks (10 ms each) ahead, the MCU in standby until then. */
 static void Core_WaitTicks(uint32_t ticks)
 {
     ClockP_Handle clock = ClockP_handle(&core_clock);
 
     ClockP_stop(clock);
-    ClockP_setPeriod(clock, 0u); /* one-shot */
-    ClockP_setTimeout(clock, ticks * core_clockPeriod);
+    ClockP_setPeriod(clock, 0u);                        /* one-shot */
+    ClockP_setTimeout(clock, ticks * core_clockPeriod); /* 500 ticks = 5 s = 5 000 000 ClockP ticks */
     ClockP_start(clock);
     core_waiting = true;
     core_waits++;
@@ -195,20 +199,20 @@ static void Core_WaitTicks(uint32_t ticks)
  */
 static void Core_ParkAlert(bool park)
 {
-    if (park == core_alertParked)
+    if (park == core_alertParked) /* already as asked */
     {
         return;
     }
 
-    if (park == true)
+    if (park == true) /* entering low power */
     {
-        GPIO_disableInt(CONFIG_GPIO_ALERT_IN);
-        GPIO_setConfig(CONFIG_GPIO_ALERT_IN, GPIO_CFG_NO_DIR);
+        GPIO_disableInt(CONFIG_GPIO_ALERT_IN);                 /* no callback            */
+        GPIO_setConfig(CONFIG_GPIO_ALERT_IN, GPIO_CFG_NO_DIR); /* buffer off, no pull    */
     }
-    else
+    else /* awake again */
     {
-        GPIO_setConfig(CONFIG_GPIO_ALERT_IN, core_alertConfig);
-        GPIO_clearInt(CONFIG_GPIO_ALERT_IN);
+        GPIO_setConfig(CONFIG_GPIO_ALERT_IN, core_alertConfig); /* SysConfig: pull-up, falling edge */
+        GPIO_clearInt(CONFIG_GPIO_ALERT_IN);                    /* drop a stale edge                 */
         GPIO_enableInt(CONFIG_GPIO_ALERT_IN);
     }
 
@@ -218,43 +222,45 @@ static void Core_ParkAlert(bool park)
 /* After each engine step: keep the 10 ms tick, or sleep to the next reading. */
 static void Core_PlanClock(void)
 {
-    uint32_t idle = BmsAfe_IdleTicks(core_tick);
-    bool buttonUp = (core_rawPressed == false) && (core_pressed == false);
+    uint32_t idle = BmsAfe_IdleTicks(core_tick);                           /* 0 = engine busy now   */
+    bool buttonUp = (core_rawPressed == false) && (core_pressed == false); /* SW1 needs 10 ms sampling */
 
-    Core_ParkAlert(BmsAfe_LowPower());
+    Core_ParkAlert(BmsAfe_LowPower()); /* ALERT only while awake */
 
     if ((BmsAfe_LowPower() == true) && (idle >= BMS_CORE_MIN_WAIT) && (buttonUp == true))
     {
-        Core_WaitTicks(idle);
+        Core_WaitTicks(idle); /* sleep to the next reading */
     }
     else
     {
-        Core_Periodic();
+        Core_Periodic(); /* awake, engine busy, or SW1 down */
     }
 }
 
 /* The BMS software interrupt: every engine step runs here, one at a time. */
 static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
 {
-    uint32_t start = HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U);
-    uint32_t elapsed;
-    bool wanted;
+    uint32_t start = HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U); /* SysTimer, 1 us: duration of this pass */
+    uint32_t elapsed;                                      /* us spent in this pass                  */
+    bool wanted;                                           /* low power wanted after this reading   */
 
-    (void)arg0;
+    (void)arg0; /* SwiP arguments unused */
     (void)arg1;
 
-    Core_Advance();
-    Core_SampleButton(core_tick);
-    core_seq++;
+    Core_Advance();               /* tick from the system time */
+    Core_SampleButton(core_tick); /* SW1 every tick */
+    core_seq++;                   /* odd: readers retry while the reading may change */
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
 
-    if (BmsAfe_Step(core_tick) == true)
+    if (BmsAfe_Step(core_tick) == true) /* a measurement cycle has just completed */
     {
         const BmsAfe_Reading *sample = BmsAfe_Latest();
+        /* Models step once per reading; they are told the reading period so their
+         * gap check fits (100 ms awake, 5 s in low power). */
         BmsModels_Step(sample->channelMv, sample->cellMap, core_tick,
                        (BmsAfe_LowPower() == true) ? BMS_CORE_LP_PERIOD_TICKS : BMS_CORE_PERIOD_TICKS, core_connected,
                        core_buttonSeconds, &core_model);
-        core_haveReading = true;
+        core_haveReading = true; /* GetReading may now copy */
 
         /* Chart in Sleep (wrapper reads its output) and no central: low power,
          * faults or not (user, 2026-12-03). Staying awake would drain a pack that
@@ -262,7 +268,7 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
          * and the 5 s readings still log faults and flag them in advertising. */
         wanted = (BmsChart_InSleep() == true) && (core_connected == false);
 
-        if (wanted != core_lowPowerWanted)
+        if (wanted != core_lowPowerWanted) /* changed: tell the engine (taken at its next cycle) */
         {
             core_lowPowerWanted = wanted;
             BmsAfe_SetLowPower(wanted);
@@ -276,13 +282,13 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
         BmsAfe_SetLowPower(false);
     }
 
-    Core_PlanClock();
+    Core_PlanClock(); /* 10 ms tick or a one-shot to the next reading */
 
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
-    core_seq++;
+    core_seq++; /* even: the reading is stable again */
     elapsed = HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U) - start;
 
-    if (elapsed > core_peakSwiUs)
+    if (elapsed > core_peakSwiUs) /* keep the worst case (budget: 1 ms, docs/TIMING.md) */
     {
         core_peakSwiUs = elapsed;
     }
@@ -294,12 +300,12 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
 
 bool BmsCore_Start(const BmsThresholds *thresholds)
 {
-    SwiP_Params swiParams;
-    ClockP_Params clockParams;
-    uint32_t tickUs;
-    uint32_t period;
+    SwiP_Params swiParams;     /* BMS software interrupt parameters   */
+    ClockP_Params clockParams; /* tick clock parameters               */
+    uint32_t tickUs;           /* us per ClockP tick (1 on CC23xx)    */
+    uint32_t period;           /* ClockP ticks per 10 ms              */
 
-    if (core_running == true)
+    if (core_running == true) /* started already (BLE task retries) */
     {
         return true;
     }
@@ -307,26 +313,26 @@ bool BmsCore_Start(const BmsThresholds *thresholds)
     /* ClockP ticks of TickPeriod us; 10 ms must be a whole number of them. */
     tickUs = ClockP_getSystemTickPeriod();
 
-    if ((tickUs == 0u) || ((BMS_CORE_TICK_US % tickUs) != 0u))
+    if ((tickUs == 0u) || ((BMS_CORE_TICK_US % tickUs) != 0u)) /* 10 ms not representable */
     {
         return false;
     }
 
     period = BMS_CORE_TICK_US / tickUs;
     core_clockPeriod = period;
-    core_startTicks = ClockP_getSystemTicks64();
+    core_startTicks = ClockP_getSystemTicks64(); /* tick 0 = now */
 
     SwiP_Params_init(&swiParams);
     swiParams.priority = BMS_CORE_SWI_PRIORITY;
 
-    if (SwiP_construct(&core_swi, Core_Swi, &swiParams) == NULL)
+    if (SwiP_construct(&core_swi, Core_Swi, &swiParams) == NULL) /* static object: fails only on bad params */
     {
         return false;
     }
 
     ClockP_Params_init(&clockParams);
-    clockParams.period = period;
-    clockParams.startFlag = false;
+    clockParams.period = period;   /* periodic 10 ms */
+    clockParams.startFlag = false; /* started below, once everything is set up */
 
     if (ClockP_construct(&core_clock, Core_Tick, period, &clockParams) == NULL)
     {
@@ -335,17 +341,17 @@ bool BmsCore_Start(const BmsThresholds *thresholds)
         return false;
     }
 
-    GPIO_getConfig(CONFIG_GPIO_ALERT_IN, &core_alertConfig);
-    GPIO_setCallback(CONFIG_GPIO_ALERT_IN, Core_AlertEdge);
+    GPIO_getConfig(CONFIG_GPIO_ALERT_IN, &core_alertConfig); /* kept to restore after low power */
+    GPIO_setCallback(CONFIG_GPIO_ALERT_IN, Core_AlertEdge);  /* ALERT: count falling edges       */
     GPIO_clearInt(CONFIG_GPIO_ALERT_IN);
     GPIO_enableInt(CONFIG_GPIO_ALERT_IN);
-    GPIO_setCallback(CONFIG_GPIO_PUSH_IN, Core_ButtonEdge);
+    GPIO_setCallback(CONFIG_GPIO_PUSH_IN, Core_ButtonEdge); /* SW1: wake the SWI */
     GPIO_clearInt(CONFIG_GPIO_PUSH_IN);
     GPIO_enableInt(CONFIG_GPIO_PUSH_IN);
-    BmsAfe_SetWakeFn(Core_Wake);
+    BmsAfe_SetWakeFn(Core_Wake);                   /* I2C completions post this SWI */
     (void)BmsAfe_Open(CONFIG_I2C_BMS, thresholds); /* a failed open is retried via recovery */
 
-    ClockP_start(ClockP_handle(&core_clock));
+    ClockP_start(ClockP_handle(&core_clock)); /* first tick in 10 ms */
     core_running = true;
 
     return true;
@@ -353,10 +359,10 @@ bool BmsCore_Start(const BmsThresholds *thresholds)
 
 bool BmsCore_GetReading(BmsAfe_Reading *out)
 {
-    uint32_t before;
-    uint8_t tries;
+    uint32_t before; /* sequence before the copy */
+    uint8_t tries;   /* bounded retries          */
 
-    if ((out == NULL) || (core_haveReading == false))
+    if ((out == NULL) || (core_haveReading == false)) /* nothing to copy yet */
     {
         return false;
     }
@@ -365,14 +371,14 @@ bool BmsCore_GetReading(BmsAfe_Reading *out)
     {
         before = core_seq;
 
-        if ((before & 1u) == 0u)
+        if ((before & 1u) == 0u) /* even: the SWI is not writing right now */
         {
             __atomic_signal_fence(__ATOMIC_SEQ_CST);
-            *out = *BmsAfe_Latest();
-            out->model = core_model;
+            *out = *BmsAfe_Latest(); /* whole reading */
+            out->model = core_model; /* with its model outputs */
             __atomic_signal_fence(__ATOMIC_SEQ_CST);
 
-            if (core_seq == before)
+            if (core_seq == before) /* unchanged during the copy: consistent */
             {
                 return true;
             }
@@ -397,18 +403,17 @@ uint32_t BmsCore_UptimeSeconds(void)
     {
         wraps = core_tickWraps;
         ticks = core_tick;
-    }
+    } while (wraps != core_tickWraps); /* the pair changed under us: read again */
 
-    while (wraps != core_tickWraps);
-
-    if (wraps >= 100u)
+    if (wraps >= 100u) /* saturated (over 13 years) */
     {
         return UINT32_MAX;
     }
 
-    return (uint32_t)((((uint64_t)wraps << 32) | ticks) / (1000u / BMS_CORE_TICK_MS));
+    return (uint32_t)((((uint64_t)wraps << 32) | ticks) / (1000u / BMS_CORE_TICK_MS)); /* 100 ticks per s */
 }
 
+/* Milliseconds since start, wraps after 49.7 days (callers use differences). */
 uint32_t BmsCore_UptimeMs(void)
 {
     return core_tick * BMS_CORE_TICK_MS;
@@ -421,7 +426,7 @@ uint32_t BmsCore_PeakSwiUs(void)
 
 void BmsCore_ServiceFromTask(void)
 {
-    if (BmsAfe_NeedsRecovery() == true)
+    if (BmsAfe_NeedsRecovery() == true) /* engine waits for the I2C driver to be reopened */
     {
         BmsAfe_Recover();
         SwiP_post(&core_swi); /* let the engine continue at once */
@@ -430,8 +435,8 @@ void BmsCore_ServiceFromTask(void)
 
 void BmsCore_SetConnected(bool connected)
 {
-    core_connected = connected;
-    SwiP_post(&core_swi); /* leave low power at once on a connection */
+    core_connected = connected; /* one byte, read by the SWI */
+    SwiP_post(&core_swi);       /* leave low power at once on a connection */
 }
 
 bool BmsCore_LowPower(void)

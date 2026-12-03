@@ -3,10 +3,16 @@
 #include <stdint.h>
 #include <stdbool.h>
 /* BLE task only, time in RTC 8 us ticks. */
+/* Load the last valid whole-second usage checkpoint and anchor the RTC for this boot. */
 void BmsUsage_Start(uint64_t now);
+/* Accumulate elapsed whole seconds from the wrapping RTC and service the hourly checkpoint. */
 void BmsUsage_Update(uint64_t now);
+/* Total accumulated uptime in seconds, saturated at UINT32_MAX. */
 uint32_t BmsUsage_Seconds(void);
+/* Telemetry storage status: 0 healthy, 1 unreadable record, 2 checkpoint failure. */
 uint8_t BmsUsage_StorageStatus(void);
+/* Accept civil UTC seconds through year 9999; synchronization lasts for this boot. */
 bool BmsUsage_SetEpoch(uint64_t value);
+/* Current synchronized Unix seconds, or zero before a host sync. */
 uint64_t BmsUsage_Epoch(void);
 #endif

@@ -6,16 +6,16 @@
 
 #if (BMS_SOC_DISPLAY_UART == 1)
 
-#include <stddef.h>
-#include <string.h>
+#include <stddef.h> /* size_t, NULL */
+#include <string.h> /* memset       */
 
-#include <ti/drivers/GPIO.h>
-#include <ti/drivers/UART2.h>
-#include "ti_drivers_config.h"
+#include <ti/drivers/GPIO.h>   /* DIO20 parking                          */
+#include <ti/drivers/UART2.h>  /* TX to the STM8                         */
+#include "ti_drivers_config.h" /* CONFIG_UART2_SOC, CONFIG_GPIO_UART2_SOC_TX */
 
-#include "bms_core.h"
-#include "bms_version.h"
-#include "indicator/protocol_build.h"
+#include "bms_core.h"                 /* readings and SW1 presses       */
+#include "bms_version.h"              /* firmware version in the LOAD   */
+#include "indicator/protocol_build.h" /* indicator protocol v5 builder  */
 
 #if !defined(CONFIG_UART2_SOC) || !defined(CONFIG_GPIO_UART2_SOC_TX)
 #error "BMS_SOC_DISPLAY_UART needs a SysConfig UART2 named CONFIG_UART2_SOC, TX only on DIO20"
@@ -36,22 +36,24 @@ typedef enum
 /*                                  STATE                                     */
 /*============================================================================*/
 
-static BmsAfe_Reading socd_reading;
+static BmsAfe_Reading socd_reading; /* latest reading (copied each service pass)      */
+/* Message buffer: PROTOCOL_MAX_LENGTH = 58 bytes = a LOAD for 18 cells
+ * (22 fixed bytes + 2 per cell); 14S needs 22 + 28 = 50. */
 static uint8_t socd_msg[PROTOCOL_MAX_LENGTH];
-static uint8_t socd_msgLen;
-static UART2_Handle socd_uart;
-static SocD_State socd_state;
-static uint32_t socd_since;
-static uint32_t socd_pressBase;
-static uint32_t socd_lastPress;
-static uint32_t socd_lastLoad;
-static uint32_t socd_lastSent;
-static bool socd_sentOnce;
-static bool socd_counting;
-static bool socd_repeat;
-static uint8_t socd_counter;
-static uint32_t socd_sent;
-static uint32_t socd_failed;
+static uint8_t socd_msgLen;     /* bytes in socd_msg, 0 = nothing to send         */
+static UART2_Handle socd_uart;  /* NULL while closed                              */
+static SocD_State socd_state;   /* OFF / BOOTING / READY                          */
+static uint32_t socd_since;     /* ms when REG2 came on (boot delay)              */
+static uint32_t socd_pressBase; /* SW1 press count already handled                */
+static uint32_t socd_lastPress; /* ms of the last press (screen lit 10 s)         */
+static uint32_t socd_lastLoad;  /* ms of the last LOAD (refresh every 5 s)        */
+static uint32_t socd_lastSent;  /* ms of the last UART write (quiet detection)    */
+static bool socd_sentOnce;      /* something sent since the display got power     */
+static bool socd_counting;      /* a first press was shown: presses now advance   */
+static bool socd_repeat;        /* send the last message once more (wake-up loss) */
+static uint8_t socd_counter;    /* screen counter in the LOAD header              */
+static uint32_t socd_sent;      /* diagnostics: messages written                  */
+static uint32_t socd_failed;    /* diagnostics: not written                       */
 
 /*============================================================================*/
 /*                                  UART                                      */
@@ -78,7 +80,7 @@ static bool SocD_Open(void)
 {
     UART2_Params params;
 
-    if (socd_uart != NULL)
+    if (socd_uart != NULL) /* already open */
     {
         return true;
     }
@@ -92,7 +94,7 @@ static bool SocD_Open(void)
     params.readMode = UART2_Mode_NONBLOCKING;
     socd_uart = UART2_open(CONFIG_UART2_SOC, &params);
 
-    if (socd_uart == NULL)
+    if (socd_uart == NULL) /* driver refused: keep the pin parked, retry on the next message */
     {
         SocD_ParkPin();
 
@@ -106,13 +108,15 @@ static bool SocD_Open(void)
 /*                                 MESSAGES                                   */
 /*============================================================================*/
 
+/* mV -> centivolts (rounded), the protocol's voltage unit; 0xFFFF = not available. */
 static uint16_t SocD_Cv(int32_t mv)
 {
-    int32_t cv = (mv + 5) / 10;
+    int32_t cv = (mv + 5) / 10; /* round to the nearest 10 mV */
 
     return ((cv < 0) || (cv >= 0xFFFF)) ? 0xFFFFu : (uint16_t)cv;
 }
 
+/* 0.1 degC -> whole degC rounded half away from zero, clamped to int8 (-128 = not available). */
 static int8_t SocD_DegC(int16_t dc)
 {
     int32_t whole = (dc >= 0) ? (((int32_t)dc + 5) / 10) : (((int32_t)dc - 5) / 10);
@@ -133,16 +137,17 @@ static uint8_t SocD_BuildLoad(bool haveReading, bool connected, uint8_t counter)
     int16_t minDc = INT16_MAX;
     int16_t maxDc = INT16_MIN;
 
-    if (haveReading == false)
+    if (haveReading == false) /* nothing measured yet: no message */
     {
         return 0u;
     }
 
-    (void)memset(&load, 0, sizeof(load));
+    (void)memset(&load, 0, sizeof(load)); /* every field not set below reads 0 */
 
+    /* Used cells in channel order; bounded by both the 16 channels and the 18-cell protocol limit. */
     for (channel = 0u; (channel < BMS_AFE_CHANNELS) && (cell < PROTOCOL_MAX_CELLS); channel++)
     {
-        if ((r->cellMap & (1u << channel)) != 0u)
+        if ((r->cellMap & (1u << channel)) != 0u) /* channel used on this pack */
         {
             int16_t mv = r->channelMv[channel];
             load.cell_voltage_cv[cell] = SocD_Cv(mv);
@@ -152,18 +157,20 @@ static uint8_t SocD_BuildLoad(bool haveReading, bool connected, uint8_t counter)
         }
     }
 
-    load.cell_count = cell;
-    load.soc_percent = ((r->model.ready != 0u) && (r->model.socPercent <= 100u)) ? r->model.socPercent : 0u;
-    load.soh_percent = 100u; /* no SOH estimate */
-    load.cycle_count = 0u;   /* no cycle counter on this board yet */
-    load.pack_voltage_cv = SocD_Cv((int32_t)((r->stackMv > 0x7FFFFFFFu) ? 0x7FFFFFFFu : r->stackMv));
-    load.imbalance_cv = (cell != 0u) ? SocD_Cv((int32_t)maxMv - minMv) : 0xFFFFu;
-    load.temp_max_c = (int8_t)-128;
-    load.temp_min_c = (int8_t)-128;
+    /* LOAD v5 byte positions (protocol_build.c): [0] version, [1] type, [2] length,
+     * [3] counter, then the fields below, cells from [21], CRC-8 last. */
+    load.cell_count = cell; /* [4]: must be 6, 12, 14 or 18, else the builder returns 0 */
+    load.soc_percent = ((r->model.ready != 0u) && (r->model.socPercent <= 100u)) ? r->model.socPercent : 0u; /* [5] */
+    load.soh_percent = 100u; /* [6] no SOH estimate */
+    load.cycle_count = 0u;   /* [9..10] no cycle counter on this board yet */
+    load.pack_voltage_cv = SocD_Cv((int32_t)((r->stackMv > 0x7FFFFFFFu) ? 0x7FFFFFFFu : r->stackMv)); /* [7..8] */
+    load.imbalance_cv = (cell != 0u) ? SocD_Cv((int32_t)maxMv - minMv) : 0xFFFFu; /* [13..14] max - min cell */
+    load.temp_max_c = (int8_t)-128; /* [11] not available unless measured below */
+    load.temp_min_c = (int8_t)-128; /* [12] */
 
-    if (r->ntcMeasured == true)
+    if (r->ntcMeasured == true) /* NTC values valid */
     {
-        for (channel = 0u; channel < (uint8_t)(sizeof(r->ntcDc) / sizeof(r->ntcDc[0])); channel++)
+        for (channel = 0u; channel < (uint8_t)(sizeof(r->ntcDc) / sizeof(r->ntcDc[0])); channel++) /* 6 pins */
         {
             if (channel != 1u) /* TS2 disabled, as telemetry 0xAA */
             {
@@ -176,30 +183,31 @@ static uint8_t SocD_BuildLoad(bool haveReading, bool connected, uint8_t counter)
         load.temp_max_c = SocD_DegC(maxDc);
     }
 
-    load.charging = (r->model.batteryState == 3u) ? 1u : 0u; /* chart CHARGE */
-    load.ble_connected = (connected == true) ? 1u : 0u;
-    load.time_to_full_min = 0xFFFFu;
-    load.sw_version_major = (uint8_t)BMS_FW_VERSION_MAJOR;
-    load.sw_version_minor = (uint8_t)BMS_FW_VERSION_MINOR;
+    load.charging = (r->model.batteryState == 3u) ? 1u : 0u; /* [15] bit 0: chart CHARGE */
+    load.ble_connected = (connected == true) ? 1u : 0u;      /* [15] bit 1               */
+    load.time_to_full_min = 0xFFFFu;                         /* [16..17] not estimated   */
+    load.sw_version_major = (uint8_t)BMS_FW_VERSION_MAJOR;   /* [19]                     */
+    load.sw_version_minor = (uint8_t)BMS_FW_VERSION_MINOR;   /* [20]                     */
 
-    return protocol_build_load(&load, counter, socd_msg);
+    return protocol_build_load(&load, counter, socd_msg); /* length (50 for 14S), 0 if refused */
 }
 
 static void SocD_Send(uint32_t nowMs)
 {
-    size_t written = 0u;
+    size_t written = 0u; /* bytes the driver took */
+    /* 25 s or more since the last message: the STM8 may be asleep and lose this one. */
     bool quiet = (socd_sentOnce == true) && ((uint32_t)(nowMs - socd_lastSent) >= BMS_SOCD_QUIET_MS);
 
-    if ((socd_msgLen == 0u) || (SocD_Open() == false))
+    if ((socd_msgLen == 0u) || (SocD_Open() == false)) /* nothing built, or UART would not open */
     {
         socd_failed++;
 
         return;
     }
 
-    (void)UART2_write(socd_uart, socd_msg, socd_msgLen, &written);
+    (void)UART2_write(socd_uart, socd_msg, socd_msgLen, &written); /* nonblocking: copies into the TX ring */
 
-    if (written != (size_t)socd_msgLen)
+    if (written != (size_t)socd_msgLen) /* ring full: the message was not (all) queued */
     {
         socd_failed++;
 
@@ -218,23 +226,24 @@ static void SocD_Send(uint32_t nowMs)
 
 void BmsSocDisplay_Start(void)
 {
-    SocD_ParkPin();
+    SocD_ParkPin(); /* GPIO_init drove DIO20 high; the STM8 has no power yet */
     socd_state = SOCD_OFF;
-    socd_pressBase = BmsCore_ButtonPresses();
+    socd_pressBase = BmsCore_ButtonPresses(); /* presses before start are not shown */
 }
 
 void BmsSocDisplay_Service(bool connected, uint32_t nowMs)
 {
-    bool have = BmsCore_GetReading(&socd_reading);
+    bool have = BmsCore_GetReading(&socd_reading); /* latest reading, if any */
+    /* The display runs from REG2: only talk while REG2 is commanded on. */
     bool powered = (have == true) && (socd_reading.reg2Live == (uint8_t)BMS_AFE_REG2_LIVE_ON);
-    uint32_t presses = BmsCore_ButtonPresses();
-    uint32_t newPresses;
+    uint32_t presses = BmsCore_ButtonPresses(); /* debounced SW1 presses since start */
+    uint32_t newPresses;                        /* presses not yet shown              */
 
     switch (socd_state)
     {
-        case SOCD_OFF:
+        case SOCD_OFF:                /* no display power: UART closed, DIO20 parked */
             socd_pressBase = presses; /* presses without display power are not kept */
-            if (powered == true)
+            if (powered == true)      /* REG2 just came on: wait for the STM8 to start */
             {
                 socd_state = SOCD_BOOTING;
                 socd_since = nowMs;
@@ -242,13 +251,13 @@ void BmsSocDisplay_Service(bool connected, uint32_t nowMs)
 
             break;
 
-        case SOCD_BOOTING:
-            if (powered == false)
+        case SOCD_BOOTING:        /* REG2 on, STM8 starting (1.8 s) */
+            if (powered == false) /* REG2 went off again */
             {
                 socd_state = SOCD_OFF;
                 SocD_Close();
             }
-            else if ((uint32_t)(nowMs - socd_since) >= BMS_SOCD_BOOT_MS)
+            else if ((uint32_t)(nowMs - socd_since) >= BMS_SOCD_BOOT_MS) /* started: ready to show */
             {
                 socd_state = SOCD_READY;
                 socd_counting = false;
@@ -262,26 +271,26 @@ void BmsSocDisplay_Service(bool connected, uint32_t nowMs)
 
             break;
 
-        case SOCD_READY:
+        case SOCD_READY: /* sending on presses */
         default:
-            if (powered == false)
+            if (powered == false) /* REG2 off: close and park before the STM8 loses power */
             {
                 socd_state = SOCD_OFF;
                 SocD_Close();
                 break;
             }
 
-            if (socd_repeat == true)
+            if (socd_repeat == true) /* the previous message followed a quiet period: send it again */
             {
                 socd_repeat = false;
                 SocD_Send(nowMs); /* just sent: not quiet, so no third copy */
                 break;
             }
 
-            newPresses = presses - socd_pressBase;
+            newPresses = presses - socd_pressBase; /* wrap-safe 32-bit difference */
             socd_pressBase = presses;
 
-            if (newPresses != 0u)
+            if (newPresses != 0u) /* pressed: show the next screen with live values */
             {
                 /* First press shows screen 0; every further press, one more. */
                 socd_counter =
@@ -292,6 +301,7 @@ void BmsSocDisplay_Service(bool connected, uint32_t nowMs)
                 socd_msgLen = SocD_BuildLoad(have, connected, socd_counter);
                 SocD_Send(nowMs);
             }
+            /* Screen still lit (10 s from the last press): refresh its values every 5 s. */
             else if ((socd_counting == true) && ((uint32_t)(nowMs - socd_lastPress) < BMS_SOCD_LIVE_MS) &&
                      ((uint32_t)(nowMs - socd_lastLoad) >= BMS_SOCD_REFRESH_MS))
             {

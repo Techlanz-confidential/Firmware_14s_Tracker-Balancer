@@ -5,9 +5,13 @@
 
 typedef struct
 {
+    /* Voltage-based SOC in percent. Check ready before displaying it. */
     uint8_t socPercent;
+    /* V003 estimator state code, included in the model telemetry page. */
     uint8_t estimatorState;
+    /* V002 battery chart output. Sleep and Storage are 11 and 12. */
     uint8_t batteryState;
+    /* Set after the estimator warm-up following a gap or cell-map change. */
     uint8_t ready;
 } BmsModel_Result;
 

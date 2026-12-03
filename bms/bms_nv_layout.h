@@ -5,8 +5,11 @@
 /* Logical items within NVOCMP. Physical pages rotate during compaction. */
 enum
 {
+    /* Keep every customer ID stable across upgrades. The first ID is the legacy record. */
     BMS_NV_THRESHOLD_V1 = BLE_NVID_CUST_START,
+    /* Hourly whole-second checkpoint; time synchronization is RAM-only. */
     BMS_NV_USAGE,
+    /* Alternate complete threshold records so an interrupted save leaves an older copy. */
     BMS_NV_THRESHOLDS_A,
     BMS_NV_THRESHOLDS_B,
     BMS_NV_FAULT_LOG_FIRST, /* 32 slots, see bms_fault_log.h */
@@ -16,5 +19,6 @@ enum
     BMS_NV_LAST_ITEM = BMS_NV_CONFIG_B
 };
 
+/* Check the inclusive final ID against the SDK customer namespace at build time. */
 _Static_assert(BMS_NV_LAST_ITEM <= BLE_NVID_CUST_END, "customer NV item range");
 #endif

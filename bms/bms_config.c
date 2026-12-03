@@ -54,51 +54,55 @@ _Static_assert((BMS_NV_CONFIG_B - BMS_NV_CONFIG_A + 1) == CFG_SLOTS, "config NV 
 /*                                  TYPES                                     */
 /*============================================================================*/
 
+/* Element type of a field, for range checks and BLE writes (little endian). */
 typedef enum
 {
-    CFG_U8,
-    CFG_U16,
-    CFG_U32,
-    CFG_I8,
-    CFG_I16,
-    CFG_I32,
-    CFG_STR
+    CFG_U8,  /* 1 byte unsigned           */
+    CFG_U16, /* 2 bytes unsigned          */
+    CFG_U32, /* 4 bytes unsigned          */
+    CFG_I8,  /* 1 byte signed             */
+    CFG_I16, /* 2 bytes signed            */
+    CFG_I32, /* 4 bytes signed            */
+    CFG_STR  /* text: count bytes incl. the terminator */
 } Cfg_Kind;
 
 #define CFG_ROFF (1u << 0) /* write disabled in this build */
 
+/* One row of the field table: where the field is and what it may hold. */
 typedef struct
 {
-    uint8_t offset;
-    uint8_t kind;
-    uint8_t count; /* elements (bytes for strings) */
-    uint8_t flags;
-    int32_t min;
-    int32_t max;
+    uint8_t offset; /* byte offset in BmsConfig (all < 152, fits 8 bits) */
+    uint8_t kind;   /* Cfg_Kind                                          */
+    uint8_t count;  /* elements (bytes for strings) */
+    uint8_t flags;  /* CFG_ROFF                                          */
+    int32_t min;    /* smallest allowed element value                    */
+    int32_t max;    /* largest allowed element value                     */
 } Cfg_FieldInfo;
 
+/* NV slot: 8-byte header + 152-byte record + 2 reserved + 2 CRC = 164 bytes. */
 typedef struct
 {
-    uint16_t version;
-    uint16_t length;
-    uint32_t sequence;
-    BmsConfig values;
-    uint16_t reserved;
-    uint16_t crc;
+    uint16_t version;  /* BMS_CFG_VERSION: an older format is ignored      */
+    uint16_t length;   /* sizeof(BmsConfig): a layout change is ignored    */
+    uint32_t sequence; /* generation: the higher valid slot is the newest  */
+    BmsConfig values;  /* the record                                       */
+    uint16_t reserved; /* zero; keeps the CRC 4-byte aligned               */
+    uint16_t crc;      /* CRC16 over the 162 bytes before it               */
 } Cfg_Slot;
 
 _Static_assert(sizeof(Cfg_Slot) == 164u && offsetof(Cfg_Slot, crc) == 162u, "config slot layout");
 
+/* Field table row from a BmsConfig member name. */
 #define F(member, kind, count, flags, lo, hi)                                                                          \
     {(uint8_t)offsetof(BmsConfig, member), (uint8_t)(kind), (uint8_t)(count), (uint8_t)(flags), (lo), (hi)}
 
 #if (BMS_CFG_SHUNT_CAL_ENABLE == 1)
-#define CFG_SHUNT_FLAGS (0u)
+#define CFG_SHUNT_FLAGS (0u) /* shunt calibration writable */
 #else
-#define CFG_SHUNT_FLAGS (CFG_ROFF)
+#define CFG_SHUNT_FLAGS (CFG_ROFF) /* no shunt on this board: read only (user) */
 #endif
 
-/* Order = BmsConfig_Field. */
+/* Order = BmsConfig_Field (the BLE field ids). Ranges from the old firmware. */
 static const Cfg_FieldInfo cfg_fields[BMS_CFG_FIELD_COUNT] = {
     F(chemistry, CFG_STR, BMS_CFG_CHEMISTRY_LEN, 0u, 0, 0),
     F(cellCount, CFG_U8, 1u, 0u, 1, 16),
@@ -131,52 +135,55 @@ static const Cfg_FieldInfo cfg_fields[BMS_CFG_FIELD_COUNT] = {
 /*                                  STATE                                     */
 /*============================================================================*/
 
-static BmsConfig cfg_live;
-static BmsConfig cfg_staged;
-static uint32_t cfg_sequence;
-static uint8_t cfg_source;
-static BmsConfig_State cfg_state;
-static BmsConfig_Result cfg_result;
-static uint32_t cfg_since; /* editing: last write; awaiting: submit time */
-static bool cfg_released;  /* SW1 seen released since the submit */
+static BmsConfig cfg_live;          /* the record in use                      */
+static BmsConfig cfg_staged;        /* BLE writes go here until confirmed      */
+static uint32_t cfg_sequence;       /* NV generation of cfg_live (0 = defaults) */
+static uint8_t cfg_source;          /* BmsThresholds_Source numbering          */
+static BmsConfig_State cfg_state;   /* IDLE / EDITING / AWAITING               */
+static BmsConfig_Result cfg_result; /* result of the last staged change        */
+static uint32_t cfg_since;          /* editing: last write; awaiting: submit time */
+static bool cfg_released;           /* SW1 seen released since the submit */
 
 /*============================================================================*/
 /*                                 HELPERS                                    */
 /*============================================================================*/
 
+/* Wrap-safe: at least @p span ms since @p since. */
 static bool Cfg_Reached(uint32_t now, uint32_t since, uint32_t span)
 {
     return ((uint32_t)(now - since) >= span);
 }
 
+/* Bytes per element. */
 static uint8_t Cfg_Size(uint8_t kind)
 {
     switch (kind)
     {
         case CFG_U8:
         case CFG_I8:
-        case CFG_STR:
+        case CFG_STR: /* per character */
             return 1u;
         case CFG_U16:
         case CFG_I16:
             return 2u;
-        default:
+        default: /* CFG_U32, CFG_I32 */
             return 4u;
     }
 }
 
+/* Element @p index of field @p f, sign-extended to 64 bits for range checks. */
 static int64_t Cfg_Get(const BmsConfig *c, const Cfg_FieldInfo *f, uint8_t index)
 {
-    const uint8_t *at = (const uint8_t *)c + f->offset + (index * Cfg_Size(f->kind));
+    const uint8_t *at = (const uint8_t *)c + f->offset + (index * Cfg_Size(f->kind)); /* the element's bytes */
     uint32_t raw = 0u;
     uint8_t byte;
 
-    for (byte = 0u; byte < Cfg_Size(f->kind); byte++)
+    for (byte = 0u; byte < Cfg_Size(f->kind); byte++) /* little endian, any alignment */
     {
         raw |= (uint32_t)at[byte] << (8u * byte);
     }
 
-    switch (f->kind)
+    switch (f->kind) /* signed kinds: sign-extend from their width */
     {
         case CFG_I8:
             return (int8_t)raw;
@@ -184,7 +191,7 @@ static int64_t Cfg_Get(const BmsConfig *c, const Cfg_FieldInfo *f, uint8_t index
             return (int16_t)raw;
         case CFG_I32:
             return (int32_t)raw;
-        default:
+        default: /* unsigned */
             return raw;
     }
 }
@@ -192,13 +199,13 @@ static int64_t Cfg_Get(const BmsConfig *c, const Cfg_FieldInfo *f, uint8_t index
 /* An accepted write: start (or continue) the staged copy. */
 static void Cfg_StartEdit(uint32_t nowMs)
 {
-    if (cfg_state == BMS_CFG_IDLE)
+    if (cfg_state == BMS_CFG_IDLE) /* first write: start from the live record */
     {
         cfg_staged = cfg_live;
         cfg_state = BMS_CFG_EDITING;
     }
 
-    cfg_since = nowMs;
+    cfg_since = nowMs; /* the 60 s idle timer restarts on every write */
 }
 
 /* Printable ASCII, terminated inside the field. */
@@ -208,18 +215,18 @@ static bool Cfg_TextOk(const char *text, uint8_t size)
 
     for (i = 0u; i < size; i++)
     {
-        if (text[i] == '\0')
+        if (text[i] == '\0') /* terminated inside the field */
         {
             return true;
         }
 
-        if ((text[i] < 0x20) || (text[i] > 0x7E))
+        if ((text[i] < 0x20) || (text[i] > 0x7E)) /* control or non-ASCII */
         {
             return false;
         }
     }
 
-    return false;
+    return false; /* no terminator: would read past the field */
 }
 
 /*============================================================================*/
@@ -230,28 +237,29 @@ void BmsConfig_Defaults(BmsConfig *out)
 {
     uint8_t i;
 
-    (void)memset(out, 0, sizeof(*out));
-    (void)strncpy(out->chemistry, "LiPo", BMS_CFG_CHEMISTRY_LEN - 1u);
-    out->cellCount = (uint8_t)BMS_CFG_CELLS;
-    out->capacityMah = 30000u;
-    out->maxChargeCurrentMa = 35000u;
+    /* The old firmware's defaults (BSW/CONFIG/bms_config.c). */
+    (void)memset(out, 0, sizeof(*out));                                /* reserved and unset fields 0 */
+    (void)strncpy(out->chemistry, "LiPo", BMS_CFG_CHEMISTRY_LEN - 1u); /* terminator from the memset  */
+    out->cellCount = (uint8_t)BMS_CFG_CELLS;                           /* 14S                         */
+    out->capacityMah = 30000u;                                         /* 30 Ah                       */
+    out->maxChargeCurrentMa = 35000u;                                  /* informational (no shunt)    */
     out->maxDischargeCurrentMa = 110000u;
-    out->balStartMv = 50u;
+    out->balStartMv = 50u; /* balancing values kept for the app; balancing stays disabled */
     out->balStopMv = 20u;
     out->balMarginMv = 8u;
     out->balMinCellMv = 3400u;
-    out->storageMv = 3800u;
-    out->autoStorageMinutes = 0u;
+    out->storageMv = 3800u;       /* per cell                    */
+    out->autoStorageMinutes = 0u; /* auto storage off            */
     /* 4.35 V and 3.35 V per cell, as the old defaults (14S: 60.9 V, 46.9 V). */
     out->lvl1LandingDv = (uint16_t)(((261u * BMS_CFG_CELLS) + 3u) / 6u);
     out->lvl2LandingDv = (uint16_t)(((201u * BMS_CFG_CELLS) + 3u) / 6u);
-    (void)strncpy(out->deviceName, "VouwlBatt", BMS_CFG_NAME_LEN - 1u);
-    (void)strncpy(out->batteryId, "VOUWL_Batt_01", BMS_CFG_BATTERY_ID_LEN - 1u);
-    out->shuntUohmX10 = CFG_SHUNT_DEFAULT;
-    out->currentCalClampMa = 1;
+    (void)strncpy(out->deviceName, "VouwlBatt", BMS_CFG_NAME_LEN - 1u);          /* GAP name + scan response */
+    (void)strncpy(out->batteryId, "VOUWL_Batt_01", BMS_CFG_BATTERY_ID_LEN - 1u); /* 13 chars + terminator  */
+    out->shuntUohmX10 = CFG_SHUNT_DEFAULT;                                       /* 124.6 uOhm (old board)          */
+    out->currentCalClampMa = 1;                                                  /* gain 1: 1 mA reads as 1 mA      */
     out->currentCalAfeMa = 1;
 
-    for (i = 0u; i < BMS_CFG_NTCS; i++)
+    for (i = 0u; i < BMS_CFG_NTCS; i++) /* six 10 kOhm thermistors */
     {
         out->ntcNominalR[i] = 10000u;
     }
@@ -261,21 +269,21 @@ void BmsConfig_Defaults(BmsConfig *out)
 
 bool BmsConfig_Valid(const BmsConfig *c, const BmsThresholds *t)
 {
-    uint8_t field;
-    uint8_t index;
-    const Cfg_FieldInfo *f;
-    int64_t value;
+    uint8_t field;          /* field id                 */
+    uint8_t index;          /* element within the field */
+    const Cfg_FieldInfo *f; /* its table row            */
+    int64_t value;          /* element value            */
 
     if (c == NULL)
     {
         return false;
     }
 
-    for (field = 0u; field < (uint8_t)BMS_CFG_FIELD_COUNT; field++)
+    for (field = 0u; field < (uint8_t)BMS_CFG_FIELD_COUNT; field++) /* every field against its row */
     {
         f = &cfg_fields[field];
 
-        if (f->kind == (uint8_t)CFG_STR)
+        if (f->kind == (uint8_t)CFG_STR) /* text: printable and terminated */
         {
             if (Cfg_TextOk((const char *)c + f->offset, f->count) == false)
             {
@@ -285,7 +293,7 @@ bool BmsConfig_Valid(const BmsConfig *c, const BmsThresholds *t)
             continue;
         }
 
-        for (index = 0u; index < f->count; index++)
+        for (index = 0u; index < f->count; index++) /* numbers: every element in range */
         {
             value = Cfg_Get(c, f, index);
 
@@ -316,7 +324,7 @@ bool BmsConfig_Valid(const BmsConfig *c, const BmsThresholds *t)
         return false;
     }
 
-    for (index = 0u; index < sizeof(c->reserved); index++)
+    for (index = 0u; index < sizeof(c->reserved); index++) /* reserved bytes must be zero (room to grow) */
     {
         if (c->reserved[index] != 0u)
         {
@@ -331,6 +339,7 @@ bool BmsConfig_Valid(const BmsConfig *c, const BmsThresholds *t)
 /*                                   NV                                       */
 /*============================================================================*/
 
+/* CRC16 of the slot's first 162 bytes. */
 static uint16_t Cfg_SlotCrc(const Cfg_Slot *slot)
 {
     return BmsCrc16(slot, offsetof(Cfg_Slot, crc));
@@ -344,20 +353,22 @@ typedef struct
     uint32_t sequence; /* of the newest valid slot */
     uint8_t newest;    /* its index */
     uint8_t next;      /* slot to write: never the newest valid one */
-    bool found;
-    bool readError;
+    bool found;        /* at least one valid slot                    */
+    bool readError;    /* a slot could not be read (NV error)        */
 } Cfg_Selection;
 
+/* cfg_scratch holds a slot that may be trusted: format, length, CRC, ranges. */
 static bool Cfg_SlotOk(void)
 {
     return (cfg_scratch.version == BMS_CFG_VERSION) && (cfg_scratch.length == sizeof(BmsConfig)) &&
            (cfg_scratch.crc == Cfg_SlotCrc(&cfg_scratch)) && (BmsConfig_Valid(&cfg_scratch.values, NULL) == true);
 }
 
+/* Read both slots: which is the newest valid one, and which may be written. */
 static void Cfg_Select(Cfg_Selection *sel)
 {
-    uint8_t i;
-    int rc;
+    uint8_t i; /* slot 0 or 1          */
+    int rc;    /* NV read status       */
 
     (void)memset(sel, 0, sizeof(*sel));
 
@@ -365,12 +376,12 @@ static void Cfg_Select(Cfg_Selection *sel)
     {
         rc = (int)osal_snv_read((osalSnvId_t)(CFG_SLOT_FIRST + i), (osalSnvLen_t)sizeof(cfg_scratch), &cfg_scratch);
 
-        if (rc == NVINTF_NOTFOUND)
+        if (rc == NVINTF_NOTFOUND) /* never written */
         {
             continue;
         }
 
-        if (rc != SUCCESS)
+        if (rc != SUCCESS) /* NV error: the save refuses to overwrite anything */
         {
             sel->readError = true;
             continue;
@@ -381,7 +392,7 @@ static void Cfg_Select(Cfg_Selection *sel)
             continue; /* damaged or old format: may be overwritten */
         }
 
-        if ((sel->found == false) || ((int32_t)(cfg_scratch.sequence - sel->sequence) > 0))
+        if ((sel->found == false) || ((int32_t)(cfg_scratch.sequence - sel->sequence) > 0)) /* newer (wrap-safe) */
         {
             sel->sequence = cfg_scratch.sequence;
             sel->newest = i;
@@ -389,14 +400,14 @@ static void Cfg_Select(Cfg_Selection *sel)
         }
     }
 
-    sel->next = (sel->found == true) ? (uint8_t)(1u - sel->newest) : 0u;
+    sel->next = (sel->found == true) ? (uint8_t)(1u - sel->newest) : 0u; /* the other slot, or slot 0 */
 }
 
 static bool Cfg_Save(const BmsConfig *c)
 {
-    Cfg_Selection sel;
-    uint32_t sequence;
-    uint16_t crc;
+    Cfg_Selection sel; /* where to write        */
+    uint32_t sequence; /* generation written    */
+    uint16_t crc;      /* CRC written           */
 
     Cfg_Select(&sel);
 
@@ -405,17 +416,17 @@ static bool Cfg_Save(const BmsConfig *c)
         return false; /* never overwrite what could not be read */
     }
 
-    sequence = (sel.found == true) ? (sel.sequence + 1u) : 1u;
-    (void)memset(&cfg_scratch, 0, sizeof(cfg_scratch));
+    sequence = (sel.found == true) ? (sel.sequence + 1u) : 1u; /* one newer than the newest valid */
+    (void)memset(&cfg_scratch, 0, sizeof(cfg_scratch));        /* reserved = 0                    */
     cfg_scratch.version = BMS_CFG_VERSION;
-    cfg_scratch.length = (uint16_t)sizeof(BmsConfig);
+    cfg_scratch.length = (uint16_t)sizeof(BmsConfig); /* 152                             */
     cfg_scratch.sequence = sequence;
     cfg_scratch.values = *c;
-    cfg_scratch.crc = Cfg_SlotCrc(&cfg_scratch);
-    crc = cfg_scratch.crc;
+    cfg_scratch.crc = Cfg_SlotCrc(&cfg_scratch); /* last */
+    crc = cfg_scratch.crc;                       /* kept for the read-back check */
 
     if (osal_snv_write((osalSnvId_t)(CFG_SLOT_FIRST + sel.next), (osalSnvLen_t)sizeof(cfg_scratch), &cfg_scratch) !=
-        SUCCESS)
+        SUCCESS) /* never over the newest valid slot: it survives a failed write */
     {
         return false;
     }
@@ -431,7 +442,7 @@ static bool Cfg_Save(const BmsConfig *c)
         return false;
     }
 
-    cfg_sequence = sequence;
+    cfg_sequence = sequence; /* reported in the 0x18 summary */
 
     return true;
 }
@@ -442,22 +453,22 @@ static bool Cfg_Save(const BmsConfig *c)
 
 BmsThresholds_Source BmsConfig_Load(void)
 {
-    Cfg_Selection sel;
+    Cfg_Selection sel; /* newest valid slot */
 
-    cfg_state = BMS_CFG_IDLE;
+    cfg_state = BMS_CFG_IDLE; /* nothing staged after a restart */
     cfg_result = BMS_CFG_R_NONE;
     Cfg_Select(&sel);
 
     if ((sel.found == true) &&
         (osal_snv_read((osalSnvId_t)(CFG_SLOT_FIRST + sel.newest), (osalSnvLen_t)sizeof(cfg_scratch), &cfg_scratch) ==
          SUCCESS) &&
-        (Cfg_SlotOk() == true))
+        (Cfg_SlotOk() == true)) /* re-read the newest slot into the scratch buffer and use it */
     {
         cfg_live = cfg_scratch.values;
         cfg_sequence = cfg_scratch.sequence;
         cfg_source = (uint8_t)BMS_THRESHOLDS_FROM_NVM;
     }
-    else
+    else /* blank or damaged store: defaults (nothing written until a confirmed change) */
     {
         BmsConfig_Defaults(&cfg_live);
         cfg_sequence = 0u;
@@ -467,11 +478,13 @@ BmsThresholds_Source BmsConfig_Load(void)
     return (BmsThresholds_Source)cfg_source;
 }
 
+/* The record in use. */
 const BmsConfig *BmsConfig_Live(void)
 {
     return &cfg_live;
 }
 
+/* The staged copy while one exists, else the live record (command 0x18). */
 const BmsConfig *BmsConfig_View(bool staged)
 {
     return ((staged == true) && (cfg_state != BMS_CFG_IDLE)) ? &cfg_staged : &cfg_live;
@@ -479,21 +492,21 @@ const BmsConfig *BmsConfig_View(bool staged)
 
 BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *data, uint8_t len, uint32_t nowMs)
 {
-    const Cfg_FieldInfo *f;
-    uint8_t *at;
-    uint8_t size;
-    int64_t value;
-    uint32_t raw = 0u;
+    const Cfg_FieldInfo *f; /* field's table row                 */
+    uint8_t *at;            /* field's first byte in the staged copy */
+    uint8_t size;           /* bytes per element                 */
+    int64_t value;          /* new element value                 */
+    uint32_t raw = 0u;      /* its bytes, little endian          */
     uint8_t byte;
 
-    if (field >= (uint8_t)BMS_CFG_FIELD_COUNT)
+    if (field >= (uint8_t)BMS_CFG_FIELD_COUNT) /* no such field */
     {
         return BMS_CFG_ERR_ID;
     }
 
     f = &cfg_fields[field];
 
-    if ((f->flags & CFG_ROFF) != 0u)
+    if ((f->flags & CFG_ROFF) != 0u) /* password, shunt calibration: not writable in this build */
     {
         return BMS_CFG_ERR_DISABLED;
     }
@@ -503,83 +516,85 @@ BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *da
         return BMS_CFG_ERR_STATE; /* discard first: what was submitted is what gets confirmed */
     }
 
-    if ((data == NULL) || (len == 0u) || (len > BMS_CFG_WRITE_MAX))
+    if ((data == NULL) || (len == 0u) || (len > BMS_CFG_WRITE_MAX)) /* 1..16 data bytes per command */
     {
         return BMS_CFG_ERR_LENGTH;
     }
 
     at = (uint8_t *)&cfg_staged + f->offset;
 
-    if (f->kind == (uint8_t)CFG_STR)
+    if (f->kind == (uint8_t)CFG_STR) /* text, possibly in several chunks */
     {
         /* index = byte offset; offset 0 starts the text afresh; the
          * terminator always stays inside the field. */
-        if (((uint32_t)index + len) > (uint32_t)(f->count - 1u))
+        if (((uint32_t)index + len) > (uint32_t)(f->count - 1u)) /* would overwrite the terminator */
         {
             return BMS_CFG_ERR_LENGTH;
         }
 
         Cfg_StartEdit(nowMs);
 
-        if (index == 0u)
+        if (index == 0u) /* first chunk: clear the old text */
         {
             (void)memset(at, 0, f->count);
         }
 
-        (void)memcpy(at + index, data, len);
+        (void)memcpy(at + index, data, len); /* printable check at submit */
 
         return BMS_CFG_OK;
     }
 
     size = Cfg_Size(f->kind);
 
-    if ((len != size) || (index >= f->count))
+    if ((len != size) || (index >= f->count)) /* exactly one element, inside the array */
     {
         return (index >= f->count) ? BMS_CFG_ERR_ID : BMS_CFG_ERR_LENGTH;
     }
 
-    for (byte = 0u; byte < size; byte++)
+    for (byte = 0u; byte < size; byte++) /* little endian */
     {
         raw |= (uint32_t)data[byte] << (8u * byte);
     }
 
+    /* Sign-extend signed kinds, so -7 is checked as -7. */
     value = (f->kind == (uint8_t)CFG_I8)    ? (int64_t)(int8_t)raw
             : (f->kind == (uint8_t)CFG_I16) ? (int64_t)(int16_t)raw
             : (f->kind == (uint8_t)CFG_I32) ? (int64_t)(int32_t)raw
                                             : (int64_t)raw;
 
-    if ((value < f->min) || (value > f->max))
+    if ((value < f->min) || (value > f->max)) /* the field's own range; cross-field rules at submit */
     {
         return BMS_CFG_ERR_RANGE;
     }
 
     Cfg_StartEdit(nowMs);
-    (void)memcpy(at + (index * size), data, size);
+    (void)memcpy(at + (index * size), data, size); /* byte copy: no alignment assumption */
 
     return BMS_CFG_OK;
 }
 
 BmsConfig_Answer BmsConfig_Submit(const BmsThresholds *t, uint32_t nowMs)
 {
-    if (cfg_state != BMS_CFG_EDITING)
+    if (cfg_state != BMS_CFG_EDITING) /* nothing staged, or already submitted */
     {
         return BMS_CFG_ERR_STATE;
     }
 
-    if (BmsConfig_Valid(&cfg_staged, t) == false)
+    if (BmsConfig_Valid(&cfg_staged, t) == false) /* whole record, cross-field rules included */
     {
         cfg_result = BMS_CFG_R_INVALID;
 
         return BMS_CFG_ERR_RANGE; /* stays EDITING: fix the field and submit again */
     }
 
-    cfg_state = BMS_CFG_AWAITING;
-    cfg_since = nowMs;
-    cfg_released = false;
+    cfg_state = BMS_CFG_AWAITING; /* now frozen: further writes refused */
+    cfg_since = nowMs;            /* 12 s confirmation window starts  */
+    cfg_released = false;         /* SW1 must be seen up first        */
 
     return BMS_CFG_OK;
 }
 
+/* Command 0x1A 0: drop the staged copy; the live record is untouched. */
 void BmsConfig_Discard(void)
 {
     if (cfg_state != BMS_CFG_IDLE)
@@ -593,8 +608,8 @@ bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected)
 {
     switch (cfg_state)
     {
-        case BMS_CFG_EDITING:
-            if (Cfg_Reached(nowMs, cfg_since, BMS_CFG_EDIT_IDLE_MS) == true)
+        case BMS_CFG_EDITING:                                                /* writes coming in */
+            if (Cfg_Reached(nowMs, cfg_since, BMS_CFG_EDIT_IDLE_MS) == true) /* 60 s without a write */
             {
                 cfg_state = BMS_CFG_IDLE;
                 cfg_result = BMS_CFG_R_DISCARDED;
@@ -602,7 +617,7 @@ bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected)
 
             return false;
 
-        case BMS_CFG_AWAITING:
+        case BMS_CFG_AWAITING: /* submitted: waiting for the SW1 hold */
             /* As the state chart: a confirmation needs the link that asked for it. */
             if (connected == false)
             {
@@ -617,25 +632,25 @@ bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected)
                 cfg_released = true; /* a hold must start after the submit */
             }
 
-            if ((cfg_released == true) && (buttonSeconds >= BMS_CFG_CONFIRM_HOLD_S))
+            if ((cfg_released == true) && (buttonSeconds >= BMS_CFG_CONFIRM_HOLD_S)) /* held 3 s: confirmed */
             {
                 cfg_state = BMS_CFG_IDLE;
 
-                if (Cfg_Save(&cfg_staged) == false)
+                if (Cfg_Save(&cfg_staged) == false) /* not stored: the live record stays as it was */
                 {
                     cfg_result = BMS_CFG_R_SAVE_FAILED;
 
                     return false;
                 }
 
-                cfg_live = cfg_staged;
+                cfg_live = cfg_staged; /* applied only once stored and verified */
                 cfg_source = (uint8_t)BMS_THRESHOLDS_FROM_NVM;
                 cfg_result = BMS_CFG_R_CONFIRMED;
 
-                return true;
+                return true; /* the caller re-applies the name */
             }
 
-            if (Cfg_Reached(nowMs, cfg_since, BMS_CFG_CONFIRM_MS) == true)
+            if (Cfg_Reached(nowMs, cfg_since, BMS_CFG_CONFIRM_MS) == true) /* 12 s without the hold */
             {
                 cfg_state = BMS_CFG_IDLE;
                 cfg_result = BMS_CFG_R_EXPIRED;
@@ -643,12 +658,13 @@ bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected)
 
             return false;
 
-        case BMS_CFG_IDLE:
+        case BMS_CFG_IDLE: /* nothing staged */
         default:
             return false;
     }
 }
 
+/* True while waiting for SW1 (the state chart's config request input). */
 bool BmsConfig_Awaiting(void)
 {
     return (cfg_state == BMS_CFG_AWAITING);
@@ -663,14 +679,14 @@ void BmsConfig_GetStatus(BmsConfig_Status *out, uint32_t nowMs)
         return;
     }
 
-    out->sequence = cfg_sequence;
-    out->crc = BmsCrc16(&cfg_live, sizeof(cfg_live));
-    out->state = (uint8_t)cfg_state;
-    out->result = (uint8_t)cfg_result;
-    out->source = cfg_source;
-    out->secondsLeft = 0u;
+    out->sequence = cfg_sequence;                     /* 0x18 ACK [8..11]  */
+    out->crc = BmsCrc16(&cfg_live, sizeof(cfg_live)); /* [12..13]          */
+    out->state = (uint8_t)cfg_state;                  /* [4]               */
+    out->result = (uint8_t)cfg_result;                /* [5]               */
+    out->source = cfg_source;                         /* [6]               */
+    out->secondsLeft = 0u;                            /* [7]               */
 
-    if (cfg_state == BMS_CFG_AWAITING)
+    if (cfg_state == BMS_CFG_AWAITING) /* countdown for the app, rounded up */
     {
         elapsed = nowMs - cfg_since;
         out->secondsLeft =

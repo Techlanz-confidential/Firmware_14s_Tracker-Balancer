@@ -32,11 +32,13 @@ extern "C"
 {
 #endif
 
-#define BMS_SOCD_BAUD       (9600u)
-#define BMS_SOCD_BOOT_MS    (1800u)  /* STM8 start-up after REG2 on */
-#define BMS_SOCD_LIVE_MS    (10000u) /* OLED timeout */
+#define BMS_SOCD_BAUD    (9600u)
+#define BMS_SOCD_BOOT_MS (1800u)  /* STM8 start-up after REG2 on */
+#define BMS_SOCD_LIVE_MS (10000u) /* OLED timeout */
+/* Redisplay the current screen while its live interval is open. */
 #define BMS_SOCD_REFRESH_MS (5000u)
-#define BMS_SOCD_QUIET_MS   (25000u)
+/* After this silence the first UART message may only wake the receiver. */
+#define BMS_SOCD_QUIET_MS (25000u)
 
 #if (BMS_SOC_DISPLAY_UART == 1)
 
