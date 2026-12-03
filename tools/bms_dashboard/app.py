@@ -15,7 +15,7 @@ from .config_panel import ConfigPanel
 from .protection import ProtectionPanel
 
 STALE_FRAME_S = 3.0
-STALE_CYCLES_S = 3.0
+STALE_CYCLES_S = 5.0  # HEALTH (0xA7) every 1.7 s, at most 3.0 s apart when 0xA8..0xAB run
 MAX_EVENTS = 300
 
 COLORS = {

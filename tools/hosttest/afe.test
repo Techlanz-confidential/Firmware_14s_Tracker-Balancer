@@ -357,6 +357,11 @@ int main(int argc, char **argv)
      * their scenario values below. */
     for (unsigned at = 0x9180u; at < 0x9400u; at++) memory[at] = (uint8_t)(at * 7u + 3u);
     memory[0x9303] = 0;
+    /* DASTATUS5 (0x0075), 32 bytes: max cell 3745 mV, min 3730 mV, sum 52349 (1 mV user units). */
+    length[0x0075] = 32;
+    memory[0x75 + 4] = 0xA1; memory[0x75 + 5] = 0x0E;
+    memory[0x75 + 6] = 0x92; memory[0x75 + 7] = 0x0E;
+    memory[0x75 + 8] = 0x7D; memory[0x75 + 9] = 0xCC;
     length[1] = 2; memory[1] = 0x95; memory[2] = 0x76;
     length[0x9303] = 1; /* DA Configuration */
     if (mode("sealed") || mode("reg2_sealed")) battery = 0x8304;
@@ -416,6 +421,11 @@ int main(int argc, char **argv)
                     if (mode("stuck")) assert(opens == 2 && clocks >= 9);
                     if (mode("timeout")) assert(cancels == 1);
                     if (mode("stuck")) assert(cancels == 2 && remux == 2);
+                    /* DASTATUS5 read on a slow cycle, at any security level. */
+                    assert(r->cellStatsCycle != 0 && r->cellStatsCycle <= r->cycles);
+                    /* Sum in user units: 1 mV after DA Configuration is read, the 10 mV default when sealed. */
+                    assert(r->afeMaxCellMv == 3745 && r->afeMinCellMv == 3730);
+                    assert(r->afeCellSumMv == (mode("sealed") ? 523490u : 52349u));
                     /* Shared bus: waits and lost arbitrations are not failures. */
                     if (mode("busy")) assert(busyChecks > transfers && opens == 1 && r->readsFailed == 0);
                     if (mode("arb")) assert(arbLosses >= 10 && opens == 1 && r->readsFailed == 0);

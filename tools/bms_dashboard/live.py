@@ -13,8 +13,8 @@ else:  # python -m tools.bms_dashboard
 
 USAGE_STATUS = {0: "hourly checkpoint", 1: "record unreadable; counting this boot",
                 2: "checkpoint write failed"}
-# A cell set (0xA1, 0xA2, 0xA3) normally completes every 1.3 s, 2.7 s when the
-# 0xA8..0xAB frames run; command answers and fault log reads delay it further.
+# A cell set (0xA1, 0xA2, 0xA3, then 0xAF and 0xA7) normally completes every 1.7 s,
+# 3.0 s when the 0xA8..0xAB frames run; command answers and fault log reads delay it further.
 CELL_SET_STALE_S = 6.0
 
 
@@ -34,7 +34,8 @@ class LivePanel(tk.Frame):
         pack = Card(self, "Pack")
         pack.grid(row=0, column=0, sticky="nsew", padx=(10, 4), pady=(10, 4))
         self.pack_values = KeyValues(pack.body, [
-            "Stack voltage", "SOC", "Battery chart", "Simulated current", "AFE sleep", "AFE cycles",
+            "Stack voltage", "Cell delta (AFE)", "Cell sum (AFE)", "SOC", "Battery chart",
+            "Simulated current", "AFE sleep", "AFE cycles",
         ])
 
         board = Card(self, "Board telemetry")
@@ -122,7 +123,7 @@ class LivePanel(tk.Frame):
         return self.colors["bad"] if mv == 0 else self.colors["text"]
 
     def receive(self, raw):
-        if len(raw) != 20 or raw[0] not in (0xA1, 0xA2, 0xA3, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA):
+        if len(raw) != 20 or raw[0] not in (0xA1, 0xA2, 0xA3, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAF):
             return
         kind = raw[0]
         decode(raw, self.state)
@@ -144,6 +145,10 @@ class LivePanel(tk.Frame):
             self.refresh()
         elif kind == 0xA6 and raw[2] in (p.CMD_SET_CLOCK, p.CMD_READ_CLOCK) and raw[3] == 0:
             self._show_clock(s["epoch"])
+        elif kind == 0xAF:
+            self.pack_values.set("Cell delta (AFE)", s["cell_delta"],
+                                 "text" if s["cell_delta_valid"] else "warn")
+            self.pack_values.set("Cell sum (AFE)", s["cell_sum"])
         elif kind == 0xA7:
             self.pack_values.set("Simulated current", f"{s['simulated_ma']} mA")
             self.pack_values.set("AFE cycles", str(s["cycles"]))

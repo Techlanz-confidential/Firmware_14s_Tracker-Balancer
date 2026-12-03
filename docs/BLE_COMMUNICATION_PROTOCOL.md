@@ -33,9 +33,9 @@ The BLE task services the stream every 333 ms (`BMS_TLM_PERIOD_MS`, ClockP → `
 
 1. 0xA6 ACK (a command is waiting)
 2. 0xAE config parts → 0xAD INFO → 0xAC log parts → 0xA4/0xA5 thresholds (each only after its command)
-3. rotation: `A1 A2 A3 A7` repeated; every 4th 0xA7 is followed by `A8 A9 AA AB`
+3. rotation: `A1 A2 A3 AF A7` repeated; every 4th 0xA7 is followed by `A8 A9 AA AB`
 
-So a complete cell set arrives every 1.33 s (2.67 s when A8..AB run), and the whole rotation repeats every 20 frames (6.7 s). Multi-frame answers hold the rotation back while they are sent (a 44-record fault log read at connect delays cell sets by tens of seconds; the dashboard marks the cell panel STALE during such gaps).
+So a complete cell set arrives every 1.67 s (3.0 s when A8..AB run), and the whole rotation repeats every 24 frames (8.0 s). Multi-frame answers hold the rotation back while they are sent (a 44-record fault log read at connect delays cell sets by tens of seconds; the dashboard marks the cell panel STALE during such gaps).
 
 A refused notification is retried with the same bytes on the next two passes, then dropped (`BMS_TLM_TX_ATTEMPTS`), counted in 0xA7 [16..19] and flagged in 0xAA [15] bit 2/6.
 
@@ -57,6 +57,7 @@ A refused notification is retried with the same bytes on the next two passes, th
 | 0xA5 | THR_B | [2..7] threshold fields 9..11 |
 | 0xA6 | ACK | [2] command, [3] result, [4..19] command-specific (below) |
 | 0xA7 | HEALTH | [2..5] uptime ms, [6..9] AFE cycles, [10..13] peak SWI µs, [14..15] **simulated** current mA (RTC-derived, not measured), [16..19] refused notifications |
+| 0xAF | CELL_STATS | AFE DASTATUS5 (0x0075), read on the AFE slow cycle (1 s awake, 5 s low power): [2..3] max cell int16 mV, [4..5] min cell int16 mV, [6..7] delta V = max - min uint16 mV, [8..11] AFE sum of cells uint32 mV, [12..15] AFE cycle of these values (0 = not read yet), [16] bit 0 read at least once, bit 1 AFE settings verified (Vcell Mode 0xCFFF: max/min cover the 14 cells only; otherwise unused VC13/VC14 may count), [17..19] 0. Same set sequence as A1..A3 |
 | 0xA8 | MEMORY | [2..5] free heap, [6..9] minimum free heap, [10..11] BLE task stack minimum free bytes, [12..13] disconnects since boot, [14] last GAP reason, [15] usage storage status, [16..19] PMCTL reset reason |
 | 0xA9 | MODEL | [2] SOC %, [3] estimator state, [4] chart state, [5] ready, [6..9] sample cycle, [10..13] ALERT edges, [14..15] SW1 held s, [16..19] usage s |
 | 0xAA | NTC | [2..13] six int16 0.1 °C (TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG), [14] measured mask (0x3D: all but TS2), [15] peripheral faults (low nibble active, high latched: AFE retry, I2C recovery, BLE notify error, usage storage), [16..19] sample cycle |

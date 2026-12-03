@@ -133,6 +133,13 @@ typedef struct
     uint8_t reg2Live;      /**< BmsAfe_Reg2Live.                       */
     uint8_t reg12Config;   /**< REG12 Config (0x9236) as last read.    */
     uint8_t reg12Sent;     /**< Last REG12_CONTROL byte sent, 0 = none. */
+    /* DASTATUS5 (0x0075, TRM Table 4-5), read on slow cycles (1 s awake, 5 s
+     * in low power). Max/min cover the inputs enabled in Vcell Mode, so they
+     * match the board's cells only when configFlags shows VERIFIED. */
+    int16_t afeMaxCellMv;   /**< Max Cell Voltage, mV (AFE).                 */
+    int16_t afeMinCellMv;   /**< Min Cell Voltage, mV (AFE).                 */
+    uint32_t afeCellSumMv;  /**< Battery Voltage Sum, mV (AFE, user units).  */
+    uint32_t cellStatsCycle; /**< Cycle these were read in, 0 = not yet.     */
 } BmsAfe_Reading;
 
 /**
