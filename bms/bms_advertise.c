@@ -4,28 +4,34 @@
  */
 #include "bms_advertise.h"
 
-#include <string.h>
+#include <string.h> /* memcpy, memset, memcmp, strlen */
 
-#include "ti/ble/stack_util/icall/app/icall_ble_api.h"
+#include "ti/ble/stack_util/icall/app/icall_ble_api.h" /* GapAdv_* through ICall */
 
 /*============================================================================*/
 /*                                 LAYOUT                                     */
 /*============================================================================*/
 
-#define ADV_HEADER_LEN   (7u) /* flags 3 + UUID 4, as SysConfig advData1 */
-#define ADV_MANUF_LEN    (4u + BMS_ADV_PAYLOAD_LEN)
-#define ADV_PAYLOAD_AT   (ADV_HEADER_LEN + 4u)
-#define ADV_SERVICE_UUID (0xFFF0u)
+/* Advertising data budget (legacy advertising: 31 bytes at most):
+ *   flags AD          3 bytes  [len 0x02, type 0x01, value]
+ *   16-bit UUID AD    4 bytes  [len 0x03, type 0x02, 0xF0, 0xFF]
+ *   manufacturer AD  20 bytes  [len 0x13, type 0xFF, company lo, hi, 16-byte payload]
+ *   total            27 bytes, 4 spare (filling all 31 made an older build fail). */
+#define ADV_HEADER_LEN   (7u)                       /* flags 3 + UUID 4, as SysConfig advData1 */
+#define ADV_MANUF_LEN    (4u + BMS_ADV_PAYLOAD_LEN) /* length, type, company (2) + payload   */
+#define ADV_PAYLOAD_AT   (ADV_HEADER_LEN + 4u)      /* payload offset in adv_live: 11        */
+#define ADV_SERVICE_UUID (0xFFF0u)                  /* the BMS GATT service                  */
 
-#define ADV_STATE_MASK    (0x0Fu)
-#define ADV_STATE_UNKNOWN (0x0Fu)
-#define ADV_FLAG_FAULT    (1u << 4)
-#define ADV_FLAG_REG2_ON  (1u << 5)
-#define ADV_FLAG_AFE_DOWN (1u << 6)
-#define ADV_FLAG_MEASURED (1u << 7)
-#define ADV_SOC_UNKNOWN   (0xFFu)
-#define ADV_TEMP_UNKNOWN  (0x80u)
-#define ADV_CURRENT_NONE  (0x8000u)
+/* Payload byte 1: bits 3..0 chart state, bits 7..4 flags. */
+#define ADV_STATE_MASK    (0x0Fu)   /* chart state field                          */
+#define ADV_STATE_UNKNOWN (0x0Fu)   /* 15: no reading yet, or a state above 14    */
+#define ADV_FLAG_FAULT    (1u << 4) /* an AFE fault is active (not SEALED/POR)    */
+#define ADV_FLAG_REG2_ON  (1u << 5) /* REG2 commanded on                          */
+#define ADV_FLAG_AFE_DOWN (1u << 6) /* engine not measuring (not in RUN)          */
+#define ADV_FLAG_MEASURED (1u << 7) /* measurement fields are real                */
+#define ADV_SOC_UNKNOWN   (0xFFu)   /* byte 2 before the estimator is ready       */
+#define ADV_TEMP_UNKNOWN  (0x80u)   /* bytes 7/8: -128 = no temperature           */
+#define ADV_CURRENT_NONE  (0x8000u) /* bytes 5..6: no current sensing on this board */
 
 /* SDK 9.23 icall_ble_api.h defines GapAdv_abortLoad(...) with ", ##__VA_ARGS__",
  * which this project's strict C99 cannot expand without arguments. Same ICall
@@ -39,7 +45,7 @@
 /* Fault map bits that are states, not faults: SEALED (14) and POR (15). */
 #define ADV_FAULT_MASK (~((1u << 14) | (1u << 15)))
 
-_Static_assert(ADV_HEADER_LEN + ADV_MANUF_LEN == BMS_ADV_DATA_LEN, "advertising data length");
+_Static_assert(ADV_HEADER_LEN + ADV_MANUF_LEN == BMS_ADV_DATA_LEN, "advertising data length"); /* 7 + 20 = 27 */
 _Static_assert(BMS_ADV_DATA_LEN <= 31u, "legacy advertising data is 31 bytes at most");
 
 /*============================================================================*/
@@ -48,43 +54,45 @@ _Static_assert(BMS_ADV_DATA_LEN <= 31u, "legacy advertising data is 31 bytes at 
 
 /* The set's data after the first load. Edited only between prepare and load. */
 static uint8_t adv_live[BMS_ADV_DATA_LEN] = {
-    0x02u,
-    GAP_ADTYPE_FLAGS,
-    (uint8_t)(GAP_ADTYPE_FLAGS_BREDR_NOT_SUPPORTED | GAP_ADTYPE_FLAGS_GENERAL),
-    0x03u,
-    GAP_ADTYPE_16BIT_MORE,
-    (uint8_t)(ADV_SERVICE_UUID & 0xFFu),
-    (uint8_t)(ADV_SERVICE_UUID >> 8),
-    (uint8_t)(ADV_MANUF_LEN - 1u),
-    GAP_ADTYPE_MANUFACTURER_SPECIFIC,
-    (uint8_t)(BMS_ADV_COMPANY_ID & 0xFFu),
-    (uint8_t)(BMS_ADV_COMPANY_ID >> 8),
+    0x02u,                                                                      /* [0]  flags AD length: type + 1 */
+    GAP_ADTYPE_FLAGS,                                                           /* [1]  0x01                      */
+    (uint8_t)(GAP_ADTYPE_FLAGS_BREDR_NOT_SUPPORTED | GAP_ADTYPE_FLAGS_GENERAL), /* [2]  0x06 LE only, general   */
+    0x03u,                                                                      /* [3]  UUID AD length: type + 2  */
+    GAP_ADTYPE_16BIT_MORE,                                                      /* [4]  0x02 incomplete 16-bit    */
+    (uint8_t)(ADV_SERVICE_UUID & 0xFFu),                                        /* [5]  0xF0                      */
+    (uint8_t)(ADV_SERVICE_UUID >> 8),                                           /* [6]  0xFF                      */
+    (uint8_t)(ADV_MANUF_LEN - 1u),                                              /* [7]  19: type + company + 16   */
+    GAP_ADTYPE_MANUFACTURER_SPECIFIC,                                           /* [8]  0xFF                      */
+    (uint8_t)(BMS_ADV_COMPANY_ID & 0xFFu),                                      /* [9]  company id low            */
+    (uint8_t)(BMS_ADV_COMPANY_ID >> 8),                                         /* [10] company id high           */
+    /* [11..26] the 16-byte payload, written by Adv_Publish */
 };
-static uint8_t adv_stage[BMS_ADV_PAYLOAD_LEN];
+static uint8_t adv_stage[BMS_ADV_PAYLOAD_LEN]; /* next payload, compared with adv_live before publishing */
 
 /* Scan response: name AD, TX power 0 dBm AD, connection interval 80..104 (x1.25 ms),
  * the same as SysConfig's scanResData1. Edited only between prepare and load. */
 #define ADV_SCAN_TAIL_LEN (9u)
 #define ADV_SCAN_MAX      (2u + BMS_ADV_NAME_MAX + ADV_SCAN_TAIL_LEN)
 _Static_assert(ADV_SCAN_MAX <= 31u, "legacy scan response is 31 bytes at most");
-static uint8_t adv_scan[ADV_SCAN_MAX];
-static uint8_t adv_scanLen;
-static char adv_name[BMS_ADV_NAME_MAX + 1u];
-static bool adv_nameDirty;
-static bool adv_slowWanted;
-static bool adv_slowApplied;
-static uint8_t adv_handle;
-static bool adv_attached;
-static bool adv_loadedOnce; /* our buffer is the set's data */
-static bool adv_tried;      /* rate limit covers failed attempts too */
-static bool adv_dirty;      /* adv_live edited but the load was not accepted */
-static uint32_t adv_lastMs;
-static BmsAdv_Stats adv_stats;
+static uint8_t adv_scan[ADV_SCAN_MAX];       /* 2 + 20 + 9 = 31 bytes at most          */
+static uint8_t adv_scanLen;                  /* bytes used in adv_scan                 */
+static char adv_name[BMS_ADV_NAME_MAX + 1u]; /* staged name, 20 chars + terminator     */
+static bool adv_nameDirty;                   /* the name must be (re)published         */
+static bool adv_slowWanted;                  /* low power asks for the slow interval   */
+static bool adv_slowApplied;                 /* the interval actually set              */
+static uint8_t adv_handle;                   /* advertising set from SysConfig         */
+static bool adv_attached;                    /* handle known (BmsAdv_Attach called)    */
+static bool adv_loadedOnce;                  /* our buffer is the set's data */
+static bool adv_tried;                       /* rate limit covers failed attempts too */
+static bool adv_dirty;                       /* adv_live edited but the load was not accepted */
+static uint32_t adv_lastMs;                  /* ms of the last publish attempt         */
+static BmsAdv_Stats adv_stats;               /* counters for command 0x17 / frame 0xAD */
 
 /*============================================================================*/
 /*                                 ENCODER                                    */
 /*============================================================================*/
 
+/* Little-endian 16-bit store. */
 static void Adv_Put16(uint8_t *out, uint16_t value)
 {
     out[0] = (uint8_t)value;
@@ -103,56 +111,60 @@ static uint8_t Adv_Degrees(int16_t dc)
 
 void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, uint8_t periphFaults)
 {
-    uint8_t channel;
-    uint8_t flags = 0u;
-    uint16_t minMv = 0xFFFFu;
-    uint16_t maxMv = 0u;
-    int16_t minDc = INT16_MAX;
-    int16_t maxDc = INT16_MIN;
+    uint8_t channel;           /* AFE channel / NTC pin index       */
+    uint8_t flags = 0u;        /* byte 1 bits 7..4                  */
+    uint16_t minMv = 0xFFFFu;  /* lowest used cell (0xFFFF = none)  */
+    uint16_t maxMv = 0u;       /* highest used cell                 */
+    int16_t minDc = INT16_MAX; /* coldest measured NTC, 0.1 degC    */
+    int16_t maxDc = INT16_MIN; /* hottest measured NTC, 0.1 degC    */
 
+    /* 16-byte payload (bms_advertise.h), little endian. Defaults first: */
     (void)memset(out, 0, BMS_ADV_PAYLOAD_LEN);
-    out[0] = BMS_ADV_FORMAT_VERSION;
-    out[2] = ADV_SOC_UNKNOWN;
-    Adv_Put16(&out[5], ADV_CURRENT_NONE);
-    out[7] = ADV_TEMP_UNKNOWN;
-    out[8] = ADV_TEMP_UNKNOWN;
-    out[15] = periphFaults;
+    out[0] = BMS_ADV_FORMAT_VERSION;      /* [0] format 2                          */
+    out[2] = ADV_SOC_UNKNOWN;             /* [2] SOC unknown until ready           */
+    Adv_Put16(&out[5], ADV_CURRENT_NONE); /* [5..6] current not measured           */
+    out[7] = ADV_TEMP_UNKNOWN;            /* [7] coldest NTC unknown               */
+    out[8] = ADV_TEMP_UNKNOWN;            /* [8] hottest NTC unknown               */
+    out[15] = periphFaults;               /* [15] peripheral fault byte (0xAA[15]) */
 
-    if (r == NULL)
+    if (r == NULL) /* no reading yet: state unknown, AFE not measuring */
     {
         out[1] = (uint8_t)(ADV_STATE_UNKNOWN | ADV_FLAG_AFE_DOWN);
 
         return;
     }
 
-    flags = ADV_FLAG_MEASURED;
-    flags |= ((r->activeAfeFaults & ADV_FAULT_MASK) != 0u) ? ADV_FLAG_FAULT : 0u;
-    flags |= (r->reg2Live == (uint8_t)BMS_AFE_REG2_LIVE_ON) ? ADV_FLAG_REG2_ON : 0u;
-    flags |= (r->state != (uint8_t)BMS_AFE_ST_RUN) ? ADV_FLAG_AFE_DOWN : 0u;
+    flags = ADV_FLAG_MEASURED;                                                       /* bit 7 */
+    flags |= ((r->activeAfeFaults & ADV_FAULT_MASK) != 0u) ? ADV_FLAG_FAULT : 0u;    /* bit 4 */
+    flags |= (r->reg2Live == (uint8_t)BMS_AFE_REG2_LIVE_ON) ? ADV_FLAG_REG2_ON : 0u; /* bit 5 */
+    flags |= (r->state != (uint8_t)BMS_AFE_ST_RUN) ? ADV_FLAG_AFE_DOWN : 0u;         /* bit 6 */
+    /* [1] chart state (0..14, else 15) in bits 3..0, flags in bits 7..4 */
     out[1] =
         (uint8_t)(((r->model.batteryState < ADV_STATE_UNKNOWN) ? r->model.batteryState : ADV_STATE_UNKNOWN) | flags);
+    /* [2] SOC 0..100 once the estimator has 20 valid readings */
     out[2] = ((r->model.ready != 0u) && (r->model.socPercent <= 100u)) ? r->model.socPercent : ADV_SOC_UNKNOWN;
+    /* [3..4] stack in 10 mV: 16 bits reach 655 V (14S max 61 V) */
     Adv_Put16(&out[3], (uint16_t)(((r->stackMv / 10u) > 0xFFFFu) ? 0xFFFFu : (r->stackMv / 10u)));
 
-    if (r->ntcMeasured == true)
+    if (r->ntcMeasured == true) /* NTC values valid */
     {
         /* Measured pins as telemetry 0xAA mask 0x3D: TS2 (index 1) is disabled. */
         for (channel = 0u; channel < (uint8_t)(sizeof(r->ntcDc) / sizeof(r->ntcDc[0])); channel++)
         {
-            if (channel != 1u)
+            if (channel != 1u) /* skip TS2 */
             {
                 minDc = (r->ntcDc[channel] < minDc) ? r->ntcDc[channel] : minDc;
                 maxDc = (r->ntcDc[channel] > maxDc) ? r->ntcDc[channel] : maxDc;
             }
         }
 
-        out[7] = Adv_Degrees(minDc);
-        out[8] = Adv_Degrees(maxDc);
+        out[7] = Adv_Degrees(minDc); /* [7] whole degC, signed */
+        out[8] = Adv_Degrees(maxDc); /* [8] */
     }
 
-    for (channel = 0u; channel < BMS_AFE_CHANNELS; channel++)
+    for (channel = 0u; channel < BMS_AFE_CHANNELS; channel++) /* lowest/highest of the used cells */
     {
-        if ((r->cellMap & (1u << channel)) != 0u)
+        if ((r->cellMap & (1u << channel)) != 0u) /* used on this pack */
         {
             uint16_t mv = (r->channelMv[channel] > 0) ? (uint16_t)r->channelMv[channel] : 0u;
             minMv = (mv < minMv) ? mv : minMv;
@@ -160,15 +172,16 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
         }
     }
 
-    Adv_Put16(&out[9], (minMv == 0xFFFFu) ? 0u : minMv);
-    Adv_Put16(&out[11], maxMv);
-    Adv_Put16(&out[13], (uint16_t)r->activeAfeFaults);
+    Adv_Put16(&out[9], (minMv == 0xFFFFu) ? 0u : minMv); /* [9..10] lowest cell, mV (0 = none) */
+    Adv_Put16(&out[11], maxMv);                          /* [11..12] highest cell, mV         */
+    Adv_Put16(&out[13], (uint16_t)r->activeAfeFaults);   /* [13..14] fault map bits 0..15     */
 }
 
 /*============================================================================*/
 /*                                PUBLISHER                                   */
 /*============================================================================*/
 
+/* Saturating counter increment. */
 static void Adv_Count(uint16_t *counter)
 {
     if (*counter < 0xFFFFu)
@@ -186,7 +199,7 @@ static void Adv_Publish(void)
      * bleAlreadyInRequestedMode: it was off; the load leaves it off. */
     prepared = GapAdv_prepareLoadByHandle(adv_handle, GAP_ADV_FREE_OPTION_DONT_FREE);
 
-    if ((prepared != SUCCESS) && (prepared != bleAlreadyInRequestedMode))
+    if ((prepared != SUCCESS) && (prepared != bleAlreadyInRequestedMode)) /* refused: nothing opened */
     {
         adv_stats.lastStatus = (uint8_t)prepared;
         Adv_Count(&adv_stats.failures);
@@ -194,13 +207,13 @@ static void Adv_Publish(void)
         return;
     }
 
-    /* The stack no longer reads the buffer: edit, then hand it back. */
+    /* The stack no longer reads the buffer: edit, then hand it back (27 bytes). */
     (void)memcpy(&adv_live[ADV_PAYLOAD_AT], adv_stage, BMS_ADV_PAYLOAD_LEN);
     status = GapAdv_loadByHandle(adv_handle, GAP_ADV_DATA_TYPE_ADV, BMS_ADV_DATA_LEN, adv_live);
 
-    if (status == SUCCESS)
+    if (status == SUCCESS) /* accepted; advertising re-enabled by the stack if prepare stopped it */
     {
-        adv_loadedOnce = true;
+        adv_loadedOnce = true; /* our buffer is now the set's data */
         adv_dirty = false;
         Adv_Count(&adv_stats.published);
 
@@ -214,7 +227,7 @@ static void Adv_Publish(void)
     Adv_Count(&adv_stats.failures);
     (void)ADV_ABORT_LOAD();
 
-    if (prepared == SUCCESS)
+    if (prepared == SUCCESS) /* prepare had stopped advertising: start it again */
     {
         if (GapAdv_enable(adv_handle, GAP_ADV_ENABLE_OPTIONS_USE_MAX, 0u) == SUCCESS)
         {
@@ -226,16 +239,19 @@ static void Adv_Publish(void)
 /* Scan response with the staged name. @return false if refused (retried). */
 static bool Adv_PublishName(void)
 {
+    /* After the name, exactly as SysConfig's scanResData1 (9 bytes):
+     * TX power AD [0x02, 0x0A, 0 dBm], connection interval AD
+     * [0x05, 0x12, min 80 lo/hi, max 104 lo/hi] (x 1.25 ms = 100..130 ms). */
     static const uint8_t tail[ADV_SCAN_TAIL_LEN] = {
         0x02u, GAP_ADTYPE_POWER_LEVEL, 0x00u, 0x05u, GAP_ADTYPE_PERIPHERAL_CONN_INTERVAL_RANGE, 80u, 0u, 104u, 0u,
     };
-    bStatus_t prepared;
-    bStatus_t status;
-    uint8_t length = (uint8_t)strlen(adv_name);
+    bStatus_t prepared;                         /* prepare result (was advertising on?) */
+    bStatus_t status;                           /* load result                          */
+    uint8_t length = (uint8_t)strlen(adv_name); /* 1..20 (checked in BmsAdv_SetName)    */
 
     prepared = GapAdv_prepareLoadByHandle(adv_handle, GAP_ADV_FREE_OPTION_DONT_FREE);
 
-    if ((prepared != SUCCESS) && (prepared != bleAlreadyInRequestedMode))
+    if ((prepared != SUCCESS) && (prepared != bleAlreadyInRequestedMode)) /* refused: retried next pass */
     {
         adv_stats.lastStatus = (uint8_t)prepared;
         Adv_Count(&adv_stats.failures);
@@ -243,14 +259,14 @@ static bool Adv_PublishName(void)
         return false;
     }
 
-    adv_scan[0] = (uint8_t)(length + 1u);
-    adv_scan[1] = GAP_ADTYPE_LOCAL_NAME_COMPLETE;
-    (void)memcpy(&adv_scan[2], adv_name, length);
-    (void)memcpy(&adv_scan[2u + length], tail, sizeof(tail));
-    adv_scanLen = (uint8_t)(2u + length + sizeof(tail));
+    adv_scan[0] = (uint8_t)(length + 1u);                     /* name AD length: type + name      */
+    adv_scan[1] = GAP_ADTYPE_LOCAL_NAME_COMPLETE;             /* 0x09                             */
+    (void)memcpy(&adv_scan[2], adv_name, length);             /* the name, no terminator          */
+    (void)memcpy(&adv_scan[2u + length], tail, sizeof(tail)); /* TX power + interval, 9 bytes     */
+    adv_scanLen = (uint8_t)(2u + length + sizeof(tail));      /* 12..31 bytes                     */
     status = GapAdv_loadByHandle(adv_handle, GAP_ADV_DATA_TYPE_SCAN_RSP, adv_scanLen, adv_scan);
 
-    if (status == SUCCESS)
+    if (status == SUCCESS) /* the new name is in the air */
     {
         Adv_Count(&adv_stats.published);
 
@@ -261,7 +277,7 @@ static bool Adv_PublishName(void)
     Adv_Count(&adv_stats.failures);
     (void)ADV_ABORT_LOAD();
 
-    if (prepared == SUCCESS)
+    if (prepared == SUCCESS) /* prepare had stopped advertising: start it again */
     {
         if (GapAdv_enable(adv_handle, GAP_ADV_ENABLE_OPTIONS_USE_MAX, 0u) == SUCCESS)
         {
@@ -275,31 +291,32 @@ static bool Adv_PublishName(void)
 /* Interval change: TI requires the set disabled for GapAdv_setParam. */
 static void Adv_ApplyInterval(void)
 {
+    /* x 0.625 ms: 160 = 100 ms, 2056 = 1285 ms. TI's parameter is a uint32_t. */
     uint32_t interval = (adv_slowWanted == true) ? BMS_ADV_INTERVAL_SLOW : BMS_ADV_INTERVAL_FAST;
-    bStatus_t status;
-    bool applied;
+    bStatus_t status; /* last GAP status */
+    bool applied;     /* every step accepted so far */
 
     status = GapAdv_disable(adv_handle);
-    applied = (status == SUCCESS) || (status == bleAlreadyInRequestedMode);
+    applied = (status == SUCCESS) || (status == bleAlreadyInRequestedMode); /* already off is fine */
 
-    if (applied == true)
+    if (applied == true) /* minimum interval */
     {
         status = GapAdv_setParam(adv_handle, GAP_ADV_PARAM_PRIMARY_INTERVAL_MIN, &interval);
         applied = (status == SUCCESS);
     }
 
-    if (applied == true)
+    if (applied == true) /* maximum interval, the same: a fixed interval */
     {
         status = GapAdv_setParam(adv_handle, GAP_ADV_PARAM_PRIMARY_INTERVAL_MAX, &interval);
         applied = (status == SUCCESS);
     }
 
-    if (applied == false)
+    if (applied == false) /* refused: counted, retried on the next pass */
     {
         adv_stats.lastStatus = (uint8_t)status;
         Adv_Count(&adv_stats.failures);
     }
-    else
+    else /* both set */
     {
         adv_slowApplied = adv_slowWanted;
         adv_stats.slow = (adv_slowApplied == true) ? 1u : 0u;
@@ -309,14 +326,16 @@ static void Adv_ApplyInterval(void)
     (void)GapAdv_enable(adv_handle, GAP_ADV_ENABLE_OPTIONS_USE_MAX, 0u);
 }
 
+/* BLE task: request the slow (low power) or normal interval. */
 void BmsAdv_SetSlow(bool slow)
 {
     adv_slowWanted = slow;
 }
 
+/* BLE task: stage a name for the scan response (published when disconnected). */
 void BmsAdv_SetName(const char *name)
 {
-    size_t length;
+    size_t length; /* characters, without the terminator */
 
     if (name == NULL)
     {
@@ -325,16 +344,17 @@ void BmsAdv_SetName(const char *name)
 
     length = strlen(name);
 
-    if ((length == 0u) || (length > BMS_ADV_NAME_MAX))
+    if ((length == 0u) || (length > BMS_ADV_NAME_MAX)) /* must fit the 31-byte scan response */
     {
-        return;
+        return; /* keep the last good name */
     }
 
-    (void)memset(adv_name, 0, sizeof(adv_name));
+    (void)memset(adv_name, 0, sizeof(adv_name)); /* terminator guaranteed */
     (void)memcpy(adv_name, name, length);
     adv_nameDirty = true;
 }
 
+/* BLE task: the advertising set exists (Peripheral_start). */
 void BmsAdv_Attach(uint8_t advHandle)
 {
     adv_handle = advHandle;
@@ -344,7 +364,7 @@ void BmsAdv_Attach(uint8_t advHandle)
 
 void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connected, uint32_t nowMs)
 {
-    if ((adv_attached == false) || (connected == true))
+    if ((adv_attached == false) || (connected == true)) /* no set yet, or a central: nothing to advertise */
     {
         return;
     }
@@ -357,6 +377,7 @@ void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connecte
         return;
     }
 
+    /* Rate limit, failed attempts included: 2 s awake, 5 s (one reading) in low power. */
     if ((adv_tried == true) &&
         ((uint32_t)(nowMs - adv_lastMs) < ((adv_slowApplied == true) ? BMS_ADV_SLOW_PERIOD_MS : BMS_ADV_MIN_PERIOD_MS)))
     {
@@ -368,13 +389,14 @@ void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connecte
     {
         adv_lastMs = nowMs;
         adv_tried = true;
-        adv_nameDirty = (Adv_PublishName() == false);
+        adv_nameDirty = (Adv_PublishName() == false); /* stays dirty until accepted */
 
         return;
     }
 
-    BmsAdv_Encode(adv_stage, r, periphFaults);
+    BmsAdv_Encode(adv_stage, r, periphFaults); /* the payload as it should be */
 
+    /* Same as what is in the air (and the last load was accepted): nothing to do. */
     if ((adv_loadedOnce == true) && (adv_dirty == false) &&
         (memcmp(adv_stage, &adv_live[ADV_PAYLOAD_AT], BMS_ADV_PAYLOAD_LEN) == 0))
     {
@@ -386,6 +408,7 @@ void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connecte
     Adv_Publish();
 }
 
+/* Counters for frame 0xAD. */
 void BmsAdv_GetStats(BmsAdv_Stats *out)
 {
     if (out != NULL)

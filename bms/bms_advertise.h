@@ -78,6 +78,7 @@ void BmsAdv_Attach(uint8_t advHandle);
  */
 void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connected, uint32_t nowMs);
 
+/* Copy advertising publication counters for the diagnostics page. */
 void BmsAdv_GetStats(BmsAdv_Stats *out);
 
 /**

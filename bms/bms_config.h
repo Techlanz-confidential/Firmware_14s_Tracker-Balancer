@@ -61,28 +61,41 @@ extern "C"
 typedef struct
 {
     uint32_t maxChargeCurrentMa; /**< Informational: no shunt here.      */
+    /* Informational discharge current limit in milliamperes on the voltage-only board. */
     uint32_t maxDischargeCurrentMa;
     uint32_t autoStorageMinutes; /**< 0 disables.                        */
     int32_t currentCalClampMa;   /**< Meter reading (shunt calibration). */
     int32_t currentCalAfeMa;     /**< AFE reading at that point.         */
+    /* Configured pack capacity in milliampere-hours. */
     uint16_t capacityMah;
     uint16_t balStartMv; /**< Stored; balancing stays disabled.  */
+    /* Stored stop threshold for the cell voltage spread in millivolts. */
     uint16_t balStopMv;
+    /* Stored balancing margin in millivolts. */
     uint16_t balMarginMv;
+    /* Stored minimum cell voltage for balancing, in millivolts. */
     uint16_t balMinCellMv;
+    /* Storage target per cell, in millivolts. */
     uint16_t storageMv;
     uint16_t lvl1LandingDv; /**< Pack, 0.1 V.                       */
+    /* Second pack landing threshold, in tenths of a volt. */
     uint16_t lvl2LandingDv;
     int16_t cellOffsetMv[BMS_CFG_CELLS]; /**< Trim, +-10 mV.                     */
     int16_t packOffsetMv;                /**< Trim, +-10 mV.                     */
     uint16_t shuntUohmX10;               /**< 0.1 uOhm.                          */
     uint16_t ntcNominalR[BMS_CFG_NTCS];  /**< R25, ohm.                          */
+    /* Configured cell internal resistance in milliohms. */
     uint16_t cellIrMilliOhm;
+    /* One signed temperature trim in whole degrees Celsius per NTC input. */
     int8_t ntcOffsetC[BMS_CFG_NTCS];
     uint8_t ntcEnabledMask; /**< Bit n: NTC n fitted.               */
+    /* Configured number of series cells. */
     uint8_t cellCount;
+    /* Fixed-width, NUL-terminated pack chemistry label. */
     char chemistry[BMS_CFG_CHEMISTRY_LEN];
+    /* NUL-terminated BLE name, including the required product prefix. */
     char deviceName[BMS_CFG_NAME_LEN];
+    /* NUL-terminated pack identifier. */
     char batteryId[BMS_CFG_BATTERY_ID_LEN];
     char password[BMS_CFG_PASSWORD_LEN]; /**< Never sent over BLE.               */
     uint8_t reserved[5];                 /**< Zero.                              */
@@ -160,6 +173,7 @@ typedef struct
 /** @brief BLE task, once at start. @return where the record came from. */
 BmsThresholds_Source BmsConfig_Load(void);
 
+/* Fill caller storage with factory defaults without committing them. */
 void BmsConfig_Defaults(BmsConfig *out);
 
 /** @brief Whole-record check; @p t (may be NULL) for the cross-checks against the thresholds. */
@@ -176,6 +190,7 @@ BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *da
 
 /** @brief Submit (validate, then wait for SW1) or discard the staged copy. */
 BmsConfig_Answer BmsConfig_Submit(const BmsThresholds *t, uint32_t nowMs);
+/* End the edit session without committing staged fields. */
 void BmsConfig_Discard(void);
 
 /**
@@ -188,6 +203,7 @@ bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected);
 /** @brief True while a submitted change waits for SW1 (state chart input). */
 bool BmsConfig_Awaiting(void);
 
+/* Snapshot the live generation, CRC and remaining confirmation window for the GUI. */
 void BmsConfig_GetStatus(BmsConfig_Status *out, uint32_t nowMs);
 
 #ifdef __cplusplus

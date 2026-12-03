@@ -10,7 +10,9 @@
 
 #define BMS_TLM_PERIOD_MS (333u)
 
+/* Static storage is shared for the life of the single telemetry service. */
 static ClockP_Struct bmsTlm_clock;
+/* Set before posting from the interrupt; cleared when task service finishes or posting fails. */
 static volatile bool bmsTlm_tickPending;
 static void BmsTlm_Service(void);
 
@@ -44,10 +46,13 @@ static inline void BmsTlm_SetClockPeriod(uint32_t periodMs)
 {
     ClockP_Handle clock = ClockP_handle(&bmsTlm_clock);
     uint32_t tickUs = ClockP_getSystemTickPeriod();
+    /* Round up to whole ClockP ticks so service never fires earlier than requested. */
     uint32_t ticks = (periodMs * 1000u + tickUs - 1u) / tickUs;
 
     ClockP_stop(clock);
+    /* Reload interval for subsequent callbacks. */
     ClockP_setPeriod(clock, ticks);
+    /* Initial interval on restart, including the first tick after a power-mode change. */
     ClockP_setTimeout(clock, ticks);
     ClockP_start(clock);
 }
@@ -57,6 +62,7 @@ static bool BmsTlm_StartClock(void)
     ClockP_Params params;
     ClockP_Params_init(&params);
     uint32_t tickUs = ClockP_getSystemTickPeriod();
+    /* ClockP takes ticks here. A Boolean periodic flag would reload after one tick. */
     params.period = (BMS_TLM_PERIOD_MS * 1000u + tickUs - 1u) / tickUs;
     params.startFlag = true;
     return ClockP_construct(&bmsTlm_clock, BmsTlm_ClockTick, params.period, &params) != NULL;

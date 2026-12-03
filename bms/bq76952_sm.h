@@ -107,6 +107,7 @@ typedef enum
 /** One finished measurement cycle (published by bms_core.c). */
 typedef struct
 {
+    /** One bit per populated VC channel, in the order used by channelMv. */
     uint16_t cellMap;
     BmsModel_Result model;               /* populated by the core on publication */
     int16_t channelMv[BMS_AFE_CHANNELS]; /**< VC1..VC16, mV (raw, signed).           */
@@ -153,6 +154,7 @@ const BmsAfe_Reading *BmsAfe_Latest(void);
 
 /** @brief BLE task: true while the engine waits for the I2C driver to be reopened. */
 bool BmsAfe_NeedsRecovery(void);
+/** Retry and bus-recovery flags, active and latched, for peripheral telemetry. */
 uint8_t BmsAfe_FaultBits(void);
 
 /** @brief BLE task: close the I2C driver, free a held bus, reopen. */
@@ -184,6 +186,7 @@ uint32_t BmsAfe_TakeFaultEdges(void);
  *        100 ms. Off: SLEEP_DISABLE, 100 ms again. Taken at the next cycle.
  */
 void BmsAfe_SetLowPower(bool lowPower);
+/** Current acquisition schedule. Read Battery Status bit 15 separately for actual silicon sleep. */
 bool BmsAfe_LowPower(void);
 
 /**

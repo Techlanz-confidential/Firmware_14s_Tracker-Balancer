@@ -37,6 +37,7 @@ bool BmsCore_Start(const BmsThresholds *thresholds);
  */
 bool BmsCore_GetReading(BmsAfe_Reading *out);
 
+/* Duration of the current debounced SW1 hold in whole seconds. */
 uint16_t BmsCore_ButtonSeconds(void);
 /** @brief Debounced SW1 presses since start (30 ms debounce), any task. */
 uint32_t BmsCore_ButtonPresses(void);
@@ -46,13 +47,17 @@ bool BmsCore_LowPower(void);
 
 /** @brief One-shot waits armed since start (diagnostics: the MCU really waits). */
 uint32_t BmsCore_Waits(void);
+/* Saturating count of falling edges observed while ALERT is enabled. */
 uint32_t BmsCore_AlertEdges(void);
+/* Publish the GAP link state to the acquisition engine. Connecting requests a wake. */
 void BmsCore_SetConnected(bool connected);
+/* True after the sampling timer has been constructed. */
 bool BmsCore_IsRunning(void);
 
 /** @brief Milliseconds since BmsCore_Start (10 ms resolution). */
 uint32_t BmsCore_UptimeMs(void);
 uint32_t BmsCore_UptimeSeconds(void);
+/* Longest measured software-interrupt invocation, including preemption, in microseconds. */
 uint32_t BmsCore_PeakSwiUs(void);
 
 /**

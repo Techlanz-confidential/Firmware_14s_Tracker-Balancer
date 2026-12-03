@@ -5,6 +5,7 @@
 #ifndef BMS_VERSION_H
 #define BMS_VERSION_H
 
+/* Three version components share the configuration-summary frame with the protocol revision. */
 #define BMS_FW_VERSION_MAJOR (0u)
 #define BMS_FW_VERSION_MINOR (5u)
 #define BMS_FW_VERSION_PATCH (0u)

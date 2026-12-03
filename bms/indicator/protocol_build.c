@@ -58,7 +58,9 @@ static uint8_t cell_count_allowed(uint8_t count)
  */
 static void put_u16(uint8_t *out, uint16_t value)
 {
+    /* Low byte of the little-endian word at the caller-selected field offset. */
     out[0] = (uint8_t)(value & PB_LOW_BYTE);
+    /* High byte occupies the next wire byte. */
     out[1] = (uint8_t)(value >> PB_BYTE_BITS);
 }
 
@@ -71,9 +73,13 @@ static void put_u16(uint8_t *out, uint16_t value)
  */
 static void put_header(uint8_t *out, uint8_t type, uint8_t length, uint8_t counter)
 {
+    /* Byte 0 selects the receiver layout. */
     out[PB_OFFSET_VERSION] = PB_VERSION;
+    /* Byte 1 selects LOAD. */
     out[PB_OFFSET_TYPE] = type;
+    /* Byte 2 counts the complete frame including the trailing CRC. */
     out[PB_OFFSET_LENGTH] = length;
+    /* Byte 3 lets a repeated refresh retain the current display screen. */
     out[PB_OFFSET_COUNTER] = counter;
 }
 
@@ -121,26 +127,42 @@ uint8_t protocol_build_load(const protocol_load_t *load, uint8_t counter, uint8_
 
     if (cell_count_allowed(load->cell_count) != 0U)
     {
+        /* 21 fixed bytes, two bytes per cell, and one trailing CRC byte. */
         length = (uint8_t)(PB_LOAD_BASE_LENGTH + (PB_WORD_SIZE * load->cell_count));
         put_header(out, PB_TYPE_LOAD, length, counter);
+        /* Byte 4 controls how many two-byte cell values follow the header. */
         out[PB_OFFSET_CELL_COUNT] = load->cell_count;
+        /* Byte 5 is SOC in percent. */
         out[PB_OFFSET_SOC] = load->soc_percent;
+        /* Byte 6 is SOH in percent. */
         out[PB_OFFSET_SOH] = load->soh_percent;
+        /* Bytes 7-8 carry pack voltage in centivolts. */
         put_u16(&out[PB_OFFSET_PACK_VOLTAGE], load->pack_voltage_cv);
+        /* Bytes 9-10 carry the cycle count. */
         put_u16(&out[PB_OFFSET_CYCLES], load->cycle_count);
+        /* Byte 11 preserves the signed whole-degree maximum temperature. */
         out[PB_OFFSET_TEMP_MAX] = (uint8_t)load->temp_max_c;
+        /* Byte 12 preserves the signed whole-degree minimum temperature. */
         out[PB_OFFSET_TEMP_MIN] = (uint8_t)load->temp_min_c;
+        /* Bytes 13-14 carry the cell voltage spread in centivolts. */
         put_u16(&out[PB_OFFSET_IMBALANCE], load->imbalance_cv);
+        /* Byte 15 packs charging, BLE connected and update active into bits 0, 1 and 2. */
         out[PB_OFFSET_STATUS] = (uint8_t)((load->charging & 1U) | ((load->ble_connected & 1U) << PB_STATUS_BLE_SHIFT) |
                                           ((load->ota_active & 1U) << PB_STATUS_UPDATE_SHIFT));
+        /* Byte 18 is the update progress percentage. */
         out[PB_OFFSET_UPDATE_PERCENT] = load->ota_percent;
+        /* Byte 19 is the software major version. */
         out[PB_OFFSET_SW_MAJOR] = load->sw_version_major;
+        /* Byte 20 is the software minor version. */
         out[PB_OFFSET_SW_MINOR] = load->sw_version_minor;
+        /* Bytes 16-17 carry the estimated minutes remaining. */
         put_u16(&out[PB_OFFSET_TIME_TO_FULL], load->time_to_full_min);
         for (index = 0U; index < load->cell_count; index++)
         {
+            /* Two bytes per cell starting at byte 21, in centivolts. */
             put_u16(&out[PB_OFFSET_CELLS + (PB_WORD_SIZE * index)], load->cell_voltage_cv[index]);
         }
+        /* The last byte covers every preceding byte, including the header. */
         out[length - 1U] = protocol_crc8(out, (uint8_t)(length - 1U));
     }
     return length;

@@ -104,8 +104,10 @@ bool BmsFaultLog_Write(const BmsAfe_Reading *reading, uint64_t epoch, uint32_t n
  *        BmsFaultLog_Release. @return NULL if missing or damaged.
  */
 const BmsFaultLog_Record *BmsFaultLog_Read(uint8_t age);
+/* Release the shared read buffer when the final page is sent or the client disconnects. */
 void BmsFaultLog_Release(void);
 
+/* Copy the counters and token state for diagnostics without reading flash. */
 void BmsFaultLog_GetSummary(BmsFaultLog_Summary *out);
 
 #ifdef __cplusplus

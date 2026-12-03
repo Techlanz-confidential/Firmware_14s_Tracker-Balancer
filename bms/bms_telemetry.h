@@ -92,6 +92,8 @@
  * 4 covDelayMs, 5 cuvDelayMs, 6 fullChargeMv, 7 otTripDc, 8 otClearDc,
  * 9 utTripDc, 10 utClearDc, 11 cellMap.
  */
+/* The central assembles the sequenced cell pages before displaying a pack snapshot.
+ * Memory, model, fault and command pages share the same notification characteristic. */
 #ifndef BMS_TELEMETRY_H
 #define BMS_TELEMETRY_H
 
