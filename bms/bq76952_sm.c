@@ -126,7 +126,8 @@ typedef enum
     AFE_OP_SUB_CMD,         /* command-only subcommand @addr */
     AFE_OP_SUB_READ,        /* subcommand or data-memory read, @len bytes */
     AFE_OP_RAM_WRITE,       /* data-memory write of @len (1 or 2) bytes */
-    AFE_OP_WAIT_CFG         /* poll Battery Status until CFGUPDATE == @data[0] */
+    AFE_OP_WAIT_CFG,        /* poll Battery Status until CFGUPDATE == @data[0] */
+    AFE_OP_DIRECT_WRITE     /* write @len (2) bytes to direct command @addr */
 } Afe_OpKind;
 
 typedef struct
@@ -246,6 +247,7 @@ static bool afe_slowCycle;
 
 /* Low power: requested by the BLE task, taken at a cycle boundary. */
 static volatile bool afe_lowPowerReq;
+static volatile bool afe_readNow; /* ALERT in low power: read at once */
 static bool afe_lowPower;
 static uint8_t afe_cfgAttempts;
 static bool afe_exitOnly; /* settings would not verify: only leave CONFIG_UPDATE */
@@ -568,6 +570,7 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
         switch (afe_op.kind)
         {
             case AFE_OP_DIRECT_READ:
+            case AFE_OP_DIRECT_WRITE:
                 return AFE_RUN_DONE;
 
             case AFE_OP_SUB_CMD:
@@ -678,6 +681,13 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
             afe_tx[0] = (uint8_t)afe_op.addr;
 
             return Afe_StartOrFail(tick, 1u, afe_op.len);
+
+        case AFE_OP_DIRECT_WRITE:
+            afe_tx[0] = (uint8_t)afe_op.addr;
+            afe_tx[1] = afe_op.data[0];
+            afe_tx[2] = afe_op.data[1];
+
+            return Afe_StartOrFail(tick, 3u, 0u);
 
         case AFE_OP_SUB_CMD:
             if (afe_phase == 0u)
@@ -916,6 +926,22 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
         case 6u:
             Afe_Set(op, AFE_OP_DIRECT_READ, 0x0Au, 8u); /* PF Alert/Status A..D */
             return true;                                /* reached only after the two slow-cycle reads */
+
+        case 7u:
+            /* Alarm Status latches (TRM 12.2: Safety/PF flags with the default
+             * mask 0xF800) and holds ALERT low until cleared by writing 1s.
+             * Clear exactly what was read, so the next new fault gives a new
+             * ALERT edge (it wakes the board from low power). */
+            if (afe_work.alarmStatus != 0u)
+            {
+                Afe_Set(op, AFE_OP_DIRECT_WRITE, AFE_CMD_ALARM_STATUS, 2u);
+                op->data[0] = (uint8_t)afe_work.alarmStatus;
+                op->data[1] = (uint8_t)(afe_work.alarmStatus >> 8);
+
+                return true;
+            }
+
+            return false;
         default:
             return false;
     }
@@ -1531,7 +1557,8 @@ uint32_t BmsAfe_IdleTicks(uint32_t tick)
 
     /* Idle only between measurement cycles, with nothing requested or in flight. */
     if ((afe_state != BMS_AFE_ST_RUN) || (afe_opActive != 0u) || (afe_seq != 0u) || (afe_xferPending == true) ||
-        (afe_stagedPending == true) || (afe_reg2Request != AFE_REG2_REQ_NONE) || (afe_lowPowerReq != afe_lowPower))
+        (afe_stagedPending == true) || (afe_reg2Request != AFE_REG2_REQ_NONE) || (afe_lowPowerReq != afe_lowPower) ||
+        (afe_readNow == true))
     {
         return 0u;
     }
@@ -1539,6 +1566,11 @@ uint32_t BmsAfe_IdleTicks(uint32_t tick)
     left = (int32_t)(afe_nextCycle - tick);
 
     return (left > 0) ? (uint32_t)left : 0u;
+}
+
+void BmsAfe_ReadNow(void)
+{
+    afe_readNow = true; /* one byte; any context */
 }
 
 bool BmsAfe_LowPower(void)
@@ -1730,6 +1762,12 @@ bool BmsAfe_Step(uint32_t tick)
                     {
                         Afe_Enter(BMS_AFE_ST_REG2);
                         break;
+                    }
+
+                    if ((afe_seq == 0u) && (afe_readNow == true))
+                    {
+                        afe_readNow = false;
+                        afe_nextCycle = tick; /* ALERT: do not wait out the 5 s period */
                     }
 
                     if ((afe_seq == 0u) && (Afe_Reached(tick, afe_nextCycle) == false))
