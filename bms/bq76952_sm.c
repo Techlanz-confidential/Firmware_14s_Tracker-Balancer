@@ -247,7 +247,6 @@ static bool afe_slowCycle;
 
 /* Low power: requested by the BLE task, taken at a cycle boundary. */
 static volatile bool afe_lowPowerReq;
-static volatile bool afe_readNow; /* ALERT in low power: read at once */
 static bool afe_lowPower;
 static uint8_t afe_cfgAttempts;
 static bool afe_exitOnly; /* settings would not verify: only leave CONFIG_UPDATE */
@@ -931,7 +930,7 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
             /* Alarm Status latches (TRM 12.2: Safety/PF flags with the default
              * mask 0xF800) and holds ALERT low until cleared by writing 1s.
              * Clear exactly what was read, so the next new fault gives a new
-             * ALERT edge (it wakes the board from low power). */
+             * ALERT edge and ALERT is not held low (pull-up current). */
             if (afe_work.alarmStatus != 0u)
             {
                 Afe_Set(op, AFE_OP_DIRECT_WRITE, AFE_CMD_ALARM_STATUS, 2u);
@@ -1557,8 +1556,7 @@ uint32_t BmsAfe_IdleTicks(uint32_t tick)
 
     /* Idle only between measurement cycles, with nothing requested or in flight. */
     if ((afe_state != BMS_AFE_ST_RUN) || (afe_opActive != 0u) || (afe_seq != 0u) || (afe_xferPending == true) ||
-        (afe_stagedPending == true) || (afe_reg2Request != AFE_REG2_REQ_NONE) || (afe_lowPowerReq != afe_lowPower) ||
-        (afe_readNow == true))
+        (afe_stagedPending == true) || (afe_reg2Request != AFE_REG2_REQ_NONE) || (afe_lowPowerReq != afe_lowPower))
     {
         return 0u;
     }
@@ -1566,11 +1564,6 @@ uint32_t BmsAfe_IdleTicks(uint32_t tick)
     left = (int32_t)(afe_nextCycle - tick);
 
     return (left > 0) ? (uint32_t)left : 0u;
-}
-
-void BmsAfe_ReadNow(void)
-{
-    afe_readNow = true; /* one byte; any context */
 }
 
 bool BmsAfe_LowPower(void)
@@ -1762,12 +1755,6 @@ bool BmsAfe_Step(uint32_t tick)
                     {
                         Afe_Enter(BMS_AFE_ST_REG2);
                         break;
-                    }
-
-                    if ((afe_seq == 0u) && (afe_readNow == true))
-                    {
-                        afe_readNow = false;
-                        afe_nextCycle = tick; /* ALERT: do not wait out the 5 s period */
                     }
 
                     if ((afe_seq == 0u) && (Afe_Reached(tick, afe_nextCycle) == false))

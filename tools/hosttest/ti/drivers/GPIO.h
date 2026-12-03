@@ -12,3 +12,4 @@ typedef void (*GPIO_CallbackFxn)(uint_least8_t index);
 void GPIO_setCallback(unsigned pin, GPIO_CallbackFxn fxn);
 void GPIO_clearInt(unsigned pin);
 void GPIO_enableInt(unsigned pin);
+void GPIO_disableInt(unsigned pin);

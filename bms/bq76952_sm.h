@@ -186,9 +186,6 @@ uint32_t BmsAfe_TakeFaultEdges(void);
 void BmsAfe_SetLowPower(bool lowPower);
 bool BmsAfe_LowPower(void);
 
-/** @brief Any context (ALERT interrupt): start the next reading at once. */
-void BmsAfe_ReadNow(void);
-
 /**
  * @brief BMS software interrupt: 10 ms ticks until the engine next needs to
  *        run, or 0 if it is busy now (the core keeps its 10 ms tick then).

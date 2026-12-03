@@ -55,11 +55,13 @@
 
 static ClockP_Struct core_clock;
 static bool core_running;
-static uint32_t core_clockPeriod;    /* ClockP ticks per 10 ms */
-static uint64_t core_startTicks;     /* ClockP system ticks at start */
-static bool core_waiting;            /* one-shot to the next reading armed */
-static bool core_lowPowerWanted;     /* last request given to the engine */
-static volatile uint32_t core_waits; /* one-shot waits armed (diagnostics) */
+static uint32_t core_clockPeriod;       /* ClockP ticks per 10 ms */
+static uint64_t core_startTicks;        /* ClockP system ticks at start */
+static bool core_waiting;               /* one-shot to the next reading armed */
+static bool core_lowPowerWanted;        /* last request given to the engine */
+static volatile uint32_t core_waits;    /* one-shot waits armed (diagnostics) */
+static GPIO_PinConfig core_alertConfig; /* ALERT's SysConfig setting, restored on waking */
+static bool core_alertParked;           /* ALERT pin off while in low power */
 static SwiP_Struct core_swi;
 static volatile bool core_connected;
 static volatile uint32_t core_tick;
@@ -70,8 +72,7 @@ static volatile uint32_t core_buttonPresses; /* debounced presses since start */
 static uint32_t core_buttonChangeTick, core_pressedTick;
 static bool core_rawPressed, core_pressed;
 
-/* ALERT falling edge (AFE alarm: a new safety or permanent-fail flag). In low
- * power read the AFE at once instead of at the next 5 s reading. */
+/* ALERT falling edge (AFE alarm: a new safety or permanent-fail flag), awake only. */
 static void Core_AlertEdge(uint_least8_t index)
 {
     (void)index;
@@ -79,12 +80,6 @@ static void Core_AlertEdge(uint_least8_t index)
     if (core_alertEdges < UINT32_MAX)
     {
         core_alertEdges++;
-    }
-
-    if (BmsAfe_LowPower() == true)
-    {
-        BmsAfe_ReadNow();
-        SwiP_post(&core_swi);
     }
 }
 
@@ -192,11 +187,41 @@ static void Core_WaitTicks(uint32_t ticks)
     core_waits++;
 }
 
+/*
+ * ALERT is not used in low power: the 5 s readings see any fault, and the AFE
+ * protects by itself. Parked (interrupt off, input buffer off, no pull) it
+ * cannot wake the MCU (TI enables standby wake-up on input pins) and its
+ * pull-up draws nothing while the AFE holds ALERT low. Restored on waking.
+ */
+static void Core_ParkAlert(bool park)
+{
+    if (park == core_alertParked)
+    {
+        return;
+    }
+
+    if (park == true)
+    {
+        GPIO_disableInt(CONFIG_GPIO_ALERT_IN);
+        GPIO_setConfig(CONFIG_GPIO_ALERT_IN, GPIO_CFG_NO_DIR);
+    }
+    else
+    {
+        GPIO_setConfig(CONFIG_GPIO_ALERT_IN, core_alertConfig);
+        GPIO_clearInt(CONFIG_GPIO_ALERT_IN);
+        GPIO_enableInt(CONFIG_GPIO_ALERT_IN);
+    }
+
+    core_alertParked = park;
+}
+
 /* After each engine step: keep the 10 ms tick, or sleep to the next reading. */
 static void Core_PlanClock(void)
 {
     uint32_t idle = BmsAfe_IdleTicks(core_tick);
     bool buttonUp = (core_rawPressed == false) && (core_pressed == false);
+
+    Core_ParkAlert(BmsAfe_LowPower());
 
     if ((BmsAfe_LowPower() == true) && (idle >= BMS_CORE_MIN_WAIT) && (buttonUp == true))
     {
@@ -231,12 +256,11 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
                        core_buttonSeconds, &core_model);
         core_haveReading = true;
 
-        /* Chart in Sleep (wrapper reads its output), no central and no active AFE
-         * fault: low power. The generated chart has no fault input, so it can
-         * return to Sleep with a fault still active; the board then stays at
-         * 100 ms readings until the fault clears (SEALED is a state, not a fault). */
-        wanted = (BmsChart_InSleep() == true) && (core_connected == false) &&
-                 ((sample->activeAfeFaults & BMS_CORE_WAKE_FAULTS) == 0u);
+        /* Chart in Sleep (wrapper reads its output) and no central: low power,
+         * faults or not (user, 2026-12-03). Staying awake would drain a pack that
+         * may already be undervoltage; the AFE's own protections work in SLEEP,
+         * and the 5 s readings still log faults and flag them in advertising. */
+        wanted = (BmsChart_InSleep() == true) && (core_connected == false);
 
         if (wanted != core_lowPowerWanted)
         {
@@ -311,6 +335,7 @@ bool BmsCore_Start(const BmsThresholds *thresholds)
         return false;
     }
 
+    GPIO_getConfig(CONFIG_GPIO_ALERT_IN, &core_alertConfig);
     GPIO_setCallback(CONFIG_GPIO_ALERT_IN, Core_AlertEdge);
     GPIO_clearInt(CONFIG_GPIO_ALERT_IN);
     GPIO_enableInt(CONFIG_GPIO_ALERT_IN);

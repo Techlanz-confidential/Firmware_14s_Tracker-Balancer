@@ -24,8 +24,6 @@ extern "C"
 #define BMS_CORE_TICK_MS         (10u)
 #define BMS_CORE_PERIOD_TICKS    (10u)  /* AFE reading every 100 ms        */
 #define BMS_CORE_LP_PERIOD_TICKS (500u) /* every 5 s in low power (Sleep)  */
-/* AFE fault map bits that forbid low power: all but SEALED (bit 14, a state). */
-#define BMS_CORE_WAKE_FAULTS (~(1u << 14))
 
 /**
  * @brief BLE task, once: open the AFE driver, stage @p thresholds, start the
