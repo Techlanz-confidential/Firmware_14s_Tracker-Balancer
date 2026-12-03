@@ -162,6 +162,7 @@ static uint8_t bmsTlm_healthCount;          /* HEALTH frames since the last MEMO
 static bool bmsTlm_modelDue;                /* 0xA9 next                                   */
 static bool bmsTlm_ntcDue;                  /* 0xAA next                                   */
 static bool bmsTlm_faultMapDue;             /* 0xAB next                                   */
+static bool bmsTlm_liveStatusNext;          /* no AFE reading yet: live 0xA3 next, else 0xA7 */
 static uint8_t bmsTlm_txAttemptsLeft;       /* retries left for the current frame          */
 static uint8_t bmsTlm_logAge;               /* fault log record being sent (0 = newest)    */
 static uint8_t bmsTlm_logPart;              /* next part to send */
@@ -1050,8 +1051,33 @@ static void BmsTlm_Service(void)
     }
     else /* the rotation: CELLS_A, CELLS_B, STATUS, HEALTH */
     {
-        /* Slot 3, or no reading yet: HEALTH (shows the board is alive without the AFE). */
-        if ((bmsTlm_slot == 3u) || ((bmsTlm_slot == 0u) && (BmsCore_GetReading(&reading) == false)))
+        /* No completed AFE cycle yet: HEALTH (the board is alive) and a STATUS
+         * with the engine's live state and last error in turn, so the
+         * dashboard shows why the AFE is not measuring (probe NACK, timeout,
+         * device ID, recovery). Cells are not sent: there are none. */
+        if ((bmsTlm_slot == 0u) && (BmsCore_GetReading(&reading) == false))
+        {
+            if (bmsTlm_liveStatusNext == true)
+            {
+                BmsAfe_LiveStatus(&reading);                /* the reading is otherwise all zero */
+                bmsTlm_dataValue[0] = BMS_TLM_FRAME_STATUS; /* [0] 0xA3          */
+                bmsTlm_dataValue[1] = bmsTlm_setSeq;        /* [1] no cell set uses it */
+                BmsTlm_BuildReading(BMS_TLM_FRAME_STATUS, &reading, bmsTlm_dataValue);
+            }
+            else
+            {
+                BmsTlm_BuildHealth(reading.cycles);
+                bmsTlm_healthCount++;
+            }
+
+            bmsTlm_liveStatusNext = (bmsTlm_liveStatusNext == false);
+            BmsTlm_Notify();
+
+            return;
+        }
+
+        /* Slot 3: HEALTH. */
+        if (bmsTlm_slot == 3u)
         {
             BmsTlm_BuildHealth(reading.cycles);
             bmsTlm_healthCount++;

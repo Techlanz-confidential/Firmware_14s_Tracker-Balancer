@@ -157,6 +157,14 @@ bool BmsAfe_NeedsRecovery(void);
 
 /** @brief Any context: the engine's current state (BmsAfe_State), read only. */
 uint8_t BmsAfe_EngineState(void);
+
+/**
+ * @brief BLE task: the engine's live state, last error, Battery Status, config
+ *        flags and failure counters copied into @p out (other fields untouched).
+ *        For telemetry before the first completed cycle, so a stuck probe
+ *        shows why (STATUS frame 0xA3).
+ */
+void BmsAfe_LiveStatus(BmsAfe_Reading *out);
 /** Retry and bus-recovery flags, active and latched, for peripheral telemetry. */
 uint8_t BmsAfe_FaultBits(void);
 
