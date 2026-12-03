@@ -27,6 +27,8 @@ static unsigned busyChecks, transfers, arbLosses, standbyReleases;
 static bool lastBusy, wedged, wedgedOnce;
 /* Data-memory reads return a 32-byte block; a combined 0x60/0x61 read moves 0x40 on to the next. */
 static bool pageAdvanced;
+/* TI SLUC701 / MSPM0 demo: 2 ms between the 0x3E data write and the 0x60 trailer. */
+static uint32_t nowTick, dataWriteTick;
 static unsigned respLen(void);
 
 static bool mode(const char *name) { return strcmp(name, scenario) == 0; }
@@ -147,12 +149,14 @@ static void respond(void)
             battery &= (uint16_t)~9u;
         } else if (txn->writeCount > 3) {
             length[selected] = (uint8_t)(txn->writeCount - 3);
+            dataWriteTick = nowTick;
             memcpy(memory + selected, tx + 3, length[selected]);
         }
     } else if (reg == 0x3e) {
         rx[0] = (uint8_t)selected;
         rx[1] = (uint8_t)(selected >> 8);
     } else if (reg == 0x60 && !txn->readCount && selected == 0x0098) {
+        assert(nowTick - dataWriteTick >= 1u); /* a whole tick after the data write */
         /* REG12_CONTROL: one byte, outside CONFIG_UPDATE, never while
          * unsealed status is unknown, REG1 exactly 3.3 V on, and REG2's
          * voltage never changed while REG2 is on. */
@@ -165,6 +169,7 @@ static void respond(void)
         reg12Live = value;
         reg12Writes++;
     } else if (reg == 0x60 && !txn->readCount) {
+        assert(nowTick - dataWriteTick >= 1u); /* a whole tick after the data write */
         /* TI gauge_level2_bq76952: address + payload checksum and length. */
         assert(txn->writeCount == 3 && (battery & 1));
         sum = (selected & 255u) + (selected >> 8);
@@ -364,6 +369,7 @@ int main(int argc, char **argv)
     BmsThresholds_Defaults(&thresholds);
     assert(BmsAfe_Open(0, &thresholds));
     for (tick = 0; tick < 10000; tick++) {
+        nowTick = tick;
         for (wake = 0; wake < 24; wake++) {
             if (BmsAfe_Step(tick)) {
                 const BmsAfe_Reading *r = BmsAfe_Latest();
