@@ -37,7 +37,7 @@ void BmsSocDisplay_Start(void);
 void BmsSocDisplay_RequestPower(bool on, uint32_t nowMs);
 
 /** @brief BLE task, every 333 ms. @p connected: a central is connected. */
-void BmsSocDisplay_Service(bool connected, uint32_t nowMs);
+void BmsSocDisplay_Service(bool connected);
 
 /** @brief Messages written / refused by the UART driver (diagnostics). */
 uint32_t BmsSocDisplay_Sent(void);
@@ -49,10 +49,9 @@ static inline void BmsSocDisplay_Start(void)
 {
 }
 
-static inline void BmsSocDisplay_Service(bool connected, uint32_t nowMs)
+static inline void BmsSocDisplay_Service(bool connected)
 {
     (void)connected;
-    (void)nowMs;
 }
 
 #endif

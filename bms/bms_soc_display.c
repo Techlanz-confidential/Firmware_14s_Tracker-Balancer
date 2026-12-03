@@ -49,7 +49,7 @@ static uint32_t socd_lastPress; /* ms of the last press (screen lit 10 s)       
 static uint32_t socd_lastLoad;  /* ms of the last LOAD (refresh every 5 s)        */
 static uint32_t socd_lastOffRequest;
 static bool socd_bootGrace, socd_offRequested;
-static bool socd_show, socd_dirty, socd_firstFrame;
+static bool socd_show, socd_dirty;
 static uint8_t socd_counter;    /* screen counter in the LOAD header              */
 static uint32_t socd_sent;      /* diagnostics: messages written                  */
 static uint32_t socd_failed;    /* diagnostics: not written                       */
@@ -214,7 +214,7 @@ void BmsSocDisplay_Start(void)
     socd_state = SOCD_OFF;
     socd_bootGrace = true;
     socd_offRequested = false;
-    socd_pressBase = BmsCore_ButtonPresses();
+    socd_pressBase = BmsCore_ButtonPresses(NULL);
 }
 
 /* BLE task only. Explicit BLE power requests use the same timeout as SW1. */
@@ -229,7 +229,6 @@ void BmsSocDisplay_RequestPower(bool on, uint32_t nowMs)
             socd_state = SOCD_WAIT_POWER;
             socd_show = false;
             socd_dirty = false;
-            socd_firstFrame = true;
             socd_offRequested = false;
             BmsAfe_RequestReg2(true);
         }
@@ -244,14 +243,16 @@ void BmsSocDisplay_RequestPower(bool on, uint32_t nowMs)
     }
 }
 
-void BmsSocDisplay_Service(bool connected, uint32_t nowMs)
+void BmsSocDisplay_Service(bool connected)
 {
-    uint32_t presses = BmsCore_ButtonPresses();
+    uint32_t pressMs;
+    uint32_t presses = BmsCore_ButtonPresses(&pressMs);
+    uint32_t nowMs = BmsCore_UptimeMs();
     uint32_t count = presses - socd_pressBase;
     socd_pressBase = presses;
-    if (count != 0u)
+    if (count != 0u && nowMs - pressMs < BMS_SOCD_LIVE_MS)
     {
-        BmsSocDisplay_RequestPower(true, nowMs);
+        BmsSocDisplay_RequestPower(true, pressMs);
         socd_counter = socd_show ? (uint8_t)(socd_counter + count) : (uint8_t)(count - 1u);
         socd_show = true;
         socd_dirty = true;
@@ -302,11 +303,6 @@ void BmsSocDisplay_Service(bool connected, uint32_t nowMs)
     }
     if (socd_show && (socd_dirty || nowMs - socd_lastLoad >= BMS_SOCD_REFRESH_MS) && SocD_Send(connected))
     {
-        if (socd_firstFrame)
-        {
-            socd_lastPress = nowMs; /* give the user ten seconds after the first valid LOAD */
-            socd_firstFrame = false;
-        }
         socd_dirty = false;
         socd_lastLoad = nowMs;
     }

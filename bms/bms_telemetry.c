@@ -768,7 +768,7 @@ static void BmsTlm_Service(void)
     BmsChart_SetConfigRequest(BmsConfig_Awaiting());
 
     /* SOC display (compiled out unless BMS_SOC_DISPLAY_UART). */
-    BmsSocDisplay_Service(linkDB_NumActive() != 0u, BmsCore_UptimeMs());
+    BmsSocDisplay_Service(linkDB_NumActive() != 0u);
 
     /* Advertising data: only with no central connected (then no telemetry
      * set is in progress, so the shared reading may be refreshed). */
