@@ -134,6 +134,20 @@ for(var setting in ccfgSettings)
 {
     device[setting] = ccfgSettings[setting];
 }
+/*
+ * Which board the image runs on (tracker schematic, "MCU + CAN Bridge" sheet):
+ *   "DEVBOARD"    external CC2340R53 development board wired to the BQ76952
+ *                 (current bench setup): DC/DC inductor fitted -> DCDC.
+ *   "TRACKER_PCB" tracker PCB U5: pin 30 DCDC and pin 28 VDDD not connected,
+ *                 only VDDR decoupling (C34 10 uF) -> GLDO. Running DCDC
+ *                 without its inductor is not a valid configuration.
+ * Both boards have a 32.768 kHz crystal (tracker Y2 on DIO3/DIO4): LF XOSC.
+ * Were the TI LaunchPad defaults until now (DCDC, LF XOSC); written out so
+ * the choice is deliberate.
+ */
+var bmsBoard = "DEVBOARD";
+device.voltageRegulator = (bmsBoard == "TRACKER_PCB") ? "GLDO" : "DCDC";
+device.srcClkLF = "LF XOSC";
 
 /* ======== FreeRTOS ======== */
 const FreeRTOS = scripting.addModule("/freertos/FreeRTOS");
