@@ -73,7 +73,11 @@
  *                 status, [9] attached; [10] advertising format, [11] fault
  *                 log depth; [12..13] stalled-link disconnect requests since
  *                 boot, [14] status of the last one (0xFF none; see
- *                 bms_link_guard.h). (Answer to 0x17.) Thresholds: command 0x10.
+ *                 bms_link_guard.h); why the previous run reset itself
+ *                 (bms_recovery.h): [15] source (0 none), [16] code,
+ *                 [17] sub, [18] minutes it had run; [19] 0x80 = fields
+ *                 present, bit 0 = hardware watchdog armed.
+ *                 (Answer to 0x17.) Thresholds: command 0x10.
  *  0x18 w 0 0       configuration record (bms_config.h): w 0 live, 1 staged,
  *                   0xFF summary only. ACK [4] state (0 idle, 1 editing,
  *                   2 waiting for SW1), [5] last result, [6] source, [7] seconds

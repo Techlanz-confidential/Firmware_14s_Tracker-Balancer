@@ -274,6 +274,9 @@ SECTIONS
     .sysmem         :   > SRAM
     .stack          :   > SRAM (HIGH)
     .nonretenvar    :   > SRAM
+    /* Neither zeroed nor loaded at boot: bms_recovery.c keeps the reason for
+     * a deliberate reset here across that reset (checked by magic + check word). */
+    .TI.noinit      :   > SRAM, type = NOINIT
 #endif
 
 #if defined(S2RRAM_BASE) && defined(S2RRAM_SIZE)

@@ -158,6 +158,25 @@ def test_commands_and_frames():
     assert (stats.link_drops, stats.last_drop_status) == (4, 0x3A)
     older = p.decode(struct.pack("<BBHHHBBBB8x", 0xAD, 3, 5, 0, 0, 0, 1, 2, 32)).body
     assert (older.link_drops, older.last_drop_status) == (0, 0)  # firmware before the guard sends zeros
+    assert older.self_reset is None and older.watchdog is None    # [19] bit 7 clear: fields absent
+    # [15..18] why the previous run reset itself (bms_recovery.h), [19] 0x80 present + bit 0 watchdog.
+    reset_info = struct.pack("<BBHHHBBBBHB4BB", 0xAD, 3, 1, 0, 0, 0, 1, 2, 32, 0, 0xFF, 1, 0x06, 0, 12, 0x81)
+    stats = p.decode(reset_info).body
+    assert stats.self_reset == (1, 0x06, 0, 12) and stats.watchdog is True
+    assert p.self_reset_text(*stats.self_reset) == "BLE stack assert: ICall timeout (stack hung), after 12 min"
+    assert p.self_reset_text(0, 0, 0, 0) == "none recorded"
+    assert p.self_reset_text(1, 0x0B, ord("B"), 255) == "BLE stack assert: task stack overflow (task B..), after 254+ min"
+    assert p.self_reset_text(2, 4, 0x3A, 1).startswith("link the stack would not end (4 disconnect requests")
+    assert p.self_reset_text(3, 2, 0x13, 0) == "BLE start-up failed: advertising (status 0x13), after 0 min"
+    # PMCTL RSTSTA words (driverlib pmctl.h PMCTL_RESET_*).
+    assert p.reset_register_text(0x00) == "power-on"
+    assert p.reset_register_text(0x01) == "reset pin"
+    assert p.reset_register_text(0x36) == "watchdog"
+    assert p.reset_register_text(0x46) == "firmware (Power_reset)"
+    assert p.reset_register_text(0x56) == "debugger (SWD)"
+    assert p.reset_register_text(0x26) == "CPU lockup"
+    assert p.reset_register_text(0x0E) == "LF clock loss, thermal shutdown"
+    assert p.reset_register_text(0x30000) == "wake from shutdown (IO)"
 
 
 class FakeLink:

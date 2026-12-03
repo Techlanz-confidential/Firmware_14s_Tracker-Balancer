@@ -78,4 +78,8 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(bms),
                     "-x", "c", str(here / "link_guard.test"), "-o", str(guard)], check=True)
     subprocess.run([guard], check=True)
+    recovery = Path(tmp) / "recovery.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(bms),
+                    "-x", "c", str(here / "recovery.test"), "-o", str(recovery)], check=True)
+    subprocess.run([recovery], check=True)
     subprocess.run([sys.executable, str(here / "test_dashboard.py")], check=True)

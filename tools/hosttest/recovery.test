@@ -1,0 +1,122 @@
+/* Reset policy (bms/bms_recovery.h) with the stalled-link guard (bms/bms_link_guard.h). */
+#include "bms_link_guard.h"
+#include "bms_recovery.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#define TICK_MS (333u)
+
+/* One wedged-link run: every notification refused from 'now'; returns the time
+ * (ms after the stall began) at which a reset would be requested, 0 = never
+ * within 'limit'. 'linkEndsAt' > 0 ends the link at that time. */
+static uint32_t WedgeAt(uint32_t limit, uint32_t linkEndsAt)
+{
+    BmsLinkGuard g;
+    uint32_t start = 5000u;
+    uint32_t now = start;
+
+    BmsLinkGuard_Init(&g);
+
+    for (; (uint32_t)(now - start) < limit; now += TICK_MS)
+    {
+        bool connected = (linkEndsAt == 0u) || ((uint32_t)(now - start) < linkEndsAt);
+        BmsLinkGuard_Action action;
+
+        if ((connected == false) && (g.watching == true)) /* LINK_TERMINATED arrived */
+        {
+            BmsLinkGuard_LinkEnded(&g);
+        }
+
+        action = BmsLinkGuard_Step(&g, connected, now); /* subscribed while connected */
+
+        if (action != BMS_LINK_ACT_NONE)
+        {
+            BmsLinkGuard_Result(&g, 0x00u); /* the stack accepts the request but nothing happens */
+        }
+
+        if (BmsRecovery_LinkWedged(connected, BmsLinkGuard_StaleMs(&g, now), g.tries) == true)
+        {
+            return (uint32_t)(now - start);
+        }
+    }
+
+    return 0u;
+}
+
+int main(void)
+{
+    BmsRecovery_Record r;
+    BmsRecovery_Record copy;
+    uint32_t at;
+
+    /* Record: trusted only after a system reset, with intact magic and check. */
+    BmsRecovery_Fill(&r, BMS_RECOVERY_LINK_WEDGED, 4u, 0x3Au, 125u);
+    assert(r.uptimeMin == 2u);
+    assert(BmsRecovery_Valid(&r, true) == true);
+    assert(BmsRecovery_Valid(&r, false) == false); /* power-on, pin, watchdog, debugger */
+    copy = r;
+    copy.code ^= 1u;
+    assert(BmsRecovery_Valid(&copy, true) == false);
+    copy = r;
+    copy.sub ^= 0x80u;
+    assert(BmsRecovery_Valid(&copy, true) == false);
+    copy = r;
+    copy.source = BMS_RECOVERY_STACK_ASSERT;
+    assert(BmsRecovery_Valid(&copy, true) == false);
+    copy = r;
+    copy.magic = 0u;
+    assert(BmsRecovery_Valid(&copy, true) == false);
+    BmsRecovery_Fill(&r, BMS_RECOVERY_NONE, 0u, 0u, 0u);
+    assert(BmsRecovery_Valid(&r, true) == false); /* "no reason" is never a reason */
+    memset(&r, 0xA5, sizeof(r));                    /* RAM noise after power-on */
+    assert(BmsRecovery_Valid(&r, true) == false);
+    BmsRecovery_Fill(&r, BMS_RECOVERY_STACK_ASSERT, 0x06u, 0u, 1000000u);
+    assert(r.uptimeMin == 255u && BmsRecovery_Valid(&r, true) == true);
+
+    /* Start-up failure: one retry, never a loop. */
+    BmsRecovery_Fill(&r, BMS_RECOVERY_NONE, 0u, 0u, 0u);
+    r.source = BMS_RECOVERY_NONE;
+    assert(BmsRecovery_StartupMayReset(&r) == true);
+    r.source = BMS_RECOVERY_STACK_ASSERT;
+    assert(BmsRecovery_StartupMayReset(&r) == true);
+    r.source = BMS_RECOVERY_STARTUP;
+    assert(BmsRecovery_StartupMayReset(&r) == false);
+
+    /* Deferred reset: waits for the AFE to leave CONFIG_UPDATE, at most 30 s. */
+    assert(BmsRecovery_DeferDone(false, 0u) == true);
+    assert(BmsRecovery_DeferDone(true, 29999u) == false);
+    assert(BmsRecovery_DeferDone(true, 30000u) == true);
+
+    /* Wedged link: never before 70 s of refusals (literal), then once tried. */
+    assert(BmsRecovery_LinkWedged(true, 69999u, 10u) == false);
+    assert(BmsRecovery_LinkWedged(true, 70000u, 2u) == false); /* terminate + one drop only */
+    assert(BmsRecovery_LinkWedged(false, 600000u, 50u) == false); /* the link did end */
+    assert(BmsRecovery_LinkWedged(true, 70000u, 3u) == true);
+
+    /* Timeline with the real guard: terminate at 10 s, local drops at 20 s and
+     * 30 s, reset request at 70 s. */
+    at = WedgeAt(200000u, 0u);
+    assert(at >= 70000u && at < 70000u + TICK_MS);
+
+    /* The link ends after the first local drop: no reset, ever. */
+    assert(WedgeAt(300000u, 21000u) == 0u);
+
+    /* A healthy link (notifications accepted) never comes near it. */
+    {
+        BmsLinkGuard g;
+        uint32_t now;
+
+        BmsLinkGuard_Init(&g);
+
+        for (now = 0u; now < 3600000u; now += TICK_MS)
+        {
+            (void)BmsLinkGuard_Step(&g, true, now);
+            BmsLinkGuard_Accepted(&g, now);
+            assert(BmsRecovery_LinkWedged(true, BmsLinkGuard_StaleMs(&g, now), g.tries) == false);
+        }
+    }
+
+    printf("Reset policy, record and wedged-link timeline tests passed\n");
+    return 0;
+}

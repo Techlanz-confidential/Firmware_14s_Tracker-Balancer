@@ -154,6 +154,9 @@ const BmsAfe_Reading *BmsAfe_Latest(void);
 
 /** @brief BLE task: true while the engine waits for the I2C driver to be reopened. */
 bool BmsAfe_NeedsRecovery(void);
+
+/** @brief Any context: the engine's current state (BmsAfe_State), read only. */
+uint8_t BmsAfe_EngineState(void);
 /** Retry and bus-recovery flags, active and latched, for peripheral telemetry. */
 uint8_t BmsAfe_FaultBits(void);
 

@@ -54,6 +54,11 @@ Target Device: cc23xx
 #include "bms/bms_core.h"
 #include "bms/bms_telemetry.h"
 #include "bms/bms_thresholds.h"
+#include "bms/bms_recovery.h"
+
+/* Start-up steps in the reset record (BMS_RECOVERY_STARTUP code). */
+#define APP_START_TELEMETRY  (1u) /* GATT service or its timer          */
+#define APP_START_PERIPHERAL (2u) /* advertising sets / GAP handlers    */
 
 //*****************************************************************************
 //! Defines
@@ -104,15 +109,13 @@ BLEAppUtil_PeriCentParams_t appMainPeriCentParams;
  */
 void criticalErrorHandler(int32 errorCode , void* pInfo)
 {
-//    trace();
-//
-//#ifdef DEBUG_ERR_HANDLE
-//
-//    while (1);
-//#else
-//    SystemReset();
-//#endif
-
+    /*
+     * BLEAppUtil (SDK 9.23) stores this callback but never calls it; the
+     * stack's fatal errors arrive in AssertHandler (main_freertos.c) instead.
+     * Kept for the BLEAppUtil_init signature.
+     */
+    (void)errorCode;
+    (void)pInfo;
 }
 
 /*********************************************************************
@@ -142,26 +145,37 @@ void App_StackInitDoneHandler(gapDeviceInitDoneEvent_t *deviceInitDoneData)
     status = BmsTelemetry_Start(&bmsThresholds, bmsSource);
     if (status != SUCCESS)
     {
-        // TODO: Call Error Handler
+        /*
+         * No GATT service or no service timer: the board could never be read
+         * or serviced. Reset once (the AFE engine has not started this boot,
+         * so it cannot be inside CONFIG_UPDATE); if the retry fails too, stay
+         * up: a reset loop would only hide a build or memory problem.
+         */
+        if (BmsRecovery_StartupMayReset(BmsRecovery_Last()) == true)
+        {
+            BmsRecovery_ResetNow(BMS_RECOVERY_STARTUP, APP_START_TELEMETRY, (uint8_t)status);
+        }
     }
-    if (BmsCore_Start(&bmsThresholds) == false)
-    {
-        // TODO: Call Error Handler
-    }
+
+    /* A false start is retried by every telemetry service pass: no reset. */
+    (void)BmsCore_Start(&bmsThresholds);
 
     // Peripheral role: advertise and accept the central's connection.
     status = Peripheral_start();
-    if (status != SUCCESS)
+    if ((status != SUCCESS) && (BmsRecovery_StartupMayReset(BmsRecovery_Last()) == true))
     {
-        // TODO: Call Error Handler
+        /* Not advertising: nobody can connect. Reset once, after the AFE
+         * engine is out of CONFIG_UPDATE (served by the telemetry pass). */
+        BmsRecovery_Request(BMS_RECOVERY_STARTUP, APP_START_PERIPHERAL, (uint8_t)status);
     }
 
-    // Answers the central's connection-parameter requests.
-    status = Connection_start();
-    if (status != SUCCESS)
-    {
-        // TODO: Call Error Handler
-    }
+    /*
+     * Answers the central's connection-parameter requests and watches for
+     * HCI hardware errors. Without it a central's update request goes
+     * unanswered (the central may end the link, the board advertises again):
+     * degraded, not dead, so no reset.
+     */
+    (void)Connection_start();
 }
 
 /*********************************************************************

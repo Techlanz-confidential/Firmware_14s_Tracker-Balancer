@@ -81,6 +81,54 @@ def disconnect_text(reason: int) -> str:
     return f"0x{reason:02X} {DISCONNECT_REASONS.get(reason, 'other')}"
 
 
+# PMCTL RSTSTA (driverlib hw_pmctl.h), raw in 0xA8 [16..19].
+RESET_SOURCES = {0: "power-on", 1: "reset pin", 2: "VDDS loss", 4: "VDDR loss", 6: "system reset"}
+SYSTEM_RESET_SOURCES = {0x0: "LF clock loss", 0x1: "CPU reset", 0x2: "CPU lockup", 0x3: "watchdog",
+                        0x4: "firmware (Power_reset)", 0x5: "debugger (SWD)", 0x6: "analog FSM timeout",
+                        0xE: "analog error", 0xF: "digital error"}
+
+
+def reset_register_text(value: int) -> str:
+    """Why the MCU last started, from the raw PMCTL RSTSTA word."""
+    source = value & 0x7
+    if value & 0x20000:  # SDDET: woke from shutdown
+        text = "wake from shutdown" + (" (IO)" if value & 0x10000 else " (debugger)")
+    elif source == 6:
+        text = SYSTEM_RESET_SOURCES.get((value >> 4) & 0xF, f"system source {(value >> 4) & 0xF}")
+    else:
+        text = RESET_SOURCES.get(source, f"source {source}")
+    if value & 0x8:
+        text += ", thermal shutdown"
+    return text
+
+
+# bms_recovery.h BMS_RECOVERY_*: why the firmware reset itself (0xAD [15..18]).
+STACK_ASSERTS = {0x02: "internal error", 0x03: "hardware error", 0x04: "out of memory", 0x05: "ICall abort",
+                 0x06: "ICall timeout (stack hung)", 0x07: "wrong API call", 0x08: "HCI hardware error",
+                 0x09: "RF driver error", 0x0A: "unexpected error", 0x0B: "task stack overflow",
+                 0x0C: "RNG init failure"}
+
+
+def self_reset_text(source: int, code: int, sub: int, minutes: int) -> str:
+    if source == 0:
+        return "none recorded"
+    after = f"after {'254+' if minutes == 255 else minutes} min"
+    if source == 1:
+        text = f"BLE stack assert: {STACK_ASSERTS.get(code, f'cause 0x{code:02X}')}"
+        if code == 0x0B and 32 <= sub < 127:
+            text += f" (task {chr(sub)}..)"
+        elif sub:
+            text += f" (sub 0x{sub:02X})"
+    elif source == 2:
+        text = f"link the stack would not end ({code} disconnect requests, last status 0x{sub:02X})"
+    elif source == 3:
+        step = {1: "telemetry service", 2: "advertising"}.get(code, f"step {code}")
+        text = f"BLE start-up failed: {step} (status 0x{sub:02X})"
+    else:
+        text = f"code {source}/{code}/{sub}"
+    return f"{text}, {after}"
+
+
 # ----------------------------------------------------------------------------- commands
 
 def command(cmd: int, a: int = 0, b: int = 0, c: int = 0) -> bytes:
@@ -206,6 +254,8 @@ class AdvertisingStats:  # 0xAD
     attached: bool
     link_drops: int = 0          # [12..13] stalled-link disconnect requests since boot
     last_drop_status: int = 0xFF  # [14] status of the last one, 0xFF = none
+    self_reset: Optional[tuple] = None  # [15..18] source, code, sub, minutes (None: older firmware)
+    watchdog: Optional[bool] = None     # [19] bit 0, when [19] bit 7 says the fields are present
 
 
 @dataclass
@@ -245,7 +295,10 @@ def decode(frame: bytes) -> Optional[Frame]:
     elif kind == 0xAD:
         published, refused, reenabled, status, attached = struct.unpack_from("<HHHBB", frame, 2)
         drops = struct.unpack_from("<H", frame, 12)[0]
-        body = AdvertisingStats(published, refused, reenabled, status, bool(attached), drops, frame[14])
+        present = bool(frame[19] & 0x80)
+        body = AdvertisingStats(published, refused, reenabled, status, bool(attached), drops, frame[14],
+                                tuple(frame[15:19]) if present else None,
+                                bool(frame[19] & 1) if present else None)
     else:
         return Frame(kind, seq, raw=frame)
     return Frame(kind, seq, body, frame)
