@@ -10,6 +10,9 @@ from tkinter import messagebox, ttk
 from typing import Callable, Optional
 
 from . import protocol as p
+from .live import LivePanel
+from .config_panel import ConfigPanel
+from .protection import ProtectionPanel
 
 STALE_FRAME_S = 3.0
 STALE_CYCLES_S = 3.0
@@ -129,7 +132,7 @@ class Dashboard:
 
     def _build(self) -> None:
         root = self.root
-        root.title("VouwlBatt — faults and recovery")
+        root.title("VouwlBatt BMS dashboard")
         root.configure(bg=COLORS["bg"])
         scale = root.winfo_fpixels("1i") / 96
         width = min(root.winfo_screenwidth() - 40, int(1180 * scale))
@@ -158,7 +161,7 @@ class Dashboard:
 
         header = tk.Frame(root, bg=COLORS["bg"])
         header.pack(fill="x", padx=18, pady=(14, 8))
-        tk.Label(header, text="Faults and recovery", bg=COLORS["bg"], fg=COLORS["text"],
+        tk.Label(header, text="VouwlBatt BMS", bg=COLORS["bg"], fg=COLORS["text"],
                  font=FONT_TITLE).pack(side="left")
         self.pill = tk.Label(header, text="  Not connected  ", bg=COLORS["chip_off"], fg=COLORS["muted"],
                              font=FONT_SMALL, padx=6, pady=3)
@@ -169,8 +172,15 @@ class Dashboard:
         self.device = ttk.Combobox(header, width=58, state="readonly", style="Dark.TCombobox")
         self.device.pack(side="right", padx=4)
 
-        grid = tk.Frame(root, bg=COLORS["bg"])
-        grid.pack(fill="both", expand=True, padx=18, pady=(0, 14))
+        self.tabs = ttk.Notebook(root)
+        self.tabs.pack(fill="both", expand=True, padx=18, pady=(0, 14))
+        self.live = LivePanel(self.tabs, self.link, self.later)
+        grid = tk.Frame(self.tabs, bg=COLORS["bg"])
+        self.configuration = ConfigPanel(self.tabs, self.link, self.later)
+        self.protection = ProtectionPanel(self.tabs, self.link, self.later)
+        for panel, title in ((self.live, "Live telemetry"), (grid, "Faults and recovery"),
+                             (self.configuration, "Configuration"), (self.protection, "Protection thresholds")):
+            self.tabs.add(panel, text=title)
         grid.columnconfigure(0, weight=1, uniform="col")
         grid.columnconfigure(1, weight=1, uniform="col")
         scale = root.winfo_fpixels("1i") / 96
@@ -315,6 +325,11 @@ class Dashboard:
     def link_changed(self, text: str, connected: bool) -> None:
         was = self.connected
         self.connected = connected
+        if was != connected:
+            self.live.reset()
+            self.live.set_connected(connected)
+            self.configuration.set_connected(connected)
+            self.protection.set_connected(connected)
         self.pill.configure(text=f"  {text}  ", bg=COLORS["chip_off"] if not connected else "#12301c",
                             fg=COLORS["ok"] if connected else COLORS["muted"])
         self.note(text)
@@ -323,9 +338,12 @@ class Dashboard:
             self.last_frame = time.monotonic()
             self.read_config()
             self.read_log_all()
+            self.live.request_clock(False)
 
     def frame(self, frame: p.Frame) -> None:
         self.last_frame = time.monotonic()
+        if frame.raw:
+            self.live.receive(frame.raw)
         body = frame.body
         if isinstance(body, p.FaultMap):
             self.fault_map_frame(body)
@@ -393,6 +411,7 @@ class Dashboard:
     # ------------------------------------------------------------------ periodic view
 
     def refresh(self) -> None:
+        self.live.refresh()
         now = time.monotonic()
         if not self.connected:
             self.recovery.set("Telemetry", "not connected", "muted")

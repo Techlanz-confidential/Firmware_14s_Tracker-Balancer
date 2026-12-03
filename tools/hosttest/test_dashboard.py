@@ -109,6 +109,16 @@ def test_layouts_match_firmware():
 
 def test_commands_and_frames():
     assert p.reg2_command(True) == bytes((0x15, 1, 0, 0)) and p.reg2_command(False) == bytes((0x15, 0, 0, 0))
+    assert p.clock_read_command() == bytes((0x14, 0, 0, 0))
+    assert p.clock_set_command(0x100000001) == struct.pack("<BQ", 0x13, 0x100000001)
+    assert p.clock_epoch(p.Ack(0x14, 0, struct.pack("<Q", 0))) == 0
+    for bad in (0, -1, p.CLOCK_MAX + 1, True):
+        try:
+            p.clock_set_command(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("clock range")
     assert p.log_command(31) == bytes((0x16, 31, 0, 0)) and p.log_command(0xFF) == bytes((0x16, 0xFF, 0, 0))
     for bad in (32, -1, 0x100):
         try:
@@ -205,6 +215,9 @@ def test_dashboard_view():
         view.pump()
         view.pump()
         assert view.connected and link.sent[0] == bytes((0x17, 0, 0, 0))
+        assert bytes((0x14, 0, 0, 0)) in link.sent
+        assert view.live.board.get("Board clock") == "not synchronized"
+        assert str(view.live.read_clock_button.cget("state")) == "normal"
         assert view.board.get("Settings on the AFE") == "applied, verified"
         rows = [view.log_table.item(item, "values") for item in view.log_table.get_children()]
         assert [int(row[0]) for row in rows] == [2, 1] and rows[0][2] == "Cell undervoltage"

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import queue
 import threading
+import struct
 from concurrent.futures import Future
 from typing import Optional
 
@@ -39,13 +40,15 @@ class BmsLink:
         self.events: "queue.Queue[tuple]" = queue.Queue()
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._run, name="ble", daemon=True)
-        self._thread.start()
         self._client: Optional[BleakClient] = None
         self._devices: dict[str, BLEDevice] = {}
         self._scan_task: Optional[asyncio.Task] = None
         self._command_lock: Optional[asyncio.Lock] = None
         self._ack_waiter: Optional[tuple[int, asyncio.Future]] = None
+        self._pages = None
         self._log_waiter: Optional[tuple[p.LogAssembler, asyncio.Future]] = None
+
+        self._thread.start()
 
     # ------------------------------------------------------------------ thread plumbing
 
@@ -139,6 +142,10 @@ class BmsLink:
         # bleak calls this on the loop thread.
         if client is self._client:
             self._client = None
+        elif self._client is not None:
+            return
+        if self._pages is not None:
+            self._pages.put_nowait(None)
         for waiter in (self._ack_waiter, self._log_waiter):
             if waiter is not None and not waiter[1].done():
                 waiter[1].set_exception(CommandError("link lost"))
@@ -156,16 +163,19 @@ class BmsLink:
             assembler, future = self._log_waiter
             if assembler.add(frame.body) and not future.done():
                 future.set_result(assembler)
+        if self._pages is not None and frame.kind in (0xA6, 0xAE, 0xA4, 0xA5):
+            self._pages.put_nowait(bytes(data))
         self.events.put(("frame", frame))
 
     # ------------------------------------------------------------------ commands
 
     def send(self, payload: bytes) -> Future:
         """Thread-safe: concurrent Future resolving to the board's Ack."""
-        return self._submit(self._send(payload))
+        return self._submit(self._send(self._client, payload))
 
-    async def _send(self, payload: bytes) -> p.Ack:
+    async def _send(self, client, payload: bytes) -> p.Ack:
         async with self._command_lock:  # the board holds one command at a time
+            self._check_client(client)
             return await self._send_locked(payload)
 
     async def _send_locked(self, payload: bytes) -> p.Ack:
@@ -202,3 +212,91 @@ class BmsLink:
                 raise CommandError(f"fault log record {age} incomplete") from exc
             finally:
                 self._log_waiter = None
+
+    @staticmethod
+    def _accepted(ack):
+        if not ack.ok:
+            raise CommandError(p.ACK_RESULTS.get(ack.result, f"Board error {ack.result}"))
+        return ack
+
+    def _check_client(self, client):
+        if client is None or self._client is not client or not client.is_connected:
+            raise CommandError("Connection changed; read the board again.")
+
+    async def _read_pages(self, client, cmd, count):
+        """Hold the caller's command lock through the ACK and all matching parts."""
+        self._check_client(client)
+        pages = self._pages = asyncio.Queue()
+        try:
+            ack = self._accepted(await self._send_locked(cmd))
+            status = None
+            if cmd[0] == p.CMD_CFG_READ:
+                status = p.config_status(ack)
+                if (status.version, status.size, status.parts) != (1, 152, count):
+                    raise CommandError("Unsupported configuration record format")
+            parts = {}
+            seq = None
+            deadline = self._loop.time() + 12
+            while len(parts) < count:
+                raw = await asyncio.wait_for(pages.get(), deadline - self._loop.time())
+                if raw is None:
+                    raise CommandError("Disconnected during read")
+                if raw[0] == 0xA6 and raw[2] == cmd[0]:
+                    seq = raw[1]
+                elif raw[1] == seq:
+                    if status is not None and raw[0] == 0xAE and raw[2] == cmd[1] and raw[3] < count:
+                        parts[raw[3]] = raw[4:]
+                    elif status is None and raw[0] in (0xA4, 0xA5):
+                        parts[raw[0] - 0xA4] = raw[2:]
+            return status, b"".join(parts[i] for i in range(count))
+        except asyncio.TimeoutError as exc:
+            raise CommandError("Incomplete board response; read again.") from exc
+        finally:
+            self._pages = None
+
+    def read_record(self, staged=False):
+        return self._submit(self._read_record(self._client, staged))
+
+    async def _read_record(self, client, staged):
+        async with self._command_lock:
+            status, data = await self._read_pages(client, p.command(p.CMD_CFG_READ, int(staged)), 10)
+            return status, p.config_record(data[:status.size])
+
+    def stage_field(self, field, value, index=0):
+        return self._submit(self._stage_field(self._client, field, value, index))
+
+    async def _stage_field(self, client, field, value, index):
+        async with self._command_lock:
+            for chunk in p.config_write(field, value, index):
+                self._check_client(client)
+                self._accepted(await self._send_locked(chunk))
+
+    def config_status(self):
+        return self._submit(self._config_status(self._client))
+
+    async def _config_status(self, client):
+        async with self._command_lock:
+            self._check_client(client)
+            ack = self._accepted(await self._send_locked(p.command(p.CMD_CFG_READ, p.CFG_SUMMARY_ONLY)))
+            return p.config_status(ack)
+
+    def read_thresholds(self):
+        return self._submit(self._thresholds(self._client))
+
+    def save_threshold(self, field, value):
+        return self._submit(self._thresholds(self._client, field, value))
+
+    async def _thresholds(self, client, field=None, value=None):
+        async with self._command_lock:
+            self._check_client(client)
+            if field is not None:
+                if not 0 <= field < len(p.THRESHOLD_FIELDS):
+                    raise ValueError("Unknown threshold")
+                fmt = "<h" if 7 <= field <= 10 else "<H"
+                payload = bytes((0x11, field)) + struct.pack(fmt, value)
+                self._accepted(await self._send_locked(payload))
+            _, data = await self._read_pages(client, p.command(p.CMD_READ_THRESHOLDS), 2)
+            values = dict(zip(p.THRESHOLD_FIELDS, struct.unpack_from("<7H4hH", data)))
+            if field is not None and values[p.THRESHOLD_FIELDS[field]] != value:
+                raise CommandError("Saved threshold differs from the board readback")
+            return values

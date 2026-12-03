@@ -16,6 +16,8 @@ FRAME_LEN = 20
 PROTOCOL = 3
 
 # Commands (bms_telemetry.h). Each is four bytes; the ACK frame 0xA6 answers it.
+THRESHOLD_FIELDS = ("covTripMv", "covClearMv", "cuvTripMv", "cuvClearMv", "covDelayMs", "cuvDelayMs",
+                    "fullChargeMv", "otTripDc", "otClearDc", "utTripDc", "utClearDc", "cellMap")
 CMD_READ_THRESHOLDS = 0x10
 CMD_REG2 = 0x15
 CMD_FAULT_LOG = 0x16
@@ -102,6 +104,29 @@ def info_command() -> bytes:
     return command(CMD_INFO)
 
 
+CMD_SET_CLOCK = 0x13
+CMD_READ_CLOCK = 0x14
+# BmsUsage_SetEpoch accepts civil UTC seconds through year 9999. Zero means unset.
+CLOCK_MAX = 253402300799
+
+
+def clock_read_command() -> bytes:
+    return command(CMD_READ_CLOCK)
+
+
+def clock_set_command(epoch: int) -> bytes:
+    if isinstance(epoch, bool) or not isinstance(epoch, int) or not 1 <= epoch <= CLOCK_MAX:
+        raise ValueError("clock is Unix seconds through year 9999")
+    return struct.pack("<BQ", CMD_SET_CLOCK, epoch)
+
+
+def clock_epoch(ack: Ack) -> int:
+    """Unix seconds from a 0x13 or 0x14 acknowledgement. Zero means not synchronized."""
+    if len(ack.extra) < 8:
+        raise ValueError("clock acknowledgement is missing the time")
+    return struct.unpack_from("<Q", ack.extra)[0]
+
+
 # ----------------------------------------------------------------------------- frames
 
 @dataclass
@@ -186,6 +211,7 @@ class Frame:
     kind: int
     seq: int
     body: object = None
+    raw: bytes = b""
 
 
 def decode(frame: bytes) -> Optional[Frame]:
@@ -218,8 +244,8 @@ def decode(frame: bytes) -> Optional[Frame]:
         published, refused, reenabled, status, attached = struct.unpack_from("<HHHBB", frame, 2)
         body = AdvertisingStats(published, refused, reenabled, status, bool(attached))
     else:
-        return Frame(kind, seq)
-    return Frame(kind, seq, body)
+        return Frame(kind, seq, raw=frame)
+    return Frame(kind, seq, body, frame)
 
 
 # ----------------------------------------------------------------------------- ACK payloads
