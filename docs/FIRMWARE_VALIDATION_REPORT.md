@@ -7,11 +7,12 @@ Date 2026-12-03. **Nothing in this report was run on hardware.** Statuses:
 
 | Check | Result | Status |
 |---|---|---|
-| Clean build (`gmake clean` + `all`, CCS 21 makefile, TI Clang 5.1.1, SDK 9.23.00.27, SysConfig 1.26.4) | 0 errors; no warnings in project sources (`bms/`, `app/`, `main_freertos.c`); remaining warnings are in TI SDK sources; 1 SysConfig warning (default RNG noise-conditioning key) | Verified |
-| HEX ↔ OUT | `tools/check_nvm_layout.py`: all 192,573 HEX bytes equal a fresh `tiarmobjcopy` of the OUT | Verified |
-| HEX address ranges | 0x00000000–0x0002E843 (application flash) and CCFG only; no data in the NV pages or older stores | Verified |
-| Memory within limits | FLASH 190,525 / 471,040 B; SRAM 29,397 / 65,536 B; no overlaps | Verified |
+| Clean Release build (fresh CCS 21 import, `-Oz -flto`, TI Clang 5.1.1, SDK 9.23.00.27, SysConfig 1.26.4) | 0 errors, 128 warnings reported by CCS | Verified |
+| HEX ↔ OUT | `tools/check_nvm_layout.py`: all 171,866 HEX bytes equal a fresh `tiarmobjcopy` of the OUT | Verified |
+| HEX address ranges | 0x00000000–0x0002975F (application flash) and CCFG only; no data in the NV pages or older stores | Verified |
+| Memory within limits | FLASH 169,818 / 471,040 B; SRAM 29,093 / 65,536 B; no overlaps | Verified |
 | `.TI.noinit` reset record | UNINITIALIZED section, outside `.bss` | Verified (map) |
+| Boot vectors and device configuration | Initial SP 0x20010000, reset vector matches the linked `resetISR` at 0x00024C41, all 2,048 CCFG bytes match the pre-LTO tester image | Verified |
 | Flashing | not done (by instruction) | Not verified |
 
 ## Host tests (`python tools/hosttest/run.py` + dashboard tests)

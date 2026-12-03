@@ -1,6 +1,6 @@
 # Memory, linker and NVM report
 
-Firmware 0.6.2 (`14_test`), Release build, TI Clang 5.1.1 `-Oz`, `--rom_model`, `-ffunction-sections`. All figures from `Release/basic_ble.map`; nothing estimated where the map has the value.
+Firmware 0.6.2 (`14_test`), Release build, TI Clang 5.1.1 `-Oz -flto`, `--rom_model`, `-ffunction-sections`. Region and section sizes come from the Release linker map.
 
 ## 1. Device and linker regions
 
@@ -8,10 +8,10 @@ Device per SysConfig: **CC2340R53RKP**, 512 KB flash at 0x0, 64 KB SRAM at 0x200
 
 | Region | Start | End | Size | Used | Contents | Status |
 |---|---|---|---:|---:|---|---|
-| FLASH (application) | 0x00000000 | 0x00072FFF | 460 KB | 190,525 B (40.4 %) | vectors, code, const, init tables | Verified |
+| FLASH (application) | 0x00000000 | 0x00072FFF | 460 KB | 169,818 B (36.1 %) | vectors, code, const, init tables | Verified |
 | NVS_SLOT | 0x00073000 | 0x00075FFF | 12 KB (6 × 2 KB) | reserved (`flashBuf0`, no file bytes) | NVOCMP pages | Verified |
 | (not linked) | 0x00076000 | 0x0007FFFF | 40 KB | — | kept free: previous OAD and compact NV stores (`docs/NVM.md`) | Verified |
-| SRAM | 0x20000000 | 0x2000FFFF | 64 KB | 29,397 B (44.9 %) | `.ramVecs`, `.bss`, `.data`, `.TI.noinit`, `.stack` (top) | Verified |
+| SRAM | 0x20000000 | 0x2000FFFF | 64 KB | 29,093 B (44.4 %) | `.ramVecs`, `.bss`, `.data`, `.TI.noinit`, `.stack` (top) | Verified |
 | S2RRAM | 0x40098000 | 0x40098FFF | 4 KB | 0 | unused | Verified |
 | CCFG | 0x4E020000 | 0x4E0207FF | 2 KB | 2 KB | device configuration (CRC patched post-build) | Verified |
 
@@ -27,11 +27,11 @@ Device per SysConfig: **CC2340R53RKP**, 512 KB flash at 0x0, 64 KB SRAM at 0x200
 | `.ramVecs` | 0x20000000 | 140 | RAM vector table |
 | `.TI.noinit` | 0x2000008C | 12 | reset record |
 | DMA control entries | 0x20000440 | 32 | `.TI.bound` |
-| `.bss` | 0x20000460 | 24,886 | includes FreeRTOS heap 17,152 (0x4300) |
-| `.data` | 0x20006598 | 3,303 | |
+| `.bss` | 0x20000460 | 24,045 | includes FreeRTOS heap 17,152 (0x4300) |
+| `.data` | 0x20006250 | 3,840 | |
 | `.stack` | 0x2000FC00 | 1,024 | main/ISR stack at the top of SRAM |
 
-## 3. Flash and RAM by component
+## 3. Flash and RAM by component (pre-LTO baseline)
 
 | Component | Code | Const | RAM (static) |
 |---|---:|---:|---:|
@@ -100,4 +100,6 @@ Flashing: a mass erase destroys the NV pages and the older stores at 0x76000+ re
 
 ## 6. Optimization
 
-Deferred by the user for this cycle. Candidates are listed in the architecture guide §6; protection, AFE engine, fault log and generated model code are excluded.
+Release enables the CCS compiler LTO option. A fresh CCS import generated `-Oz -flto` on every compile command and the link command. The installed SDK 9.23.00.27 CC2340R53 basic_ble example specifies `-Oz`. LTO is a project-level change. [TI Arm Clang 5.1 build guidance](https://software-dl.ti.com/codegen/docs/tiarmclang/rel5_1_0_LTS/compiler_manual/link_time_optimization/building_with_lto.html)
+
+Compared with the 0.6.2 build at `29acd90`, application FLASH fell from 190,525 to 169,818 bytes (20,707 bytes, 10.9%) and static SRAM from 29,397 to 29,093 bytes (304 bytes, 1.0%). Section 3 preserves the original object breakdown because cross-module optimization changes attribution.

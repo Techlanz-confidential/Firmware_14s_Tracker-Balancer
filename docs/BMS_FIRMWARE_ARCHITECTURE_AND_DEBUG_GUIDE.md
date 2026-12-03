@@ -109,7 +109,7 @@ Balancing: not implemented (configuration fields only). Current: not measured (0
 | Firmware does not flash | `targetConfigs/CC2340R53.ccxml` | UniFlash | 1. XDS110 connection, target power. 2. CCFG CRC is patched by the post-build `crc_tool`; use the HEX from the same build. 3. A locked debug port needs a CCFG/erase recovery in UniFlash. |
 | ADC readings wrong | `bq76952_sm.c` | the AFE does the conversions; the MCU ADC is unused | 1. AFE cycles advance (0xA7). 2. Battery Status / Alarm Status (0xA2). 3. Failed reads, I2C reopens (0xA3). |
 
-## 6. Application code size (measured, linker map of 0.6.2)
+## 6. Application code size (pre-LTO baseline, linker map of 0.6.2)
 
 BMS application (`bms/`, generated SOC model): **18,476 B code + 577 B const** of 174,852 B total code. Largest application objects:
 
@@ -124,13 +124,13 @@ BMS application (`bms/`, generated SOC model): **18,476 B code + 577 B const** o
 | `bms_fault_log.o` | 1,092 | 0 | 76 | 44-slot ring, token bucket, reads records from the old 32-slot layout | **No** (fault history) |
 | `bms_thresholds.o` | 982 | 0 | 0 | validation + NV A/B | **No** (protection limits) |
 
-Largest overall: TI BLE stack libraries 87.8 KB, TI drivers/RCL/crypto 45.4 KB, FreeRTOS 12.6 KB, C runtime 10.3 KB, NVOCMP 5.7 KB. Optimization is deferred (user, 2026-12-03).
+Largest overall: TI BLE stack libraries 87.8 KB, TI drivers/RCL/crypto 45.4 KB, FreeRTOS 12.6 KB, C runtime 10.3 KB, NVOCMP 5.7 KB. See the memory and NVM report for the Release LTO comparison.
 
-## 7. RAM usage (measured)
+## 7. RAM usage (pre-LTO breakdown and current total)
 
 | Item | Bytes | Source |
 |---|---:|---|
-| SRAM used (static) | 29,397 of 65,536 | map MEMORY CONFIGURATION |
+| SRAM used (static) | 29,093 of 65,536 (LTO) | map MEMORY CONFIGURATION |
 | FreeRTOS heap (BLE stack dynamic memory, BLE task stack 1 KB, ICall) | 17,152 | `configTOTAL_HEAP_SIZE` 0x4300 |
 | FreeRTOS kernel, idle/timer stacks, TCBs (static) | ~2,100 | `ti_freertos_config.o` minus heap |
 | BLE stack + controller static | 2,868 | OneLib/StackWrapper RW |
