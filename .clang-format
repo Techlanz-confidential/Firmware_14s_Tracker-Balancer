@@ -17,6 +17,7 @@ AllowShortBlocksOnASingleLine: Never
 AllowShortFunctionsOnASingleLine: None
 AllowShortCaseLabelsOnASingleLine: false
 IndentCaseLabels: true
+IndentExternBlock: NoIndent
 
 SeparateDefinitionBlocks: Always
 MaxEmptyLinesToKeep: 1

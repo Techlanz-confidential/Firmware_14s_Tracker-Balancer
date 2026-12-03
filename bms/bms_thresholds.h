@@ -26,48 +26,48 @@ extern "C"
 /** BQ76952 cell inputs used, 14S board: cells 1..12 on VC1..VC12, 13..14 on VC15..VC16. */
 #define BMS_THRESHOLDS_CELL_MAP_14S (0xCFFFu)
 
-    typedef struct
-    {
-        uint16_t covTripMv;    /**< Cell overvoltage trip (BQ76952 COV).                 */
-        uint16_t covClearMv;   /**< Cell overvoltage recovery.                           */
-        uint16_t cuvTripMv;    /**< Cell undervoltage trip (BQ76952 CUV).                */
-        uint16_t cuvClearMv;   /**< Cell undervoltage recovery.                          */
-        uint16_t covDelayMs;   /**< COV must hold this long (AFE: 3.3 ms steps, 10 ms min). */
-        uint16_t cuvDelayMs;   /**< CUV must hold this long.                             */
-        uint16_t fullChargeMv; /**< A cell at this voltage counts as full.               */
-        int16_t otTripDc;      /**< Overtemperature trip, 0.1 degC.                      */
-        int16_t otClearDc;     /**< Overtemperature recovery, 0.1 degC.                  */
-        int16_t utTripDc;      /**< Undertemperature trip, 0.1 degC.                     */
-        int16_t utClearDc;     /**< Undertemperature recovery, 0.1 degC.                 */
-        uint16_t cellMap;      /**< BQ76952 Vcell Mode: one bit per used cell input.     */
-    } BmsThresholds;
+typedef struct
+{
+    uint16_t covTripMv;    /**< Cell overvoltage trip (BQ76952 COV).                 */
+    uint16_t covClearMv;   /**< Cell overvoltage recovery.                           */
+    uint16_t cuvTripMv;    /**< Cell undervoltage trip (BQ76952 CUV).                */
+    uint16_t cuvClearMv;   /**< Cell undervoltage recovery.                          */
+    uint16_t covDelayMs;   /**< COV must hold this long (AFE: 3.3 ms steps, 10 ms min). */
+    uint16_t cuvDelayMs;   /**< CUV must hold this long.                             */
+    uint16_t fullChargeMv; /**< A cell at this voltage counts as full.               */
+    int16_t otTripDc;      /**< Overtemperature trip, 0.1 degC.                      */
+    int16_t otClearDc;     /**< Overtemperature recovery, 0.1 degC.                  */
+    int16_t utTripDc;      /**< Undertemperature trip, 0.1 degC.                     */
+    int16_t utClearDc;     /**< Undertemperature recovery, 0.1 degC.                 */
+    uint16_t cellMap;      /**< BQ76952 Vcell Mode: one bit per used cell input.     */
+} BmsThresholds;
 
-    /** Where the thresholds in use came from. */
-    typedef enum
-    {
-        BMS_THRESHOLDS_FROM_NONE = 0,            /**< Not loaded yet.                            */
-        BMS_THRESHOLDS_FROM_NVM = 1,             /**< Valid record read from NVM.                */
-        BMS_THRESHOLDS_FROM_DEFAULTS = 2,        /**< No valid record; defaults loaded in RAM.   */
-        BMS_THRESHOLDS_FROM_DEFAULTS_UNSAVED = 3 /**< No valid record; legacy write failure.    */
-    } BmsThresholds_Source;
+/** Where the thresholds in use came from. */
+typedef enum
+{
+    BMS_THRESHOLDS_FROM_NONE = 0,            /**< Not loaded yet.                            */
+    BMS_THRESHOLDS_FROM_NVM = 1,             /**< Valid record read from NVM.                */
+    BMS_THRESHOLDS_FROM_DEFAULTS = 2,        /**< No valid record; defaults loaded in RAM.   */
+    BMS_THRESHOLDS_FROM_DEFAULTS_UNSAVED = 3 /**< No valid record; legacy write failure.    */
+} BmsThresholds_Source;
 
-    /** @brief The defaults (the earlier firmware's values). */
-    void BmsThresholds_Defaults(BmsThresholds *out);
+/** @brief The defaults (the earlier firmware's values). */
+void BmsThresholds_Defaults(BmsThresholds *out);
 
-    /** @brief True if every value is inside its range and trips and recoveries are ordered. */
-    bool BmsThresholds_Valid(const BmsThresholds *t);
+/** @brief True if every value is inside its range and trips and recoveries are ordered. */
+bool BmsThresholds_Valid(const BmsThresholds *t);
 
-    /**
+/**
  * @brief BLE task only: read the NVM record into @p out. A missing, damaged or
  *        out-of-range record selects RAM defaults without a flash write.
  */
-    BmsThresholds_Source BmsThresholds_Load(BmsThresholds *out);
+BmsThresholds_Source BmsThresholds_Load(BmsThresholds *out);
 
-    /** @brief BLE task only: validate and write @p t to NVM. @return true if stored. */
-    bool BmsThresholds_Save(const BmsThresholds *t);
+/** @brief BLE task only: validate and write @p t to NVM. @return true if stored. */
+bool BmsThresholds_Save(const BmsThresholds *t);
 
-    /** @brief CRC-16/CCITT-FALSE of the values, as sent in telemetry. */
-    uint16_t BmsThresholds_Crc(const BmsThresholds *t);
+/** @brief CRC-16/CCITT-FALSE of the values, as sent in telemetry. */
+uint16_t BmsThresholds_Crc(const BmsThresholds *t);
 
 #ifdef __cplusplus
 }

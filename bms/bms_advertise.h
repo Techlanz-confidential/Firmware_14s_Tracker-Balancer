@@ -53,49 +53,48 @@ extern "C"
 #define BMS_ADV_NAME_MAX       (20u)
 #define BMS_ADV_INTERVAL_FAST  (160u)  /* x 0.625 ms = 100 ms, as SysConfig advParams1 */
 #define BMS_ADV_INTERVAL_SLOW  (2056u) /* 1285 ms: slowest common discoverable interval */
-#define BMS_ADV_SLOW_PERIOD_MS                                                                                         \
-    (5000u) /* slow: at most once per 5 s AFE reading, so a phone
-                                         * scanning many packs sees fresh data */
+/* Slow: payload at most once per 5 s AFE reading, so a phone scanning many packs sees fresh data. */
+#define BMS_ADV_SLOW_PERIOD_MS (5000u)
 
-    typedef struct
-    {
-        uint16_t published; /**< Loads accepted (saturating).                 */
-        uint16_t failures;  /**< Prepare or load refused (saturating).        */
-        uint16_t reenables; /**< Set enabled again after an aborted load.     */
-        uint8_t lastStatus; /**< Last non-SUCCESS stack status, 0 if none.    */
-        uint8_t attached;   /**< 1 once the advertising handle is known.      */
-        uint8_t slow;       /**< 1 while the slow interval is applied.        */
-    } BmsAdv_Stats;
+typedef struct
+{
+    uint16_t published; /**< Loads accepted (saturating).                 */
+    uint16_t failures;  /**< Prepare or load refused (saturating).        */
+    uint16_t reenables; /**< Set enabled again after an aborted load.     */
+    uint8_t lastStatus; /**< Last non-SUCCESS stack status, 0 if none.    */
+    uint8_t attached;   /**< 1 once the advertising handle is known.      */
+    uint8_t slow;       /**< 1 while the slow interval is applied.        */
+} BmsAdv_Stats;
 
-    /** @brief Pure: the 16-byte payload for @p r (NULL: no reading yet). */
-    void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, uint8_t periphFaults);
+/** @brief Pure: the 16-byte payload for @p r (NULL: no reading yet). */
+void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, uint8_t periphFaults);
 
-    /** @brief BLE task, after the advertising set is created. */
-    void BmsAdv_Attach(uint8_t advHandle);
+/** @brief BLE task, after the advertising set is created. */
+void BmsAdv_Attach(uint8_t advHandle);
 
-    /**
+/**
  * @brief BLE task, periodically: publish the payload if it changed.
  * @param connected true while any central is connected (nothing is done).
  */
-    void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connected, uint32_t nowMs);
+void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connected, uint32_t nowMs);
 
-    void BmsAdv_GetStats(BmsAdv_Stats *out);
+void BmsAdv_GetStats(BmsAdv_Stats *out);
 
-    /**
+/**
  * @brief BLE task: the device name for the scan response (as SysConfig's:
  *        name, TX power, preferred connection interval 100..130 ms). Published
  *        with the same prepare/load rules, only while no central is connected.
  * @param name printable, 1..BMS_ADV_NAME_MAX characters.
  */
-    void BmsAdv_SetName(const char *name);
+void BmsAdv_SetName(const char *name);
 
-    /**
+/**
  * @brief BLE task: slow advertising (low power) or the normal 100 ms. Applied
  *        while no central is connected, by TI's rule for set parameters
  *        (gap_advertiser.h: disable, GapAdv_setParam, enable); advertising is
  *        always enabled again even if a parameter is refused (retried later).
  */
-    void BmsAdv_SetSlow(bool slow);
+void BmsAdv_SetSlow(bool slow);
 
 #ifdef __cplusplus
 }
