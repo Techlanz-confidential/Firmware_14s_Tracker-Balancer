@@ -1,4 +1,4 @@
-# BLE communication protocol (protocol 3)
+# BLE communication protocol (protocol 3, firmware 0.6.0)
 
 Firmware: `bms/bms_telemetry.c` (layouts are also the comment block in `bms/bms_telemetry.h`).
 Dashboard: `tools/bms_dashboard/` (`protocol.py` + `tools/bms_compact_cli.py` `decode`).
@@ -62,7 +62,7 @@ A refused notification is retried with the same bytes on the next two passes, th
 | 0xAA | NTC | [2..13] six int16 0.1 °C (TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG), [14] measured mask (0x3D: all but TS2), [15] peripheral faults (low nibble active, high latched: AFE retry, I2C recovery, BLE notify error, usage storage), [16..19] sample cycle |
 | 0xAB | FAULT MAP | [2..5] active, [6..9] latched, [10..13] sample cycle, [14] REG2 outcome, [15] REG2 commanded, [16] REG12 Config, [17] last REG12_CONTROL, [18..19] fault log newest sequence (low 16) |
 | 0xAC | LOG | [2] age, [3] part 0..2 (0x80 = missing/damaged), [4..19] 16 record bytes |
-| 0xAD | INFO | [2..3] adverts published, [4..5] refused, [6..7] re-enabled, [8] last refusal status, [9] attached, [10] advertising format, [11] fault log depth, **[12..13] stalled-link disconnect requests since boot, [14] status of the last one (0xFF none)** |
+| 0xAD | INFO | [2..3] adverts published, [4..5] refused, [6..7] re-enabled, [8] last refusal status, [9] attached, [10] advertising format, [11] fault log depth, **[12..13] stalled-link disconnect requests since boot, [14] status of the last one (0xFF none); [15] last self-reset source (0 none, 1 stack assert, 2 wedged link, 3 start-up failure), [16] code, [17] sub, [18] minutes it had run; [19] 0x80 fields present, bit 0 watchdog armed** |
 | 0xAE | CONFIG | [2] 0 live / 1 staged, [3] part 0..9, [4..19] record bytes (password bytes always 0) |
 
 Threshold field ids: 0 covTripMv, 1 covClearMv, 2 cuvTripMv, 3 cuvClearMv, 4 covDelayMs, 5 cuvDelayMs, 6 fullChargeMv, 7 otTripDc, 8 otClearDc, 9 utTripDc, 10 utClearDc (7..10 signed), 11 cellMap.
@@ -90,7 +90,10 @@ ACK results: 0 ok, 1 bad length, 2 bad id, 3 out of range, 4 NVM write failed, 5
 | Situation | Board | Dashboard |
 |---|---|---|
 | Central gone (radio silent) | Supervision timeout ends the link → `LINK_TERMINATED` → stream reset, CCC cleared, advertising restarted, disconnect counted (0xA8) | bleak disconnect callback → panels cleared, pending commands fail with "link lost" |
-| Link up but notifications refused (stack/central wedge) | After 10 s with nothing accepted: `GAP_TerminateLinkReq`; still stale 10 s later and every 10 s after: `HCI_EXT_DisconnectImmedCmd` (`bms/bms_link_guard.h`); counted in 0xAD [12..14] | "Telemetry: no frame for N s" (red after 3 s), cell panel "STALE" after 6 s |
+| Link up but notifications refused (stack/central wedge) | After 10 s with nothing accepted: `GAP_TerminateLinkReq`; still stale 10 s later and every 10 s after: `HCI_EXT_DisconnectImmedCmd` (`bms/bms_link_guard.h`); counted in 0xAD [12..14]. Still connected after 70 s with terminate + two local disconnects tried: MCU reset (recorded, waits ≤ 30 s for the AFE to leave CONFIG_UPDATE) | "Telemetry: no frame for N s" (red after 3 s), cell panel "STALE" after 6 s; after the reset "Last self-reset: link the stack would not end" |
+| BLE stack HAL assert or HCI hardware error (TI: unrecoverable) | `AssertHandler` records the cause and resets | "Last self-reset: BLE stack assert …" |
+| BLE task stops (no service pass for 20 s) | hardware watchdog reset | "Reset register: watchdog" |
+| BLE start-up fails | one reset; a failing retry stays up | "Last self-reset: BLE start-up failed …" |
 | Connection attempt fails (`LINK_ESTABLISHED` with error) | Not counted as connected; advertising restarted | — |
 | Frame refused once or twice | Same bytes resent on the next passes | — |
 | Command lost (no ACK in 5 s) | — | `CommandError`, user retries |
