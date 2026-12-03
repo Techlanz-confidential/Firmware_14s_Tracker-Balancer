@@ -718,7 +718,10 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
             case AFE_OP_RAM_WRITE:
                 if (afe_phase == 0u) /* address and data written */
                 {
-                    afe_phase = 1u; /* checksum and length next */
+                    /* TI SLUC701 and MSPM0 bq769x2_control_i2c wait 2 ms here: writing
+                     * 0x3E/0x3F makes the AFE fill its transfer buffer (TRM 3.1). */
+                    afe_phase = 1u; /* checksum and length next, after the wait */
+                    afe_waitUntil = tick + AFE_TICKS_EXEC_WAIT;
                 }
                 else /* checksum and length written: the AFE stores the value */
                 {
@@ -851,6 +854,11 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
 
             if (afe_phase == 1u) /* [0x60, ~sum, 4 + len]: the AFE executes on this write */
             {
+                if (Afe_Reached(tick, afe_waitUntil) == false) /* >= 10 ms after the 0x3E write */
+                {
+                    return AFE_RUN_BUSY;
+                }
+
                 sum = (uint8_t)((uint8_t)afe_op.addr + (uint8_t)(afe_op.addr >> 8) + afe_op.data[0]);
 
                 if (afe_op.len == 2u) /* second data byte */

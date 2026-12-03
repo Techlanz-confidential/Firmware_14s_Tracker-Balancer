@@ -7,6 +7,12 @@ Every I2C sequence in `bms/bq76952_sm.c` checked against:
   13.3.2.
 - **TI SLUC701** BQ769x2 examples (`C:\Users\Lenovo\Downloads\sluc701a\sluc701`,
   STM32 I2C and MSP430 I2C).
+- **TI MSPM0 SDK** demo `bq769x2_control_i2c` (LP-MSPM0G3507; `BQ769x2_protocol.c`,
+  `I2C_communication.c`, from TI's mspm0-sdk GitHub; TI app note SLAAEB3A). Same
+  transactions as SLUC701: subcommand read = write 0x3E, 2 ms, read 32 bytes at 0x40 with no
+  echo poll or checksum; RAM write with 2 ms gaps; CONFIG_UPDATE with fixed 8 ms waits and
+  no status poll; 100 kHz, clock stretching on, no I2C timeouts or error reporting. Its init
+  also writes Power Config, REG0 and REG12 and enables FETs, which this tracker never does.
 - **TI family document** SLUUCF2C (BQ769142 TRM, same subcommand interface).
 - **Old firmware** `basic_ble_oad_onchip/MCAL/BQ76952/bq76952.c`, which read this AFE
   on the same bench wiring.
@@ -22,7 +28,7 @@ contain no BQ769x2 code; SLUC701 is TI's reference implementation.
 |---|---|---|---|
 | Subcommand / data-memory read | TRM 3.1: write 0x3E/0x3F; poll 0x3E/0x3F (0xFF while busy) until echoed; read length 0x61; read 0x40 for that length; read checksum 0x60 and verify. "Checksum and length should not be read together unless the buffer has already been read" (auto-increment loads the next block). | Was: 0x60/0x61 read as one word **before** the data, so every data-memory read failed its checksum and the engine never left PROBE (AFE cycles 0 on hardware). Now: 0x61 alone, 0x40, then 0x60 alone into its own byte. | **Fixed** in 0dc3356, confirmed on hardware |
 | Read checksum | TRM 3.1: ~(0x3E + 0x3F + buffer bytes), not 0x60/0x61; length = data + 4, 0x24 for a full block | Same; length checked 4 + asked .. 36 | OK |
-| RAM write | TRM 3.1 / 13.1; SLUC701 `BQ769x2_SetRegister`: [0x3E, addr, data] then [0x60, checksum, length] as one word; length = data + 4 | Same | OK |
+| RAM write | TRM 3.1 / 13.1; SLUC701 and MSPM0 `BQ769x2_SetRegister`: [0x3E, addr, data], **wait 2 ms**, [0x60, checksum, length] as one word, wait 2 ms; length = data + 4 | Was: trailer written straight after the data (as the old firmware). Now at least 10 ms between them and after | **Fixed** on `afe-ble-audit` |
 | Wait after a RAM write / command | Table 9-2: SET_CFGUPDATE ~2000 us, EXIT_CFGUPDATE ~1000 us, REG12_CONTROL ~450 us, SLEEP_* ~500 us. SLUC701 and old firmware wait 2 ms. | Was: "next tick", which can be 0 ms away. Now 2 ticks (at least 10 ms). | **Fixed** on `afe-ble-audit` |
 | Command-only subcommand | TRM 3.1: write 0x3E/0x3F only, no checksum/length | Same | OK |
 | CONFIG_UPDATE | TRM 7.6: send 0x0090, wait for Battery Status CFGUPDATE, write, send 0x0092. 12.2.16: UNSEALED may write configuration in CONFIG_UPDATE | Polls CFGUPDATE set (20 x 10 ms), writes, exits, polls clear; writes only when UNSEALED or FULLACCESS | OK |
