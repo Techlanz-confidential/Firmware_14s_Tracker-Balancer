@@ -119,8 +119,8 @@ def test_commands_and_frames():
             pass
         else:
             raise AssertionError("clock range")
-    assert p.log_command(31) == bytes((0x16, 31, 0, 0)) and p.log_command(0xFF) == bytes((0x16, 0xFF, 0, 0))
-    for bad in (32, -1, 0x100):
+    assert p.log_command(43) == bytes((0x16, 43, 0, 0)) and p.log_command(0xFF) == bytes((0x16, 0xFF, 0, 0))
+    for bad in (44, -1, 0x100):
         try:
             p.log_command(bad)
         except ValueError:

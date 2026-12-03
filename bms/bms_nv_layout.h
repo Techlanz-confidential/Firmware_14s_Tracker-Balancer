@@ -12,11 +12,13 @@ enum
     /* Alternate complete threshold records so an interrupted save leaves an older copy. */
     BMS_NV_THRESHOLDS_A,
     BMS_NV_THRESHOLDS_B,
-    BMS_NV_FAULT_LOG_FIRST, /* 32 slots, see bms_fault_log.h */
+    BMS_NV_FAULT_LOG_FIRST, /* fault log slots 0..31, see bms_fault_log.h */
     BMS_NV_FAULT_LOG_LAST = BMS_NV_FAULT_LOG_FIRST + 31,
     BMS_NV_CONFIG_A, /* device configuration, two alternating slots */
     BMS_NV_CONFIG_B,
-    BMS_NV_LAST_ITEM = BMS_NV_CONFIG_B
+    BMS_NV_FAULT_LOG_EXT_FIRST, /* fault log slots 32..43 (added in 0.6.2) */
+    BMS_NV_FAULT_LOG_EXT_LAST = BMS_NV_FAULT_LOG_EXT_FIRST + 11,
+    BMS_NV_LAST_ITEM = BMS_NV_FAULT_LOG_EXT_LAST
 };
 
 /* Check the inclusive final ID against the SDK customer namespace at build time. */

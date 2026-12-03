@@ -517,7 +517,7 @@ class Dashboard:
             self.note(f"Fault log summary failed: {exc}")
             return
         self.show_summary(summary)
-        self._read_ages(list(range(min(summary.stored, summary.newest_seq, p.LOG_DEPTH))))
+        self._read_ages(list(range(min(summary.stored, summary.newest_seq, summary.depth or p.LOG_DEPTH, p.LOG_DEPTH))))
 
     def show_summary(self, summary: p.LogSummary) -> None:
         tone = "text" if summary.status == 0 and summary.write_failures == 0 else "warn"

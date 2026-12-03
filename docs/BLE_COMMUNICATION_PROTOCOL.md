@@ -1,4 +1,4 @@
-# BLE communication protocol (protocol 3, firmware 0.6.1)
+# BLE communication protocol (protocol 3, firmware 0.6.2)
 
 Firmware: `bms/bms_telemetry.c` (layouts are also the comment block in `bms/bms_telemetry.h`).
 Dashboard: `tools/bms_dashboard/` (`protocol.py` + `tools/bms_compact_cli.py` `decode`).
@@ -35,7 +35,7 @@ The BLE task services the stream every 333 ms (`BMS_TLM_PERIOD_MS`, ClockP → `
 2. 0xAE config parts → 0xAD INFO → 0xAC log parts → 0xA4/0xA5 thresholds (each only after its command)
 3. rotation: `A1 A2 A3 A7` repeated; every 4th 0xA7 is followed by `A8 A9 AA AB`
 
-So a complete cell set arrives every 1.33 s (2.67 s when A8..AB run), and the whole rotation repeats every 20 frames (6.7 s). Multi-frame answers hold the rotation back while they are sent (a 32-record fault log read at connect delays cell sets by tens of seconds; the dashboard marks the cell panel STALE during such gaps).
+So a complete cell set arrives every 1.33 s (2.67 s when A8..AB run), and the whole rotation repeats every 20 frames (6.7 s). Multi-frame answers hold the rotation back while they are sent (a 44-record fault log read at connect delays cell sets by tens of seconds; the dashboard marks the cell panel STALE during such gaps).
 
 A refused notification is retried with the same bytes on the next two passes, then dropped (`BMS_TLM_TX_ATTEMPTS`), counted in 0xA7 [16..19] and flagged in 0xAA [15] bit 2/6.
 
@@ -77,7 +77,7 @@ Threshold field ids: 0 covTripMv, 1 covClearMv, 2 cuvTripMv, 3 cuvClearMv, 4 cov
 | 0x13 set clock | `13` + uint64 Unix s | ACK [4..11] = clock |
 | 0x14 read clock | `14 00 00 00` | ACK [4..11] = clock (0 = not synchronized) |
 | 0x15 REG2 | `15 s 00 00` (s 0 off, 1 on) | ACK = queued; outcome in 0xAB |
-| 0x16 fault log | `16 age 00 00` (0..31, 0xFF summary) | ACK [4..19] summary, then three 0xAC |
+| 0x16 fault log | `16 age 00 00` (0..43, 0xFF summary; firmware up to 0.6.1: 0..31) | ACK [4..19] summary, then three 0xAC |
 | 0x17 info | `17 00 00 00` | ACK [4..19] firmware/protocol/AFE, then 0xAD |
 | 0x18 config read | `18 w 00 00` (0 live, 1 staged, 0xFF summary) | ACK [4..19] status, then ten 0xAE |
 | 0x19 config field | `19 f i n data[n]` | ACK |

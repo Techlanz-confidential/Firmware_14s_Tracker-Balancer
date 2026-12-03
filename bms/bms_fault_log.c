@@ -2,8 +2,9 @@
  * @file  bms_fault_log.c
  * @brief Fault log in NV (see bms_fault_log.h). BLE task only.
  *
- * 32 slots, one 48-byte record per NV item, slot = sequence % 32. No header
- * item: the newest record is the valid one with the highest sequence.
+ * 44 slots, one 48-byte record per NV item, slot = sequence % 44 (records
+ * from firmware up to 0.6.1: sequence % 32). No header item: the newest
+ * record is the valid one with the highest sequence.
  */
 #include "bms_fault_log.h"
 
@@ -29,7 +30,12 @@ _Static_assert(offsetof(BmsFaultLog_Record, batteryStatus) == 20u, "record layou
 _Static_assert(offsetof(BmsFaultLog_Record, safety) == 36u, "record layout");
 _Static_assert(offsetof(BmsFaultLog_Record, version) == 44u, "record layout");
 _Static_assert(offsetof(BmsFaultLog_Record, crc) == 46u, "record layout");
-_Static_assert((BMS_NV_FAULT_LOG_LAST - BMS_NV_FAULT_LOG_FIRST + 1) == BMS_FAULT_LOG_DEPTH, "one NV item per slot");
+_Static_assert((BMS_NV_FAULT_LOG_LAST - BMS_NV_FAULT_LOG_FIRST + 1) == BMS_FAULT_LOG_LEGACY_DEPTH, "slots 0..31");
+_Static_assert((BMS_NV_FAULT_LOG_LAST - BMS_NV_FAULT_LOG_FIRST + 1) +
+                       (BMS_NV_FAULT_LOG_EXT_LAST - BMS_NV_FAULT_LOG_EXT_FIRST + 1) ==
+                   BMS_FAULT_LOG_DEPTH,
+               "one NV item per slot");
+_Static_assert(BMS_FAULT_LOG_DEPTH <= 255u, "slot and age are uint8_t");
 _Static_assert(BMS_FAULT_LOG_BOOT_TOKENS <= BMS_FAULT_LOG_BURST, "token bucket");
 
 #define LOG_FLAG_MEASURED   (1u << 0) /* flags bit 0: the measurement fields are valid */
@@ -68,17 +74,36 @@ static uint16_t Log_Crc(const BmsFaultLog_Record *record)
     return BmsCrc16(record, LOG_CRC_BYTES);
 }
 
-/* A record is trusted only with its own CRC, version and sequence for this slot. */
+/* NV item of a slot: 0..31 the original IDs, 32..43 the IDs after the configuration. */
+static osalSnvId_t Log_Id(uint8_t slot)
+{
+    return (osalSnvId_t)((slot < BMS_FAULT_LOG_LEGACY_DEPTH)
+                             ? ((uint32_t)BMS_NV_FAULT_LOG_FIRST + slot)
+                             : ((uint32_t)BMS_NV_FAULT_LOG_EXT_FIRST + (slot - BMS_FAULT_LOG_LEGACY_DEPTH)));
+}
+
+/* A record is trusted only with its own CRC and version, and a sequence that
+ * belongs in this slot: sequence % 44, or sequence % 32 for a record written
+ * by firmware up to 0.6.1 (only slots 0..31 existed then). */
 static bool Log_Valid(const BmsFaultLog_Record *record, uint8_t slot)
 {
-    return (record->seq != 0u) && (record->version == BMS_FAULT_LOG_VERSION) &&
-           ((record->seq % BMS_FAULT_LOG_DEPTH) == slot) && (Log_Crc(record) == record->crc);
+    bool here = ((record->seq % BMS_FAULT_LOG_DEPTH) == slot) ||
+                ((slot < BMS_FAULT_LOG_LEGACY_DEPTH) && ((record->seq % BMS_FAULT_LOG_LEGACY_DEPTH) == slot));
+
+    return (record->seq != 0u) && (record->version == BMS_FAULT_LOG_VERSION) && (here == true) &&
+           (Log_Crc(record) == record->crc);
 }
 
 /* @return SUCCESS, NVINTF_NOTFOUND or another error; log_buf holds the slot. */
 static int Log_ReadSlot(uint8_t slot)
 {
-    return (int)osal_snv_read((osalSnvId_t)(BMS_NV_FAULT_LOG_FIRST + slot), (osalSnvLen_t)sizeof(log_buf), &log_buf);
+    return (int)osal_snv_read(Log_Id(slot), (osalSnvLen_t)sizeof(log_buf), &log_buf);
+}
+
+/* log_buf := record @p seq if slot @p slot holds exactly that record. */
+static bool Log_ReadSeq(uint8_t slot, uint32_t seq)
+{
+    return (Log_ReadSlot(slot) == SUCCESS) && (Log_Valid(&log_buf, slot) == true) && (log_buf.seq == seq);
 }
 
 /* Build the next record in log_buf from the pending faults and the reading. */
@@ -153,10 +178,10 @@ static void Log_Fill(const BmsAfe_Reading *reading, uint64_t epoch, uint32_t now
 /*                                   API                                      */
 /*============================================================================*/
 
-/* BLE task, once: scan all 32 slots for the newest valid record. */
+/* BLE task, once: scan all 44 slots for the newest valid record. */
 void BmsFaultLog_Init(uint32_t nowS)
 {
-    uint8_t slot; /* 0..31 */
+    uint8_t slot; /* 0..43 */
     int rc;       /* NV read status */
 
     log_lastSeq = 0u;
@@ -177,7 +202,7 @@ void BmsFaultLog_Init(uint32_t nowS)
 
         if (rc == SUCCESS) /* something stored: count it if it checks out */
         {
-            if (Log_Valid(&log_buf, slot) == true)
+            if (Log_Valid(&log_buf, slot) == true) /* each slot counts once: at most the depth */
             {
                 log_stored++;
                 log_lastSeq = (log_buf.seq > log_lastSeq) ? log_buf.seq : log_lastSeq; /* newest wins */
@@ -259,12 +284,10 @@ bool BmsFaultLog_Write(const BmsAfe_Reading *reading, uint64_t epoch, uint32_t n
     log_tokens--;
     log_nextWriteAt = nowS + BMS_FAULT_LOG_SPACING_S;
 
-    ok = (osal_snv_write((osalSnvId_t)(BMS_NV_FAULT_LOG_FIRST + slot), (osalSnvLen_t)sizeof(log_buf), &log_buf) ==
-          SUCCESS);
+    ok = (osal_snv_write(Log_Id(slot), (osalSnvLen_t)sizeof(log_buf), &log_buf) == SUCCESS);
 
     /* Read back: the stored copy must be intact and be this record. */
-    ok = ok && (Log_ReadSlot(slot) == SUCCESS) && (Log_Valid(&log_buf, slot) == true) && (log_buf.seq == seq) &&
-         (log_buf.crc == crc);
+    ok = ok && (Log_ReadSeq(slot, seq) == true) && (log_buf.crc == crc);
 
     if (ok == false) /* faults stay pending; the next attempt needs another token */
     {
@@ -302,7 +325,8 @@ const BmsFaultLog_Record *BmsFaultLog_Read(uint8_t age)
     slot = (uint8_t)(seq % BMS_FAULT_LOG_DEPTH);
     log_held = true; /* writes wait until BmsFaultLog_Release */
 
-    if ((Log_ReadSlot(slot) != SUCCESS) || (Log_Valid(&log_buf, slot) == false) || (log_buf.seq != seq))
+    /* Its slot now, else where firmware up to 0.6.1 put it (exact sequence either way). */
+    if ((Log_ReadSeq(slot, seq) == false) && (Log_ReadSeq((uint8_t)(seq % BMS_FAULT_LOG_LEGACY_DEPTH), seq) == false))
     {
         log_held = false; /* missing, damaged or overwritten: nothing to hold */
 

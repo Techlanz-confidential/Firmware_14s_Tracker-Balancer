@@ -27,7 +27,7 @@ CMD_CFG_WRITE = 0x19
 CMD_CFG_COMMIT = 0x1A
 CFG_SUMMARY_ONLY = 0xFF
 LOG_SUMMARY_ONLY = 0xFF
-LOG_DEPTH = 32
+LOG_DEPTH = 44  # bms_fault_log.h; firmware up to 0.6.1 had 32 (the board reports its own in the summary)
 
 ACK_RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range",
                4: "NVM write failed", 5: "unknown command", 6: "disabled in this build",
@@ -144,7 +144,7 @@ def reg2_command(on: bool) -> bytes:
 
 def log_command(age: int) -> bytes:
     if age != LOG_SUMMARY_ONLY and not 0 <= age < LOG_DEPTH:
-        raise ValueError("fault log age is 0..31 or 0xFF")
+        raise ValueError(f"fault log age is 0..{LOG_DEPTH - 1} or 0xFF")
     return command(CMD_FAULT_LOG, age)
 
 

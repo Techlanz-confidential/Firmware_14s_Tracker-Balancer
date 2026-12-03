@@ -854,7 +854,7 @@ static void BmsTlm_Service(void)
             BmsFaultLog_GetSummary(&summary);
             BmsTlm_Put32(&bmsTlm_dataValue[4], summary.lastSeq);        /* [4..7] newest sequence      */
             bmsTlm_dataValue[8] = summary.stored;                       /* [8] valid records           */
-            bmsTlm_dataValue[9] = (uint8_t)BMS_FAULT_LOG_DEPTH;         /* [9] slots (32)              */
+            bmsTlm_dataValue[9] = (uint8_t)BMS_FAULT_LOG_DEPTH;         /* [9] slots (44)              */
             BmsTlm_Put16(&bmsTlm_dataValue[10], summary.writeFailures); /* [10..11] failed writes      */
             BmsTlm_Put16(&bmsTlm_dataValue[12], summary.mergedTotal);   /* [12..13] merged batches     */
             bmsTlm_dataValue[14] = summary.tokens;                      /* [14] writes allowed now     */
@@ -939,7 +939,7 @@ static void BmsTlm_Service(void)
         bmsTlm_dataValue[8] = adv.lastStatus;                       /* [8] last refusal status           */
         bmsTlm_dataValue[9] = adv.attached;                         /* [9] advertising set known         */
         bmsTlm_dataValue[10] = (uint8_t)BMS_ADV_FORMAT_VERSION;     /* [10] advertising format (2)       */
-        bmsTlm_dataValue[11] = (uint8_t)BMS_FAULT_LOG_DEPTH;        /* [11] fault log slots (32)         */
+        bmsTlm_dataValue[11] = (uint8_t)BMS_FAULT_LOG_DEPTH;        /* [11] fault log slots (44)         */
         BmsTlm_Put16(&bmsTlm_dataValue[12], bmsTlm_guard.requests); /* [12..13] stalled-link drops       */
         bmsTlm_dataValue[14] = bmsTlm_guard.lastStatus;             /* [14] last drop status, 0xFF none  */
         {

@@ -1,6 +1,6 @@
 # Memory, linker and NVM report
 
-Firmware 0.6.1 (`14_test`), Release build, TI Clang 5.1.1 `-Oz`, `--rom_model`, `-ffunction-sections`. All figures from `Release/basic_ble.map`; nothing estimated where the map has the value.
+Firmware 0.6.2 (`14_test`), Release build, TI Clang 5.1.1 `-Oz`, `--rom_model`, `-ffunction-sections`. All figures from `Release/basic_ble.map`; nothing estimated where the map has the value.
 
 ## 1. Device and linker regions
 
@@ -8,7 +8,7 @@ Device per SysConfig: **CC2340R53RKP**, 512 KB flash at 0x0, 64 KB SRAM at 0x200
 
 | Region | Start | End | Size | Used | Contents | Status |
 |---|---|---|---:|---:|---|---|
-| FLASH (application) | 0x00000000 | 0x00072FFF | 460 KB | 190,433 B (40.4 %) | vectors, code, const, init tables | Verified |
+| FLASH (application) | 0x00000000 | 0x00072FFF | 460 KB | 190,525 B (40.4 %) | vectors, code, const, init tables | Verified |
 | NVS_SLOT | 0x00073000 | 0x00075FFF | 12 KB (6 × 2 KB) | reserved (`flashBuf0`, no file bytes) | NVOCMP pages | Verified |
 | (not linked) | 0x00076000 | 0x0007FFFF | 40 KB | — | kept free: previous OAD and compact NV stores (`docs/NVM.md`) | Verified |
 | SRAM | 0x20000000 | 0x2000FFFF | 64 KB | 29,397 B (44.9 %) | `.ramVecs`, `.bss`, `.data`, `.TI.noinit`, `.stack` (top) | Verified |
@@ -38,13 +38,13 @@ Device per SysConfig: **CC2340R53RKP**, 512 KB flash at 0x0, 64 KB SRAM at 0x200
 | TI BLE stack + controller (OneLib, StackWrapper, lib_opt) | 87,822 | 781 | 2,868 |
 | TI drivers, driverlib, RCL, RF patches, crypto/ECC | 34,262 | 11,088 | 1,312 |
 | FreeRTOS + DPL (incl. heap) | 12,344 | 273 | 19,254 |
-| **BMS application** (`bms/`, generated SOC model) | **18,388** | **577** | **1,906** |
+| **BMS application** (`bms/`, generated SOC model) | **18,476** | **577** | **1,906** |
 | C runtime | 10,032 | 282 | 1,024 |
 | NVOCMP (NV driver) | 5,456 | 256 | 677 |
 | BLE framework (BLEAppUtil, ICall, config) | 5,532 | 435 | 289 |
 | BLE application (`app/`, startup) | 518 | 0 | 113 |
-| SysConfig generated | 410 | 3,281 | 1,954 (+12,288 NVS flash reservation counted as RW by the linker) |
-| **Total** | **174,764** | **17,714** | 29,397 SRAM |
+| SysConfig generated | 410 | 3,269 | 1,954 (+12,288 NVS flash reservation counted as RW by the linker) |
+| **Total** (const incl. ~760 B of linker init tables) | **174,852** | **17,719** | 29,397 SRAM |
 
 BLE stack memory vs BLE application vs BMS logic are separated above. The FreeRTOS heap (17,152 B) is shared at run time by the BLE stack's dynamic buffers, ICall and the BLE task stack (1 KB); its run-time split is not in the map. The board reports free and minimum-ever free heap in frame 0xA8 (keep the minimum above 2 KB).
 
@@ -57,11 +57,11 @@ NVOCMP needs one spare page for compaction: 5 data pages × (2,048 − 16 header
 | Thresholds V1 (read compatibility, only if present) | 30 | 1 | 37 |
 | Usage checkpoint (version + CRC16) | 8 | 1 | 15 |
 | Thresholds A/B (CRC) | 30 | 2 | 74 |
-| Fault log records (CRC16) | 48 | 32 | 1,760 |
+| Fault log records (CRC16) | 48 | 44 | 2,420 |
 | Configuration A/B (sequence + CRC16) | 164 | 2 | 342 |
-| **Live set** | | | **2,228** |
+| **Live set** | | | **2,888** |
 
-BLE stack items: bonding is off, so the stack stores no bond records. **Live data uses ~22 % of the usable 10,160 B; 12 KB is sufficient**, with ~7.9 KB left for superseded copies between compactions.
+BLE stack items: bonding is off, so the stack stores no bond records. **Live data uses ~28 % of the usable 10,160 B; 12 KB is sufficient**, with ~7.3 KB left for superseded copies between compactions.
 
 ### Is 12 KB enough for everything we want to store?
 
@@ -69,14 +69,13 @@ Everything the board keeps in flash is in the table above: the fault log, the pa
 
 | Fault log size (48-byte records) | Live bytes (incl. 7-byte item headers) | Share of 10,160 B | Verdict |
 |---|---:|---:|---|
-| **32 records (today)** + everything else | 2,228 | 22 % | fits easily |
-| 64 records | 3,988 | 39 % | fits |
-| ~100 records | ~5,970 | 59 % | limit |
+| 32 records (up to firmware 0.6.1) | 2,228 | 22 % | fits |
+| **44 records (firmware 0.6.2, user's choice)** | 2,888 | 28 % | fits easily |
 | Old production log: 100 records × 68 B (7,500 B) + the rest | ~7,970 | 78 % | too tight: frequent compaction |
 
-**Answer: yes. Today's data uses 22 %; the 48-byte fault log could grow to about 100 records within the 12 KB.** The old production format (68-byte records) would not fit comfortably at 100 records.
+**Answer: yes, space is not the limit.** The limit is TI's customer NV ID range: `MAX_NUM_NV_RECORDS` = 50 IDs (fixed in the SDK's `bcomdef.h`; changing it would move every ID range and break stored data). Thresholds, usage and configuration use 6 IDs, so one-record-per-ID allows **44 fault records**, and 0.6.2 uses all of them: **no customer NV ID is left** for new stored items. A larger log would need two records per NV item (a different layout) or the BLE stack's NV ID allocation changed.
 
-Caution before growing the fault log: its NV item IDs (+4..+35) are followed directly by the configuration slots (+36, +37) in `bms/bms_nv_layout.h`, and IDs must never move (existing boards would read the wrong items). Extra log slots must get new IDs after `BMS_NV_CONFIG_B`.
+The IDs never move: slots 0..31 keep +4..+35, the configuration keeps +36/+37, slots 32..43 are +38..+49 (`bms/bms_nv_layout.h`).
 
 Write rate and endurance (CC2340R2/R5 data sheet family, SWRS272: 2 KB sectors, 30k erase cycles per bank, 60k for up to 16 designated sectors; this is the closest published table to the R53 and should be confirmed against its own data sheet):
 
