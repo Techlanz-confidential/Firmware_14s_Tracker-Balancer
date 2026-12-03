@@ -1,0 +1,123 @@
+/* SOC display over UART (compiled with BMS_SOC_DISPLAY_UART=1 and stub drivers). */
+#include <assert.h>
+#include <string.h>
+#include "bms_soc_display.h"
+#include "bms_core.h"
+#include "indicator/protocol_build.h"
+#include "ti/drivers/GPIO.h"
+#include "ti/drivers/UART2.h"
+
+static struct UART2_Config_ { int open; } port;
+static unsigned opens, closes, parks, writes;
+static uint8_t last[PROTOCOL_MAX_LENGTH];
+static size_t lastLen;
+static BmsAfe_Reading reading;
+static bool have = true;
+static uint32_t presses;
+static UART2_Params used;
+
+void GPIO_setConfig(unsigned pin, unsigned config) { assert(pin == 20 && config == GPIO_CFG_NO_DIR); parks++; }
+void UART2_Params_init(UART2_Params *p) { memset(p, 0, sizeof(*p)); }
+UART2_Handle UART2_open(unsigned index, UART2_Params *p) { assert(index == 0 && !port.open); used = *p; port.open = 1; opens++; return &port; }
+void UART2_close(UART2_Handle h) { assert(h == &port && port.open); port.open = 0; closes++; }
+int_fast16_t UART2_write(UART2_Handle h, const void *b, size_t n, size_t *w)
+{
+    assert(h == &port && port.open && n <= sizeof(last));
+    memcpy(last, b, n); lastLen = n; *w = n; writes++; return 0;
+}
+bool BmsCore_GetReading(BmsAfe_Reading *out) { if (have) *out = reading; return have; }
+uint32_t BmsCore_ButtonPresses(void) { return presses; }
+
+static void checkLoad(uint8_t counter)
+{
+    assert(lastLen == 22u + 2u * 14u && last[0] == 5 && last[1] == 1 && last[2] == lastLen && last[3] == counter);
+    assert(last[lastLen - 1] == protocol_crc8(last, (uint8_t)(lastLen - 1)));
+    assert(last[4] == 14 && last[5] == 64 && (last[7] | (last[8] << 8)) == 4620);   /* cells, SOC, pack cV */
+    assert((int8_t)last[11] == 31 && (int8_t)last[12] == 20 && (last[13] | (last[14] << 8)) == 2);
+    assert((last[21] | (last[22] << 8)) == 330);                                   /* cell 1, cV */
+}
+
+int main(void)
+{
+    uint32_t t = 0, sent;
+    unsigned ch;
+    memset(&reading, 0, sizeof(reading));
+    reading.cellMap = 0xCFFF;                       /* 14 cells */
+    for (ch = 0; ch < 16; ch++) reading.channelMv[ch] = (int16_t)(3300 + (ch == 3 ? 20 : 0));
+    reading.stackMv = 46200;
+    reading.model.ready = 1; reading.model.socPercent = 64;
+    reading.ntcMeasured = true;
+    reading.ntcDc[0] = 200; reading.ntcDc[1] = 900; reading.ntcDc[2] = 305; reading.ntcDc[3] = 250;
+    reading.ntcDc[4] = 210; reading.ntcDc[5] = 220;
+
+    BmsSocDisplay_Start();
+    assert(parks == 1);
+
+    /* REG2 off: presses are not sent and not kept. */
+    presses = 2;
+    for (t = 0; t < 3000; t += 333) BmsSocDisplay_Service(false, t);
+    assert(writes == 0 && opens == 0);
+
+    /* REG2 on: nothing for 1.8 s; a press while it boots is shown once ready. */
+    reading.reg2Live = BMS_AFE_REG2_LIVE_ON;
+    BmsSocDisplay_Service(false, t);
+    presses = 3;
+    BmsSocDisplay_Service(false, t += 1000);
+    assert(writes == 0);
+    BmsSocDisplay_Service(false, t += 900);      /* ready */
+    BmsSocDisplay_Service(false, t += 333);      /* the waiting press */
+    assert(writes == 1 && used.baudRate == 9600 && used.stopBits == UART2_StopBits_2 &&
+           used.writeMode == UART2_Mode_NONBLOCKING);
+    checkLoad(0);
+
+    /* Next presses advance the screen; two at once advance two. */
+    presses = 4;
+    BmsSocDisplay_Service(true, t += 333);
+    checkLoad(1);
+    assert((last[15] & 2) != 0);                 /* BLE connected bit */
+    presses = 6;
+    BmsSocDisplay_Service(false, t += 333);
+    checkLoad(3);
+
+    /* Live refresh every 5 s while the screen is lit (10 s), then silence. */
+    sent = writes;
+    for (uint32_t end = t + 20000; t < end; ) BmsSocDisplay_Service(false, t += 333);
+    assert(writes == sent + 1);                  /* one refresh at 5 s, none after 10 s */
+    checkLoad(3);
+
+    /* After 25 s of silence the next message goes out twice. */
+    t += 30000;
+    sent = writes;
+    presses = 7;
+    BmsSocDisplay_Service(false, t += 333);
+    BmsSocDisplay_Service(false, t += 333);
+    BmsSocDisplay_Service(false, t += 333);
+    assert(writes == sent + 2);
+    checkLoad(4);
+
+    /* An unsupported cell count builds nothing and sends nothing. */
+    reading.cellMap = 0x1FFF;                    /* 13 cells */
+    presses = 8;
+    sent = writes;
+    BmsSocDisplay_Service(false, t += 333);
+    assert(writes == sent && BmsSocDisplay_Failed() == 1);
+    reading.cellMap = 0xCFFF;
+
+    /* REG2 off: UART closed, DIO20 parked again; presses then are dropped. */
+    reading.reg2Live = BMS_AFE_REG2_LIVE_OFF;
+    BmsSocDisplay_Service(false, t += 333);
+    assert(closes == 1 && !port.open && parks == 2);
+    presses = 9;
+    BmsSocDisplay_Service(false, t += 333);
+    reading.reg2Live = BMS_AFE_REG2_LIVE_ON;
+    sent = writes;
+    for (uint32_t end = t + 3000; t < end; ) BmsSocDisplay_Service(false, t += 333);
+    assert(writes == sent);
+
+    /* No reading at all: nothing to show, nothing sent. */
+    have = false;
+    presses = 10;
+    BmsSocDisplay_Service(false, t += 333);
+    assert(writes == sent);
+    return 0;
+}

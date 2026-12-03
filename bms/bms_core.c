@@ -48,6 +48,7 @@ static volatile uint32_t core_tick;
 static volatile uint8_t core_tickWraps;
 static volatile uint32_t core_alertEdges;
 static volatile uint16_t core_buttonSeconds;
+static volatile uint32_t core_buttonPresses; /* debounced presses since start */
 static uint32_t core_buttonChangeTick, core_pressedTick;
 static bool core_rawPressed, core_pressed;
 
@@ -69,6 +70,10 @@ static void Core_SampleButton(uint32_t tick)
     {
         core_pressed = pressed;
         core_pressedTick = core_buttonChangeTick;
+        if ((pressed == true) && (core_buttonPresses < UINT32_MAX))
+        {
+            core_buttonPresses++;
+        }
     }
     if (!core_pressed) core_buttonSeconds = 0;
     else if (core_buttonSeconds < UINT16_MAX)
@@ -275,4 +280,9 @@ uint32_t BmsCore_AlertEdges(void)
 uint16_t BmsCore_ButtonSeconds(void)
 {
     return core_buttonSeconds;
+}
+
+uint32_t BmsCore_ButtonPresses(void)
+{
+    return core_buttonPresses;
 }
