@@ -13,6 +13,20 @@ Every I2C sequence in `bms/bq76952_sm.c` checked against:
   echo poll or checksum; RAM write with 2 ms gaps; CONFIG_UPDATE with fixed 8 ms waits and
   no status poll; 100 kHz, clock stretching on, no I2C timeouts or error reporting. Its init
   also writes Power Config, REG0 and REG12 and enables FETs, which this tracker never does.
+- **TI MSPM0 SDK 2.12.00.08** (user's download `mspm0_sdk_2_12_00_08__all.zip`):
+  - `battery_gauge/gauge_level2_bq76952` (LP-MSPM0G3507, TI's BQ76952 gauge example):
+    RAM write = 0x3E with address and data, 2 ms, 0x60 checksum and length, 2 ms (same as
+    the engine now); subcommand read = 0x3E, 2 ms, 32 bytes at 0x40, no checksum; 4 ms
+    after every 2-byte direct read ("success in 100k", a quirk of its blocking MSPM0 I2C
+    code, not a TRM requirement; the engine's 32-byte cell burst reads correctly on
+    hardware); reads use a STOP and a new START (TRM Figure 9-3), the engine a repeated
+    start (Figure 9-2); init sends RESET 0x0012 and writes Power Config, REG0, REG12, FETs,
+    balancing — none of which this tracker does (REG1 must never be touched).
+  - `demos/bq769x2_TIDA010247` (LP-MSPM0G3519, TI's BMS reference design): polls Battery
+    Status CFGUPDATE after entering and after leaving CONFIG_UPDATE (as the engine does);
+    waits 2 ms before reading a subcommand reply, "longer than 500us, otherwise, return
+    0xFFFFFFFF" (the engine waits at least 10 ms and polls the echo); writes settings only
+    in FULLACCESS (the TRM also allows UNSEALED in CONFIG_UPDATE, as the engine does).
 - **TI family document** SLUUCF2C (BQ769142 TRM, same subcommand interface).
 - **Old firmware** `basic_ble_oad_onchip/MCAL/BQ76952/bq76952.c`, which read this AFE
   on the same bench wiring.
