@@ -24,6 +24,7 @@ DUMP_C = r"""
 #include <string.h>
 #include "bms_fault_log.h"
 #include "bms_advertise.h"
+#include "bms_config.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 static unsigned char slot[48]; static int have;
 int osal_snv_read(unsigned id, osalSnvLen_t n, void *o) { (void)id; if (!have) return 10; memcpy(o, slot, n); return 0; }
@@ -50,6 +51,13 @@ int main(void)
     BmsAdv_Encode(adv, &r, 0x12);
     for (i = 0; i < 16; i++) printf("%02x", adv[i]);
     printf("\n");
+    {
+        BmsConfig c;
+        BmsConfig_Defaults(&c);
+        c.cellOffsetMv[13] = -9; c.ntcOffsetC[5] = -3; c.currentCalAfeMa = 2;
+        for (i = 0; i < sizeof(c); i++) printf("%02x", ((const unsigned char *)&c)[i]);
+        printf("\n");
+    }
     return 0;
 }
 """
@@ -62,13 +70,20 @@ def c_bytes():
         src.write_text(DUMP_C)
         subprocess.run(["gcc", "-std=c11", "-Wall", "-Werror", "-Wno-unused-parameter", "-I", str(here),
                         "-I", str(project / "bms"), str(src), str(project / "bms" / "bms_fault_log.c"),
-                        str(project / "bms" / "bms_advertise.c"), "-o", str(exe)], check=True)
+                        str(project / "bms" / "bms_advertise.c"), str(project / "bms" / "bms_config.c"),
+                        str(project / "bms" / "bms_thresholds.c"), "-o", str(exe)], check=True)
         out = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split()
-    return bytes.fromhex(out[0]), bytes.fromhex(out[1])
+    return bytes.fromhex(out[0]), bytes.fromhex(out[1]), bytes.fromhex(out[2])
 
 
 def test_layouts_match_firmware():
-    record_bytes, adv_bytes = c_bytes()
+    record_bytes, adv_bytes, cfg_bytes = c_bytes()
+    cfg = p.config_record(cfg_bytes)
+    assert cfg["deviceName"] == "VouwlBatt" and cfg["batteryId"] == "VOUWL_Batt_01" and cfg["chemistry"] == "LiPo"
+    assert cfg["cellCount"] == 14 and cfg["capacityMah"] == 30000 and cfg["maxDischargeCurrentMa"] == 110000
+    assert cfg["cellOffsetMv"][13] == -9 and cfg["ntcOffsetC"][5] == -3 and cfg["currentCalAfeMa"] == 2
+    assert cfg["ntcNominalR"] == [10000] * 6 and cfg["ntcEnabledMask"] == 0x3D and cfg["shuntUohmX10"] == 1246
+    assert cfg["lvl1LandingDv"] == 609 and cfg["lvl2LandingDv"] == 469 and cfg["password"] == ""
     record = p.log_record(record_bytes)
     assert record.crc_ok and record.seq == 1 and record.epoch == 1700000123 and record.uptime_s == 10
     assert record.new_faults == 0x80000003 and record.merged == 1 and record.active_faults == 0x102
@@ -101,6 +116,18 @@ def test_commands_and_frames():
         else:
             raise AssertionError("log age range")
     assert p.decode(b"\xAB" * 19) is None
+    assert p.config_write(13, "VouwlPack-0042-ABCDE") == [bytes((0x19, 13, 0, 16)) + b"VouwlPack-0042-A",
+                                                          bytes((0x19, 13, 16, 4)) + b"BCDE"]
+    assert p.config_write(16, -7, index=3) == [bytes((0x19, 16, 3, 2, 0xF9, 0xFF))]
+    assert p.config_submit() == bytes((0x1A, 1, 0, 0)) and p.config_discard() == bytes((0x1A, 0, 0, 0))
+    for bad in (lambda: p.config_write(13, "x" * 21), lambda: p.config_write(16, 1, index=14),
+                lambda: p.config_write(99, 1)):
+        try:
+            bad()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("config write checks")
     fault_map = struct.pack("<BBIIIBBBBH", 0xAB, 1, 0x8002, 0x8003, 55, 2, 1, 0x0D, 0xDD, 0x1234)
     body = p.decode(fault_map).body
     assert (body.active, body.latched, body.cycle, body.reg2_outcome, body.reg2_live) == (0x8002, 0x8003, 55, 2, 1)

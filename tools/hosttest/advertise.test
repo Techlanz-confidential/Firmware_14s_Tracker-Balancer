@@ -11,6 +11,8 @@ static uint8_t *loaded;     /* buffer the set reads */
 static uint8_t snapshot[BMS_ADV_DATA_LEN];
 static unsigned prepares, loads, aborts, enables;
 static bStatus_t prepareResult = 0xFF, loadResult; /* 0xFF: behave like the stack */
+static uint8_t scanRsp[31];
+static unsigned scanLen, scanLoads;
 
 static void untouched(void)
 {
@@ -30,7 +32,15 @@ bStatus_t GapAdv_prepareLoadByHandle(uint8_t handle, int freeOptions)
 }
 bStatus_t GapAdv_loadByHandle(uint8_t handle, int dataType, uint16_t len, uint8_t *pBuf)
 {
-    assert(handle == 3 && dataType == GAP_ADV_DATA_TYPE_ADV && len == BMS_ADV_DATA_LEN && open_);
+    assert(handle == 3 && open_);
+    if (dataType == GAP_ADV_DATA_TYPE_SCAN_RSP) {
+        assert(len <= 31 && loadResult == SUCCESS);
+        memcpy(scanRsp, pBuf, len); scanLen = len; scanLoads++;
+        open_ = false;
+        if (disabledByPrepare) advertising = true;
+        return SUCCESS;
+    }
+    assert(dataType == GAP_ADV_DATA_TYPE_ADV && len == BMS_ADV_DATA_LEN);
     loads++;
     if (loadResult != SUCCESS) return loadResult;
     open_ = false;
@@ -145,5 +155,19 @@ int main(void)
     assert(loads == 5 && !open_ && advertising && (loaded[20] | (loaded[21] << 8)) == 3100);
     BmsAdv_GetStats(&st);
     assert(st.published == 3 && st.failures == 3 && st.reenables == 1 && st.lastStatus == bleIncorrectMode && st.attached);
+
+    /* A new name: scan response in its own prepare/load, then the data again. */
+    BmsAdv_SetName("VouwlPack-0042");
+    BmsAdv_SetName("");                        /* refused: keeps the last good name */
+    BmsAdv_SetName("Vouwl-name-too-long-21");  /* refused: over 20 characters */
+    BmsAdv_Service(&r, 0, true, t += 5000);    /* connected: nothing */
+    assert(scanLoads == 0);
+    BmsAdv_Service(&r, 0, false, t += 2000);
+    assert(scanLoads == 1 && loads == 5 && advertising && !open_);
+    assert(scanLen == 2 + 14 + 9 && scanRsp[0] == 15 && scanRsp[1] == 0x09 && memcmp(&scanRsp[2], "VouwlPack-0042", 14) == 0);
+    assert(scanRsp[16] == 2 && scanRsp[17] == 0x0A && scanRsp[18] == 0 && scanRsp[19] == 5 && scanRsp[20] == 0x12);
+    assert(scanRsp[21] == 80 && scanRsp[22] == 0 && scanRsp[23] == 104 && scanRsp[24] == 0);
+    BmsAdv_Service(&r, 0, false, t += 2000);   /* name done; data unchanged: nothing */
+    assert(scanLoads == 1 && prepares == 7);
     return 0;
 }

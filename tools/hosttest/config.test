@@ -1,0 +1,178 @@
+/* Device configuration: defaults, ranges, staged writes, SW1 confirmation, NV slots. */
+#include <assert.h>
+#include <string.h>
+#include "bms_config.h"
+#include "bms_nv_layout.h"
+#include "ti/common/nv/nvintf.h"
+#include "ti/ble/stack_util/icall/app/icall_ble_api.h"
+
+static uint8_t slot[2][164];
+static int present[2], failWrite, tearWrite, failRead = -1;
+static unsigned writes;
+
+static unsigned slotOf(unsigned id) { assert(id == BMS_NV_CONFIG_A || id == BMS_NV_CONFIG_B); return id - BMS_NV_CONFIG_A; }
+int osal_snv_read(unsigned id, osalSnvLen_t n, void *out)
+{
+    unsigned s = slotOf(id);
+    assert(n == 164);
+    if ((int)s == failRead) return 1;
+    if (!present[s]) return NVINTF_NOTFOUND;
+    memcpy(out, slot[s], n);
+    return SUCCESS;
+}
+int osal_snv_write(unsigned id, osalSnvLen_t n, void *data)
+{
+    unsigned s = slotOf(id);
+    assert(n == 164);
+    writes++;
+    if (failWrite) { failWrite--; return 1; }
+    present[s] = 1;
+    memcpy(slot[s], data, tearWrite ? 100u : n);
+    if (tearWrite) tearWrite--;
+    return SUCCESS;
+}
+
+static BmsConfig_Answer put16(uint8_t field, uint8_t index, uint16_t v, uint32_t t)
+{
+    uint8_t b[2] = { (uint8_t)v, (uint8_t)(v >> 8) };
+    return BmsConfig_Write(field, index, b, 2, t);
+}
+
+static BmsConfig_Answer text(uint8_t field, uint8_t offset, const char *s, uint32_t t)
+{
+    return BmsConfig_Write(field, offset, (const uint8_t *)s, (uint8_t)strlen(s), t);
+}
+
+/* Submit, then hold SW1: released first, then 3 s. */
+static bool confirm(uint32_t *t)
+{
+    bool applied = false;
+    applied |= BmsConfig_Step(*t += 333, 0, true);
+    applied |= BmsConfig_Step(*t += 333, 1, true);
+    applied |= BmsConfig_Step(*t += 333, 2, true);
+    applied |= BmsConfig_Step(*t += 333, 3, true);
+    return applied;
+}
+
+int main(void)
+{
+    BmsThresholds thr;
+    BmsConfig d;
+    BmsConfig_Status st;
+    uint32_t t = 0;
+    uint8_t four[4] = { 0, 0, 0, 0 };
+
+    BmsThresholds_Defaults(&thr);
+    BmsConfig_Defaults(&d);
+    assert(BmsConfig_Valid(&d, &thr));
+
+    /* Blank NV: defaults, nothing written. */
+    assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_DEFAULTS && writes == 0);
+    assert(strcmp(BmsConfig_Live()->deviceName, "VouwlBatt") == 0 && BmsConfig_Live()->cellCount == 14);
+
+    /* Field checks: id, range, length, disabled fields, string bounds. */
+    assert(BmsConfig_Write(BMS_CFG_FIELD_COUNT, 0, four, 1, t) == BMS_CFG_ERR_ID);
+    assert(put16(BMS_CFG_F_CAPACITY, 0, 499, t) == BMS_CFG_ERR_RANGE);
+    assert(BmsConfig_Write(BMS_CFG_F_CAPACITY, 0, four, 1, t) == BMS_CFG_ERR_LENGTH);
+    assert(put16(BMS_CFG_F_CELL_OFFSET, 14, 1, t) == BMS_CFG_ERR_ID);
+    assert(put16(BMS_CFG_F_CELL_OFFSET, 13, (uint16_t)-11, t) == BMS_CFG_ERR_RANGE);
+    assert(put16(BMS_CFG_F_SHUNT, 0, 1300, t) == BMS_CFG_ERR_DISABLED);
+    assert(BmsConfig_Write(BMS_CFG_F_CAL_CLAMP, 0, four, 4, t) == BMS_CFG_ERR_DISABLED);
+    assert(text(BMS_CFG_F_PASSWORD, 0, "secret", t) == BMS_CFG_ERR_DISABLED);
+    assert(text(BMS_CFG_F_NAME, 5, "1234567890123456", t) == BMS_CFG_ERR_LENGTH); /* 5 + 16 > 20 */
+    assert(BmsConfig_Write(BMS_CFG_F_NAME, 0, four, 17, t) == BMS_CFG_ERR_LENGTH);
+    BmsConfig_GetStatus(&st, t);
+    assert(st.state == BMS_CFG_IDLE);                                            /* refusals start nothing */
+
+    /* A staged change does nothing until SW1 confirms it. */
+    assert(text(BMS_CFG_F_NAME, 0, "VouwlPack-", t) == BMS_CFG_OK);
+    assert(text(BMS_CFG_F_NAME, 10, "0042", t) == BMS_CFG_OK);
+    assert(put16(BMS_CFG_F_CAPACITY, 0, 42000, t) == BMS_CFG_OK);
+    assert(put16(BMS_CFG_F_CELL_OFFSET, 3, (uint16_t)-7, t) == BMS_CFG_OK);
+    assert(strcmp(BmsConfig_View(true)->deviceName, "VouwlPack-0042") == 0);
+    assert(strcmp(BmsConfig_Live()->deviceName, "VouwlBatt") == 0);
+    assert(BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+    assert(put16(BMS_CFG_F_CAPACITY, 0, 1000, t) == BMS_CFG_ERR_STATE);   /* frozen once submitted */
+    BmsConfig_GetStatus(&st, t);
+    assert(st.state == BMS_CFG_AWAITING && st.secondsLeft == 12);
+
+    /* A hold already in progress at submit does not count. */
+    assert(!BmsConfig_Step(t += 100, 5, true) && !BmsConfig_Step(t += 100, 6, true));
+    assert(writes == 0);
+    assert(confirm(&t) && writes == 1);
+    BmsConfig_GetStatus(&st, t);
+    assert(st.state == BMS_CFG_IDLE && st.result == BMS_CFG_R_CONFIRMED && st.sequence == 1);
+    assert(BmsConfig_Live()->capacityMah == 42000 && BmsConfig_Live()->cellOffsetMv[3] == -7);
+
+    /* Survives a restart. */
+    assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->capacityMah == 42000);
+
+    /* No hold in 12 s: expires, nothing written. */
+    assert(put16(BMS_CFG_F_CAPACITY, 0, 1000, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+    assert(!BmsConfig_Step(t += 11999, 0, true) && !BmsConfig_Step(t += 1, 0, true));
+    BmsConfig_GetStatus(&st, t);
+    assert(st.result == BMS_CFG_R_EXPIRED && BmsConfig_Live()->capacityMah == 42000 && writes == 1);
+
+    /* Link lost while waiting: dropped, nothing written. */
+    assert(put16(BMS_CFG_F_CAPACITY, 0, 1000, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+    assert(BmsConfig_Awaiting() && !BmsConfig_Step(t += 333, 0, false) && !BmsConfig_Awaiting());
+    BmsConfig_GetStatus(&st, t);
+    assert(st.result == BMS_CFG_R_DISCARDED && writes == 1 && BmsConfig_Live()->capacityMah == 42000);
+
+    /* Whole-record rules at submit: stays editing to be fixed. */
+    assert(put16(BMS_CFG_F_BAL_STOP, 0, 60, t) == BMS_CFG_OK);                 /* stop >= start 50 */
+    assert(BmsConfig_Submit(&thr, t) == BMS_CFG_ERR_RANGE);
+    assert(put16(BMS_CFG_F_BAL_STOP, 0, 20, t) == BMS_CFG_OK);
+    assert(text(BMS_CFG_F_NAME, 0, "Pack", t) == BMS_CFG_OK);                   /* prefix */
+    assert(BmsConfig_Submit(&thr, t) == BMS_CFG_ERR_RANGE);
+    assert(text(BMS_CFG_F_NAME, 0, "Vouwl\x01", t) == BMS_CFG_OK);              /* not printable */
+    assert(BmsConfig_Submit(&thr, t) == BMS_CFG_ERR_RANGE);
+    assert(text(BMS_CFG_F_NAME, 0, "VouwlB", t) == BMS_CFG_OK);
+    thr.cuvTripMv = 3500;                                                        /* storage 3800 still above */
+    assert(BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+    BmsConfig_Discard();
+    assert(put16(BMS_CFG_F_STORAGE, 0, 3400, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_ERR_RANGE);
+    BmsThresholds_Defaults(&thr);
+    BmsConfig_Discard();
+
+    /* Idle edit is dropped after 60 s. */
+    assert(put16(BMS_CFG_F_CAPACITY, 0, 1000, t) == BMS_CFG_OK);
+    assert(!BmsConfig_Step(t += 60000, 0, true));
+    BmsConfig_GetStatus(&st, t);
+    assert(st.state == BMS_CFG_IDLE && st.result == BMS_CFG_R_DISCARDED);
+
+    /* Alternating slots: the second save goes to the other slot. */
+    assert(put16(BMS_CFG_F_CAPACITY, 0, 43000, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+    assert(confirm(&t) && present[0] && present[1] && writes == 2);
+    assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->capacityMah == 43000);
+
+    /* Torn write: caught on read back, live record unchanged; the older slot still loads. */
+    assert(put16(BMS_CFG_F_CAPACITY, 0, 44000, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+    tearWrite = 1;
+    assert(!confirm(&t));
+    BmsConfig_GetStatus(&st, t);
+    assert(st.result == BMS_CFG_R_SAVE_FAILED && BmsConfig_Live()->capacityMah == 43000);
+    assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->capacityMah == 43000);
+
+    /* Failed write and unreadable slot: refused, nothing lost. */
+    assert(put16(BMS_CFG_F_CAPACITY, 0, 45000, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+    failWrite = 1;
+    assert(!confirm(&t) && BmsConfig_Live()->capacityMah == 43000);
+    failRead = 0;
+    assert(put16(BMS_CFG_F_CAPACITY, 0, 45000, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+    unsigned w = writes;
+    assert(!confirm(&t) && writes == w);                                        /* never overwrite unread data */
+    failRead = -1;
+
+    /* Slot 0 held the torn copy, slot 1 sequence 2: this save goes to slot 0
+     * (never over the newest). Corrupting slot 0 then falls back to slot 1. */
+    assert(put16(BMS_CFG_F_CAPACITY, 0, 46000, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+    assert(confirm(&t) && BmsConfig_Live()->capacityMah == 46000);
+    BmsConfig_GetStatus(&st, t);
+    assert(st.sequence == 3);
+    slot[0][40] ^= 1;
+    assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->capacityMah == 43000);
+    slot[1][40] ^= 1;
+    assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_DEFAULTS && BmsConfig_Live()->capacityMah == 30000);
+    return 0;
+}

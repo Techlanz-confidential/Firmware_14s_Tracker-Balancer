@@ -55,6 +55,16 @@ static uint8_t adv_live[BMS_ADV_DATA_LEN] =
     (uint8_t)(BMS_ADV_COMPANY_ID & 0xFFu), (uint8_t)(BMS_ADV_COMPANY_ID >> 8),
 };
 static uint8_t adv_stage[BMS_ADV_PAYLOAD_LEN];
+
+/* Scan response: name AD, TX power 0 dBm AD, connection interval 80..104 (x1.25 ms),
+ * the same as SysConfig's scanResData1. Edited only between prepare and load. */
+#define ADV_SCAN_TAIL_LEN   (9u)
+#define ADV_SCAN_MAX        (2u + BMS_ADV_NAME_MAX + ADV_SCAN_TAIL_LEN)
+_Static_assert(ADV_SCAN_MAX <= 31u, "legacy scan response is 31 bytes at most");
+static uint8_t adv_scan[ADV_SCAN_MAX];
+static uint8_t adv_scanLen;
+static char adv_name[BMS_ADV_NAME_MAX + 1u];
+static bool adv_nameDirty;
 static uint8_t adv_handle;
 static bool adv_attached;
 static bool adv_loadedOnce;   /* our buffer is the set's data */
@@ -200,6 +210,76 @@ static void Adv_Publish(void)
     }
 }
 
+/* Scan response with the staged name. @return false if refused (retried). */
+static bool Adv_PublishName(void)
+{
+    static const uint8_t tail[ADV_SCAN_TAIL_LEN] =
+    {
+        0x02u, GAP_ADTYPE_POWER_LEVEL, 0x00u,
+        0x05u, GAP_ADTYPE_PERIPHERAL_CONN_INTERVAL_RANGE, 80u, 0u, 104u, 0u,
+    };
+    bStatus_t prepared;
+    bStatus_t status;
+    uint8_t length = (uint8_t)strlen(adv_name);
+
+    prepared = GapAdv_prepareLoadByHandle(adv_handle, GAP_ADV_FREE_OPTION_DONT_FREE);
+
+    if ((prepared != SUCCESS) && (prepared != bleAlreadyInRequestedMode))
+    {
+        adv_stats.lastStatus = (uint8_t)prepared;
+        Adv_Count(&adv_stats.failures);
+        return false;
+    }
+
+    adv_scan[0] = (uint8_t)(length + 1u);
+    adv_scan[1] = GAP_ADTYPE_LOCAL_NAME_COMPLETE;
+    (void)memcpy(&adv_scan[2], adv_name, length);
+    (void)memcpy(&adv_scan[2u + length], tail, sizeof(tail));
+    adv_scanLen = (uint8_t)(2u + length + sizeof(tail));
+    status = GapAdv_loadByHandle(adv_handle, GAP_ADV_DATA_TYPE_SCAN_RSP, adv_scanLen, adv_scan);
+
+    if (status == SUCCESS)
+    {
+        Adv_Count(&adv_stats.published);
+        return true;
+    }
+
+    adv_stats.lastStatus = (uint8_t)status;
+    Adv_Count(&adv_stats.failures);
+    (void)ADV_ABORT_LOAD();
+
+    if (prepared == SUCCESS)
+    {
+        if (GapAdv_enable(adv_handle, GAP_ADV_ENABLE_OPTIONS_USE_MAX, 0u) == SUCCESS)
+        {
+            Adv_Count(&adv_stats.reenables);
+        }
+    }
+
+    return false;
+}
+
+void BmsAdv_SetName(const char *name)
+{
+    size_t length;
+
+    if (name == NULL)
+    {
+        return;
+    }
+
+    length = strlen(name);
+
+    if ((length == 0u) || (length > BMS_ADV_NAME_MAX))
+    {
+        return;
+    }
+
+    (void)memset(adv_name, 0, sizeof(adv_name));
+    (void)memcpy(adv_name, name, length);
+    adv_nameDirty = true;
+}
+
 void BmsAdv_Attach(uint8_t advHandle)
 {
     adv_handle = advHandle;
@@ -216,6 +296,15 @@ void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connecte
 
     if ((adv_tried == true) && ((uint32_t)(nowMs - adv_lastMs) < BMS_ADV_MIN_PERIOD_MS))
     {
+        return;
+    }
+
+    /* A new name first, in its own pass: one prepare/load at a time. */
+    if (adv_nameDirty == true)
+    {
+        adv_lastMs = nowMs;
+        adv_tried = true;
+        adv_nameDirty = (Adv_PublishName() == false);
         return;
     }
 

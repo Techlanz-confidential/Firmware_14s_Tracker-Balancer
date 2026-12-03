@@ -18,6 +18,10 @@ typedef uint8_t bStatus_t;
 #define GAP_ADTYPE_FLAGS_BREDR_NOT_SUPPORTED 0x04
 #define GAP_ADV_FREE_OPTION_DONT_FREE 0
 #define GAP_ADV_DATA_TYPE_ADV 0
+#define GAP_ADV_DATA_TYPE_SCAN_RSP 1
+#define GAP_ADTYPE_LOCAL_NAME_COMPLETE 0x09
+#define GAP_ADTYPE_POWER_LEVEL 0x0A
+#define GAP_ADTYPE_PERIPHERAL_CONN_INTERVAL_RANGE 0x12
 #define GAP_ADV_ENABLE_OPTIONS_USE_MAX 0
 bStatus_t GapAdv_prepareLoadByHandle(uint8_t handle, int freeOptions);
 bStatus_t GapAdv_loadByHandle(uint8_t handle, int dataType, uint16_t len, uint8_t *pBuf);
