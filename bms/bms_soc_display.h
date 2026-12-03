@@ -5,19 +5,9 @@
  * Compiled only with BMS_SOC_DISPLAY_UART = 1 (bms_features.h); otherwise the
  * calls below are empty and the module costs no RAM or flash.
  *
- * The display is powered from REG2. This module never switches REG2: it talks
- * only while REG2 is commanded on (BLE command 0x15, guarded in the AFE
- * engine) and has been for BMS_SOCD_BOOT_MS. While REG2 is off DIO20 is high
- * impedance, so no 3.3 V is pushed into the unpowered STM8.
- *
- * Messages (indicator protocol v5 LOAD, live values each time):
- *  - first SW1 press after the display got power: counter 0;
- *  - each later press: counter + presses (next screen);
- *  - while a screen is lit (BMS_SOCD_LIVE_MS after the last press), the LOAD
- *    is sent again every BMS_SOCD_REFRESH_MS with the same counter;
- *  - the STM8 sleeps 30 s after its last message and loses the message whose
- *    start bit wakes it, so a message after BMS_SOCD_QUIET_MS of silence is
- *    sent a second time on the next pass.
+ * An awake SW1 press requests REG2 and starts a display window. Wait for the
+ * accepted ON and STM8 boot before sending LOAD. Subsequent presses advance
+ * the screen and renew the window. Park TX before requesting power off.
  */
 #ifndef BMS_SOC_DISPLAY_H
 #define BMS_SOC_DISPLAY_H
@@ -37,13 +27,14 @@ extern "C"
 #define BMS_SOCD_LIVE_MS (10000u) /* OLED timeout */
 /* Redisplay the current screen while its live interval is open. */
 #define BMS_SOCD_REFRESH_MS (5000u)
-/* After this silence the first UART message may only wake the receiver. */
-#define BMS_SOCD_QUIET_MS (25000u)
+#define BMS_SOCD_STARTUP_MS (1500u) /* OTP initially powers REG1 and REG2 */
+#define BMS_SOCD_OFF_RETRY_MS (6000u) /* longer than the AFE request expiry */
 
 #if (BMS_SOC_DISPLAY_UART == 1)
 
 /** @brief BLE task, once: DIO20 to high impedance (GPIO_init drives it high). */
 void BmsSocDisplay_Start(void);
+void BmsSocDisplay_RequestPower(bool on, uint32_t nowMs);
 
 /** @brief BLE task, every 333 ms. @p connected: a central is connected. */
 void BmsSocDisplay_Service(bool connected, uint32_t nowMs);

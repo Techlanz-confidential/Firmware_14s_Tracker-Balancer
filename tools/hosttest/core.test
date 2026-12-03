@@ -75,7 +75,7 @@ bool BmsAfe_Step(uint32_t tick)
 }
 bool BmsChart_InSleep(void) { return chartSleep; }
 void BmsModels_Step(const int16_t c[16], uint16_t m, uint32_t t, uint32_t p, bool conn, uint16_t b, BmsModel_Result *r)
-{ (void)c; (void)m; (void)t; (void)conn; (void)b; (void)r; modelPeriod = p; }
+{ (void)c; (void)m; (void)t; (void)conn; (void)r; modelPeriod = p; if (b > 0) chartSleep = false; }
 
 /* Advance time to @p us, firing the clock whenever its deadline passes. */
 static void runTo(uint64_t us)
@@ -137,21 +137,45 @@ int main(void)
     buttonLevel = 0;
     buttonFn(CONFIG_GPIO_PUSH_IN);
     assert(active && period == 10000u);
-    runTo(9000000u);
-    assert(period == 10000u && BmsCore_ButtonSeconds() == 2);   /* held 2 s, sampled every 10 ms */
+    runTo(7040000u);                       /* short tap, debounced in Sleep */
+    assert(!lowPowerReq && BmsCore_ButtonPresses() == 0);
     buttonLevel = 1;
-    runTo(9100000u);                       /* released and debounced: wait again */
-    assert(period == 0u);
-
-    /* A central connects: low power ends at once, ticks resume. */
-    BmsCore_SetConnected(true);
-    assert(!lowPowerReq && lpRequests == 2);
     lowPower = false;
+    runTo(7100000u);                       /* released before next valid sample */
+    cycleDone = true;
+    runTo(7120000u);
+    assert(!chartSleep && BmsCore_ButtonSeconds() == 0 && BmsCore_ButtonPresses() == 0);
+
+    /* A separate press in standby may show the display. Holding it never repeats. */
+    buttonLevel = 0;
+    buttonFn(CONFIG_GPIO_PUSH_IN);
+    runTo(9200000u);
+    assert(BmsCore_ButtonPresses() == 1 && BmsCore_ButtonSeconds() == 2);
+    buttonLevel = 1;
+    runTo(9300000u);
+
+    /* A wake hold that spans the chart transition still belongs to Sleep. */
+    chartSleep = true;
+    buttonLevel = 0;
+    buttonFn(CONFIG_GPIO_PUSH_IN);
+    runTo(9340000u);
+    cycleDone = true;
+    runTo(12600000u);
+    assert(!chartSleep && BmsCore_ButtonSeconds() == 0 && BmsCore_ButtonPresses() == 1);
+    buttonLevel = 1;
+    runTo(12700000u);
+
+    chartSleep = true;
+    cycleDone = true;
+    runTo(12800000u);
+    assert(lowPowerReq);
+    BmsCore_SetConnected(true);
+    assert(!lowPowerReq);
     runTo(20000000u);
     assert(period == 10000u && BmsCore_UptimeSeconds() == 20u);
-    assert(alertConfig == 0x1234 && alertIntOn);         /* ALERT restored on waking */
+    assert(alertConfig == 0x1234 && alertIntOn);
     alertFn(CONFIG_GPIO_ALERT_IN);
-    assert(BmsCore_AlertEdges() == 1);                   /* counted while awake */
+    assert(BmsCore_AlertEdges() == 1);
 
     /* A long sleep keeps the uptime exact. */
     BmsCore_SetConnected(false);

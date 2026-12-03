@@ -100,6 +100,7 @@ extern void appMain(void);
 extern void AssertHandler(uint8 assertCause, uint8 assertSubcause);
 
 #include "bms/bms_recovery.h" /* why the previous run reset itself; resets on fatal asserts */
+#include "bms/bms_soc_display.h"
 
 /*******************************************************************************
  * @fn          Main
@@ -126,6 +127,7 @@ int main()
   RegisterAssertCback(AssertHandler);
 
   Board_init();
+  BmsSocDisplay_Start(); /* Park J12 TX immediately after GPIO initialization. */
 
   /* Update User Configuration of the stack */
   user0Cfg.appServiceInfo->timerTickPeriod = ICall_getTickPeriod();

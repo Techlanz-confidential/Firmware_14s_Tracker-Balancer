@@ -1410,6 +1410,8 @@ static bool Afe_ScriptDone(uint32_t tick)
             return false;
 
         case BMS_AFE_ST_CONFIG:
+            /* EXIT_CFGUPDATE reapplies REG12 Config, including the OTP-on display rail. */
+            afe_work.reg2Live = BMS_AFE_REG2_LIVE_POWER_UP;
             if (afe_exitOnly == true) /* that pass only left CONFIG_UPDATE */
             {
                 afe_work.configFlags = 0u; /* settings not applied: measure anyway */
@@ -1584,6 +1586,17 @@ uint32_t BmsAfe_TakeFaultEdges(void)
     HwiP_restore(key);
 
     return edges;
+}
+
+/* Read the engine directly: a completed measurement snapshot can predate a rail change. */
+BmsAfe_Reg2Live BmsAfe_Reg2State(void)
+{
+    uintptr_t key = HwiP_disable();
+    bool changing = afe_reg2Request != AFE_REG2_REQ_NONE || afe_state == BMS_AFE_ST_REG2 ||
+                    afe_state == BMS_AFE_ST_CONFIG;
+    BmsAfe_Reg2Live live = changing ? BMS_AFE_REG2_LIVE_UNKNOWN : (BmsAfe_Reg2Live)afe_work.reg2Live;
+    HwiP_restore(key);
+    return live;
 }
 
 /* BLE task: ask for REG2 on or off (command 0x15). The outcome appears in the reading. */

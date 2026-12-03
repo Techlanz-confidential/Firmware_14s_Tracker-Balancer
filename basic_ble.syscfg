@@ -315,15 +315,16 @@ bmsCellEn.gpioPin.$assign = "DIO10";
  *          GPIO driver enables standby wake-up on every SysConfig input, so a
  *          floating input could wake the MCU and leak). DIO22 input with
  *          pull-up (UART idle level).
- *   true:  the UART2 that bms_soc_display.c needs (TX only, 9600 8N1).
+ *   true:  the UART2 that bms_soc_display.c needs (TX only, 9600 8N2).
  */
-var bmsSocDisplayUart = false;
+var bmsSocDisplayUart = true;
 if (bmsSocDisplayUart)
 {
     const bmsSocUart = scripting.addModule("/ti/drivers/UART2", {}, false);
     const bmsSocUart1 = bmsSocUart.addInstance();
     bmsSocUart1.$name = "CONFIG_UART2_SOC";
     bmsSocUart1.baudRates = [9600];
+    bmsSocUart1.txRingBufferSize = 64; /* queue one full indicator frame (up to 58 bytes) */
     bmsSocUart1.dataDirection = "Send Only";
     bmsSocUart1.uart.txPin.$assign = "DIO20_A11";
     bmsSocUart1.txPinInstance.$name = "CONFIG_GPIO_UART2_SOC_TX";

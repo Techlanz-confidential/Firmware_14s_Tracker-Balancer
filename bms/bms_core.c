@@ -69,6 +69,8 @@ static volatile uint8_t core_tickWraps;                  /* high bits of the tic
 static volatile uint32_t core_alertEdges;                /* ALERT falling edges while awake (diagnostics) */
 static volatile uint16_t core_buttonSeconds;             /* SW1 held, whole seconds (0 when released)     */
 static volatile uint32_t core_buttonPresses;             /* debounced presses since start */
+static uint32_t core_wakeTick; /* bound fast acquisition if the AFE cannot supply valid cells */
+static bool core_sleepPress, core_wakePending; /* wake gesture belongs to Sleep until release */
 static uint32_t core_buttonChangeTick, core_pressedTick; /* tick of the last raw change / of the press */
 static bool core_rawPressed, core_pressed;               /* raw pin level / debounced state           */
 
@@ -90,6 +92,14 @@ static void Core_SampleButton(uint32_t tick)
 
     if (pressed != core_rawPressed) /* the pin changed: restart the debounce */
     {
+        if (pressed && !core_pressed && tick - core_buttonChangeTick >= 3u)
+        {
+            core_sleepPress = false; /* previous raw pulse bounced without a debounced press */
+        }
+        if (pressed && BmsChart_InSleep())
+        {
+            core_sleepPress = true;
+        }
         core_rawPressed = pressed;
         core_buttonChangeTick = tick;
     }
@@ -99,13 +109,24 @@ static void Core_SampleButton(uint32_t tick)
         core_pressed = pressed;
         core_pressedTick = core_buttonChangeTick; /* the hold counts from the first edge */
 
-        if ((pressed == true) && (core_buttonPresses < UINT32_MAX)) /* a new press */
+        if (pressed && (core_sleepPress || BmsChart_InSleep()))
+        {
+            core_sleepPress = true;
+            core_wakePending = BmsChart_InSleep();
+            core_wakeTick = tick;
+        }
+        else if (pressed) /* debounced display gesture, tally wraps with the consumer */
         {
             core_buttonPresses++;
         }
     }
 
-    if (!core_pressed) /* released */
+    if (!pressed && !core_pressed && tick - core_buttonChangeTick >= 3u)
+    {
+        core_sleepPress = false;
+    }
+
+    if (!core_pressed || core_sleepPress) /* wake holds cannot confirm configuration */
     {
         core_buttonSeconds = 0;
     }
@@ -249,6 +270,7 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
 
     Core_Advance();               /* tick from the system time */
     Core_SampleButton(core_tick); /* SW1 every tick */
+    bool fastWake = core_wakePending && core_tick - core_wakeTick < 100u;
     core_seq++;                   /* odd: readers retry while the reading may change */
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
 
@@ -259,14 +281,15 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
          * gap check fits (100 ms awake, 5 s in low power). */
         BmsModels_Step(sample->channelMv, sample->cellMap, core_tick,
                        (BmsAfe_LowPower() == true) ? BMS_CORE_LP_PERIOD_TICKS : BMS_CORE_PERIOD_TICKS, core_connected,
-                       core_buttonSeconds, &core_model);
+                       core_wakePending ? 1u : core_buttonSeconds, &core_model);
+        core_wakePending = core_wakePending && BmsChart_InSleep();
         core_haveReading = true; /* GetReading may now copy */
 
         /* Chart in Sleep (wrapper reads its output) and no central: low power,
          * faults or not (user, 2026-12-03). Staying awake would drain a pack that
          * may already be undervoltage; the AFE's own protections work in SLEEP,
          * and the 5 s readings still log faults and flag them in advertising. */
-        wanted = (BmsChart_InSleep() == true) && (core_connected == false);
+        wanted = BmsChart_InSleep() && !core_connected && !fastWake;
 
         if (wanted != core_lowPowerWanted) /* changed: tell the engine (taken at its next cycle) */
         {
@@ -275,8 +298,8 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
         }
     }
 
-    /* A connection always ends low power at once (the chart follows at its next step). */
-    if ((core_connected == true) && (core_lowPowerWanted == true))
+    /* A connection or wake gesture requests an immediate measurement. */
+    if ((core_connected || fastWake) && core_lowPowerWanted)
     {
         core_lowPowerWanted = false;
         BmsAfe_SetLowPower(false);

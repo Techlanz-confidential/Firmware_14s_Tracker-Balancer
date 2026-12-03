@@ -39,7 +39,7 @@ bool BmsCore_GetReading(BmsAfe_Reading *out);
 
 /* Duration of the current debounced SW1 hold in whole seconds. */
 uint16_t BmsCore_ButtonSeconds(void);
-/** @brief Debounced SW1 presses since start (30 ms debounce), any task. */
+/** @brief Debounced display presses since start, excluding the gesture that wakes Sleep. */
 uint32_t BmsCore_ButtonPresses(void);
 
 /** @brief Any task: true while in low power (chart Sleep, no central). */
