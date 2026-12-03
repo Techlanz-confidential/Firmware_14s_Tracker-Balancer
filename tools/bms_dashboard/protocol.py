@@ -13,18 +13,23 @@ CMD_UUID = "0000fff3-0000-1000-8000-00805f9b34fb"
 DATA_UUID = "0000fff4-0000-1000-8000-00805f9b34fb"
 COMPANY_ID = 0xFFFF
 FRAME_LEN = 20
-PROTOCOL = 2
+PROTOCOL = 3
 
 # Commands (bms_telemetry.h). Each is four bytes; the ACK frame 0xA6 answers it.
 CMD_READ_THRESHOLDS = 0x10
 CMD_REG2 = 0x15
 CMD_FAULT_LOG = 0x16
 CMD_INFO = 0x17
+CMD_CFG_READ = 0x18
+CMD_CFG_WRITE = 0x19
+CMD_CFG_COMMIT = 0x1A
+CFG_SUMMARY_ONLY = 0xFF
 LOG_SUMMARY_ONLY = 0xFF
 LOG_DEPTH = 32
 
 ACK_RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range",
-               4: "NVM write failed", 5: "unknown command"}
+               4: "NVM write failed", 5: "unknown command", 6: "disabled in this build",
+               7: "not now (waiting for SW1, or nothing staged)"}
 
 AFE_STATES = {0: "Idle", 1: "Probing", 2: "Writing settings", 3: "Verifying settings",
               4: "Measuring", 5: "Waiting for I2C recovery", 6: "Backing off after a failed step",
@@ -378,3 +383,91 @@ def advert(manufacturer_data: dict[int, bytes]) -> Optional[AdvertSummary]:
     return AdvertSummary(flags & 0x0F, bool(flags & 0x10), bool(flags & 0x20), bool(flags & 0x40),
                          bool(flags & 0x80), None if data[2] == 0xFF else data[2], stack / 100,
                          low, high, faults, peripheral)
+
+
+# ----------------------------------------------------------------------------- configuration record (bms_config.h)
+
+CFG_STATES = {0: "No staged change", 1: "Editing", 2: "Waiting for a 3 s SW1 hold"}
+CFG_RESULTS = {0: "none", 1: "confirmed and stored", 2: "expired (no SW1 hold)", 3: "discarded",
+               4: "NV write failed (live record unchanged)", 5: "refused: record does not validate"}
+
+# (id, name, struct format of one element, count); order = BmsConfig_Field.
+CFG_FIELDS = [
+    (0, "chemistry", "s", 11), (1, "cellCount", "B", 1), (2, "capacityMah", "H", 1),
+    (3, "maxChargeCurrentMa", "I", 1), (4, "maxDischargeCurrentMa", "I", 1), (5, "balStartMv", "H", 1),
+    (6, "balStopMv", "H", 1), (7, "balMarginMv", "H", 1), (8, "balMinCellMv", "H", 1),
+    (9, "storageMv", "H", 1), (10, "autoStorageMinutes", "I", 1), (11, "lvl1LandingDv", "H", 1),
+    (12, "lvl2LandingDv", "H", 1), (13, "deviceName", "s", 21), (14, "batteryId", "s", 14),
+    (15, "password", "s", 11), (16, "cellOffsetMv", "h", 14), (17, "packOffsetMv", "h", 1),
+    (18, "shuntUohmX10", "H", 1), (19, "currentCalClampMa", "i", 1), (20, "currentCalAfeMa", "i", 1),
+    (21, "ntcNominalR", "H", 6), (22, "ntcOffsetC", "b", 6), (23, "ntcEnabledMask", "B", 1),
+    (24, "cellIrMilliOhm", "H", 1),
+]
+CFG_FMT = "<IIIii8H14hhH6HH6bBB11s21s14s11s5s"
+CFG_NAMES = ["maxChargeCurrentMa", "maxDischargeCurrentMa", "autoStorageMinutes", "currentCalClampMa",
+             "currentCalAfeMa", "capacityMah", "balStartMv", "balStopMv", "balMarginMv", "balMinCellMv",
+             "storageMv", "lvl1LandingDv", "lvl2LandingDv"]
+assert struct.calcsize(CFG_FMT) == 152
+
+
+def config_record(raw: bytes) -> dict:
+    """The 152-byte record (0xAE parts joined) as a dict."""
+    if len(raw) != 152:
+        raise ValueError("the configuration record is 152 bytes")
+    v = struct.unpack(CFG_FMT, raw)
+    out = dict(zip(CFG_NAMES, v[:13]))
+    out["cellOffsetMv"] = list(v[13:27])
+    out["packOffsetMv"], out["shuntUohmX10"] = v[27], v[28]
+    out["ntcNominalR"] = list(v[29:35])
+    out["cellIrMilliOhm"] = v[35]
+    out["ntcOffsetC"] = list(v[36:42])
+    out["ntcEnabledMask"], out["cellCount"] = v[42], v[43]
+    for name, raw_text in zip(("chemistry", "deviceName", "batteryId", "password"), v[44:48]):
+        out[name] = raw_text.split(b"\0", 1)[0].decode("ascii", "replace")
+    return out
+
+
+def config_write(field: int, value, index: int = 0) -> list[bytes]:
+    """0x19 command(s) for one field: numbers one element, text in 16-byte chunks."""
+    entry = next((f for f in CFG_FIELDS if f[0] == field), None)
+    if entry is None:
+        raise ValueError("unknown configuration field")
+    _, _, fmt, count = entry
+    if fmt == "s":
+        data = value.encode("ascii")
+        if not 1 <= len(data) <= count - 1:
+            raise ValueError(f"text is 1..{count - 1} characters")
+        return [bytes((CMD_CFG_WRITE, field, offset, len(chunk))) + chunk
+                for offset, chunk in ((o, data[o:o + 16]) for o in range(0, len(data), 16))]
+    if not 0 <= index < count:
+        raise ValueError("element index out of range")
+    data = struct.pack("<" + fmt, value)
+    return [bytes((CMD_CFG_WRITE, field, index, len(data))) + data]
+
+
+def config_submit() -> bytes:
+    return command(CMD_CFG_COMMIT, 1)
+
+
+def config_discard() -> bytes:
+    return command(CMD_CFG_COMMIT, 0)
+
+
+@dataclass
+class ConfigStatus:
+    state: int
+    result: int
+    source: int
+    seconds_left: int
+    sequence: int
+    crc: int
+    size: int
+    parts: int
+    has_password: bool
+    shunt_cal_enabled: bool
+    version: int
+
+
+def config_status(ack: Ack) -> ConfigStatus:
+    state, result, source, left, seq, crc, size, parts, pw, shunt, version = struct.unpack_from("<BBBBIHHBBBB", ack.extra, 0)
+    return ConfigStatus(state, result, source, left, seq, crc, size, parts, bool(pw), bool(shunt), version)

@@ -1,0 +1,177 @@
+/**
+ * @file  bms_config.h
+ * @brief Device configuration record (port of the old BSW/CONFIG BmsConfig).
+ *
+ * BLE task only (osal_snv). Every field of the old record is here except the
+ * protection limits, which live in the thresholds record (bms_thresholds.h)
+ * because the AFE engine applies and verifies them; one copy only:
+ *   old ovTripMv/ovClearMv/uvTripMv/uvClearMv  -> covTripMv/covClearMv/cuvTripMv/cuvClearMv
+ *   old fullChargeMv                           -> fullChargeMv
+ *   old otTripC/otClearC/utTripC/utClearC      -> otTripDc/otClearDc/utTripDc/utClearDc (0.1 degC)
+ *
+ * Changes are two-phase, as before: BLE writes go into a staged copy; a
+ * submit validates the whole record; it takes effect only after SW1 is held
+ * for BMS_CFG_CONFIRM_HOLD_S within BMS_CFG_CONFIRM_MS (a hold that started
+ * before the submit does not count) while the central stays connected, so
+ * nothing sent over the air changes
+ * the pack without someone at it. An unconfirmed submit or an idle edit
+ * expires and the live record is untouched.
+ *
+ * Stored in two alternating NV slots with a sequence number and CRC16; each
+ * save is read back. A damaged or older-format record is ignored (defaults).
+ *
+ * Written now: everything except the shunt/current calibration fields
+ * (BMS_CFG_SHUNT_CAL_ENABLE 0) and the password (no login session yet: a
+ * password that is not checked would only mislead). Used now: the device
+ * name (GAP name and scan response). The other fields are stored and read
+ * back; nothing acts on them yet (balancing stays disabled).
+ */
+#ifndef BMS_CONFIG_H
+#define BMS_CONFIG_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "bms_thresholds.h"
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
+#ifndef BMS_CFG_SHUNT_CAL_ENABLE
+#define BMS_CFG_SHUNT_CAL_ENABLE  (0)   /* no shunt on this board: shunt/current calibration read-only */
+#endif
+
+#define BMS_CFG_VERSION           (1u)
+#define BMS_CFG_CELLS             (14u)
+#define BMS_CFG_NTCS              (6u)
+#define BMS_CFG_CHEMISTRY_LEN     (11u) /* buffers include the terminator */
+#define BMS_CFG_NAME_LEN          (21u)
+#define BMS_CFG_BATTERY_ID_LEN    (14u)
+#define BMS_CFG_PASSWORD_LEN      (11u)
+#define BMS_CFG_NAME_PREFIX       "Vouwl"
+#define BMS_CFG_CONFIRM_MS        (12000u)
+#define BMS_CFG_CONFIRM_HOLD_S    (3u)
+#define BMS_CFG_EDIT_IDLE_MS      (60000u)
+#define BMS_CFG_WRITE_MAX         (16u)    /* data bytes in one field write */
+
+/** The record, little endian, natural alignment, no padding (asserted). */
+typedef struct
+{
+    uint32_t maxChargeCurrentMa;            /**< Informational: no shunt here.      */
+    uint32_t maxDischargeCurrentMa;
+    uint32_t autoStorageMinutes;            /**< 0 disables.                        */
+    int32_t currentCalClampMa;              /**< Meter reading (shunt calibration). */
+    int32_t currentCalAfeMa;                /**< AFE reading at that point.         */
+    uint16_t capacityMah;
+    uint16_t balStartMv;                    /**< Stored; balancing stays disabled.  */
+    uint16_t balStopMv;
+    uint16_t balMarginMv;
+    uint16_t balMinCellMv;
+    uint16_t storageMv;
+    uint16_t lvl1LandingDv;                 /**< Pack, 0.1 V.                       */
+    uint16_t lvl2LandingDv;
+    int16_t cellOffsetMv[BMS_CFG_CELLS];    /**< Trim, +-10 mV.                     */
+    int16_t packOffsetMv;                   /**< Trim, +-10 mV.                     */
+    uint16_t shuntUohmX10;                  /**< 0.1 uOhm.                          */
+    uint16_t ntcNominalR[BMS_CFG_NTCS];     /**< R25, ohm.                          */
+    uint16_t cellIrMilliOhm;
+    int8_t ntcOffsetC[BMS_CFG_NTCS];
+    uint8_t ntcEnabledMask;                 /**< Bit n: NTC n fitted.               */
+    uint8_t cellCount;
+    char chemistry[BMS_CFG_CHEMISTRY_LEN];
+    char deviceName[BMS_CFG_NAME_LEN];
+    char batteryId[BMS_CFG_BATTERY_ID_LEN];
+    char password[BMS_CFG_PASSWORD_LEN];    /**< Never sent over BLE.               */
+    uint8_t reserved[5];                    /**< Zero.                              */
+} BmsConfig;
+
+/** Field ids for BLE writes (command 0x19) and the GUI. */
+typedef enum
+{
+    BMS_CFG_F_CHEMISTRY = 0, BMS_CFG_F_CELL_COUNT, BMS_CFG_F_CAPACITY, BMS_CFG_F_MAX_CHARGE,
+    BMS_CFG_F_MAX_DISCHARGE, BMS_CFG_F_BAL_START, BMS_CFG_F_BAL_STOP, BMS_CFG_F_BAL_MARGIN,
+    BMS_CFG_F_BAL_MIN_CELL, BMS_CFG_F_STORAGE, BMS_CFG_F_AUTO_STORAGE, BMS_CFG_F_LVL1, BMS_CFG_F_LVL2,
+    BMS_CFG_F_NAME, BMS_CFG_F_BATTERY_ID, BMS_CFG_F_PASSWORD, BMS_CFG_F_CELL_OFFSET, BMS_CFG_F_PACK_OFFSET,
+    BMS_CFG_F_SHUNT, BMS_CFG_F_CAL_CLAMP, BMS_CFG_F_CAL_AFE, BMS_CFG_F_NTC_R25, BMS_CFG_F_NTC_OFFSET,
+    BMS_CFG_F_NTC_MASK, BMS_CFG_F_CELL_IR, BMS_CFG_FIELD_COUNT
+} BmsConfig_Field;
+
+typedef enum
+{
+    BMS_CFG_IDLE = 0,       /**< No staged change.                                */
+    BMS_CFG_EDITING = 1,    /**< Writes going into the staged copy.               */
+    BMS_CFG_AWAITING = 2    /**< Submitted and valid: waiting for the SW1 hold.   */
+} BmsConfig_State;
+
+typedef enum
+{
+    BMS_CFG_R_NONE = 0,
+    BMS_CFG_R_CONFIRMED = 1,     /**< Applied and stored.                           */
+    BMS_CFG_R_EXPIRED = 2,       /**< No SW1 hold in time: nothing changed.         */
+    BMS_CFG_R_DISCARDED = 3,     /**< Discarded (command or idle edit).             */
+    BMS_CFG_R_SAVE_FAILED = 4,   /**< NV write failed: live record unchanged.       */
+    BMS_CFG_R_INVALID = 5        /**< Submit refused: the record does not validate. */
+} BmsConfig_Result;
+
+/** Write/submit answers; numerically the telemetry ACK result codes. */
+typedef enum
+{
+    BMS_CFG_OK = 0,
+    BMS_CFG_ERR_LENGTH = 1,
+    BMS_CFG_ERR_ID = 2,
+    BMS_CFG_ERR_RANGE = 3,
+    BMS_CFG_ERR_DISABLED = 6,    /**< Field cannot be written in this build.        */
+    BMS_CFG_ERR_STATE = 7        /**< Not now (waiting for confirmation, or idle).  */
+} BmsConfig_Answer;
+
+typedef struct
+{
+    uint32_t sequence;   /**< NV generation of the live record (0 = defaults). */
+    uint16_t crc;        /**< CRC16 of the live record.                        */
+    uint8_t state;       /**< BmsConfig_State.                                 */
+    uint8_t result;      /**< BmsConfig_Result of the last staged change.      */
+    uint8_t source;      /**< BmsThresholds_Source numbering.                  */
+    uint8_t secondsLeft; /**< To confirm, while AWAITING.                      */
+} BmsConfig_Status;
+
+/** @brief BLE task, once at start. @return where the record came from. */
+BmsThresholds_Source BmsConfig_Load(void);
+
+void BmsConfig_Defaults(BmsConfig *out);
+
+/** @brief Whole-record check; @p t (may be NULL) for the cross-checks against the thresholds. */
+bool BmsConfig_Valid(const BmsConfig *c, const BmsThresholds *t);
+
+/** @brief The live record (read only). */
+const BmsConfig *BmsConfig_Live(void);
+
+/** @brief Live, or the staged copy while editing/awaiting. */
+const BmsConfig *BmsConfig_View(bool staged);
+
+/** @brief Field write into the staged copy (starts editing). */
+BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *data, uint8_t len, uint32_t nowMs);
+
+/** @brief Submit (validate, then wait for SW1) or discard the staged copy. */
+BmsConfig_Answer BmsConfig_Submit(const BmsThresholds *t, uint32_t nowMs);
+void BmsConfig_Discard(void);
+
+/**
+ * @brief BLE task, periodically: confirmation by SW1, expiry. A submitted
+ *        change is dropped if the central disconnects (as the state chart).
+ * @return true when a new record has just been applied (re-read consumers).
+ */
+bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected);
+
+/** @brief True while a submitted change waits for SW1 (state chart input). */
+bool BmsConfig_Awaiting(void);
+
+void BmsConfig_GetStatus(BmsConfig_Status *out, uint32_t nowMs);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* BMS_CONFIG_H */

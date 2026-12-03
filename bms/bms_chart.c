@@ -22,6 +22,12 @@ real32_T rtVxx_bsw_min_cell_volt;
 real32_T rtVxx_bsw_storage_mode_volt;
 boolean_T rtasw_batt_stt_machine_enable;
 
+/* Written by the BLE task, read by the chart step (one byte). */
+void BmsChart_SetConfigRequest(bool request)
+{
+    rtVbx_bsw_app_config_request = request;
+}
+
 void BmsChart_Step(uint16_t minMv, uint16_t maxMv, bool connected, uint16_t buttonSeconds)
 {
     rtVnx_bsw_button_time = buttonSeconds;

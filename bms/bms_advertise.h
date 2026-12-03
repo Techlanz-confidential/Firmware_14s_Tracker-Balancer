@@ -50,6 +50,7 @@ extern "C"
 #define BMS_ADV_FORMAT_VERSION  (2u)
 #define BMS_ADV_COMPANY_ID      (0xFFFFu)
 #define BMS_ADV_MIN_PERIOD_MS   (2000u)
+#define BMS_ADV_NAME_MAX        (20u)
 
 typedef struct
 {
@@ -73,6 +74,14 @@ void BmsAdv_Attach(uint8_t advHandle);
 void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connected, uint32_t nowMs);
 
 void BmsAdv_GetStats(BmsAdv_Stats *out);
+
+/**
+ * @brief BLE task: the device name for the scan response (as SysConfig's:
+ *        name, TX power, preferred connection interval 100..130 ms). Published
+ *        with the same prepare/load rules, only while no central is connected.
+ * @param name printable, 1..BMS_ADV_NAME_MAX characters.
+ */
+void BmsAdv_SetName(const char *name);
 
 #ifdef __cplusplus
 }

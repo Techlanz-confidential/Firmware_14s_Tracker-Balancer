@@ -72,6 +72,22 @@
  *                 [6..7] re-enabled after a refused load, [8] last refusal
  *                 status, [9] attached; [10] advertising format, [11] fault
  *                 log depth. (Answer to 0x17.) Thresholds: command 0x10.
+ *  0x18 w 0 0       configuration record (bms_config.h): w 0 live, 1 staged,
+ *                   0xFF summary only. ACK [4] state (0 idle, 1 editing,
+ *                   2 waiting for SW1), [5] last result, [6] source, [7] seconds
+ *                   left to confirm, [8..11] NV sequence, [12..13] CRC16,
+ *                   [14..15] record size (152), [16] parts (10), [17] password
+ *                   set, [18] shunt calibration writable, [19] record version;
+ *                   then the parts as 0xAE.
+ *  0xAE CONFIG  : [2] 0 live / 1 staged, [3] part, [4..19] record bytes
+ *                 16*part..+15 (password bytes always zero).
+ *  0x19 f i n d[n]  write field f of the staged copy (4 + n bytes, n <= 16):
+ *                   numbers: i = element, n = element size; text: i = byte
+ *                   offset (0 clears the text), n = bytes.
+ *  0x1A 1 0 0       submit the staged copy (whole-record check), then hold SW1
+ *                   3 s within 12 s with the central connected to apply and
+ *                   store it; 0x1A 0 0 0 discards it.
+ *  ACK results also: 6 field not writable in this build, 7 not now.
  * Field ids: 0 covTripMv, 1 covClearMv, 2 cuvTripMv, 3 cuvClearMv,
  * 4 covDelayMs, 5 cuvDelayMs, 6 fullChargeMv, 7 otTripDc, 8 otClearDc,
  * 9 utTripDc, 10 utClearDc, 11 cellMap.

@@ -42,6 +42,12 @@ with tempfile.TemporaryDirectory() as tmp:
                     str(bms / "indicator" / "protocol_build.c"), "-o", str(socd)], check=True)
     subprocess.run([socd], check=True)
     print("SOC display UART message, boot, refresh, quiet-repeat and power tests passed")
+    config = Path(tmp) / "config.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here), "-I", str(bms),
+                    "-x", "c", str(here / "config.test"), str(bms / "bms_config.c"),
+                    str(bms / "bms_thresholds.c"), "-o", str(config)], check=True)
+    subprocess.run([config], check=True)
+    print("Configuration record staging, SW1 confirmation, ranges and NV slot tests passed")
     model_dir = bms.parent / "generated" / "soc_v003"
     models = Path(tmp) / "models.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-I", str(bms),
