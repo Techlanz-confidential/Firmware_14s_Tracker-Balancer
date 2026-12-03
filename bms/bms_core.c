@@ -271,8 +271,10 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
     (void)arg1;
 
     Core_Advance();               /* tick from the system time */
+   
     Core_SampleButton(core_tick); /* SW1 every tick */
     bool fastWake = core_wakePending && core_tick - core_wakeTick < 100u;
+   
     core_seq++;                   /* odd: readers retry while the reading may change */
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
 
@@ -284,6 +286,7 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
         BmsModels_Step(sample->channelMv, sample->cellMap, core_tick,
                        (BmsAfe_LowPower() == true) ? BMS_CORE_LP_PERIOD_TICKS : BMS_CORE_PERIOD_TICKS, core_connected,
                        core_wakePending ? 1u : core_buttonSeconds, &core_model);
+     
         core_wakePending = core_wakePending && BmsChart_InSleep();
         core_haveReading = true; /* GetReading may now copy */
 
@@ -310,6 +313,7 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
     Core_PlanClock(); /* 10 ms tick or a one-shot to the next reading */
 
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
+   
     core_seq++; /* even: the reading is stable again */
     elapsed = HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U) - start;
 
