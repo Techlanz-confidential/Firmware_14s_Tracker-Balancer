@@ -1,6 +1,6 @@
 # Memory, linker and NVM report
 
-Firmware 0.6.0 (`14_test`), Release build, TI Clang 5.1.1 `-Oz`, `--rom_model`, `-ffunction-sections`. All figures from `Release/basic_ble.map`; nothing estimated where the map has the value.
+Firmware 0.6.1 (`14_test`), Release build, TI Clang 5.1.1 `-Oz`, `--rom_model`, `-ffunction-sections`. All figures from `Release/basic_ble.map`; nothing estimated where the map has the value.
 
 ## 1. Device and linker regions
 
@@ -8,7 +8,7 @@ Device per SysConfig: **CC2340R53RKP**, 512 KB flash at 0x0, 64 KB SRAM at 0x200
 
 | Region | Start | End | Size | Used | Contents | Status |
 |---|---|---|---:|---:|---|---|
-| FLASH (application) | 0x00000000 | 0x00072FFF | 460 KB | 190,421 B (40.4 %) | vectors, code, const, init tables | Verified |
+| FLASH (application) | 0x00000000 | 0x00072FFF | 460 KB | 190,433 B (40.4 %) | vectors, code, const, init tables | Verified |
 | NVS_SLOT | 0x00073000 | 0x00075FFF | 12 KB (6 × 2 KB) | reserved (`flashBuf0`, no file bytes) | NVOCMP pages | Verified |
 | (not linked) | 0x00076000 | 0x0007FFFF | 40 KB | — | kept free: previous OAD and compact NV stores (`docs/NVM.md`) | Verified |
 | SRAM | 0x20000000 | 0x2000FFFF | 64 KB | 29,397 B (44.9 %) | `.ramVecs`, `.bss`, `.data`, `.TI.noinit`, `.stack` (top) | Verified |
@@ -43,8 +43,8 @@ Device per SysConfig: **CC2340R53RKP**, 512 KB flash at 0x0, 64 KB SRAM at 0x200
 | NVOCMP (NV driver) | 5,456 | 256 | 677 |
 | BLE framework (BLEAppUtil, ICall, config) | 5,532 | 435 | 289 |
 | BLE application (`app/`, startup) | 518 | 0 | 113 |
-| SysConfig generated | 410 | 3,269 | 1,954 (+12,288 NVS flash reservation counted as RW by the linker) |
-| **Total** | **174,764** | **17,702** | 29,397 SRAM |
+| SysConfig generated | 410 | 3,281 | 1,954 (+12,288 NVS flash reservation counted as RW by the linker) |
+| **Total** | **174,764** | **17,714** | 29,397 SRAM |
 
 BLE stack memory vs BLE application vs BMS logic are separated above. The FreeRTOS heap (17,152 B) is shared at run time by the BLE stack's dynamic buffers, ICall and the BLE task stack (1 KB); its run-time split is not in the map. The board reports free and minimum-ever free heap in frame 0xA8 (keep the minimum above 2 KB).
 

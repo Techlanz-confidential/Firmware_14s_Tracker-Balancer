@@ -1,6 +1,6 @@
 # BMS firmware architecture and debug guide
 
-Firmware 0.6.0, branch `14_test`, CC2340R53 + BQ76952 (14S), TI SimpleLink F3 SDK 9.23.00.27, FreeRTOS, TI Clang 5.1.1.
+Firmware 0.6.1, branch `14_test`, CC2340R53 + BQ76952 (14S), TI SimpleLink F3 SDK 9.23.00.27, FreeRTOS, TI Clang 5.1.1.
 Related: [BLE_COMMUNICATION_PROTOCOL.md](BLE_COMMUNICATION_PROTOCOL.md), [MEMORY_AND_NVM_REPORT.md](MEMORY_AND_NVM_REPORT.md), [TIMING.md](TIMING.md), [NVM.md](NVM.md).
 
 ## 1. Execution model in one paragraph
@@ -109,7 +109,7 @@ Balancing: not implemented (configuration fields only). Current: not measured (0
 | Firmware does not flash | `targetConfigs/CC2340R53.ccxml` | UniFlash | 1. XDS110 connection, target power. 2. CCFG CRC is patched by the post-build `crc_tool`; use the HEX from the same build. 3. A locked debug port needs a CCFG/erase recovery in UniFlash. |
 | ADC readings wrong | `bq76952_sm.c` | the AFE does the conversions; the MCU ADC is unused | 1. AFE cycles advance (0xA7). 2. Battery Status / Alarm Status (0xA2). 3. Failed reads, I2C reopens (0xA3). |
 
-## 6. Application code size (measured, linker map of 0.6.0)
+## 6. Application code size (measured, linker map of 0.6.1)
 
 BMS application (`bms/`, generated SOC model): **18,388 B code + 577 B const** of 174,764 B total code. Largest application objects:
 

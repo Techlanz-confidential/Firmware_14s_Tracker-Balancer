@@ -9,8 +9,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 import argparse
 import hashlib
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -18,6 +20,26 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCS = ["BMS_TESTER_HANDOVER_GUIDE.md", "BMS_FIRMWARE_ARCHITECTURE_AND_DEBUG_GUIDE.md",
         "BLE_COMMUNICATION_PROTOCOL.md", "BLE_AUDIT_REPORT.md", "MEMORY_AND_NVM_REPORT.md",
         "SYSCONFIG_HARDWARE_CHECK.md", "FIRMWARE_VALIDATION_REPORT.md"]
+
+
+def clear(folder):
+    """Empty a previous package in place. Files must go (no stale image may
+    survive); an empty folder that another program keeps open may stay."""
+    if not folder.exists():
+        return
+    for path in sorted(folder.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD | (stat.S_IEXEC if path.is_dir() else 0))
+        if path.is_dir():
+            try:
+                path.rmdir()
+            except OSError:
+                if any(path.iterdir()):
+                    raise
+        else:
+            path.unlink()
+    leftovers = [p for p in folder.rglob("*") if p.is_file()]
+    if leftovers:
+        sys.exit(f"Could not clear the old package: {leftovers}")
 
 
 def sha256(path):
@@ -42,6 +64,12 @@ def main():
     if args.objcopy:
         check += ["--objcopy", args.objcopy]
     subprocess.run(check, check=True)
+    built = (ROOT / "Release" / "basic_ble.out").stat().st_mtime
+    sources = [ROOT / f for f in git("ls-files").splitlines() if re.search(r"\.(c|h|cmd|syscfg)$", f)
+               and not f.startswith("tools/")]
+    newer = [str(f.relative_to(ROOT)) for f in sources if f.exists() and f.stat().st_mtime > built]
+    if newer:
+        sys.exit("Release/basic_ble.out is older than: " + ", ".join(newer) + ". Rebuild first.")
 
     version = (ROOT / "bms" / "bms_version.h").read_text()
     parts = [re.search(rf"BMS_FW_VERSION_{k}\s+\((\d+)u\)", version)[1] for k in ("MAJOR", "MINOR", "PATCH")]
@@ -49,11 +77,10 @@ def main():
     fw = ".".join(parts)
 
     out = Path(args.out)
-    if out.exists():
-        shutil.rmtree(out)
+    clear(out)
     firmware, dashboard, docs = out / "Firmware", out / "Dashboard", out / "Documentation"
     for folder in (firmware, dashboard, docs):
-        folder.mkdir(parents=True)
+        folder.mkdir(parents=True, exist_ok=True)
 
     hex_file, out_file = firmware / f"BMS_Firmware_{fw}.hex", firmware / f"BMS_Firmware_{fw}.out"
     shutil.copy2(ROOT / "Release" / "basic_ble.hex", hex_file)
@@ -68,7 +95,7 @@ def main():
         "HEX checked against the OUT and the NV reservation by tools/check_nvm_layout.py.\n")
 
     shutil.copytree(ROOT / "tools" / "bms_dashboard", dashboard / "bms_dashboard",
-                    ignore=shutil.ignore_patterns("__pycache__"))
+                    ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
     shutil.copy2(ROOT / "tools" / "bms_compact_cli.py", dashboard / "bms_compact_cli.py")
     (dashboard / "requirements.txt").write_text("bleak==3.0.0\n")
     (dashboard / "README.md").write_text(

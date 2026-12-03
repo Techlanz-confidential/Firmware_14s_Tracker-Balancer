@@ -1,6 +1,6 @@
 # BMS tester handover guide
 
-Firmware **0.6.0** (telemetry protocol 3), branch `14_test`. Hardware: CC2340R53 development board (DC/DC version) wired to the 14S BQ76952 tracker board, as on the bench now.
+Firmware **0.6.1** (telemetry protocol 3), branch `14_test`. Hardware: CC2340R53 development board (DC/DC version) wired to the 14S BQ76952 tracker board, as on the bench now.
 
 ## 1. What you receive
 
@@ -9,8 +9,8 @@ Made by `python tools/make_tester_package.py` from the validated Release build (
 ```
 BMS_TESTER_PACKAGE/
 ├── Firmware/
-│   ├── BMS_Firmware_0.6.0.hex        program this
-│   ├── BMS_Firmware_0.6.0.out        same build, for a debugger / symbols
+│   ├── BMS_Firmware_0.6.1.hex        program this
+│   ├── BMS_Firmware_0.6.1.out        same build, for a debugger / symbols
 │   └── Firmware_Version.txt          version, git commit, SHA-256 of both files
 ├── Dashboard/
 │   ├── bms_dashboard/                PC dashboard (Python source)
@@ -35,7 +35,7 @@ Needs: TI **UniFlash 9.x** (tested install: 9.4.1) and an **XDS110** probe (the 
 
 1. Power the board, connect the XDS110 by USB.
 2. Open UniFlash → it detects the XDS110; choose device **CC2340R53**, connection **Texas Instruments XDS110 USB Debug Probe** → Start.
-3. Program tab → Flash Image(s) → Browse → `Firmware/BMS_Firmware_0.6.0.hex`.
+3. Program tab → Flash Image(s) → Browse → `Firmware/BMS_Firmware_0.6.1.hex`.
 4. **Settings & Utilities → erase setting: choose the option that erases only the sectors being programmed (necessary sectors), not the entire flash / mass erase.** The board keeps its thresholds, configuration, usage counter and fault log in flash at 0x73000–0x75FFF; the HEX never writes there, but a full erase wipes them (the board then starts on defaults, which is safe but loses history).
 5. Load Image. UniFlash programs and verifies. A "verify" pass compares flash with the file.
 6. Power-cycle the board (or press reset).
@@ -43,12 +43,12 @@ Needs: TI **UniFlash 9.x** (tested install: 9.4.1) and an **XDS110** probe (the 
 Command line (UniFlash `dslite`, same probe). `dslite` takes its erase setting from a settings file exported from the UniFlash GUI (`-l`; the file name below is an example):
 
 ```powershell
-C:\ti\uniflash_9.4.1\dslite.bat --mode flash -c CC2340R53.ccxml -l uniflash_settings.ufsettings -f -v Firmware\BMS_Firmware_0.6.0.hex
+C:\ti\uniflash_9.4.1\dslite.bat --mode flash -c CC2340R53.ccxml -l uniflash_settings.ufsettings -f -v Firmware\BMS_Firmware_0.6.1.hex
 ```
 
 `CC2340R53.ccxml` is in the firmware project's `targetConfigs/` folder.
 
-**Check that programming worked:** the board advertises as **VouwlBatt** within a few seconds (any BLE scanner, e.g. nRF Connect); after connecting, the dashboard's Board card shows **Firmware 0.6.0 · protocol 3**.
+**Check that programming worked:** the board advertises as **VouwlBatt** within a few seconds (any BLE scanner, e.g. nRF Connect); after connecting, the dashboard's Board card shows **Firmware 0.6.1 · protocol 3**.
 
 ## 3. Running the dashboard
 
