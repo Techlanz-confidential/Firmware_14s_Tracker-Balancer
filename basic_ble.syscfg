@@ -277,6 +277,71 @@ bmsAlert.pull = "Pull Up";
 bmsAlert.interruptTrigger = "Falling Edge";
 bmsAlert.gpioPin.$assign = "DIO5_A2";
 
+/*
+ * Remaining tracker nets (schematic "MCU + CAN Bridge" / "Cell Voltage Conn.").
+ * Set once by GPIO_init in Board_init; no firmware drives them yet. Chosen so
+ * none can fight the LP-EM-CC2340R53 dev board either (TI board file: DIO10 is
+ * BTN-1 to GND, DIO20/DIO22 are the XDS110 back-channel UART TX/RX, DIO7 and
+ * DIO23 are header pins only).
+ */
+/* DIO7 -> R39 10k -> Q4 BC847 base -> buzzer J14 (on +3.3V_LOAD): held off. */
+const bmsBuzzer = bmsGpio.addInstance();
+bmsBuzzer.$name = "CONFIG_GPIO_BUZZER";
+bmsBuzzer.mode = "Output";
+bmsBuzzer.initialOutputState = "Low";
+bmsBuzzer.gpioPin.$assign = "DIO7_A0_AR-";
+/* DIO23 -> R56 470R -> MOS_SW -> Q3 2N7002 -> Q2 IRF7324 pair on Cell1+.
+ * R19 100k pulls MOS_SW up to Cell1+, so the switch is ON when nothing drives
+ * it; the MCU holds that same state (high = ON; low would cut Cell1+). */
+const bmsMosSw = bmsGpio.addInstance();
+bmsMosSw.$name = "CONFIG_GPIO_MOS_SW";
+bmsMosSw.mode = "Output";
+bmsMosSw.initialOutputState = "High";
+bmsMosSw.gpioPin.$assign = "DIO23_A8";
+/* DIO10 -> R46 1k -> EN (J2 pin 18, cell terminal connector). Function not
+ * shown on the sheets: defined low by the internal pull-down, never driven
+ * (on the dev board this pin is BTN-1 to GND, so it must not drive high). */
+const bmsCellEn = bmsGpio.addInstance();
+bmsCellEn.$name = "CONFIG_GPIO_CELL_EN";
+bmsCellEn.mode = "Input";
+bmsCellEn.pull = "Pull Down";
+bmsCellEn.gpioPin.$assign = "DIO10";
+/*
+ * DIO20 -> R40 470R -> SOC display (STM8 PD3, powered from REG2) / XDS110 RX
+ * on the dev board; DIO22 <- R54 470R <- UART_TX test point / XDS110 TX.
+ * bmsSocDisplayUart must match BMS_SOC_DISPLAY_UART in bms/bms_features.h:
+ *   false: DIO20 input with the internal pull-down: never driven, so it
+ *          cannot back-power an unpowered display, and never floating (TI's
+ *          GPIO driver enables standby wake-up on every SysConfig input, so a
+ *          floating input could wake the MCU and leak). DIO22 input with
+ *          pull-up (UART idle level).
+ *   true:  the UART2 that bms_soc_display.c needs (TX only, 9600 8N1).
+ */
+var bmsSocDisplayUart = false;
+if (bmsSocDisplayUart)
+{
+    const bmsSocUart = scripting.addModule("/ti/drivers/UART2", {}, false);
+    const bmsSocUart1 = bmsSocUart.addInstance();
+    bmsSocUart1.$name = "CONFIG_UART2_SOC";
+    bmsSocUart1.baudRates = [9600];
+    bmsSocUart1.dataDirection = "Send Only";
+    bmsSocUart1.uart.txPin.$assign = "DIO20_A11";
+    bmsSocUart1.txPinInstance.$name = "CONFIG_GPIO_UART2_SOC_TX";
+}
+else
+{
+    const bmsUartTx = bmsGpio.addInstance();
+    bmsUartTx.$name = "CONFIG_GPIO_UART_TX_IDLE";
+    bmsUartTx.mode = "Input";
+    bmsUartTx.pull = "Pull Down";
+    bmsUartTx.gpioPin.$assign = "DIO20_A11";
+}
+const bmsUartRx = bmsGpio.addInstance();
+bmsUartRx.$name = "CONFIG_GPIO_UART_RX_IDLE";
+bmsUartRx.mode = "Input";
+bmsUartRx.pull = "Pull Up";
+bmsUartRx.gpioPin.$assign = "DIO22_A9";
+
 /* Hardware watchdog (bms_recovery.c): LFCLK, keeps running in standby, cannot
  * be stopped once opened. Fed by every BLE task service pass (333 ms, 2 s in
  * low power); 20 s without one resets the MCU. Stalled while a debugger halts. */
