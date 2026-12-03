@@ -241,18 +241,23 @@ void BmsConfig_Defaults(BmsConfig *out)
     (void)memset(out, 0, sizeof(*out));                                /* reserved and unset fields 0 */
     (void)strncpy(out->chemistry, "LiPo", BMS_CFG_CHEMISTRY_LEN - 1u); /* terminator from the memset  */
     out->cellCount = (uint8_t)BMS_CFG_CELLS;                           /* 14S                         */
+    
     out->capacityMah = 30000u;                                         /* 30 Ah                       */
     out->maxChargeCurrentMa = 35000u;                                  /* informational (no shunt)    */
+    
     out->maxDischargeCurrentMa = 110000u;
     out->balStartMv = 50u; /* balancing values kept for the app; balancing stays disabled */
     out->balStopMv = 20u;
+   
     out->balMarginMv = 8u;
+   
     out->balMinCellMv = 3400u;
     out->storageMv = 3800u;       /* per cell                    */
     out->autoStorageMinutes = 0u; /* auto storage off            */
     /* 4.35 V and 3.35 V per cell, as the old defaults (14S: 60.9 V, 46.9 V). */
     out->lvl1LandingDv = (uint16_t)(((261u * BMS_CFG_CELLS) + 3u) / 6u);
     out->lvl2LandingDv = (uint16_t)(((201u * BMS_CFG_CELLS) + 3u) / 6u);
+   
     (void)strncpy(out->deviceName, "VouwlBatt", BMS_CFG_NAME_LEN - 1u);          /* GAP name + scan response */
     (void)strncpy(out->batteryId, "VOUWL_Batt_01", BMS_CFG_BATTERY_ID_LEN - 1u); /* 13 chars + terminator  */
     out->shuntUohmX10 = CFG_SHUNT_DEFAULT;                                       /* 124.6 uOhm (old board)          */

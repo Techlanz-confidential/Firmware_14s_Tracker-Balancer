@@ -117,10 +117,15 @@ static void Log_Fill(const BmsAfe_Reading *reading, uint64_t epoch, uint32_t now
 
     (void)memset(&log_buf, 0, sizeof(log_buf));                                           /* unused fields read 0     */
     log_buf.seq = log_lastSeq + 1u;                                                       /* bytes 0..3               */
+   
     log_buf.epoch = (epoch > 0xFFFFFFFFull) ? 0xFFFFFFFFu : (uint32_t)epoch;              /* 4..7, 32-bit until 2106  */
+   
     log_buf.uptimeS = nowS;                                                               /* 8..11                    */
+   
     log_buf.newFaults = log_pending;                                                      /* 12..15, the trigger      */
+   
     log_buf.periphFaults = periphFaults;                                                  /* 41                       */
+   
     log_buf.merged = (log_pendingBatches > 0u) ? (uint8_t)(log_pendingBatches - 1u) : 0u; /* 43: extra batches */
     log_buf.version = BMS_FAULT_LOG_VERSION;                                              /* 44                       */
 
@@ -131,11 +136,14 @@ static void Log_Fill(const BmsAfe_Reading *reading, uint64_t epoch, uint32_t now
         log_buf.alarmStatus = reading->alarmStatus;      /* 22..23 */
         /* 28..29: stack in 10 mV fits 16 bits up to 655 V */
         log_buf.stack10mV = (uint16_t)(((reading->stackMv / 10u) > 0xFFFFu) ? 0xFFFFu : (reading->stackMv / 10u));
+        
         log_buf.dieTempDc = reading->dieTempDc;         /* 30..31            */
         log_buf.safety[0] = reading->safety[1];         /* 36: Safety Status A */
         log_buf.safety[1] = reading->safety[3];         /* 37: Safety Status B */
+       
         log_buf.safety[2] = reading->safety[5];         /* 38: Safety Status C */
         log_buf.afeState = reading->state;              /* 39                */
+        
         log_buf.lastError = reading->lastError;         /* 40                */
         log_buf.busRecoveries = reading->busRecoveries; /* 42                */
         /* 45: bit 0 measured, bits 2..1 REG2 commanded state (BmsAfe_Reg2Live, 0..3) */
@@ -185,13 +193,17 @@ void BmsFaultLog_Init(uint32_t nowS)
     int rc;       /* NV read status */
 
     log_lastSeq = 0u;
+   
     log_stored = 0u;
     log_status = 0u;
     log_held = false;
+   
     log_pending = 0u;
     log_pendingBatches = 0u;
+   
     log_writeFailures = 0u;
     log_mergedTotal = 0u;
+   
     log_tokens = BMS_FAULT_LOG_BOOT_TOKENS;           /* 2: a reset loop cannot spend the burst */
     log_refillAt = nowS + BMS_FAULT_LOG_REFILL_S;     /* first refill in 10 minutes             */
     log_nextWriteAt = nowS + BMS_FAULT_LOG_SPACING_S; /* first write 10 s after start           */
@@ -303,7 +315,9 @@ bool BmsFaultLog_Write(const BmsAfe_Reading *reading, uint64_t epoch, uint32_t n
 
     log_status &= (uint8_t)~BMS_FAULT_LOG_ST_WRITE_ERROR; /* the last write is good */
     log_lastSeq = seq;
+    
     log_stored = (log_stored < BMS_FAULT_LOG_DEPTH) ? (uint8_t)(log_stored + 1u) : log_stored;
+    
     log_pending = 0u; /* all waiting faults are in this record */
     log_pendingBatches = 0u;
 
