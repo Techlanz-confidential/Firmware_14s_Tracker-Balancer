@@ -1,6 +1,13 @@
 /**
  * @file  bms_core.c
- * @brief 10 ms LGPTimer tick, one software interrupt, reading snapshot.
+ * @brief 10 ms tick, one software interrupt, reading snapshot.
+ *
+ * The tick is a TI ClockP periodic timer, so the MCU can enter standby
+ * between ticks: ClockP runs on the SysTimer while awake, and before standby
+ * the Power driver arms RTC channel 0 (low-frequency clock, kept running in
+ * standby) for the soonest SysTimer deadline (PowerCC23X0.c, PowerLPF3_sleep).
+ * The RTC itself is not used here: its interrupt is shared with the Power
+ * driver, whose ISR clears every RTC event.
  * @see   bms_core.h
  */
 #include "bms_core.h"
@@ -13,17 +20,15 @@
 #include DeviceFamily_constructPath(inc/hw_memmap.h)
 #include DeviceFamily_constructPath(inc/hw_systim.h)
 #include <ti/drivers/GPIO.h>
+#include <ti/drivers/dpl/ClockP.h>
 #include <ti/drivers/dpl/SwiP.h>
-#include <ti/drivers/timer/LGPTimerLPF3.h>
 #include "ti_drivers_config.h"
 
 /*============================================================================*/
 /*                                CONSTANTS                                   */
 /*============================================================================*/
 
-/* LGPT clock 48 MHz / (1 + 47) = 1 MHz; 10 000 counts = 10 ms (16-bit timer). */
-#define BMS_CORE_PRESCALER_DIV (47u)
-#define BMS_CORE_TICK_COUNTS   (10000u - 1u)
+#define BMS_CORE_TICK_US       (BMS_CORE_TICK_MS * 1000u)
 
 /* Lowest software-interrupt priority, the same as TI's I2C driver: the I2C
  * driver finishes its own bookkeeping before the engine starts a transfer. */
@@ -35,7 +40,8 @@
 /*                                  STATE                                     */
 /*============================================================================*/
 
-static LGPTimerLPF3_Handle core_timer;
+static ClockP_Struct core_clock;
+static bool core_running;
 static SwiP_Struct core_swi;
 static volatile bool core_connected;
 static volatile uint32_t core_tick;
@@ -88,17 +94,18 @@ static void Core_Wake(void)
     SwiP_post(&core_swi);
 }
 
-/* LGPTimer interrupt: count and wake the software interrupt, nothing else. */
-static void Core_TimerHwi(LGPTimerLPF3_Handle handle, LGPTimerLPF3_IntMask mask)
+/* ClockP callback (the ClockP interrupt): count and wake the software
+ * interrupt, nothing else. */
+static void Core_Tick(uintptr_t arg)
 {
-    (void)handle;
+    (void)arg;
 
-    if ((mask & LGPTimerLPF3_INT_TGT) != 0u)
+    core_tick++;
+    if ((core_tick == 0u) && (core_tickWraps < 100u))
     {
-        core_tick++;
-        if (core_tick == 0u && core_tickWraps < 100u) core_tickWraps++;
-        SwiP_post(&core_swi);
+        core_tickWraps++;
     }
+    SwiP_post(&core_swi);
 }
 
 /* The BMS software interrupt: every engine step runs here, one at a time. */
@@ -137,12 +144,22 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
 bool BmsCore_Start(const BmsThresholds *thresholds)
 {
     SwiP_Params swiParams;
-    LGPTimerLPF3_Params timerParams;
+    ClockP_Params clockParams;
+    uint32_t tickUs;
+    uint32_t period;
 
-    if (core_timer != NULL)
+    if (core_running == true)
     {
         return true;
     }
+
+    /* ClockP ticks of TickPeriod us; 10 ms must be a whole number of them. */
+    tickUs = ClockP_getSystemTickPeriod();
+    if ((tickUs == 0u) || ((BMS_CORE_TICK_US % tickUs) != 0u))
+    {
+        return false;
+    }
+    period = BMS_CORE_TICK_US / tickUs;
 
     SwiP_Params_init(&swiParams);
     swiParams.priority = BMS_CORE_SWI_PRIORITY;
@@ -152,13 +169,11 @@ bool BmsCore_Start(const BmsThresholds *thresholds)
         return false;
     }
 
-    LGPTimerLPF3_Params_init(&timerParams);
-    timerParams.hwiCallbackFxn = Core_TimerHwi;
-    timerParams.prescalerDiv = BMS_CORE_PRESCALER_DIV;
+    ClockP_Params_init(&clockParams);
+    clockParams.period = period;
+    clockParams.startFlag = false;
 
-    core_timer = LGPTimerLPF3_open(CONFIG_LGPT_BMS, &timerParams);
-
-    if (core_timer == NULL)
+    if (ClockP_construct(&core_clock, Core_Tick, period, &clockParams) == NULL)
     {
         SwiP_destruct(&core_swi);
         return false;
@@ -170,9 +185,8 @@ bool BmsCore_Start(const BmsThresholds *thresholds)
     BmsAfe_SetWakeFn(Core_Wake);
     (void)BmsAfe_Open(CONFIG_I2C_BMS, thresholds); /* a failed open is retried via recovery */
 
-    LGPTimerLPF3_setInitialCounterTarget(core_timer, BMS_CORE_TICK_COUNTS, true);
-    LGPTimerLPF3_enableInterrupt(core_timer, LGPTimerLPF3_INT_TGT);
-    LGPTimerLPF3_start(core_timer, LGPTimerLPF3_CTL_MODE_UP_PER);
+    ClockP_start(ClockP_handle(&core_clock));
+    core_running = true;
 
     return true;
 }
@@ -210,7 +224,7 @@ bool BmsCore_GetReading(BmsAfe_Reading *out)
 
 bool BmsCore_IsRunning(void)
 {
-    return core_timer != NULL;
+    return core_running;
 }
 
 uint32_t BmsCore_UptimeSeconds(void)
@@ -218,10 +232,13 @@ uint32_t BmsCore_UptimeSeconds(void)
     /* Only the timer interrupt writes this pair. Retry if it crossed a wrap. */
     uint8_t wraps;
     uint32_t ticks;
-    do {
+    do 
+    {
         wraps = core_tickWraps;
         ticks = core_tick;
-    } while (wraps != core_tickWraps);
+    } 
+    
+    while (wraps != core_tickWraps);
     if (wraps >= 100u) return UINT32_MAX;
     return (uint32_t)((((uint64_t)wraps << 32) | ticks) / (1000u / BMS_CORE_TICK_MS));
 }

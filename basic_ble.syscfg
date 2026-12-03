@@ -248,11 +248,8 @@ bmsI2C1.i2c.$assign = "I2C0";
 bmsI2C1.i2c.sdaPin.$assign = "DIO0_A5";
 bmsI2C1.i2c.sclPin.$assign = "DIO25_A6";
 
-/* 10 ms BMS tick (bms_core.c): LGPT0, no pins, interrupt only. */
-const bmsLGPT = scripting.addModule("/ti/drivers/LGPTimer", {}, false);
-const bmsLGPT1 = bmsLGPT.addInstance();
-bmsLGPT1.$name = "CONFIG_LGPT_BMS";
-bmsLGPT1.timer.$assign = "LGPT0";
+/* 10 ms BMS tick (bms_core.c): TI ClockP, no hardware timer of its own, so
+ * the MCU can enter standby between ticks (an LGPTimer forbids standby). */
 /* Tracker input wiring on the dev-board header. */
 const bmsGpio = scripting.addModule("/ti/drivers/GPIO");
 const bmsSwitch = bmsGpio.addInstance();
