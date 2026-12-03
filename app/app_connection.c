@@ -52,12 +52,15 @@ Target Device: cc23xx
 //*****************************************************************************
 #include "ti_ble_config.h"
 #include "ti/ble/app_util/framework/bleapputil_api.h"
+#include "ti/ble/stack_util/health_toolkit/assert.h" /* HAL_ASSERT_CAUSE_HARDWARE_ERROR */
 #include <app_main.h>
 
 //*****************************************************************************
 //! Prototypes
 //*****************************************************************************
 static void Connection_ConnEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData);
+static void Connection_HciEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData);
+extern void AssertHandler(uint8_t assertCause, uint8_t assertSubcause); /* main_freertos.c */
 
 //*****************************************************************************
 //! Globals
@@ -68,6 +71,14 @@ static BLEAppUtil_EventHandler_t connectionConnHandler =
     .handlerType    = BLEAPPUTIL_GAP_CONN_TYPE,
     .pEventHandler  = Connection_ConnEventHandler,
     .eventMask      = BLEAPPUTIL_LINK_PARAM_UPDATE_REQ_EVENT
+};
+
+/* The controller's HCI Hardware Error event (TI host_test does the same). */
+static BLEAppUtil_EventHandler_t connectionHciHandler =
+{
+    .handlerType    = BLEAPPUTIL_HCI_GAP_TYPE,
+    .pEventHandler  = Connection_HciEventHandler,
+    .eventMask      = BLEAPPUTIL_HCI_BLE_HARDWARE_ERROR_EVENT_CODE
 };
 
 //*****************************************************************************
@@ -91,6 +102,20 @@ static void Connection_ConnEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgD
     }
 }
 
+/*
+ * TI BLE5-Stack guide, "HCI Hardware Errors": the stack signals an
+ * unrecoverable or unexpected controller state this way, and the sample
+ * applications treat it as an assert. AssertHandler records the hardware code
+ * and resets (bms_recovery.h); nothing else in this firmware resets on it.
+ */
+static void Connection_HciEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData)
+{
+    if (event == BLEAPPUTIL_HCI_BLE_HARDWARE_ERROR_EVENT_CODE)
+    {
+        AssertHandler(HAL_ASSERT_CAUSE_HARDWARE_ERROR, ((hciEvt_HardwareError_t *)pMsgData)->hardwareCode);
+    }
+}
+
 /*********************************************************************
  * @fn      Connection_start
  *
@@ -100,7 +125,14 @@ static void Connection_ConnEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgD
  */
 bStatus_t Connection_start(void)
 {
-    return BLEAppUtil_registerEventHandler(&connectionConnHandler);
+    bStatus_t status = BLEAppUtil_registerEventHandler(&connectionConnHandler);
+
+    if (status != SUCCESS)
+    {
+        return status;
+    }
+
+    return BLEAppUtil_registerEventHandler(&connectionHciHandler);
 }
 
 #endif // ( HOST_CONFIG & ( CENTRAL_CFG | PERIPHERAL_CFG ) )

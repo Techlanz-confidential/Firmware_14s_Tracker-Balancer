@@ -262,3 +262,11 @@ bmsAlert.$name = "CONFIG_GPIO_ALERT_IN";
 bmsAlert.pull = "Pull Up";
 bmsAlert.interruptTrigger = "Falling Edge";
 bmsAlert.gpioPin.$assign = "DIO5_A2";
+
+/* Hardware watchdog (bms_recovery.c): LFCLK, keeps running in standby, cannot
+ * be stopped once opened. Fed by every BLE task service pass (333 ms, 2 s in
+ * low power); 20 s without one resets the MCU. Stalled while a debugger halts. */
+const bmsWatchdog = scripting.addModule("/ti/drivers/Watchdog", {}, false);
+const bmsWatchdog1 = bmsWatchdog.addInstance();
+bmsWatchdog1.$name = "CONFIG_WATCHDOG0";
+bmsWatchdog1.period = 20000;

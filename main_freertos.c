@@ -99,6 +99,8 @@ icall_userCfg_t user0Cfg = BLE_USER_CFG;
 extern void appMain(void);
 extern void AssertHandler(uint8 assertCause, uint8 assertSubcause);
 
+#include "bms/bms_recovery.h" /* why the previous run reset itself; resets on fatal asserts */
+
 /*******************************************************************************
  * @fn          Main
  *
@@ -116,6 +118,9 @@ extern void AssertHandler(uint8 assertCause, uint8 assertSubcause);
  */
 int main()
 {
+  /* First: take the previous run's reset record before anything can reset again. */
+  BmsRecovery_Boot();
+
   /* Register Application callback to trap asserts raised in the Stack */
   halAssertCback = AssertHandler;
   RegisterAssertCback(AssertHandler);
@@ -156,8 +161,10 @@ int main()
 //*****************************************************************************
 void vApplicationStackOverflowHook(TaskHandle_t pxTask, char *pcTaskName)
 {
-    //Handle FreeRTOS Stack Overflow
-    AssertHandler(HAL_ASSERT_CAUSE_STACK_OVERFLOW_ERROR, 0);
+    (void)pxTask;
+
+    /* Handle FreeRTOS stack overflow: the task's first letter as the subcause. */
+    AssertHandler(HAL_ASSERT_CAUSE_STACK_OVERFLOW_ERROR, (pcTaskName != NULL) ? (uint8_t)pcTaskName[0] : 0u);
 }
 
 /*******************************************************************************
@@ -198,79 +205,30 @@ void vApplicationStackOverflowHook(TaskHandle_t pxTask, char *pcTaskName)
  */
 void AssertHandler(uint8_t assertCause, uint8_t assertSubcause)
 {
-    // check the assert cause
-    switch(assertCause)
-    {
-        case HAL_ASSERT_CAUSE_OUT_OF_MEMORY:
-        {
-            // ERROR: OUT OF MEMORY
-            HAL_ASSERT_SPINLOCK;
-            break;
-        }
-
-        case HAL_ASSERT_CAUSE_INTERNAL_ERROR:
-        {
-            // check the subcause
-            if(assertSubcause == HAL_ASSERT_SUBCAUSE_FW_INERNAL_ERROR)
-            {
-                // ERROR: INTERNAL FW ERROR
-                HAL_ASSERT_SPINLOCK;
-            }
-            else
-            {
-                // ERROR: INTERNAL ERROR
-                HAL_ASSERT_SPINLOCK;
-            }
-            break;
-        }
-
-        case HAL_ASSERT_CAUSE_ICALL_ABORT:
-        {
-            HAL_ASSERT_SPINLOCK;
-            break;
-        }
-
-        case HAL_ASSERT_CAUSE_ICALL_TIMEOUT:
-        {
-            HAL_ASSERT_SPINLOCK;
-            break;
-        }
-
-        case HAL_ASSERT_CAUSE_WRONG_API_CALL:
-        {
-            HAL_ASSERT_SPINLOCK;
-            break;
-        }
-
-        case HAL_ASSERT_CAUSE_STACK_OVERFLOW_ERROR:
-        {
-            HAL_ASSERT_SPINLOCK;
-            break;
-        }
-
-        case HAL_ASSERT_CAUSE_LL_INIT_RNG_NOISE_FAILURE:
-        {
-            /*
-             * Device must be reset to recover from this case.
-             *
-             * The HAL_ASSERT_SPINLOCK with is replacable with custom handling,
-             * at the end of which Power_reset(); MUST be called.
-             *
-             * BLE5-stack functionality will be compromised when LL_initRNGNoise
-             * fails.
-             */
-            HAL_ASSERT_SPINLOCK;
-            break;
-        }
-
-        default:
-        {
-            HAL_ASSERT_SPINLOCK;
-            break;
-        }
-    }
-
-    return;
+    /*
+     * Every cause TI's BLE5-Stack guide lists here is unrecoverable for the
+     * stack: OUT_OF_MEMORY (link managers / SM could not allocate a critical
+     * callback), ICALL_ABORT, ICALL_TIMEOUT ("usually means that the stack has
+     * hung"), INTERNAL_ERROR, WRONG_API_CALL, HW/HARDWARE_ERROR (also HCI
+     * hardware error events, app_connection.c), RF_DRIVER_ERROR,
+     * UNEXPECTED_ERROR, STACK_OVERFLOW_ERROR (vApplicationStackOverflowHook)
+     * and LL_INIT_RNG_NOISE_FAILURE ("Device must be reset ... Power_reset()
+     * MUST be called"). TI's example spins in all of them; for production TI
+     * recommends removing the spin locks. So: record the cause and reset.
+     * The BQ76952 keeps protecting meanwhile (no AFE command is sent).
+     *
+     * TI's own halAssertHandler does the same when built with HAL_ASSERT_RESET.
+     *
+     * Debug: build with BMS_RECOVERY_SPIN_ON_ASSERT=1 to keep TI's spin lock
+     * and inspect the call stack in the debugger.
+     */
+#if (BMS_RECOVERY_SPIN_ON_ASSERT != 0)
+    (void)assertCause;
+    (void)assertSubcause;
+    HAL_ASSERT_SPINLOCK;
+#else
+    BmsRecovery_ResetNow(BMS_RECOVERY_STACK_ASSERT, assertCause, assertSubcause);
+#endif
 }
 
 /*******************************************************************************

@@ -1538,6 +1538,13 @@ const BmsAfe_Reading *BmsAfe_Latest(void)
     return &afe_reading;
 }
 
+/* Live state (the published reading's state changes only once per measuring
+ * cycle). One aligned word written by the SWI: a plain read is consistent. */
+uint8_t BmsAfe_EngineState(void)
+{
+    return (uint8_t)afe_state;
+}
+
 /* True while the BLE task must run BmsAfe_Recover. */
 bool BmsAfe_NeedsRecovery(void)
 {

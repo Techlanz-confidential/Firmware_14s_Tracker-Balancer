@@ -35,6 +35,7 @@
 #include "ti_ble_config.h"       /* attDeviceName (GAP name buffer)      */
 #include "bms_telemetry_clock.h" /* the 333 ms BLE task timer            */
 #include "bms_link_guard.h"      /* stalled-link recovery                */
+#include "bms_recovery.h"        /* watchdog, reset record, legitimate resets */
 
 /*============================================================================*/
 /*                                CONSTANTS                                   */
@@ -172,6 +173,7 @@ static bool bmsTlm_lowPower;                       /* service at BMS_TLM_LP_PERI
 static bool bmsTlm_cfgStaged;                      /* send the staged copy, not the live one */
 static uint8_t bmsTlm_cfgPart;                     /* next 0xAE part, 0..9 */
 static BmsLinkGuard bmsTlm_guard;                  /* stalled-link recovery (bms_link_guard.h) */
+static bool bmsTlm_wdtRunning;                     /* hardware watchdog armed (0xAD [19] bit 0) */
 
 /* End a fault log read-out (sent, or link lost) and free the log's buffer. */
 static void BmsTlm_StopLog(void)
@@ -215,7 +217,7 @@ void BmsTelemetry_LinkTerminated(uint16_t handle, uint8_t reason)
     GATTServApp_InitCharCfg(handle, bmsTlm_dataCfg); /* notifications off for that link */
     BmsTlm_ResetStream();
     BmsLinkGuard_LinkEnded(&bmsTlm_guard); /* the next link is timed from its own start */
-    bmsTlm_lastReason = reason; /* 0xA8 [14] */
+    bmsTlm_lastReason = reason;            /* 0xA8 [14] */
 
     if (bmsTlm_disconnects < UINT16_MAX) /* saturating */
     {
@@ -419,9 +421,9 @@ static void BmsTlm_Notify(void)
     }
     else
     {
-        BmsLinkGuard_Accepted(&bmsTlm_guard, BmsCore_UptimeMs()); /* the link drains */
-        bmsTlm_txAttemptsLeft = 0u;    /* done with this frame */
-        bmsTlm_faults &= (uint8_t)~4u; /* active bit off, latched bit stays */
+        BmsLinkGuard_Accepted(&bmsTlm_guard, BmsRecovery_NowMs()); /* the link drains */
+        bmsTlm_txAttemptsLeft = 0u;                                /* done with this frame */
+        bmsTlm_faults &= (uint8_t)~4u;                             /* active bit off, latched bit stays */
     }
 }
 
@@ -719,6 +721,11 @@ static void BmsTlm_Service(void)
 {
     static BmsAfe_Reading reading; /* one shared copy (static: kept off the 1 KB BLE stack) */
     uint8_t type;                  /* frame type being built                               */
+    uint32_t nowMs;                /* RTC milliseconds, for the link guard                 */
+
+    /* First: this pass ran, so the BLE task is alive (watchdog); a pending
+     * legitimate reset goes once the AFE is out of CONFIG_UPDATE. */
+    BmsRecovery_Service();
 
     if (BmsCore_IsRunning() == false) /* the BMS timer has not started yet */
     {
@@ -783,7 +790,9 @@ static void BmsTlm_Service(void)
 
     /* Stalled link (bms_link_guard.h): subscribed, yet nothing accepted for
      * 10 s. Terminate first; later requests end the link locally. */
-    switch (BmsLinkGuard_Step(&bmsTlm_guard, subscribed, BmsCore_UptimeMs()))
+    nowMs = BmsRecovery_NowMs();
+
+    switch (BmsLinkGuard_Step(&bmsTlm_guard, subscribed, nowMs))
     {
         case BMS_LINK_ACT_TERMINATE: /* GAP_TerminateLinkReq, sent once the link drains */
             BmsLinkGuard_Result(&bmsTlm_guard, (uint8_t)BLEAppUtil_disconnect(bmsTlm_cfgEntry.connHandle));
@@ -797,6 +806,18 @@ static void BmsTlm_Service(void)
         default:
             break;
     }
+
+    /* The stack would not end the link (terminate and two local disconnects
+     * accepted or refused, still connected, nothing sent for 70 s): only a
+     * reset brings BLE back (bms_recovery.h). */
+    if (BmsRecovery_LinkWedged(linkDB_NumActive() != 0u, BmsLinkGuard_StaleMs(&bmsTlm_guard, nowMs),
+                               bmsTlm_guard.tries) == true)
+    {
+        BmsRecovery_Request(BMS_RECOVERY_LINK_WEDGED,
+                            (uint8_t)((bmsTlm_guard.requests > 255u) ? 255u : bmsTlm_guard.requests),
+                            bmsTlm_guard.lastStatus);
+    }
+
     if (!subscribed)
     {
         BmsTlm_ResetStream(); /* start the next subscriber at a clean set */
@@ -910,17 +931,26 @@ static void BmsTlm_Service(void)
         BmsAdv_Stats adv;
         bmsTlm_infoDue = false;
         BmsAdv_GetStats(&adv);
-        bmsTlm_dataValue[0] = BMS_TLM_FRAME_INFO;               /* [0] 0xAD                          */
-        bmsTlm_dataValue[1] = bmsTlm_setSeq;                    /* [1] set sequence                  */
-        BmsTlm_Put16(&bmsTlm_dataValue[2], adv.published);      /* [2..3] advertising loads accepted */
-        BmsTlm_Put16(&bmsTlm_dataValue[4], adv.failures);       /* [4..5] refused                    */
-        BmsTlm_Put16(&bmsTlm_dataValue[6], adv.reenables);      /* [6..7] re-enabled after a refusal */
-        bmsTlm_dataValue[8] = adv.lastStatus;                   /* [8] last refusal status           */
-        bmsTlm_dataValue[9] = adv.attached;                     /* [9] advertising set known         */
-        bmsTlm_dataValue[10] = (uint8_t)BMS_ADV_FORMAT_VERSION; /* [10] advertising format (2)       */
-        bmsTlm_dataValue[11] = (uint8_t)BMS_FAULT_LOG_DEPTH;    /* [11] fault log slots (32)         */
+        bmsTlm_dataValue[0] = BMS_TLM_FRAME_INFO;                   /* [0] 0xAD                          */
+        bmsTlm_dataValue[1] = bmsTlm_setSeq;                        /* [1] set sequence                  */
+        BmsTlm_Put16(&bmsTlm_dataValue[2], adv.published);          /* [2..3] advertising loads accepted */
+        BmsTlm_Put16(&bmsTlm_dataValue[4], adv.failures);           /* [4..5] refused                    */
+        BmsTlm_Put16(&bmsTlm_dataValue[6], adv.reenables);          /* [6..7] re-enabled after a refusal */
+        bmsTlm_dataValue[8] = adv.lastStatus;                       /* [8] last refusal status           */
+        bmsTlm_dataValue[9] = adv.attached;                         /* [9] advertising set known         */
+        bmsTlm_dataValue[10] = (uint8_t)BMS_ADV_FORMAT_VERSION;     /* [10] advertising format (2)       */
+        bmsTlm_dataValue[11] = (uint8_t)BMS_FAULT_LOG_DEPTH;        /* [11] fault log slots (32)         */
         BmsTlm_Put16(&bmsTlm_dataValue[12], bmsTlm_guard.requests); /* [12..13] stalled-link drops       */
         bmsTlm_dataValue[14] = bmsTlm_guard.lastStatus;             /* [14] last drop status, 0xFF none  */
+        {
+            const BmsRecovery_Record *last = BmsRecovery_Last(); /* why the previous run reset itself */
+            bmsTlm_dataValue[15] = last->source;                 /* [15] BMS_RECOVERY_*, 0 none       */
+            bmsTlm_dataValue[16] = last->code;                   /* [16] detail                       */
+            bmsTlm_dataValue[17] = last->sub;                    /* [17] detail                       */
+            bmsTlm_dataValue[18] = last->uptimeMin;              /* [18] minutes it had run           */
+            bmsTlm_dataValue[19] =
+                (uint8_t)(0x80u | (bmsTlm_wdtRunning ? 1u : 0u)); /* [19] 0x80 fields present, bit0 watchdog */
+        }
     }
     else if (bmsTlm_logSending == true)
     {
@@ -1080,5 +1110,14 @@ uint8_t BmsTelemetry_Start(const BmsThresholds *thresholds, BmsThresholds_Source
         return status;
     }
 
-    return BmsTlm_StartClock() ? SUCCESS : FAILURE; /* the 333 ms BLE task timer */
+    if (BmsTlm_StartClock() == false) /* the 333 ms BLE task timer */
+    {
+        return FAILURE;
+    }
+
+    /* Armed only once the service that feeds it is running. If it cannot be
+     * opened the board runs without it (reported in 0xAD [19]). */
+    bmsTlm_wdtRunning = BmsRecovery_StartWatchdog();
+
+    return SUCCESS;
 }

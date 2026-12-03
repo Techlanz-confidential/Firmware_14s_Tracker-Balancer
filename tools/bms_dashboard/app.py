@@ -205,7 +205,7 @@ class Dashboard:
         self.recovery = KeyValues(recovery.body, [
             "Telemetry", "AFE engine", "AFE measuring", "I2C driver reopened", "Failed AFE transactions",
             "Notification failures", "Disconnects", "Stalled-link drops", "MCU uptime", "Reset register",
-            "Fault log storage"])
+            "Last self-reset", "Watchdog", "Fault log storage"])
 
         bottom = tk.Frame(grid, bg=COLORS["bg"])
         bottom.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(10, 0))
@@ -369,7 +369,9 @@ class Dashboard:
             self.memory = body
             last = f", last {p.disconnect_text(body.last_reason)}" if body.disconnects else ""
             self.recovery.set("Disconnects", f"{body.disconnects} since boot{last}")
-            self.recovery.set("Reset register", f"0x{body.reset_reason:08X}")
+            self.recovery.set("Reset register", f"{p.reset_register_text(body.reset_reason)}"
+                              f" (0x{body.reset_reason:08X})",
+                              "warn" if (body.reset_reason & 0xF7) == 0x36 else "text")  # watchdog
         elif isinstance(body, p.AdvertisingStats):
             tone = "warn" if body.refused else "text"
             self.board.set("Advertising", f"{body.published} updates, {body.refused} refused"
@@ -379,6 +381,11 @@ class Dashboard:
             else:
                 self.recovery.set("Stalled-link drops", f"{body.link_drops} since boot, last request status "
                                   f"0x{body.last_drop_status:02X}", "warn")
+            if body.self_reset is not None:
+                self.recovery.set("Last self-reset", p.self_reset_text(*body.self_reset),
+                                  "warn" if body.self_reset[0] else "text")
+                self.recovery.set("Watchdog", "armed (20 s)" if body.watchdog else "NOT armed",
+                                  "text" if body.watchdog else "bad")
 
     def fault_map_frame(self, body: p.FaultMap) -> None:
         old = self.fault_map

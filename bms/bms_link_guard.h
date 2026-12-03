@@ -15,8 +15,8 @@
  *   - Still stale BMS_LINK_RETRY_MS later: HCI_EXT_DisconnectImmedCmd (the
  *     link ends locally at once; the central times out by itself). Repeated
  *     every BMS_LINK_RETRY_MS while the link stays stale.
- * No MCU reset here: whether a wedged stack should reset the board is a
- * separate decision.
+ * No MCU reset here: bms_recovery.h decides that (BmsRecovery_LinkWedged),
+ * only after the terminate and two local disconnects failed to end the link.
  *
  * Header only, so the policy is host-tested without the BLE stack and the
  * CCS project needs no new source file (same pattern as bms_telemetry_clock.h).
@@ -116,6 +116,12 @@ static inline BmsLinkGuard_Action BmsLinkGuard_Step(BmsLinkGuard *g, bool subscr
     }
 
     return action;
+}
+
+/* How long the watched link has had nothing accepted (0 when not watching). */
+static inline uint32_t BmsLinkGuard_StaleMs(const BmsLinkGuard *g, uint32_t nowMs)
+{
+    return (g->watching == true) ? (uint32_t)(nowMs - g->lastOkMs) : 0u;
 }
 
 /* Status of the disconnect request just made (bStatus_t / hciStatus_t). */
