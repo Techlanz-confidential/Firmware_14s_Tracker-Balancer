@@ -7,7 +7,7 @@
 
 /* Three version components share the configuration-summary frame with the protocol revision. */
 #define BMS_FW_VERSION_MAJOR (0u)
-#define BMS_FW_VERSION_MINOR (5u)
+#define BMS_FW_VERSION_MINOR (6u) /* 0.6.0: stalled-link guard, legitimate-only resets, watchdog */
 #define BMS_FW_VERSION_PATCH (0u)
 
 /* Bumped whenever a frame or command layout in bms_telemetry.h changes. */
