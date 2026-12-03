@@ -35,6 +35,13 @@ with tempfile.TemporaryDirectory() as tmp:
                     str(bms / "bms_advertise.c"), "-o", str(advertise)], check=True)
     subprocess.run([advertise], check=True)
     print("Advertising payload and prepare/load protocol tests passed")
+    socd = Path(tmp) / "socdisplay.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here), "-I", str(bms),
+                    "-DBMS_SOC_DISPLAY_UART=1", "-DCONFIG_UART2_SOC=0", "-DCONFIG_GPIO_UART2_SOC_TX=20",
+                    "-x", "c", str(here / "socdisplay.test"), str(bms / "bms_soc_display.c"),
+                    str(bms / "indicator" / "protocol_build.c"), "-o", str(socd)], check=True)
+    subprocess.run([socd], check=True)
+    print("SOC display UART message, boot, refresh, quiet-repeat and power tests passed")
     model_dir = bms.parent / "generated" / "soc_v003"
     models = Path(tmp) / "models.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-I", str(bms),

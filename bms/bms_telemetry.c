@@ -26,6 +26,7 @@
 #include "bms_fault_log.h"
 #include "bms_advertise.h"
 #include "bms_version.h"
+#include "bms_soc_display.h"
 #include "bms_telemetry_clock.h"
 
 /*============================================================================*/
@@ -560,6 +561,9 @@ static void BmsTlm_Service(void)
                                 BmsCore_UptimeSeconds(), (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()));
     }
 
+    /* SOC display (compiled out unless BMS_SOC_DISPLAY_UART). */
+    BmsSocDisplay_Service(linkDB_NumActive() != 0u, BmsCore_UptimeMs());
+
     /* Advertising data: only with no central connected (then no telemetry
      * set is in progress, so the shared reading may be refreshed). */
     if ((linkDB_NumActive() == 0u) && (bmsTlm_slot == 0u))
@@ -784,6 +788,7 @@ uint8_t BmsTelemetry_Start(const BmsThresholds *thresholds, BmsThresholds_Source
 
     BmsUsage_Start(RTCGet48BitTime8Us());
     BmsFaultLog_Init(BmsCore_UptimeSeconds());
+    BmsSocDisplay_Start();
     bmsTlm_thresholds = *thresholds;
     bmsTlm_source = source;
     bmsTlm_storedCrc = BmsThresholds_Crc(thresholds);
