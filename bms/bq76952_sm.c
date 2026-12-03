@@ -68,6 +68,8 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_SUB_SLEEP_ENABLE  (0x0099u) /* TRM 7.3: AFE may enter SLEEP (24..41 uA) */
 #define AFE_SUB_SLEEP_DISABLE (0x009Au) /* AFE stays in NORMAL mode */
 #define AFE_SUB_REG12_CONTROL (0x0098u) /* 1 data byte, REG12 Config layout; RAM only */
+#define AFE_SUB_DASTATUS5     (0x0075u) /* 32 bytes; 4..5 max cell, 6..7 min cell, 8..9 sum (TRM Table 4-5) */
+#define AFE_DASTATUS5_LEN     (10u)     /* bytes used: VREG18, VSS, max, min, sum */
 
 #define AFE_BATT_CFGUPDATE     (1u << 0)  /* in CONFIG_UPDATE mode */
 #define AFE_BATT_SLEEP_ALLOWED (1u << 2)  /* SLEEP_EN: the AFE may sleep */
@@ -1098,6 +1100,13 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
             return true;                                /* reached only after the two slow-cycle reads */
 
         case 7u:
+            /* DASTATUS5: the AFE's own max/min cell and cell sum, for delta V
+             * (slow cycles only; readable when SEALED too). */
+            Afe_Set(op, AFE_OP_SUB_READ, AFE_SUB_DASTATUS5, AFE_DASTATUS5_LEN);
+
+            return true;
+
+        case 8u:
             /* Alarm Status latches (TRM 12.2: Safety/PF flags with the default
              * mask 0xF800) and holds ALERT low until cleared by writing 1s.
              * Clear exactly what was read, so the next new fault gives a new
@@ -1432,7 +1441,7 @@ static void Afe_Absorb(void)
                 case 2u: /* stack voltage in user units */
                     afe_work.stackMv = (uint32_t)Afe_U16(afe_rx) * afe_stackUnitMv;
                     break; /* user-volts */
-                case 3u:   /* Alarm Status (cleared by op 7 if non-zero) */
+                case 3u:   /* Alarm Status (cleared by op 8 if non-zero) */
                     afe_work.alarmStatus = Afe_U16(afe_rx);
                     break;
                 case 4u: /* 6 bytes of Safety Alert/Status A..C, copied as read */
@@ -1457,7 +1466,13 @@ static void Afe_Absorb(void)
                 case 6u: /* 8 bytes of PF Alert/Status A..D */
                     Afe_UpdateFaultMap(afe_rx);
                     break;
-                default: /* op 7 (Alarm Status clear) returns nothing */
+                case 7u: /* DASTATUS5 bytes 4..9: max cell, min cell (mV), cell sum (user units) */
+                    afe_work.afeMaxCellMv = (int16_t)Afe_U16(&afe_rx[4]);
+                    afe_work.afeMinCellMv = (int16_t)Afe_U16(&afe_rx[6]);
+                    afe_work.afeCellSumMv = (uint32_t)Afe_U16(&afe_rx[8]) * afe_stackUnitMv;
+                    afe_work.cellStatsCycle = afe_work.cycles + 1u; /* the cycle being completed */
+                    break;
+                default: /* op 8 (Alarm Status clear) returns nothing */
                     break;
             }
 

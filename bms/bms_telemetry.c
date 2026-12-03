@@ -68,6 +68,8 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 #define BMS_TLM_FRAME_MODEL   (0xA9u) /* SOC, chart, ALERT, SW1, usage       */
 #define BMS_TLM_FRAME_MEMORY  (0xA8u) /* heap, stack, disconnects, reset     */
 #define BMS_TLM_FRAME_HEALTH  (0xA7u) /* uptime, cycles, SWI peak, failures  */
+#define BMS_TLM_FRAME_CELL_STATS (0xAFu) /* AFE max/min cell, delta V, cell sum */
+#define BMS_TLM_SET_SLOTS        (5u)    /* CELLS_A, CELLS_B, STATUS, CELL_STATS, HEALTH */
 #define BMS_TLM_FRAME_ACK     (0xA6u) /* answer to one command               */
 
 /* Command ids: byte 0 written to 0xFFF3. */
@@ -148,7 +150,7 @@ static gattAttribute_t bmsTlm_attrTbl[] = {
 static BmsThresholds bmsTlm_thresholds;     /* thresholds as stored (and applied)          */
 static BmsThresholds_Source bmsTlm_source;  /* where they came from                        */
 static uint16_t bmsTlm_storedCrc;           /* their CRC (0xA3 [10..11])                   */
-static uint8_t bmsTlm_slot;                 /* rotation: 0 CELLS_A, 1 CELLS_B, 2 STATUS, 3 HEALTH */
+static uint8_t bmsTlm_slot;                 /* rotation: 0 CELLS_A, 1 CELLS_B, 2 STATUS, 3 CELL_STATS, 4 HEALTH */
 static uint8_t bmsTlm_setSeq;               /* set sequence, byte 1 of every frame         */
 static bool bmsTlm_sendThr;                 /* THR_A/THR_B requested by 0x10               */
 static bool bmsTlm_thrSecond;               /* THR_A sent, THR_B next */
@@ -298,7 +300,9 @@ static void BmsTlm_PackCells(const BmsAfe_Reading *r, uint8_t first, uint8_t cou
 /*                                 FRAMES                                     */
 /*============================================================================*/
 
-/* Bytes 2..19 of a CELLS_A / CELLS_B / STATUS frame (bytes 0..1 set by the caller). */
+static void BmsTlm_Put32(uint8_t *out, uint32_t value); /* defined below */
+
+/* Bytes 2..19 of a CELLS_A / CELLS_B / STATUS / CELL_STATS frame (bytes 0..1 set by the caller). */
 static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *out)
 {
     uint32_t uptimeS; /* STATUS only */
@@ -317,6 +321,35 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
             BmsTlm_Put16(&out[16], r->batteryStatus);       /* [16..17] Battery Status (0x12)            */
             BmsTlm_Put16(&out[18], r->alarmStatus);         /* [18..19] Alarm Status (0x62)              */
             break;
+
+        case BMS_TLM_FRAME_CELL_STATS:
+        {
+            /* The AFE's own DASTATUS5 figures (slow cycles: 1 s awake, 5 s low power). */
+            int32_t delta = (int32_t)r->afeMaxCellMv - (int32_t)r->afeMinCellMv; /* max - min, mV */
+            uint8_t flags = 0u;
+
+            if (r->cellStatsCycle != 0u) /* read at least once this boot */
+            {
+                flags |= 0x01u;
+            }
+
+            if ((r->configFlags & BMS_AFE_CFG_VERIFIED) != 0u) /* Vcell Mode 0xCFFF on the AFE: 14 cells only */
+            {
+                flags |= 0x02u;
+            }
+
+            BmsTlm_Put16(&out[2], (uint16_t)r->afeMaxCellMv); /* [2..3] max cell, mV (signed)  */
+            BmsTlm_Put16(&out[4], (uint16_t)r->afeMinCellMv); /* [4..5] min cell, mV (signed)  */
+            /* [6..7] delta V = max - min, mV, 0..65535 */
+            BmsTlm_Put16(&out[6], (uint16_t)((delta < 0) ? 0 : ((delta > 65535) ? 65535 : delta)));
+            BmsTlm_Put32(&out[8], r->afeCellSumMv);    /* [8..11] AFE sum of cells, mV        */
+            BmsTlm_Put32(&out[12], r->cellStatsCycle); /* [12..15] cycle of these, 0 = none  */
+            out[16] = flags;                           /* [16] bit0 read, bit1 map verified  */
+            out[17] = 0u;                              /* [17..19] reserved                  */
+            out[18] = 0u;
+            out[19] = 0u;
+            break;
+        }
 
         case BMS_TLM_FRAME_STATUS:
         default:
@@ -1049,7 +1082,7 @@ static void BmsTlm_Service(void)
         bmsTlm_modelDue = true;
         bmsTlm_healthCount = 0u;
     }
-    else /* the rotation: CELLS_A, CELLS_B, STATUS, HEALTH */
+    else /* the rotation: CELLS_A, CELLS_B, STATUS, CELL_STATS, HEALTH */
     {
         /* No completed AFE cycle yet: HEALTH (the board is alive) and a STATUS
          * with the engine's live state and last error in turn, so the
@@ -1076,8 +1109,8 @@ static void BmsTlm_Service(void)
             return;
         }
 
-        /* Slot 3: HEALTH. */
-        if (bmsTlm_slot == 3u)
+        /* Slot 4: HEALTH. */
+        if (bmsTlm_slot == (BMS_TLM_SET_SLOTS - 1u))
         {
             BmsTlm_BuildHealth(reading.cycles);
             bmsTlm_healthCount++;
@@ -1087,10 +1120,23 @@ static void BmsTlm_Service(void)
             return;
         }
 
-        type = (bmsTlm_slot == 0u) ? BMS_TLM_FRAME_CELLS_A
-                                   : ((bmsTlm_slot == 1u) ? BMS_TLM_FRAME_CELLS_B : BMS_TLM_FRAME_STATUS);
+        switch (bmsTlm_slot) /* the frames of one set carry one sequence and one reading */
+        {
+            case 0u:
+                type = BMS_TLM_FRAME_CELLS_A;
+                break;
+            case 1u:
+                type = BMS_TLM_FRAME_CELLS_B;
+                break;
+            case 2u:
+                type = BMS_TLM_FRAME_STATUS;
+                break;
+            default: /* slot 3 */
+                type = BMS_TLM_FRAME_CELL_STATS;
+                break;
+        }
 
-        if (bmsTlm_slot == 0u) /* a new set: all three frames carry this sequence and one reading */
+        if (bmsTlm_slot == 0u) /* a new set */
         {
             bmsTlm_setSeq++;
         }
@@ -1098,7 +1144,7 @@ static void BmsTlm_Service(void)
         bmsTlm_dataValue[0] = type;                            /* [0] frame type   */
         bmsTlm_dataValue[1] = bmsTlm_setSeq;                   /* [1] set sequence */
         BmsTlm_BuildReading(type, &reading, bmsTlm_dataValue); /* [2..19]          */
-        bmsTlm_slot = (uint8_t)((bmsTlm_slot + 1u) % 4u);
+        bmsTlm_slot = (uint8_t)((bmsTlm_slot + 1u) % BMS_TLM_SET_SLOTS);
     }
 
     if (subscribed) /* a command without a subscriber is still run, its ACK not sent */

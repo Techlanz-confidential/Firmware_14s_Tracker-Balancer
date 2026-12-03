@@ -35,6 +35,19 @@ def decode(frame, state):
     if len(frame) != 20:
         return None
     kind, seq = frame[0], frame[1]
+    if kind == 0xAF:
+        # AFE DASTATUS5: max/min cell, delta V, cell sum (read on the AFE's 1 s slow cycle).
+        high, low, delta, total, cycle = struct.unpack_from("<hhHII", frame, 2)
+        flags = frame[16]
+        if not flags & 0x01:
+            state["cell_delta"] = "Awaiting first AFE sample"
+        elif not flags & 0x02:
+            state["cell_delta"] = f"{delta} mV (AFE cell map not verified: may include unused inputs)"
+        else:
+            state["cell_delta"] = f"{delta} mV · max {high / 1000:.3f} V · min {low / 1000:.3f} V"
+        state["cell_sum"] = f"{total / 1000:.2f} V" if flags & 0x01 else "—"
+        state["cell_delta_valid"] = (flags & 0x03) == 0x03
+        return f"Cell delta (AFE): {state['cell_delta']} · cell sum {state['cell_sum']} (cycle {cycle})"
     if kind == 0xAB:
         active, latched, cycle = struct.unpack_from("<III", frame, 2)
         names = {0: "COV", 1: "CUV", 8: "die overtemperature", 9: "host watchdog",

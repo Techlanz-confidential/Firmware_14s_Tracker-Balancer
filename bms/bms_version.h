@@ -8,7 +8,7 @@
 /* Three version components share the configuration-summary frame with the protocol revision. */
 #define BMS_FW_VERSION_MAJOR (0u)
 #define BMS_FW_VERSION_MINOR (6u) /* 0.6.0: stalled-link guard, legitimate-only resets, watchdog */
-#define BMS_FW_VERSION_PATCH (4u) /* 0.6.4: J12 timeout measured from the button press */
+#define BMS_FW_VERSION_PATCH (5u) /* 0.6.5: AFE read order fix, TI timings, AFE delta V frame 0xAF */
 
 /* Bumped whenever a frame or command layout in bms_telemetry.h changes. */
 #define BMS_TLM_PROTOCOL (3u)

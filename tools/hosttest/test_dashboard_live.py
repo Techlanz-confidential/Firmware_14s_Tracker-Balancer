@@ -34,6 +34,16 @@ def main():
         assert panel.board.get("MCU uptime") == "1.00 s"
         assert panel.board.get("Peak SWI") == "90 µs"
         assert panel.board.get("Notification failures") == "0"
+        # 0xAF, firmware layout: max, min (int16 mV), delta (uint16 mV), sum (uint32 mV), cycle, flags.
+        stats = struct.pack("<BBhhHIIB3x", 0xAF, 0, 3745, 3730, 15, 52349, 140, 0x03)
+        assert len(stats) == 20
+        panel.receive(stats)
+        assert panel.pack_values.get("Cell delta (AFE)") == "15 mV · max 3.745 V · min 3.730 V"
+        assert panel.pack_values.get("Cell sum (AFE)") == "52.35 V"
+        panel.receive(struct.pack("<BBhhHIIB3x", 0xAF, 0, 3745, 0, 3745, 52349, 141, 0x01))
+        assert "not verified" in panel.pack_values.get("Cell delta (AFE)")
+        panel.receive(bytes([0xAF, 0]) + bytes(18))
+        assert panel.pack_values.get("Cell delta (AFE)") == "Awaiting first AFE sample"
         panel.receive(struct.pack("<6BI10x", 0xA9, 0, 60, 2, 11, 1, 150))
         assert panel.pack_values.get("Battery chart") == "Sleep (11)"
         panel.receive(struct.pack("<6BIIHI", 0xA9, 0, 60, 2, 11, 1, 150, 9, 4, 7200))
