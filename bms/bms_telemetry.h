@@ -57,7 +57,7 @@
  *  0x12 0 0 0       restore defaults (stored, applied)
  *  0x15 s 0 0       REG2 off (s = 0) or on (s = 1); the ACK means queued, the
  *                   result follows in 0xAB (see bq76952_sm.h for the checks)
- *  0x16 a 0 0       fault log: record a places back (0 newest .. 31), then
+ *  0x16 a 0 0       fault log: record a places back (0 newest .. 43), then
  *                   three 0xAC frames; a = 0xFF: summary only. The ACK carries
  *                   the summary: [4..7] newest sequence, [8] stored, [9] depth,
  *                   [10..11] write failures, [12..13] merged batches,

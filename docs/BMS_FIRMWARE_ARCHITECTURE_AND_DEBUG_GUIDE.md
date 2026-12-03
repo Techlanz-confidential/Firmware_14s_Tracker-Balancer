@@ -1,6 +1,6 @@
 # BMS firmware architecture and debug guide
 
-Firmware 0.6.1, branch `14_test`, CC2340R53 + BQ76952 (14S), TI SimpleLink F3 SDK 9.23.00.27, FreeRTOS, TI Clang 5.1.1.
+Firmware 0.6.2, branch `14_test`, CC2340R53 + BQ76952 (14S), TI SimpleLink F3 SDK 9.23.00.27, FreeRTOS, TI Clang 5.1.1.
 Related: [BLE_COMMUNICATION_PROTOCOL.md](BLE_COMMUNICATION_PROTOCOL.md), [MEMORY_AND_NVM_REPORT.md](MEMORY_AND_NVM_REPORT.md), [TIMING.md](TIMING.md), [NVM.md](NVM.md).
 
 ## 1. Execution model in one paragraph
@@ -59,7 +59,7 @@ flowchart TD
 | Commands | `BmsTlm_WriteAttr` → queued → `BmsTlm_Command` | GATT write 0xFFF3 | BLE task | one at a time, answered by 0xA6 |
 | Connect / disconnect | `Peripheral_GAPConnEventHandler` (`app_peripheral.c`) → `BmsTelemetry_LinkTerminated` | GAP events | BLE task | restarts advertising |
 | Advertising data | `BmsAdv_Service` (`bms_advertise.c`) | service pass, no central | BLE task | prepare/load |
-| Fault log | `BmsFaultLog_Note/Write` (`bms_fault_log.c`) | service pass | BLE task | token bucket, 32 NV slots |
+| Fault log | `BmsFaultLog_Note/Write` (`bms_fault_log.c`) | service pass | BLE task | token bucket, 44 NV slots |
 | Recovery | `BmsRecovery_Service/Request/ResetNow` (`bms_recovery.c`), `AssertHandler` (`main_freertos.c`) | service pass, asserts | BLE task / any | resets only for the cases in `bms_recovery.h` |
 | SW1 / ALERT | `Core_ButtonEdge`, `Core_AlertEdge` (`bms_core.c`) | GPIO interrupt | interrupt | wake the SWI |
 
@@ -79,7 +79,7 @@ flowchart TD
 | Voltage / temperature | `bq76952_sm.c` | cell voltages (cell map), stack, six NTCs, die temp, safety status | measurement cycle ops | | | thresholds `cellMap` |
 | SOC / state | `bms/bms_models.c`, `bms/bms_chart.c`, `generated/` | MATLAB V003 SOC, V002 chart (generated code unmodified) | `BmsModels_Step`, `BmsChart_Step` | generated models | core SWI | |
 | Protection settings | `bms/bms_thresholds.c/.h` | thresholds record, validation, CRC, NV A/B | `Load`, `Save`, `Valid`, `Crc` | NV | app_main, telemetry | `bms_nv_layout.h` |
-| Faults | `bms/bms_fault_log.c/.h` | 32-record NV fault log | `Note`, `Due`, `Write`, `Read` | NV | telemetry | |
+| Faults | `bms/bms_fault_log.c/.h` | 44-record NV fault log | `Note`, `Due`, `Write`, `Read` | NV | telemetry | |
 | Config | `bms/bms_config.c/.h` | 152-byte device configuration, staging, SW1 confirm | `Load`, `Write`, `Submit`, `Step` | NV | telemetry | |
 | Usage / time | `bms/bms_usage.c` | usage seconds, hourly checkpoint, Unix clock | `Start`, `Update`, `SetEpoch` | NV, RTC | telemetry | |
 | Advertising | `bms/bms_advertise.c` | 16-byte pack summary in adverts | `BmsAdv_Service`, `BmsAdv_Encode` | GAP adv | telemetry, peripheral | |
@@ -109,9 +109,9 @@ Balancing: not implemented (configuration fields only). Current: not measured (0
 | Firmware does not flash | `targetConfigs/CC2340R53.ccxml` | UniFlash | 1. XDS110 connection, target power. 2. CCFG CRC is patched by the post-build `crc_tool`; use the HEX from the same build. 3. A locked debug port needs a CCFG/erase recovery in UniFlash. |
 | ADC readings wrong | `bq76952_sm.c` | the AFE does the conversions; the MCU ADC is unused | 1. AFE cycles advance (0xA7). 2. Battery Status / Alarm Status (0xA2). 3. Failed reads, I2C reopens (0xA3). |
 
-## 6. Application code size (measured, linker map of 0.6.1)
+## 6. Application code size (measured, linker map of 0.6.2)
 
-BMS application (`bms/`, generated SOC model): **18,388 B code + 577 B const** of 174,764 B total code. Largest application objects:
+BMS application (`bms/`, generated SOC model): **18,476 B code + 577 B const** of 174,852 B total code. Largest application objects:
 
 | Object | Code | Const | RAM | Why it is large | Optimizable? |
 |---|---:|---:|---:|---|---|
@@ -121,7 +121,7 @@ BMS application (`bms/`, generated SOC model): **18,388 B code + 577 B const** o
 | `bms_chart.o` + generated SOC | 1,606 + model | | | MATLAB code, soft float | **No** (generated, unmodified by rule) |
 | `bms_core.o` | 1,100 | 0 | 208 | tick, SWI, low power planning | No |
 | `bms_advertise.o` | 1,120 | 9 | 117 | encode + prepare/load protocol | small |
-| `bms_fault_log.o` | 1,004 | 0 | 76 | ring, token bucket | **No** (fault history) |
+| `bms_fault_log.o` | 1,092 | 0 | 76 | 44-slot ring, token bucket, reads records from the old 32-slot layout | **No** (fault history) |
 | `bms_thresholds.o` | 982 | 0 | 0 | validation + NV A/B | **No** (protection limits) |
 
 Largest overall: TI BLE stack libraries 87.8 KB, TI drivers/RCL/crypto 45.4 KB, FreeRTOS 12.6 KB, C runtime 10.3 KB, NVOCMP 5.7 KB. Optimization is deferred (user, 2026-12-03).

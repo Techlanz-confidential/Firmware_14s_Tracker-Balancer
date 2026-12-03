@@ -3,7 +3,12 @@
  * @brief Fault log in NV: one record per fault occurrence, BLE task only.
  *
  * Storage: BMS_FAULT_LOG_DEPTH customer NV items (osal_snv, NVOCMP), one
- * 48-byte record each, slot = sequence % depth. There is no header item: the
+ * 48-byte record each, slot = sequence % depth. 44 is all the customer NV IDs
+ * TI's stack leaves (MAX_NUM_NV_RECORDS 50 in bcomdef.h, 6 used elsewhere):
+ * slots 0..31 keep their IDs, slots 32..43 use the IDs after the configuration
+ * record (bms_nv_layout.h). Records written by firmware up to 0.6.1 (32 slots,
+ * slot = sequence % 32) stay readable: every lookup is by exact sequence and
+ * CRC, so they age out as new records overwrite their slots. There is no header item: the
  * newest record is the valid one with the highest sequence, so a record is
  * one NV write (atomic in NVOCMP) and a power cut can lose at most the record
  * being written. Every record carries a CRC16 and its own sequence; a slot
@@ -32,12 +37,13 @@ extern "C"
 {
 #endif
 
-#define BMS_FAULT_LOG_DEPTH       (32u)
-#define BMS_FAULT_LOG_VERSION     (1u)
-#define BMS_FAULT_LOG_BURST       (8u)
-#define BMS_FAULT_LOG_BOOT_TOKENS (2u) /* a reset loop cannot spend the burst */
-#define BMS_FAULT_LOG_REFILL_S    (600u)
-#define BMS_FAULT_LOG_SPACING_S   (10u)
+#define BMS_FAULT_LOG_DEPTH        (44u)
+#define BMS_FAULT_LOG_LEGACY_DEPTH (32u) /* firmware up to 0.6.1: slot = sequence % 32 */
+#define BMS_FAULT_LOG_VERSION      (1u)
+#define BMS_FAULT_LOG_BURST        (8u)
+#define BMS_FAULT_LOG_BOOT_TOKENS  (2u) /* a reset loop cannot spend the burst */
+#define BMS_FAULT_LOG_REFILL_S     (600u)
+#define BMS_FAULT_LOG_SPACING_S    (10u)
 
 /* Summary status bits. */
 #define BMS_FAULT_LOG_ST_READ_ERROR  (1u << 0) /**< A slot could not be read at start. */
