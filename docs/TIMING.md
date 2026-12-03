@@ -36,7 +36,7 @@ The BQ76952 has its own sleep control. Main sends volatile SLEEP_DISABLE after A
 | BQ76952 | NORMAL (SLEEP_DISABLE) | SLEEP allowed (SLEEP_ENABLE, 24..41 uA per TRM 7.3) |
 | MCU between readings | 10 ms ClockP tick | one ClockP timeout to the next reading, standby |
 | BLE task service | 333 ms | 2 s |
-| Advertising | 100 ms, payload at most every 2 s | 1285 ms, payload at most every 30 s |
+| Advertising | 100 ms, payload at most every 2 s | 1285 ms, payload at most every 5 s (each reading) |
 
 In SLEEP the BQ76952 keeps its comparator protections, measures voltages and temperatures every Power:Sleep:Voltage Time (default 5 s), and returns to NORMAL by itself on a protection fault, current, or a charger (PACK above top of stack). The board reads it at the same 5 s rate, so the state chart still sees charge and discharge through the voltage slope; the model wrapper judges sample gaps against the current period and re-seeds once when the period changes (generated code unchanged). Leaving low power: the chart leaves Sleep (button, connection, voltage slope) or a central connects; SW1 and any BLE task request wake the core at once.
 

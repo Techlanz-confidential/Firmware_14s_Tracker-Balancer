@@ -198,12 +198,15 @@ int main(void)
     assert(disables == 1 && intervalMin == 2056 && intervalMax == 2056 && advertising);
     BmsAdv_GetStats(&st);
     assert(st.slow == 1);
-    /* Slow: a changed payload waits 30 s. */
+    /* Slow: a changed payload goes out once per 5 s reading, not sooner. */
     r.channelMv[0] = 3000;
-    BmsAdv_Service(&r, 0, false, t += 20000);
-    assert(prepares == 7);
-    BmsAdv_Service(&r, 0, false, t += 10000);
+    BmsAdv_Service(&r, 0, false, t += 1000);
     assert(prepares == 8);
+    r.channelMv[0] = 2990;
+    BmsAdv_Service(&r, 0, false, t += 4999);
+    assert(prepares == 8);
+    BmsAdv_Service(&r, 0, false, t += 1);
+    assert(prepares == 9);
     /* A refused parameter: advertising is enabled again anyway, and retried. */
     setParamResult = bleNotReady;
     BmsAdv_SetSlow(false);
