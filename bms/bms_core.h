@@ -1,6 +1,6 @@
 /**
  * @file  bms_core.h
- * @brief BMS timing without RTOS tasks: an LGPTimer interrupt every 10 ms
+ * @brief BMS timing without RTOS tasks: a ClockP timer interrupt every 10 ms
  *        posts one software interrupt (TI SwiP), which steps the BQ76952
  *        engine. Finished readings go to a snapshot the BLE task copies.
  *
