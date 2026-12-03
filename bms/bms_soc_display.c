@@ -328,4 +328,15 @@ uint32_t BmsSocDisplay_Failed(void)
     return socd_failed;
 }
 
+#else /* BMS_SOC_DISPLAY_UART == 0 */
+
+#include "ti_drivers_config.h"
+
+/* basic_ble.syscfg bmsSocDisplayUart must be false too: a SysConfig UART on
+ * DIO20 starts with TX driven high and, with this module compiled out, nothing
+ * would park it before the display (powered from REG2) is switched on. */
+#if defined(CONFIG_UART2_SOC)
+#error "basic_ble.syscfg has bmsSocDisplayUart = true but BMS_SOC_DISPLAY_UART is 0 (bms_features.h)"
+#endif
+
 #endif /* BMS_SOC_DISPLAY_UART */
