@@ -130,13 +130,17 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     }
 
     lastTick = tick; /* remembered for the next gap check   */
+    
     lastPeriod = periodTicks;
     lastMap = cellMap;
     filtered = median(history[0], history[1], mean); /* spike-free mean                     */
+    
     history[0] = history[1];                         /* shift the median window             */
     history[1] = mean;
+    
     BmsChart_Step(minMv, maxMv, connected, buttonSeconds); /* state chart first                */
     rtVxx_bsw_batt_voltage = filtered;                     /* SOC model input                  */
+    
     rtasw_batt_soc_volt_based_est_e = 1.0F;                /* estimator enabled                */
     asw_batt_soc_vol_based_est_V003_step();                /* generated SOC step               */
 

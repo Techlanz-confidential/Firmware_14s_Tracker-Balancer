@@ -367,8 +367,8 @@ void asw_batt_stt_machine_V002_step(void)
       switch (rtDW_l.is_c3_asw_batt_stt_machine_V002) {
        case IN_CHARGE:
         if (((rtDW_l.Vnx_asw_chg_ext_cont >= 100) && (rtVxx_asw_filtered_voltage
-              <= 4.15)) || ((rtDW_l.Vnx_asw_chg_ext_cont >= 250) &&
-                            (rtVxx_asw_filtered_voltage > 4.15)) ||
+              <= 4.19)) || ((rtDW_l.Vnx_asw_chg_ext_cont >= 250) &&
+                            (rtVxx_asw_filtered_voltage > 4.19)) ||
             (rtVxx_asw_filtered_voltage_deri < -0.0005)) {
           rtDW_l.Vnx_asw_chg_ext_cont = 0U;
           rtDW_l.Vnx_asw_discharge_det_cont = -200;
@@ -399,7 +399,7 @@ void asw_batt_stt_machine_V002_step(void)
           /* Outport: '<Root>/Vbx_asw_pas_bal_stt' */
           rtVbx_asw_pas_bal_stt = true;
         } else if ((rtVxx_asw_filtered_voltage_deri < 0.0001) &&
-                   (rtVxx_asw_filtered_voltage <= 4.15)) {
+                   (rtVxx_asw_filtered_voltage <= 4.19)) {
           tmp = rtDW_l.Vnx_asw_chg_ext_cont + 1U;
           if (rtDW_l.Vnx_asw_chg_ext_cont + 1U > 65535U) {
             tmp = 65535U;
@@ -407,7 +407,7 @@ void asw_batt_stt_machine_V002_step(void)
 
           rtDW_l.Vnx_asw_chg_ext_cont = (uint16_T)tmp;
         } else if ((rtVxx_asw_filtered_voltage_deri < 1.0E-5) &&
-                   (rtVxx_asw_filtered_voltage > 4.15)) {
+                   (rtVxx_asw_filtered_voltage > 4.19)) {
           tmp = rtDW_l.Vnx_asw_chg_ext_cont + 1U;
           if (rtDW_l.Vnx_asw_chg_ext_cont + 1U > 65535U) {
             tmp = 65535U;
