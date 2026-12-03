@@ -1,5 +1,5 @@
-#include "bms_models.h"
-#include "bms_ocv.h"
+#include "4_Models/bms/bms_models.h"
+#include "4_Models/bms/bms_ocv.h"
 #include <math.h>
 #include <assert.h>
 

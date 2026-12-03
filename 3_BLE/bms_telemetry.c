@@ -7,7 +7,7 @@
  * software interrupt through BmsCore_GetReading (a seqlocked copy).
  */
 #include "bms_telemetry.h"
-#include "bms_usage.h"
+#include "5_Storage/bms_usage.h"
 
 #include <stdbool.h>
 #include <FreeRTOS.h> /* heap figures for frame 0xA8           */
@@ -25,17 +25,17 @@
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h" /* GATT, GGS, linkDB through ICall */
 #include "ti/ble/app_util/framework/bleapputil_api.h"  /* BLEAppUtil timer dispatch        */
 
-#include "bms_core.h"            /* readings, uptime, button, low power  */
-#include "bms_fault_log.h"       /* fault log (0x16 / 0xAC)              */
+#include "2_AFE_Layer/bms_core.h"            /* readings, uptime, button, low power  */
+#include "5_Storage/bms_fault_log.h"       /* fault log (0x16 / 0xAC)              */
 #include "bms_advertise.h"       /* advertising data and name            */
-#include "bms_version.h"         /* firmware / protocol version (0x17)   */
-#include "bms_soc_display.h"     /* SOC display and timed REG2 power */
-#include "bms_config.h"          /* configuration record (0x18..0x1A)    */
-#include "bms_models.h"          /* state chart config request input     */
+#include "1_Init/bms_version.h"         /* firmware / protocol version (0x17)   */
+#include "6_SOC_Indicator/bms_soc_display.h"     /* SOC display and timed REG2 power */
+#include "5_Storage/bms_config.h"          /* configuration record (0x18..0x1A)    */
+#include "4_Models/bms/bms_models.h"          /* state chart config request input     */
 #include "ti_ble_config.h"       /* attDeviceName (GAP name buffer)      */
 #include "bms_telemetry_clock.h" /* the 333 ms BLE task timer            */
 #include "bms_link_guard.h"      /* stalled-link recovery                */
-#include "bms_recovery.h"        /* watchdog, reset record, legitimate resets */
+#include "7_Recovery/bms_recovery.h"        /* watchdog, reset record, legitimate resets */
 
 /*============================================================================*/
 /*                                CONSTANTS                                   */

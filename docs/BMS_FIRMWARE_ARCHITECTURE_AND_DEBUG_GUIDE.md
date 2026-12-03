@@ -5,25 +5,25 @@ Related: [BLE_COMMUNICATION_PROTOCOL.md](BLE_COMMUNICATION_PROTOCOL.md), [MEMORY
 
 ## 1. Execution model in one paragraph
 
-There is exactly **one application RTOS task: the BLE task** (BLEAppUtil, priority 1, 1 KB stack). All BMS timing runs from a **10 ms TI ClockP timer that posts one software interrupt** (`bms/bms_core.c`); that SWI runs the non-blocking BQ76952 engine (`bms/bq76952_sm.c`, I2C in callback mode) and, after every completed 100 ms measurement cycle, the MATLAB state chart and SOC estimator (`bms/bms_models.c`). The BLE task reads the results through a seqlock (`BmsCore_GetReading`) on its own **333 ms ClockP** (2 s in low power) and does everything that may block: GATT, NV writes, advertising data, I2C driver reopen, recovery and the watchdog.
+There is exactly **one application RTOS task: the BLE task** (BLEAppUtil, priority 1, 1 KB stack). All BMS timing runs from a **10 ms TI ClockP timer that posts one software interrupt** (`2_AFE_Layer/bms_core.c`); that SWI runs the non-blocking BQ76952 engine (`2_AFE_Layer/bq76952_sm.c`, I2C in callback mode) and, after every completed 100 ms measurement cycle, the MATLAB state chart and SOC estimator (`4_Models/bms/bms_models.c`). The BLE task reads the results through a seqlock (`BmsCore_GetReading`) on its own **333 ms ClockP** (2 s in low power) and does everything that may block: GATT, NV writes, advertising data, I2C driver reopen, recovery and the watchdog.
 
 ## 2. Boot sequence
 
 | # | Function | File | What it does | Called by | Next | Context |
 |---|---|---|---|---|---|---|
 | 1 | Reset handler / C runtime init | SDK `startup_*.c`, TI Clang `_c_int00` | Vector table, `.data` copy, `.bss` zero (not `.TI.noinit`) | hardware reset | `main` | reset |
-| 2 | `main()` | `main_freertos.c` | Entry point | C runtime | 3 | synchronous |
-| 3 | `BmsRecovery_Boot()` | `bms/bms_recovery.c` | Takes the previous run's reset record (trusted only after a PMCTL system reset) and clears it | `main` | 4 | synchronous |
-| 4 | `RegisterAssertCback(AssertHandler)` | `main_freertos.c` | Stack HAL asserts and HCI hardware errors → `AssertHandler` | `main` | 5 | synchronous |
+| 2 | `main()` | `1_Init/main_freertos.c` | Entry point | C runtime | 3 | synchronous |
+| 3 | `BmsRecovery_Boot()` | `7_Recovery/bms_recovery.c` | Takes the previous run's reset record (trusted only after a PMCTL system reset) and clears it | `main` | 4 | synchronous |
+| 4 | `RegisterAssertCback(AssertHandler)` | `1_Init/main_freertos.c` | Stack HAL asserts and HCI hardware errors → `AssertHandler` | `main` | 5 | synchronous |
 | 5 | `Board_init()` | `Release/syscfg/ti_drivers_config.c` (SysConfig) | Power driver, LF crystal, DCDC/GLDO, GPIO | `main` | 6 | synchronous |
-| 6 | `appMain()` → `BLEAppUtil_init(...)` | `app/app_main.c`, SDK BLEAppUtil | Creates the BLE task and stack | `main` | 7 | synchronous |
+| 6 | `appMain()` → `BLEAppUtil_init(...)` | `1_Init/app_main.c`, SDK BLEAppUtil | Creates the BLE task and stack | `main` | 7 | synchronous |
 | 7 | `vTaskStartScheduler()` | FreeRTOS | Starts the BLE task, timer and idle tasks | `main` | 8 | never returns |
-| 8 | BLE stack init → `App_StackInitDoneHandler()` | `app/app_main.c` | Runs once the stack is up | BLEAppUtil (BLE task) | 9 | task |
-| 9 | `BmsThresholds_Load()` | `bms/bms_thresholds.c` | Protection thresholds from NV (A/B records, CRC) or defaults | 8 | 10 | task |
-| 10 | `BmsTelemetry_Start()` | `bms/bms_telemetry.c` | Usage counter, fault log, config record, device name, SOC display, GATT service 0xFFF0, 333 ms ClockP, **hardware watchdog** | 8 | 11 | task (on failure: one reset, `bms_recovery.h`) |
-| 11 | `BmsCore_Start()` | `bms/bms_core.c` | GPIO (SW1, ALERT), I2C driver, ClockP 10 ms + SwiP; AFE engine starts at PROBE | 8 | 12 | task (failure retried each service pass) |
-| 12 | `Peripheral_start()` | `app/app_peripheral.c` | Advertising set, GAP link handlers | 8 | 13 | task (failure: one deferred reset) |
-| 13 | `Connection_start()` | `app/app_connection.c` | Parameter-update replies, HCI hardware error handler | 8 | runtime | task |
+| 8 | BLE stack init → `App_StackInitDoneHandler()` | `1_Init/app_main.c` | Runs once the stack is up | BLEAppUtil (BLE task) | 9 | task |
+| 9 | `BmsThresholds_Load()` | `5_Storage/bms_thresholds.c` | Protection thresholds from NV (A/B records, CRC) or defaults | 8 | 10 | task |
+| 10 | `BmsTelemetry_Start()` | `3_BLE/bms_telemetry.c` | Usage counter, fault log, config record, device name, SOC display, GATT service 0xFFF0, 333 ms ClockP, **hardware watchdog** | 8 | 11 | task (on failure: one reset, `bms_recovery.h`) |
+| 11 | `BmsCore_Start()` | `2_AFE_Layer/bms_core.c` | GPIO (SW1, ALERT), I2C driver, ClockP 10 ms + SwiP; AFE engine starts at PROBE | 8 | 12 | task (failure retried each service pass) |
+| 12 | `Peripheral_start()` | `3_BLE/app_peripheral.c` | Advertising set, GAP link handlers | 8 | 13 | task (failure: one deferred reset) |
+| 13 | `Connection_start()` | `3_BLE/app_connection.c` | Parameter-update replies, HCI hardware error handler | 8 | runtime | task |
 
 ```mermaid
 flowchart TD
@@ -60,30 +60,30 @@ flowchart TD
 | Connect / disconnect | `Peripheral_GAPConnEventHandler` (`app_peripheral.c`) → `BmsTelemetry_LinkTerminated` | GAP events | BLE task | restarts advertising |
 | Advertising data | `BmsAdv_Service` (`bms_advertise.c`) | service pass, no central | BLE task | prepare/load |
 | Fault log | `BmsFaultLog_Note/Write` (`bms_fault_log.c`) | service pass | BLE task | token bucket, 44 NV slots |
-| Recovery | `BmsRecovery_Service/Request/ResetNow` (`bms_recovery.c`), `AssertHandler` (`main_freertos.c`) | service pass, asserts | BLE task / any | resets only for the cases in `bms_recovery.h` |
+| Recovery | `BmsRecovery_Service/Request/ResetNow` (`bms_recovery.c`), `AssertHandler` (`1_Init/main_freertos.c`) | service pass, asserts | BLE task / any | resets only for the cases in `bms_recovery.h` |
 | SW1 / ALERT | `Core_ButtonEdge`, `Core_AlertEdge` (`bms_core.c`) | GPIO interrupt | interrupt | wake the SWI |
 
 ## 4. File and dependency map
 
 | Group | File | Responsibility | Key functions | Calls | Called by | Config |
 |---|---|---|---|---|---|---|
-| Startup | `main_freertos.c` | entry, stack overflow hook, `AssertHandler` | `main`, `AssertHandler` | `BmsRecovery_*`, `appMain` | C runtime, BLE stack | `cc2340_freertos.cmd` |
-| Startup | `app/app_main.c` | BLEAppUtil params, start-up order | `appMain`, `App_StackInitDoneHandler` | thresholds, telemetry, core, peripheral, connection | BLEAppUtil | `basic_ble.syscfg` |
-| BLE app | `app/app_peripheral.c` | advertising sets, link events | `Peripheral_start`, `Peripheral_GAPConnEventHandler` | `BmsCore_SetConnected`, `BmsTelemetry_LinkTerminated`, `BmsAdv_Attach` | BLEAppUtil | SysConfig adv set |
-| BLE app | `app/app_connection.c` | parameter updates (latency 0), HCI hardware error | `Connection_start` | `AssertHandler` | BLEAppUtil | |
-| BLE protocol | `bms/bms_telemetry.c/.h` | GATT 0xFFF0, frames, commands, service pass | `BmsTelemetry_Start`, `BmsTlm_Service`, `BmsTlm_Notify`, `BmsTlm_Command` | almost every bms module | BLE task | `bms_telemetry_clock.h` |
-| BLE recovery | `bms/bms_link_guard.h` | stalled-link disconnect ladder | `BmsLinkGuard_Step` | — | telemetry | |
-| Recovery | `bms/bms_recovery.c/.h` | reset policy, record, watchdog | `BmsRecovery_Boot/Service/Request/ResetNow` | Power, Watchdog, PMCTL | main, app_main, telemetry | `CONFIG_WATCHDOG0`, `.TI.noinit` |
-| Core | `bms/bms_core.c/.h` | 10 ms ClockP, SWI, seqlock, SW1/ALERT, low power | `BmsCore_Start`, `Core_Swi`, `BmsCore_GetReading` | AFE engine, models | app_main, telemetry | GPIO in SysConfig |
-| AFE | `bms/bq76952_sm.c/.h` | BQ76952 probe/config/verify/measure/REG2/low power, I2C recovery | `BmsAfe_Step`, `BmsAfe_Recover`, `BmsAfe_RequestConfig`, `BmsAfe_EngineState` | TI I2C | core SWI, telemetry | `CONFIG_I2C_BMS` |
+| Startup | `1_Init/main_freertos.c` | entry, stack overflow hook, `AssertHandler` | `main`, `AssertHandler` | `BmsRecovery_*`, `appMain` | C runtime, BLE stack | `cc2340_freertos.cmd` |
+| Startup | `1_Init/app_main.c` | BLEAppUtil params, start-up order | `appMain`, `App_StackInitDoneHandler` | thresholds, telemetry, core, peripheral, connection | BLEAppUtil | `basic_ble.syscfg` |
+| BLE app | `3_BLE/app_peripheral.c` | advertising sets, link events | `Peripheral_start`, `Peripheral_GAPConnEventHandler` | `BmsCore_SetConnected`, `BmsTelemetry_LinkTerminated`, `BmsAdv_Attach` | BLEAppUtil | SysConfig adv set |
+| BLE app | `3_BLE/app_connection.c` | parameter updates (latency 0), HCI hardware error | `Connection_start` | `AssertHandler` | BLEAppUtil | |
+| BLE protocol | `3_BLE/bms_telemetry.c/.h` | GATT 0xFFF0, frames, commands, service pass | `BmsTelemetry_Start`, `BmsTlm_Service`, `BmsTlm_Notify`, `BmsTlm_Command` | almost every bms module | BLE task | `bms_telemetry_clock.h` |
+| BLE recovery | `3_BLE/bms_link_guard.h` | stalled-link disconnect ladder | `BmsLinkGuard_Step` | — | telemetry | |
+| Recovery | `7_Recovery/bms_recovery.c/.h` | reset policy, record, watchdog | `BmsRecovery_Boot/Service/Request/ResetNow` | Power, Watchdog, PMCTL | main, app_main, telemetry | `CONFIG_WATCHDOG0`, `.TI.noinit` |
+| Core | `2_AFE_Layer/bms_core.c/.h` | 10 ms ClockP, SWI, seqlock, SW1/ALERT, low power | `BmsCore_Start`, `Core_Swi`, `BmsCore_GetReading` | AFE engine, models | app_main, telemetry | GPIO in SysConfig |
+| AFE | `2_AFE_Layer/bq76952_sm.c/.h` | BQ76952 probe/config/verify/measure/REG2/low power, I2C recovery | `BmsAfe_Step`, `BmsAfe_Recover`, `BmsAfe_RequestConfig`, `BmsAfe_EngineState` | TI I2C | core SWI, telemetry | `CONFIG_I2C_BMS` |
 | Voltage / temperature | `bq76952_sm.c` | cell voltages (cell map), stack, six NTCs, die temp, safety status | measurement cycle ops | | | thresholds `cellMap` |
-| SOC / state | `bms/bms_models.c`, `bms/bms_chart.c`, `generated/` | MATLAB V003 SOC, V002 chart (generated code unmodified) | `BmsModels_Step`, `BmsChart_Step` | generated models | core SWI | |
-| Protection settings | `bms/bms_thresholds.c/.h` | thresholds record, validation, CRC, NV A/B | `Load`, `Save`, `Valid`, `Crc` | NV | app_main, telemetry | `bms_nv_layout.h` |
-| Faults | `bms/bms_fault_log.c/.h` | 44-record NV fault log | `Note`, `Due`, `Write`, `Read` | NV | telemetry | |
-| Config | `bms/bms_config.c/.h` | 152-byte device configuration, staging, SW1 confirm | `Load`, `Write`, `Submit`, `Step` | NV | telemetry | |
-| Usage / time | `bms/bms_usage.c` | usage seconds, hourly checkpoint, Unix clock | `Start`, `Update`, `SetEpoch` | NV, RTC | telemetry | |
-| Advertising | `bms/bms_advertise.c` | 16-byte pack summary in adverts | `BmsAdv_Service`, `BmsAdv_Encode` | GAP adv | telemetry, peripheral | |
-| Indicator | `bms/bms_soc_display.c`, `bms/indicator/` | Button-operated J12 display and timed REG2 power (0.6.3) | | UART2 | telemetry | |
+| SOC / state | `4_Models/bms/bms_models.c`, `4_Models/bms/bms_chart.c`, `generated/` | MATLAB V003 SOC, V002 chart (generated code unmodified) | `BmsModels_Step`, `BmsChart_Step` | generated models | core SWI | |
+| Protection settings | `5_Storage/bms_thresholds.c/.h` | thresholds record, validation, CRC, NV A/B | `Load`, `Save`, `Valid`, `Crc` | NV | app_main, telemetry | `bms_nv_layout.h` |
+| Faults | `5_Storage/bms_fault_log.c/.h` | 44-record NV fault log | `Note`, `Due`, `Write`, `Read` | NV | telemetry | |
+| Config | `5_Storage/bms_config.c/.h` | 152-byte device configuration, staging, SW1 confirm | `Load`, `Write`, `Submit`, `Step` | NV | telemetry | |
+| Usage / time | `5_Storage/bms_usage.c` | usage seconds, hourly checkpoint, Unix clock | `Start`, `Update`, `SetEpoch` | NV, RTC | telemetry | |
+| Advertising | `3_BLE/bms_advertise.c` | 16-byte pack summary in adverts | `BmsAdv_Service`, `BmsAdv_Encode` | GAP adv | telemetry, peripheral | |
+| Indicator | `6_SOC_Indicator/bms_soc_display.c`, `bms/indicator/` | Button-operated J12 display and timed REG2 power (0.6.3) | | UART2 | telemetry | |
 | NV driver | `common/Drivers/NV/nvocmp.c` (TI) | NV pages, compaction | | flash | BLE NV API | `NVOCMP_NVPAGES=6` |
 | Generated | `Release/syscfg/*` | drivers, BLE config, FreeRTOS config, linker defs | | | | `basic_ble.syscfg` |
 | Dashboard | `tools/bms_dashboard/` | PC dashboard (bleak, Tk) | `link.py`, `protocol.py`, `live.py`, `app.py` | | | |
@@ -94,17 +94,17 @@ Balancing: not implemented (configuration fields only). Current: not measured (0
 
 | Issue | First file | Functions / modules | Debugging sequence |
 |---|---|---|---|
-| Firmware does not boot | `main_freertos.c` | `main`, `BmsRecovery_Boot`, `Board_init`, `AssertHandler` | 1. Connect the debugger, halt: PC location. 2. Build with `BMS_RECOVERY_SPIN_ON_ASSERT=1` to stop in `AssertHandler` instead of resetting. 3. Check CCFG (DCDC vs GLDO must match the board, `basic_ble.syscfg` `bmsBoard`). 4. Check the HEX was made by the same build (`tools/check_nvm_layout.py`). |
-| BLE does not advertise | `app/app_peripheral.c` | `Peripheral_start`, `BmsAdv_Service`, 0xAD counters | 1. Scan with nRF Connect. 2. After a connect, read "Advertising" and "Last self-reset" in the dashboard. 3. A startup failure resets once; the record says which step (`BMS_RECOVERY_STARTUP`). |
-| BLE connection fails | `app/app_connection.c` | `Connection_ConnEventHandler`, `Peripheral_GAPConnEventHandler` | 1. Dashboard event log. 2. Disconnect reason in 0xA8 (e.g. 0x3E failed to establish). 3. Check the central's parameters (latency must be 0). |
-| BLE disconnects frequently | `bms/bms_telemetry.c` | `BmsLinkGuard_*`, `BmsTelemetry_LinkTerminated` | 1. 0xA8 last reason: 0x08 radio/range, 0x13 PC closed, 0x16 board closed (guard). 2. "Stalled-link drops" > 0: the stack refused notifications for 10 s. 3. Heap minimum in 0xA8. 4. BLE sniffer. |
+| Firmware does not boot | `1_Init/main_freertos.c` | `main`, `BmsRecovery_Boot`, `Board_init`, `AssertHandler` | 1. Connect the debugger, halt: PC location. 2. Build with `BMS_RECOVERY_SPIN_ON_ASSERT=1` to stop in `AssertHandler` instead of resetting. 3. Check CCFG (DCDC vs GLDO must match the board, `basic_ble.syscfg` `bmsBoard`). 4. Check the HEX was made by the same build (`tools/check_nvm_layout.py`). |
+| BLE does not advertise | `3_BLE/app_peripheral.c` | `Peripheral_start`, `BmsAdv_Service`, 0xAD counters | 1. Scan with nRF Connect. 2. After a connect, read "Advertising" and "Last self-reset" in the dashboard. 3. A startup failure resets once; the record says which step (`BMS_RECOVERY_STARTUP`). |
+| BLE connection fails | `3_BLE/app_connection.c` | `Connection_ConnEventHandler`, `Peripheral_GAPConnEventHandler` | 1. Dashboard event log. 2. Disconnect reason in 0xA8 (e.g. 0x3E failed to establish). 3. Check the central's parameters (latency must be 0). |
+| BLE disconnects frequently | `3_BLE/bms_telemetry.c` | `BmsLinkGuard_*`, `BmsTelemetry_LinkTerminated` | 1. 0xA8 last reason: 0x08 radio/range, 0x13 PC closed, 0x16 board closed (guard). 2. "Stalled-link drops" > 0: the stack refused notifications for 10 s. 3. Heap minimum in 0xA8. 4. BLE sniffer. |
 | Dashboard shows wrong values | `tools/bms_dashboard/protocol.py`, `tools/bms_compact_cli.py` | `decode`, frame layouts | 1. Run `python tools/hosttest/test_dashboard.py` (C-to-Python layout cross-check). 2. Capture raw frames with `tools/bms_compact_cli.py`. 3. Compare with `bms_telemetry.h`. |
-| Cell voltage readings wrong | `bms/bq76952_sm.c` | measurement ops, thresholds `cellMap` | 1. Cell map must be 0xCFFF for the 14S tracker wiring (VC13/VC14 unused). 2. 0 mV = open wire or unmapped channel. 3. Stack vs sum of cells. 4. AFE state/last error in 0xA3. |
-| Temperature readings wrong | `bms/bq76952_sm.c` | NTC reads, 0xAA mask | 1. Order TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG (schematic ADC_IN1..6). 2. TS2 is not measured (mask 0x3D). 3. Open ≤ −45 °C, short ≥ 140 °C in the dashboard. |
-| SOC wrong | `bms/bms_models.c` | `BmsModels_Step`, generated V003 | 1. "ready" needs 20 valid samples. 2. All 14 cells must be valid. 3. Generated code is never edited; inputs only. |
-| Protection fault triggers wrongly | `bms/bms_thresholds.c`, `bq76952_sm.c` | `Valid`, config/verify, fault map | 1. Read thresholds (0x10). 2. Applied CRC = stored CRC (0xA3). 3. Safety status A/B/C (0xA3). 4. Fault log record. |
-| NVM data corrupted | `bms/bms_thresholds.c`, `bms_config.c`, `bms_fault_log.c` | Load paths, CRC checks | 1. Source in 0xA3 [12] (NVM / defaults). 2. Fault log status bit0 (unreadable slot). 3. Flash with "necessary sectors" erase only (mass erase wipes NV). |
-| Device resets unexpectedly | `bms/bms_recovery.h` | record, 0xAD [15..18], 0xA8 PMCTL | 1. Dashboard "Last self-reset" (firmware decided, with reason) vs "Reset register" (watchdog, pin, power, debugger). 2. Watchdog = BLE task silent 20 s. 3. Stack assert cause table in the dashboard. |
+| Cell voltage readings wrong | `2_AFE_Layer/bq76952_sm.c` | measurement ops, thresholds `cellMap` | 1. Cell map must be 0xCFFF for the 14S tracker wiring (VC13/VC14 unused). 2. 0 mV = open wire or unmapped channel. 3. Stack vs sum of cells. 4. AFE state/last error in 0xA3. |
+| Temperature readings wrong | `2_AFE_Layer/bq76952_sm.c` | NTC reads, 0xAA mask | 1. Order TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG (schematic ADC_IN1..6). 2. TS2 is not measured (mask 0x3D). 3. Open ≤ −45 °C, short ≥ 140 °C in the dashboard. |
+| SOC wrong | `4_Models/bms/bms_models.c` | `BmsModels_Step`, generated V003 | 1. "ready" needs 20 valid samples. 2. All 14 cells must be valid. 3. Generated code is never edited; inputs only. |
+| Protection fault triggers wrongly | `5_Storage/bms_thresholds.c`, `bq76952_sm.c` | `Valid`, config/verify, fault map | 1. Read thresholds (0x10). 2. Applied CRC = stored CRC (0xA3). 3. Safety status A/B/C (0xA3). 4. Fault log record. |
+| NVM data corrupted | `5_Storage/bms_thresholds.c`, `bms_config.c`, `bms_fault_log.c` | Load paths, CRC checks | 1. Source in 0xA3 [12] (NVM / defaults). 2. Fault log status bit0 (unreadable slot). 3. Flash with "necessary sectors" erase only (mass erase wipes NV). |
+| Device resets unexpectedly | `7_Recovery/bms_recovery.h` | record, 0xAD [15..18], 0xA8 PMCTL | 1. Dashboard "Last self-reset" (firmware decided, with reason) vs "Reset register" (watchdog, pin, power, debugger). 2. Watchdog = BLE task silent 20 s. 3. Stack assert cause table in the dashboard. |
 | RAM overflow | `Release/basic_ble.map`, `basic_ble.syscfg` | heap 0x4300, stacks | 1. Heap minimum (0xA8 [6..9]); keep > 2 KB. 2. BLE task stack minimum (0xA8 [10..11]). 3. Stack overflow → assert 0x0B with the task letter. |
 | Firmware does not flash | `targetConfigs/CC2340R53.ccxml` | UniFlash | 1. XDS110 connection, target power. 2. CCFG CRC is patched by the post-build `crc_tool`; use the HEX from the same build. 3. A locked debug port needs a CCFG/erase recovery in UniFlash. |
 | ADC readings wrong | `bq76952_sm.c` | the AFE does the conversions; the MCU ADC is unused | 1. AFE cycles advance (0xA7). 2. Battery Status / Alarm Status (0xA2). 3. Failed reads, I2C reopens (0xA3). |

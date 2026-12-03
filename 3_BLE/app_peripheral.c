@@ -67,12 +67,12 @@ Target Device: cc23xx
 //*****************************************************************************
 //! Includes
 //*****************************************************************************
-#include "bms/bms_telemetry.h"
-#include "bms/bms_core.h"
-#include "bms/bms_advertise.h"
+#include "bms_telemetry.h"
+#include "2_AFE_Layer/bms_core.h"
+#include "bms_advertise.h"
 #include "ti_ble_config.h"
 #include "ti/ble/app_util/framework/bleapputil_api.h"
-#include <app_main.h>
+#include "1_Init/app_main.h"
 
 //*****************************************************************************
 //! Prototypes

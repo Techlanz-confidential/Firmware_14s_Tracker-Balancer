@@ -1,6 +1,6 @@
 /* Drive the production sequencer via its public entry points. Each scenario
  * runs in a fresh process, as it would on a freshly booted board. */
-#include "bq76952_sm.h"
+#include "2_AFE_Layer/bq76952_sm.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 #include "ti/drivers/GPIO.h"
 #include <assert.h>

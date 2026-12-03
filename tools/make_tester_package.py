@@ -71,7 +71,7 @@ def main():
     if newer:
         sys.exit("Release/basic_ble.out is older than: " + ", ".join(newer) + ". Rebuild first.")
 
-    version = (ROOT / "bms" / "bms_version.h").read_text()
+    version = (ROOT / "1_Init" / "bms_version.h").read_text()
     parts = [re.search(rf"BMS_FW_VERSION_{k}\s+\((\d+)u\)", version)[1] for k in ("MAJOR", "MINOR", "PATCH")]
     protocol = re.search(r"BMS_TLM_PROTOCOL\s+\((\d+)u\)", version)[1]
     fw = ".".join(parts)

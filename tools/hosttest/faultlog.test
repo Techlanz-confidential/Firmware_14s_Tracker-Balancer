@@ -1,9 +1,9 @@
 /* Fault log in NV: wear bounds, merging, wrap, reboot, damage, failed writes. */
 #include <assert.h>
 #include <string.h>
-#include "bms_fault_log.h"
-#include "bms_crc.h"
-#include "bms_nv_layout.h"
+#include "5_Storage/bms_fault_log.h"
+#include "5_Storage/bms_crc.h"
+#include "5_Storage/bms_nv_layout.h"
 #include "ti/common/nv/nvintf.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 

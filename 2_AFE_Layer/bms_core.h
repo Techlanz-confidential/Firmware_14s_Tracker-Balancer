@@ -14,7 +14,7 @@
 #include <stdint.h>
 
 #include "bq76952_sm.h"
-#include "bms_thresholds.h"
+#include "5_Storage/bms_thresholds.h"
 
 #ifdef __cplusplus
 extern "C"

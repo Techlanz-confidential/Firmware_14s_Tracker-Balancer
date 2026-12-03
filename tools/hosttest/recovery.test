@@ -1,6 +1,6 @@
-/* Reset policy (bms/bms_recovery.h) with the stalled-link guard (bms/bms_link_guard.h). */
-#include "bms_link_guard.h"
-#include "bms_recovery.h"
+/* Reset policy (7_Recovery/bms_recovery.h) with the stalled-link guard (3_BLE/bms_link_guard.h). */
+#include "3_BLE/bms_link_guard.h"
+#include "7_Recovery/bms_recovery.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

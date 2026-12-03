@@ -1,8 +1,8 @@
 /* Device configuration: defaults, ranges, staged writes, SW1 confirmation, NV slots. */
 #include <assert.h>
 #include <string.h>
-#include "bms_config.h"
-#include "bms_nv_layout.h"
+#include "5_Storage/bms_config.h"
+#include "5_Storage/bms_nv_layout.h"
 #include "ti/common/nv/nvintf.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 

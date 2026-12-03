@@ -1,6 +1,6 @@
 # BLE communication protocol (protocol 3, firmware 0.6.2)
 
-Firmware: `bms/bms_telemetry.c` (layouts are also the comment block in `bms/bms_telemetry.h`).
+Firmware: `3_BLE/bms_telemetry.c` (layouts are also the comment block in `3_BLE/bms_telemetry.h`).
 Dashboard: `tools/bms_dashboard/` (`protocol.py` + `tools/bms_compact_cli.py` `decode`).
 Everything is little endian. All notifications are exactly 20 bytes.
 
@@ -22,7 +22,7 @@ One central at a time (`MAX_NUM_BLE_CONNS == 1`, asserted at compile time). No b
 | LL PDU size | 27 bytes (no Data Length Extension) | `basic_ble.syscfg` `ble.maxPDUSize` |
 | ATT MTU | 23 (default); the firmware never needs more | each frame allocates exactly 20 bytes (`GATT_bm_alloc`) |
 | Preferred interval | 100–130 ms (scan response) | central decides |
-| Peripheral latency | 0 only; requests with latency are refused | `app/app_connection.c` |
+| Peripheral latency | 0 only; requests with latency are refused | `3_BLE/app_connection.c` |
 | PHY | stack default | not forced |
 
 20 payload + 3 ATT + 4 L2CAP = 27 bytes: one frame is exactly one link-layer packet.
@@ -91,7 +91,7 @@ ACK results: 0 ok, 1 bad length, 2 bad id, 3 out of range, 4 NVM write failed, 5
 | Situation | Board | Dashboard |
 |---|---|---|
 | Central gone (radio silent) | Supervision timeout ends the link → `LINK_TERMINATED` → stream reset, CCC cleared, advertising restarted, disconnect counted (0xA8) | bleak disconnect callback → panels cleared, pending commands fail with "link lost" |
-| Link up but notifications refused (stack/central wedge) | After 10 s with nothing accepted: `GAP_TerminateLinkReq`; still stale 10 s later and every 10 s after: `HCI_EXT_DisconnectImmedCmd` (`bms/bms_link_guard.h`); counted in 0xAD [12..14]. Still connected after 70 s with terminate + two local disconnects tried: MCU reset (recorded, waits ≤ 30 s for the AFE to leave CONFIG_UPDATE) | "Telemetry: no frame for N s" (red after 3 s), cell panel "STALE" after 6 s; after the reset "Last self-reset: link the stack would not end" |
+| Link up but notifications refused (stack/central wedge) | After 10 s with nothing accepted: `GAP_TerminateLinkReq`; still stale 10 s later and every 10 s after: `HCI_EXT_DisconnectImmedCmd` (`3_BLE/bms_link_guard.h`); counted in 0xAD [12..14]. Still connected after 70 s with terminate + two local disconnects tried: MCU reset (recorded, waits ≤ 30 s for the AFE to leave CONFIG_UPDATE) | "Telemetry: no frame for N s" (red after 3 s), cell panel "STALE" after 6 s; after the reset "Last self-reset: link the stack would not end" |
 | BLE stack HAL assert or HCI hardware error (TI: unrecoverable) | `AssertHandler` records the cause and resets | "Last self-reset: BLE stack assert …" |
 | BLE task stops (no service pass for 20 s) | hardware watchdog reset | "Reset register: watchdog" |
 | BLE start-up fails | one reset; a failing retry stays up | "Last self-reset: BLE start-up failed …" |

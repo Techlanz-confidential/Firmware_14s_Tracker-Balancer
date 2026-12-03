@@ -13,9 +13,9 @@
 #include <ti/drivers/UART2.h>  /* TX to the STM8                         */
 #include "ti_drivers_config.h" /* CONFIG_UART2_SOC, CONFIG_GPIO_UART2_SOC_TX */
 
-#include "bms_core.h"                 /* readings and SW1 presses       */
-#include "bms_version.h"              /* firmware version in the LOAD   */
-#include "indicator/protocol_build.h" /* indicator protocol v5 builder  */
+#include "2_AFE_Layer/bms_core.h"                 /* readings and SW1 presses       */
+#include "1_Init/bms_version.h"              /* firmware version in the LOAD   */
+#include "6_SOC_Indicator/indicator/protocol_build.h" /* indicator protocol v5 builder  */
 
 #if !defined(CONFIG_UART2_SOC) || !defined(CONFIG_GPIO_UART2_SOC_TX)
 #error "BMS_SOC_DISPLAY_UART needs a SysConfig UART2 named CONFIG_UART2_SOC, TX only on DIO20"

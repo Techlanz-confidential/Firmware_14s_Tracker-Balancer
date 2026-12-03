@@ -22,9 +22,9 @@ from bms_dashboard.app import Dashboard  # noqa: E402
 DUMP_C = r"""
 #include <stdio.h>
 #include <string.h>
-#include "bms_fault_log.h"
-#include "bms_advertise.h"
-#include "bms_config.h"
+#include "5_Storage/bms_fault_log.h"
+#include "3_BLE/bms_advertise.h"
+#include "5_Storage/bms_config.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 static unsigned char slot[48]; static int have;
 int osal_snv_read(unsigned id, osalSnvLen_t n, void *o) { (void)id; if (!have) return 10; memcpy(o, slot, n); return 0; }
@@ -71,9 +71,9 @@ def c_bytes():
         exe = Path(tmp) / "dump.exe"
         src.write_text(DUMP_C)
         subprocess.run(["gcc", "-std=c11", "-Wall", "-Werror", "-Wno-unused-parameter", "-I", str(here),
-                        "-I", str(project / "bms"), str(src), str(project / "bms" / "bms_fault_log.c"),
-                        str(project / "bms" / "bms_advertise.c"), str(project / "bms" / "bms_config.c"),
-                        str(project / "bms" / "bms_thresholds.c"), "-o", str(exe)], check=True)
+                        "-I", str(project), str(src), str(project / "5_Storage/bms_fault_log.c"),
+                        str(project / "3_BLE/bms_advertise.c"), str(project / "5_Storage/bms_config.c"),
+                        str(project / "5_Storage/bms_thresholds.c"), "-o", str(exe)], check=True)
         out = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split()
     return bytes.fromhex(out[0]), bytes.fromhex(out[1]), bytes.fromhex(out[2])
 
