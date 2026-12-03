@@ -63,6 +63,24 @@ NVOCMP needs one spare page for compaction: 5 data pages × (2,048 − 16 header
 
 BLE stack items: bonding is off, so the stack stores no bond records. **Live data uses ~22 % of the usable 10,160 B; 12 KB is sufficient**, with ~7.9 KB left for superseded copies between compactions.
 
+### Is 12 KB enough for everything we want to store?
+
+Everything the board keeps in flash today is in the table above: fault log, the parameters received over BLE (thresholds via 0x11/0x12, the 152-byte configuration record via 0x19/0x1A, including cell/pack/NTC calibration offsets and the shunt calibration), and the usage counter. The old firmware also stored a flight log and an OCV table, which are not ported yet. Rule used here: keep live data at or below ~60 % of the usable 10,160 B, so NVOCMP has room for superseded copies and compacts rarely.
+
+| What is stored | Live bytes (incl. 7-byte item headers) | Share of 10,160 B | Verdict |
+|---|---:|---:|---|
+| Today: thresholds, configuration (incl. calibration), usage, 32-record fault log | 2,228 | 22 % | fits easily |
+| + flight log as in the old firmware (10 sessions × 29 B) | +360 | 25 % | fits |
+| + OCV table (~32 points, CRC; estimate) | +~100 | 26 % | fits |
+| + cycle / energy counters (estimate) | +~25 | 26 % | fits |
+| Same, with the fault log grown to **64** records | ~4,450 | 44 % | fits |
+| Largest fault log within 60 %: about **90 records** of 48 B | ~5,900 | 58 % | limit |
+| Old production size: 100 records × 68 B (7,500 B) + the rest | ~8,450 | 83 % | **too tight**: compaction after every ~30 log writes; needs more NV pages |
+
+**Answer: yes, 12 KB is enough for everything stored now and for the planned flight log, OCV table and counters (about a quarter of the usable space). It is not enough for the old production fault log (100 × 68-byte records); up to ~90 of the current 48-byte records fit.** Growing NV beyond 12 KB would mean moving into 0x76000+, where the old firmware's stores are deliberately preserved.
+
+Caution before growing the fault log: its NV item IDs (+4..+35) are followed directly by the configuration slots (+36, +37) in `bms/bms_nv_layout.h`, and IDs must never move (existing boards would read the wrong items). Extra log slots must get new IDs after `BMS_NV_CONFIG_B`.
+
 Write rate and endurance (CC2340R2/R5 data sheet family, SWRS272: 2 KB sectors, 30k erase cycles per bank, 60k for up to 16 designated sectors; this is the closest published table to the R53 and should be confirmed against its own data sheet):
 
 | Case | NV bytes written per day | Page erases per day (all 6 pages) | Per page per year | Years to 30k cycles |

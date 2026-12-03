@@ -17,6 +17,7 @@ Current bench setup (user): the tracker's own MCU is bypassed; an **external CC2
 | 48 MHz crystal | default HFXT | Y1 on X48P/X48N | | Matches |
 | Voltage regulator | `device.voltageRegulator` from `bmsBoard`: DEVBOARD → DCDC (current), TRACKER_PCB → GLDO | U5 pin 30 DCDC **not connected**, pin 28 VDDD not connected, VDDR pins 1/34 with C34 10 µF | Board_init | **Changed (explicit)**: was the implicit LaunchPad default DCDC |
 | Hardware watchdog | `CONFIG_WATCHDOG0`, 20 s (new) | internal | `bms_recovery.c` | Added |
+| Buzzer, MOS_SW, EN, UART pins | see below | | | **Configured** |
 
 ## BQ76952 wiring checked against firmware
 
@@ -30,18 +31,22 @@ Current bench setup (user): the tracker's own MCU is bypassed; an **external CC2
 
 On the dev board the MCU is **not** powered from REG1 (memory of earlier bench notes): the AFE can reset or shut down while the MCU keeps running; the engine re-probes.
 
-## Tracker signals with no firmware/SysConfig assignment (not changed; flag for confirmation)
+## Remaining tracker nets, now configured (user, 2026-12-03: "configure those pins as well, I am using the CC2340R53 dev board only")
 
-| U5 pin | Net | Drives | Risk if left unconfigured | Recommendation |
-|---|---|---|---|---|
-| 33 DIO7_A0 | R39 10 k → Q4 BC847 base → buzzer J14 (on +3.3V_LOAD) | buzzer | no base pull-down; buzzer only powered while REG2 is on | when the buzzer is ported, configure as output low; confirm |
-| 4 DIO10 | R46 1 k → EN (J2 pin 18, cell terminal connector) | external enable | unknown | confirm what EN switches |
-| 15 DIO20_A11 | R40 470 Ω → UART_RX (TP RX1) | display / indicator UART | none while unused | used by the SOC display UART (`BMS_SOC_DISPLAY_UART`, compiled out) |
-| 18 DIO22_A9 | R54 470 Ω → UART_TX (TP TX1) | UART | none while unused | confirm direction naming (net named from the peer's side?) |
-| 19 DIO23_A8 | R56 470 Ω → MOS_SW → Q3 2N7002 → Q2 IRF7324 pair on Cell1+ | cell-measurement switch | MOSFET state defined by R19/R22 pull-ups while the pin floats | confirm intended default; do not drive until confirmed |
-| 23 DIO1_A4 | not connected | — | — | — |
+Set once by `GPIO_init` (Board_init); no firmware drives them afterwards. Each state was chosen so it cannot fight the **LP-EM-CC2340R53** either (TI board file `LP_EM_CC2340R53.syscfg.json`): DIO10 is the LaunchPad's **BTN-1 to GND**, DIO20/DIO22 are the **XDS110 back-channel UART** (MCU TX / RX), DIO7 and DIO23 are header pins only. SysConfig's "Connected to hardware" warnings for DIO10/20/22 are this board data and are expected.
 
-These are deliberately left as they are: changing them without knowing the dev-board wiring (the tracker MCU is bypassed) could drive something that is not on the tracker.
+| U5 pin | Net (tracker) | LaunchPad | SysConfig | State | Why |
+|---|---|---|---|---|---|
+| 33 DIO7 | R39 10 k → Q4 BC847 → buzzer J14 (+3.3V_LOAD) | header | `CONFIG_GPIO_BUZZER` | output **low** | buzzer firmly off (buzzer feature not ported) |
+| 19 DIO23 | R56 470 Ω → MOS_SW → Q3 2N7002 → Q2 IRF7324 pair on Cell1+ | header | `CONFIG_GPIO_MOS_SW` | output **high** | same as the hardware default (R19 100 k pulls MOS_SW up to Cell1+: switch ON); low would cut Cell1+ |
+| 4 DIO10 | R46 1 k → EN (J2 pin 18, cell terminal connector) | BTN-1 to GND | `CONFIG_GPIO_CELL_EN` | input, **pull-down**, not driven | EN function not shown on the sheets: defined low without contention; must never drive high (BTN-1 would short it) |
+| 15 DIO20 | R40 470 Ω → SOC display STM8 RX (powered from REG2) | XDS110 UART RX (MCU TX) | `CONFIG_GPIO_UART_TX_IDLE` | input, **pull-down**, not driven | never back-powers an unpowered display; not floating (TI enables standby wake-up on every SysConfig input) |
+| 18 DIO22 | R54 470 Ω ← UART_TX test point | XDS110 UART TX (MCU RX) | `CONFIG_GPIO_UART_RX_IDLE` | input, **pull-up** | UART idle level |
+| 23 DIO1 | not connected | header | — | TI default (no direction) | — |
+
+SOC display UART: `bmsSocDisplayUart` in `basic_ble.syscfg` must equal `BMS_SOC_DISPLAY_UART` in `bms/bms_features.h` (both off now). When both are on, SysConfig generates `CONFIG_UART2_SOC` (TX only on DIO20, 9600) instead of the idle input; checked with the SysConfig CLI. A mismatch stops the build (`#error` in `bms_soc_display.c` either way).
+
+**Hardware note (MOS_SW):** R19 pulls MOS_SW to **Cell1+**, not to the 3.3 V rail. With the MCU holding DIO23 at 3.3 V, a full cell (4.2 V) pushes about (4.2 − 3.3) / 100 kΩ ≈ 9 µA into the pin from cell 1 only (~80 mAh/year at 4.2 V, none below 3.3 V). Left undriven it would still be ~4 µA through the pin's protection diode. Worth a look by the hardware designer (e.g. R19 to +3.3V_uC).
 
 ## Checks still needed on hardware
 

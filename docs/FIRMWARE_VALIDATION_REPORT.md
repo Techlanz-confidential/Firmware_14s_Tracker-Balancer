@@ -52,7 +52,7 @@ All pass: thresholds, AFE engine (23 fault scenarios), fault log, advertising, S
 | NV power-loss behaviour | Verified (code) / Not verified (power-cut test) |
 | SysConfig pins vs schematic (I2C, ALERT, SW1, SWD, crystals) | Verified (`SYSCONFIG_HARDWARE_CHECK.md`) |
 | DCDC (dev board) / GLDO (tracker PCB) selection | Verified (SysConfig CLI output for both) |
-| Unassigned tracker nets (buzzer, EN, MOS_SW, UART) | flagged for confirmation |
+| Buzzer DIO7 (low), MOS_SW DIO23 (high), EN DIO10 (pull-down), UART DIO20 (pull-down) / DIO22 (pull-up) | Verified (generated `ti_drivers_config.c`); safe against the LP-EM-CC2340R53 (TI board file); Not verified on hardware |
 | Stack/heap at run time | Partially verified (reported over BLE; needs a board run) |
 
 ## Not implemented
