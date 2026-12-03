@@ -8,7 +8,8 @@
 
 static I2C_Params driver;
 static I2C_Transaction *pending;
-static unsigned opens, cancels, configEntries, clocks, sleepDisables, sleepEnables, tempReads;
+static unsigned opens, cancels, configEntries, clocks, sleepDisables, sleepEnables, tempReads, alarmClears;
+static uint16_t alarm; /* 0x62 Alarm Status: latched until written with 1s */
 static unsigned remux;
 static uint16_t selected, battery = 0x8104;
 static uint8_t memory[65536], length[65536];
@@ -154,6 +155,15 @@ static void respond(void)
             rx[2*n] = (uint8_t)raw;
             rx[2*n+1] = (uint8_t)(raw >> 8);
         }
+    } else if (reg == 0x62 && txn->readCount) {
+        assert(txn->readCount == 2);
+        rx[0] = (uint8_t)alarm;
+        rx[1] = (uint8_t)(alarm >> 8);
+    } else if (reg == 0x62) {
+        uint16_t bits = (uint16_t)(tx[1] | (tx[2] << 8));
+        assert(txn->writeCount == 3 && bits != 0 && (bits & ~alarm) == 0); /* only what was read */
+        alarm &= (uint16_t)~bits;
+        alarmClears++;
     } else if (reg == 0x12) {
         uint16_t shown = battery;
         if (cfgOnce) { shown |= 1; cfgOnce = false; }
@@ -248,7 +258,7 @@ static bool reg2Check(const BmsAfe_Reading *r)
 /* Low power: 5 s cycles with full reads, AFE SLEEP allowed, then back. */
 static bool lowPowerCheck(const BmsAfe_Reading *r, uint32_t tick)
 {
-    static uint32_t last, lastTick, reads;
+    static uint32_t last, lastTick, reads, readNowAt;
     if (r->cycles == last) return false;
     last = r->cycles;
     if (r->cycles == 3) {
@@ -263,7 +273,20 @@ static bool lowPowerCheck(const BmsAfe_Reading *r, uint32_t tick)
         assert(tick - lastTick >= 499 && tick - lastTick <= 502);   /* every 5 s */
         assert(tempReads == reads + (r->cycles - 4));                /* full read each cycle */
         assert(sleepDisables == 1 && sleepEnables == 1);             /* the AFE stays allowed */
-        if (r->cycles == 7) BmsAfe_SetLowPower(false);
+        if (r->cycles == 5) alarm = 0x4000;                          /* SSA latches: ALERT low */
+        if (r->cycles == 6) {
+            /* Read and cleared with exactly the bits read: ALERT can fall again. */
+            assert(r->alarmStatus == 0x4000 && alarm == 0 && alarmClears == 1);
+            BmsAfe_ReadNow();                                        /* ALERT edge: read at once */
+            assert(BmsAfe_IdleTicks(tick) == 0);
+            lastTick = tick - 500;                                   /* next check expects ~now */
+            readNowAt = tick;
+            return false;
+        }
+        if (r->cycles == 7) {
+            assert(tick - readNowAt <= 3);                           /* not 5 s later */
+            BmsAfe_SetLowPower(false);
+        }
     } else if (r->cycles == 8) {
         assert(!BmsAfe_LowPower() && sleepDisables == 2 && (battery & 0x8004) == 0);
     } else if (r->cycles == 9) {

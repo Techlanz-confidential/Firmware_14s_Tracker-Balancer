@@ -70,6 +70,8 @@ static volatile uint32_t core_buttonPresses; /* debounced presses since start */
 static uint32_t core_buttonChangeTick, core_pressedTick;
 static bool core_rawPressed, core_pressed;
 
+/* ALERT falling edge (AFE alarm: a new safety or permanent-fail flag). In low
+ * power read the AFE at once instead of at the next 5 s reading. */
 static void Core_AlertEdge(uint_least8_t index)
 {
     (void)index;
@@ -77,6 +79,12 @@ static void Core_AlertEdge(uint_least8_t index)
     if (core_alertEdges < UINT32_MAX)
     {
         core_alertEdges++;
+    }
+
+    if (BmsAfe_LowPower() == true)
+    {
+        BmsAfe_ReadNow();
+        SwiP_post(&core_swi);
     }
 }
 
@@ -223,8 +231,12 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
                        core_buttonSeconds, &core_model);
         core_haveReading = true;
 
-        /* Chart in Sleep (wrapper reads its output) and no central: low power. */
-        wanted = (BmsChart_InSleep() == true) && (core_connected == false);
+        /* Chart in Sleep (wrapper reads its output), no central and no active AFE
+         * fault: low power. The generated chart has no fault input, so it can
+         * return to Sleep with a fault still active; the board then stays at
+         * 100 ms readings until the fault clears (SEALED is a state, not a fault). */
+        wanted = (BmsChart_InSleep() == true) && (core_connected == false) &&
+                 ((sample->activeAfeFaults & BMS_CORE_WAKE_FAULTS) == 0u);
 
         if (wanted != core_lowPowerWanted)
         {
