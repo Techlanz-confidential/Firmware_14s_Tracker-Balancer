@@ -151,6 +151,13 @@ def test_commands_and_frames():
     info_ack = struct.pack("<BBBB4BHHBBHHBB", 0xA6, 1, 0x17, 0, 0, 4, 0, 2, 0x7695, 0xCFFF, 3, 0x0D, 0xAAAA, 0xAAAA, 1, 4)
     info = p.device_info(p.decode(info_ack).body)
     assert info.firmware == "0.4.0" and info.device_number == 0x7695 and info.cells == 14 and info.config_flags == 3
+    # 0xAD: advertising counters, then the stalled-link drops (bms_link_guard.h) in [12..14].
+    adv_info = struct.pack("<BBHHHBBBBHB5x", 0xAD, 3, 120, 2, 1, 0x16, 1, 2, 32, 4, 0x3A)
+    stats = p.decode(adv_info).body
+    assert (stats.published, stats.refused, stats.reenabled, stats.last_status, stats.attached) == (120, 2, 1, 0x16, True)
+    assert (stats.link_drops, stats.last_drop_status) == (4, 0x3A)
+    older = p.decode(struct.pack("<BBHHHBBBB8x", 0xAD, 3, 5, 0, 0, 0, 1, 2, 32)).body
+    assert (older.link_drops, older.last_drop_status) == (0, 0)  # firmware before the guard sends zeros
 
 
 class FakeLink:

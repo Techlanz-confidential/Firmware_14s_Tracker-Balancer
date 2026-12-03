@@ -204,7 +204,8 @@ class Dashboard:
         recovery.grid(row=0, column=1, sticky="nsew", padx=(8, 0), pady=(0, 10))
         self.recovery = KeyValues(recovery.body, [
             "Telemetry", "AFE engine", "AFE measuring", "I2C driver reopened", "Failed AFE transactions",
-            "Notification failures", "Disconnects", "MCU uptime", "Reset register", "Fault log storage"])
+            "Notification failures", "Disconnects", "Stalled-link drops", "MCU uptime", "Reset register",
+            "Fault log storage"])
 
         bottom = tk.Frame(grid, bg=COLORS["bg"])
         bottom.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(10, 0))
@@ -373,6 +374,11 @@ class Dashboard:
             tone = "warn" if body.refused else "text"
             self.board.set("Advertising", f"{body.published} updates, {body.refused} refused"
                            f" (last status 0x{body.last_status:02X}), {body.reenabled} restarts", tone)
+            if body.link_drops == 0:
+                self.recovery.set("Stalled-link drops", "none since boot")
+            else:
+                self.recovery.set("Stalled-link drops", f"{body.link_drops} since boot, last request status "
+                                  f"0x{body.last_drop_status:02X}", "warn")
 
     def fault_map_frame(self, body: p.FaultMap) -> None:
         old = self.fault_map

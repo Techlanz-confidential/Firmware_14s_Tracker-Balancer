@@ -71,7 +71,9 @@
  *  0xAD INFO    : advertising [2..3] payloads published, [4..5] refused,
  *                 [6..7] re-enabled after a refused load, [8] last refusal
  *                 status, [9] attached; [10] advertising format, [11] fault
- *                 log depth. (Answer to 0x17.) Thresholds: command 0x10.
+ *                 log depth; [12..13] stalled-link disconnect requests since
+ *                 boot, [14] status of the last one (0xFF none; see
+ *                 bms_link_guard.h). (Answer to 0x17.) Thresholds: command 0x10.
  *  0x18 w 0 0       configuration record (bms_config.h): w 0 live, 1 staged,
  *                   0xFF summary only. ACK [4] state (0 idle, 1 editing,
  *                   2 waiting for SW1), [5] last result, [6] source, [7] seconds

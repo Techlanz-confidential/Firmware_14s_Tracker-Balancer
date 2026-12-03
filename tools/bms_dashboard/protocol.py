@@ -204,6 +204,8 @@ class AdvertisingStats:  # 0xAD
     reenabled: int
     last_status: int
     attached: bool
+    link_drops: int = 0          # [12..13] stalled-link disconnect requests since boot
+    last_drop_status: int = 0xFF  # [14] status of the last one, 0xFF = none
 
 
 @dataclass
@@ -242,7 +244,8 @@ def decode(frame: bytes) -> Optional[Frame]:
         body = LogPart(frame[2], None if frame[3] == 0x80 else frame[3], bytes(frame[4:]))
     elif kind == 0xAD:
         published, refused, reenabled, status, attached = struct.unpack_from("<HHHBB", frame, 2)
-        body = AdvertisingStats(published, refused, reenabled, status, bool(attached))
+        drops = struct.unpack_from("<H", frame, 12)[0]
+        body = AdvertisingStats(published, refused, reenabled, status, bool(attached), drops, frame[14])
     else:
         return Frame(kind, seq, raw=frame)
     return Frame(kind, seq, body, frame)

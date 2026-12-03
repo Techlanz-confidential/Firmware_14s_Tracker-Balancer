@@ -34,6 +34,7 @@
 #include "bms_models.h"          /* state chart config request input     */
 #include "ti_ble_config.h"       /* attDeviceName (GAP name buffer)      */
 #include "bms_telemetry_clock.h" /* the 333 ms BLE task timer            */
+#include "bms_link_guard.h"      /* stalled-link recovery                */
 
 /*============================================================================*/
 /*                                CONSTANTS                                   */
@@ -170,6 +171,7 @@ static bool bmsTlm_cfgSending;                     /* 0xAE parts after a 0x18 AC
 static bool bmsTlm_lowPower;                       /* service at BMS_TLM_LP_PERIOD_MS */
 static bool bmsTlm_cfgStaged;                      /* send the staged copy, not the live one */
 static uint8_t bmsTlm_cfgPart;                     /* next 0xAE part, 0..9 */
+static BmsLinkGuard bmsTlm_guard;                  /* stalled-link recovery (bms_link_guard.h) */
 
 /* End a fault log read-out (sent, or link lost) and free the log's buffer. */
 static void BmsTlm_StopLog(void)
@@ -212,6 +214,7 @@ void BmsTelemetry_LinkTerminated(uint16_t handle, uint8_t reason)
     HwiP_restore(key);
     GATTServApp_InitCharCfg(handle, bmsTlm_dataCfg); /* notifications off for that link */
     BmsTlm_ResetStream();
+    BmsLinkGuard_LinkEnded(&bmsTlm_guard); /* the next link is timed from its own start */
     bmsTlm_lastReason = reason; /* 0xA8 [14] */
 
     if (bmsTlm_disconnects < UINT16_MAX) /* saturating */
@@ -416,6 +419,7 @@ static void BmsTlm_Notify(void)
     }
     else
     {
+        BmsLinkGuard_Accepted(&bmsTlm_guard, BmsCore_UptimeMs()); /* the link drains */
         bmsTlm_txAttemptsLeft = 0u;    /* done with this frame */
         bmsTlm_faults &= (uint8_t)~4u; /* active bit off, latched bit stays */
     }
@@ -776,6 +780,23 @@ static void BmsTlm_Service(void)
     /* A central with notifications enabled on 0xFFF4. */
     bool subscribed = bmsTlm_cfgEntry.connHandle != LINKDB_CONNHANDLE_INVALID &&
                       (bmsTlm_cfgEntry.value & GATT_CLIENT_CFG_NOTIFY) != 0u;
+
+    /* Stalled link (bms_link_guard.h): subscribed, yet nothing accepted for
+     * 10 s. Terminate first; later requests end the link locally. */
+    switch (BmsLinkGuard_Step(&bmsTlm_guard, subscribed, BmsCore_UptimeMs()))
+    {
+        case BMS_LINK_ACT_TERMINATE: /* GAP_TerminateLinkReq, sent once the link drains */
+            BmsLinkGuard_Result(&bmsTlm_guard, (uint8_t)BLEAppUtil_disconnect(bmsTlm_cfgEntry.connHandle));
+            break;
+
+        case BMS_LINK_ACT_DROP_LOCAL: /* no packet to the central: it times the link out itself */
+            BmsLinkGuard_Result(&bmsTlm_guard, (uint8_t)HCI_EXT_DisconnectImmedCmd(bmsTlm_cfgEntry.connHandle));
+            break;
+
+        case BMS_LINK_ACT_NONE:
+        default:
+            break;
+    }
     if (!subscribed)
     {
         BmsTlm_ResetStream(); /* start the next subscriber at a clean set */
@@ -898,6 +919,8 @@ static void BmsTlm_Service(void)
         bmsTlm_dataValue[9] = adv.attached;                     /* [9] advertising set known         */
         bmsTlm_dataValue[10] = (uint8_t)BMS_ADV_FORMAT_VERSION; /* [10] advertising format (2)       */
         bmsTlm_dataValue[11] = (uint8_t)BMS_FAULT_LOG_DEPTH;    /* [11] fault log slots (32)         */
+        BmsTlm_Put16(&bmsTlm_dataValue[12], bmsTlm_guard.requests); /* [12..13] stalled-link drops       */
+        bmsTlm_dataValue[14] = bmsTlm_guard.lastStatus;             /* [14] last drop status, 0xFF none  */
     }
     else if (bmsTlm_logSending == true)
     {
@@ -1045,6 +1068,7 @@ uint8_t BmsTelemetry_Start(const BmsThresholds *thresholds, BmsThresholds_Source
     bmsTlm_thresholds = *thresholds;
     bmsTlm_source = source;
     bmsTlm_storedCrc = BmsThresholds_Crc(thresholds);
+    BmsLinkGuard_Init(&bmsTlm_guard);
 
     GATTServApp_InitCharCfg(LINKDB_CONNHANDLE_INVALID, bmsTlm_dataCfg); /* notifications off */
 

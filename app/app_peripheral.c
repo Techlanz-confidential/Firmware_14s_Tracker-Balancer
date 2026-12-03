@@ -116,6 +116,19 @@ void Peripheral_GAPConnEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData)
     {
         case BLEAPPUTIL_LINK_ESTABLISHED_EVENT:
         {
+            /*
+             * A failed establishment (e.g. 0x3E) also arrives here, with no
+             * link behind it and no LINK_TERMINATED to follow. Counting it as
+             * connected would keep the board out of low power until some later
+             * link ended. Advertising is restarted below either way.
+             */
+            if (((const gapEstLinkReqEvent_t *)pMsgData)->hdr.status != SUCCESS)
+            {
+                BmsCore_SetConnected(linkDB_NumActive() != 0u);
+                BleConfig_startAdvSets(peripheralAdvHandles, NULL, BLE_CONFIG_NUM_ADV_SETS);
+                break;
+            }
+
             BmsCore_SetConnected(true);
             /* Check if we reach the maximum allowed number of connections */
             if(linkDB_NumActive() < linkDB_NumConns())
