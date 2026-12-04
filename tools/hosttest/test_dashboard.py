@@ -86,7 +86,7 @@ def test_layouts_match_firmware():
     assert cfg["deviceName"] == "VouwlBatt" and cfg["batteryId"] == "VOUWL_Batt_01" and cfg["chemistry"] == "LiPo"
     assert cfg["cellCount"] == 14 and cfg["capacityMah"] == 30000 and cfg["maxDischargeCurrentMa"] == 110000
     assert cfg["cellOffsetMv"][13] == -9 and cfg["ntcOffsetC"][5] == -3 and cfg["currentCalAfeMa"] == 2
-    assert cfg["ntcNominalR"] == [10000] * 6 and cfg["ntcEnabledMask"] == 0x3D and cfg["shuntUohmX10"] == 1246
+    assert cfg["ntcNominalR"] == [10000] * 6 and cfg["ntcEnabledMask"] == 0x3D and cfg["shuntUohmX10"] == 1200
     assert cfg["lvl1LandingDv"] == 609 and cfg["lvl2LandingDv"] == 469 and cfg["password"] == ""
     record = p.log_record(record_bytes)
     assert record.crc_ok and record.seq == 1 and record.epoch == 1700000123 and record.uptime_s == 10

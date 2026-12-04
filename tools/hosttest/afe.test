@@ -81,7 +81,7 @@ void I2C_cancel(I2C_Handle h)
 int I2C_transferTimeout(I2C_Handle h, I2C_Transaction *txn, unsigned timeout)
 {
     assert(h == &driver && pending == NULL && timeout == 0);
-    assert(txn->targetAddress == 8 && txn->writeCount <= 6 && txn->readCount <= 32);
+    assert(txn->targetAddress == 8 && txn->writeCount <= 7 && txn->readCount <= 32);
     assert(!lastBusy); /* never started on a bus another master holds */
     assert(!wedged);   /* never queued behind TI's dead BUS_BUSY transaction */
     transfers++;
@@ -367,7 +367,7 @@ int main(int argc, char **argv)
      * cannot pass its checksum by accident. Bytes the engine reads keep
      * their scenario values below. */
     for (unsigned at = 0x9180u; at < 0x9400u; at++) memory[at] = (uint8_t)(at * 7u + 3u);
-    memory[0x9303] = 0;
+    memory[0x9303] = 0x10;
     /* DASTATUS5 (0x0075), 32 bytes: max cell 3745 mV, min 3730 mV, sum 52349 (1 mV user units). */
     length[0x0075] = 32;
     memory[0x75 + 4] = 0xA1; memory[0x75 + 5] = 0x0E;
@@ -433,6 +433,20 @@ int main(int argc, char **argv)
                     if (mode("sealed")) assert(configEntries == 0 && !r->configFlags);
                     else if (mode("persistent")) assert(configEntries == 3 && !r->configFlags);
                     else assert(r->configFlags == 3 && r->appliedCrc == BmsThresholds_Crc(&thresholds));
+                    if (r->configFlags == 3)
+                    {
+                        /* 0.12 mOhm: CC Gain = 7.4768 / 0.12 = 62.3067, Capacity Gain = x 298261.6178
+                         * (TRM 13.2.2.1-2), IEEE-754 little endian; USER_AMPS = 10 mA (cc2Unit 3),
+                         * DA Configuration's other bits (0x10 here) kept. */
+                        float cc = 7.4768F * 1000.0F / (float)BMS_AFE_SHUNT_UOHM, cap = cc * 298261.6178F, got;
+                        assert(BMS_AFE_SHUNT_UOHM == 120u);
+                        assert(memcmp(memory + 0x91A8, &cc, 4) == 0 && memcmp(memory + 0x91AC, &cap, 4) == 0);
+                        memcpy(&got, memory + 0x91A8, 4);
+                        assert(got > 62.306F && got < 62.308F);
+                        memcpy(&got, memory + 0x91AC, 4);
+                        assert(got > 1.8583e7F && got < 1.8585e7F);
+                        assert(memory[0x9303] == 0x12 && r->cc2Unit == 3);
+                    }
                     if (mode("por") || mode("mismatch")) assert(configEntries == 2 && injected);
                     if (mode("stuck")) assert(opens == 2 && clocks >= 9);
                     if (mode("timeout")) assert(cancels == 1);

@@ -7,9 +7,9 @@ from datetime import datetime, timezone
 from . import protocol as p
 
 if __package__ == "bms_dashboard":  # python tools/bms_dashboard
-    from bms_compact_cli import CHART_STATES, decode
+    from bms_compact_cli import CHART_STATES, decode, dio23_text  # noqa: F401 (dio23_text: app.py)
 else:  # python -m tools.bms_dashboard
-    from ..bms_compact_cli import CHART_STATES, decode
+    from ..bms_compact_cli import CHART_STATES, decode, dio23_text  # noqa: F401 (dio23_text: app.py)
 
 USAGE_STATUS = {0: "hourly checkpoint", 1: "record unreadable; counting this boot",
                 2: "checkpoint write failed"}

@@ -11,7 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Callable, Optional
 
 from . import protocol as p
-from .live import LivePanel
+from .live import LivePanel, dio23_text
 from .csv_capture import CsvCapture
 from .config_panel import ConfigPanel
 from .protection import ProtectionPanel
@@ -184,9 +184,9 @@ class Dashboard:
         self.tabs.pack(fill="both", expand=True, padx=18, pady=(0, 14))
         self.live = LivePanel(self.tabs, self.link, self.later)
         self.mos_buttons = []
-        for level in (0, 1):
-            label = "High" if level else "Low"
-            button = self._button(self.live.actions, f"DIO23 {label}", lambda value=level: self.set_mos(value))
+        for level in (1, 0):  # DIO23 High cuts charging, Low (boot) allows it
+            label = "Cut off charging (DIO23 High)" if level else "Allow charging (DIO23 Low)"
+            button = self._button(self.live.actions, label, lambda value=level: self.set_mos(value))
             button.pack(side="left")
             self.mos_buttons.append(button)
         self.csv_button = self._button(self.live.actions, "Start CSV", self.toggle_csv)
@@ -568,7 +568,7 @@ class Dashboard:
             try:
                 ack = done.result()
                 if ack.ok:
-                    self.live.pack_values.set("DIO23", "High" if level else "Low")
+                    self.live.pack_values.set("DIO23", dio23_text(bool(level)))
                 else:
                     self.note(f"DIO23 refused: {p.ACK_RESULTS.get(ack.result, ack.result)}")
             except Exception as exc:

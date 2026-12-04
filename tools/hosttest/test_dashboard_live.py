@@ -35,8 +35,10 @@ def main():
         assert panel.pack_values.get("AFE cycles") == "150"
         panel.receive(struct.pack("<BBIhBB10x", 0xB3, 0, 126, -221, 2, 1))
         assert panel.pack_values.get("CC2 current") == "-221 mA"
+        panel.receive(struct.pack("<BBIhBB10x", 0xB3, 0, 126, -9500, 3, 1))  # -95 A discharging, 10 mA units
+        assert panel.pack_values.get("CC2 current") == "-95.00 A"
         assert panel.pack_values.get("Partial cycles") == "—"
-        assert panel.pack_values.get("DIO23") == "High"
+        assert panel.pack_values.get("DIO23") == "High · charging cut off"
         assert panel.board.get("MCU uptime") == "1 s"
         ms, received = panel.uptime_anchor
         panel.uptime_anchor = ms, received - 1.1

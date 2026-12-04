@@ -23,7 +23,9 @@ try:
     monitor.receive(None, health)
     assert health.hex() in capture.getvalue()
     monitor.receive(None, struct.pack("<BBIhBB10x", 0xB3, 0, 25, 672, 1, 0))
-    assert monitor.rows["CC2 current"].get() == "67.2 mA"
+    assert monitor.rows["CC2 current"].get() == "+67.2 mA"
+    monitor.receive(None, struct.pack("<BBIhBB10x", 0xB3, 0, 25, 10000, 3, 0))  # 10000 x 10 mA
+    assert monitor.rows["CC2 current"].get() == "+100.00 A"
     monitor.receive(None, struct.pack("<BBffIIBB", 0xB1, 3, 1, 12.5, 100, 100, 1, 1))
     assert monitor.rows["Partial cycles"].get() == "0.250"
     monitor.last_cycle = time.monotonic() - 7

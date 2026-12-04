@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog
 
 from bleak import BleakClient, BleakScanner
-from bms_compact_cli import UUID_DATA, UUID_CMD, FIELDS, SIGNED, RESULTS, decode
+from bms_compact_cli import UUID_DATA, UUID_CMD, FIELDS, SIGNED, RESULTS, decode, dio23_text
 
 
 class Monitor:
@@ -52,8 +52,8 @@ class Monitor:
         ttk.Label(panel, textvariable=self.log_status).grid(row=len(self.rows) + 2, column=1, columnspan=2, sticky="w")
         ttk.Button(panel, text="Sync board clock", command=self.request_clock).grid(
             row=len(self.rows) + 3, column=0, sticky="w")
-        for level, label in enumerate(("Low", "High")):
-            ttk.Button(panel, text=f"DIO23 {label}", command=lambda value=level: self.request_mos(value)).grid(
+        for level, label in enumerate(("Allow charging (DIO23 Low)", "Cut off charging (DIO23 High)")):
+            ttk.Button(panel, text=label, command=lambda value=level: self.request_mos(value)).grid(
                 row=len(self.rows) + 4, column=level, sticky="w")
         self.client = None
         self.operation = None
@@ -135,7 +135,7 @@ class Monitor:
     async def set_mos(self, level):
         try:
             await self.send_settings(bytes((0x1B, level, 0, 0)))
-            self.rows["DIO23"].set("High" if level else "Low")
+            self.rows["DIO23"].set(dio23_text(bool(level)))
         except Exception as exc:
             self.rows["DIO23"].set(f"Command failed ({exc})")
         finally:

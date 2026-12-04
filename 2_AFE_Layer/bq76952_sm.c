@@ -106,6 +106,21 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_DM_DA_CONFIG      (0x9303u) /* 1 byte; bit 2 USER_VOLTS_CV: 1 = 10 mV units */
 #define AFE_DM_VCELL_MODE     (0x9304u) /* 2 bytes */
 #define AFE_DA_USER_VOLTS_CV  (1u << 2) /* DA Configuration bit 2 */
+
+/*
+ * Current sense, TRM SLUUBY2B. SRP-SRN is digitized over +-200 mV (4.3), so a
+ * 0.12 mOhm shunt is linear far past 100 A (12 mV). The limit is the 16-bit
+ * CC2 Current (0x3A) in userA: +-32.767 A at the default 1 mA, +-327.67 A at
+ * 10 mA (Table 4-3, DA Configuration USER_AMPS = 2, 13.3.2.18).
+ * CC Gain = 7.4768 / Rsense(mOhm) (13.2.2.1, its default is the 1 mOhm value),
+ * Capacity Gain = CC Gain x 298261.6178 (13.2.2.2); both IEEE-754 F4.
+ */
+#define AFE_DM_CC_GAIN       (0x91A8u) /* Calibration:Current:CC Gain, F4       */
+#define AFE_DM_CAP_GAIN      (0x91ACu) /* Calibration:Current:Capacity Gain, F4 */
+#define AFE_DA_USER_AMPS_MASK (0x03u)
+#define AFE_DA_USER_AMPS_10MA (0x02u)  /* centiamp userA */
+#define AFE_CC_GAIN          (7.4768F * 1000.0F / (float)BMS_AFE_SHUNT_UOHM)
+#define AFE_CAP_GAIN         (AFE_CC_GAIN * 298261.6178F)
 #define AFE_DM_BALANCE_CONFIG (0x9335u) /* 1 byte; 0 = balancing off (always) */
 
 #define AFE_PROT_A_COV_CUV (0x0Cu) /* COV | CUV: alarms only, no FETs here */
@@ -167,13 +182,13 @@ typedef enum
     AFE_OP_DIRECT_WRITE     /* write @len (2) bytes to direct command @addr */
 } Afe_OpKind;
 
-/* One bus operation: 6 bytes. */
+/* One scripted bus operation. */
 typedef struct
 {
     uint8_t kind;    /* Afe_OpKind                                   */
     uint8_t len;     /* bytes to read (<= 32) or write (1 or 2)      */
     uint16_t addr;   /* direct command, subcommand or DM address     */
-    uint8_t data[2]; /* write data, or the wanted CFGUPDATE value    */
+    uint8_t data[4]; /* write data, or the wanted CFGUPDATE value    */
 } Afe_Op;
 
 /* State of the running operation. */
@@ -189,7 +204,7 @@ typedef struct
 {
     uint16_t addr;        /* data memory address                      */
     uint8_t len;          /* 1 or 2 bytes                             */
-    uint8_t defaultValue; /* value written when setting is AFE_FIXED  */
+    uint32_t defaultValue; /* value written when setting is AFE_FIXED  */
     uint8_t setting;      /* which user value, or AFE_FIXED           */
 } Afe_Write;
 
@@ -210,6 +225,11 @@ enum
 /* The register sequence is identical for CONFIG and VERIFY. Only the seven
  * user-dependent values occupy RAM. */
 static const Afe_Write afe_writes[] = {
+    /* Current sense (values from Afe_WriteValue): CC Gain and Capacity Gain for
+     * BMS_AFE_SHUNT_UOHM, then USER_AMPS = 10 mA so CC2 Current reaches +-327 A. */
+    {AFE_DM_CC_GAIN, 4u, 0u, AFE_FIXED},
+    {AFE_DM_CAP_GAIN, 4u, 0u, AFE_FIXED},
+    {AFE_DM_DA_CONFIG, 1u, 0u, AFE_FIXED},
     {AFE_DM_VCELL_MODE, 2u, 0u, AFE_CELL_MAP},          /* used cells                   */
     {AFE_DM_PROT_A, 1u, AFE_PROT_A_COV_CUV, AFE_FIXED}, /* COV and CUV only             */
     {AFE_DM_PROT_B, 1u, 0u, AFE_FIXED},                 /* no temperature protections   */
@@ -245,9 +265,8 @@ static void (*afe_wakeFn)(void);   /* posts the BMS SWI (bms_core.c)            
 
 /* The transaction is static: after a cancel TI still writes its status. */
 static I2C_Transaction afe_txn;
-/* Write buffer: the longest write is 5 bytes ([0x3E, addr lo, addr hi, data0, data1],
- * a 2-byte RAM write); 6 leaves one spare. */
-static uint8_t afe_tx[6];
+/* Register, 16-bit address and up to four data bytes. */
+static uint8_t afe_tx[7];
 /* Read buffer: the longest read is the 32-byte cell burst (0x14..0x33, VC1..VC16)
  * or a subcommand response (data length <= 32, checked against the length byte). */
 static uint8_t afe_rx[32];
@@ -327,6 +346,7 @@ static bool afe_reg2On;               /* the request being carried out */
 
 static BmsAfe_Reading afe_reading;    /* last completed cycle (published)       */
 static BmsAfe_Reading afe_work;       /* being filled by the current cycle      */
+static uint8_t afe_daConfig; /* captured at probe, preserve all non-current settings */
 static uint8_t afe_stackUnitMv = 10u; /* DA Configuration default (centivolts) */
 
 /*============================================================================*/
@@ -414,8 +434,32 @@ static void Afe_SetBatteryStatus(uint16_t status)
 /*============================================================================*/
 
 /* The value one table row writes: fixed, or built from the thresholds. */
-static uint16_t Afe_WriteValue(const Afe_Write *write)
+static uint32_t Afe_FloatBits(float value)
 {
+    uint32_t bits;
+
+    (void)memcpy(&bits, &value, sizeof(bits)); /* IEEE-754 binary32, little-endian like the AFE */
+
+    return bits;
+}
+
+static uint32_t Afe_WriteValue(const Afe_Write *write)
+{
+    if (write->addr == AFE_DM_CC_GAIN) /* the shunt, TRM 13.2.2.1 */
+    {
+        return Afe_FloatBits(AFE_CC_GAIN);
+    }
+
+    if (write->addr == AFE_DM_CAP_GAIN) /* TRM 13.2.2.2 */
+    {
+        return Afe_FloatBits(AFE_CAP_GAIN);
+    }
+
+    if (write->addr == AFE_DM_DA_CONFIG) /* keep the other bits (stack units); 10 mA userA: +-327 A */
+    {
+        return (uint32_t)((afe_daConfig & (uint8_t)~AFE_DA_USER_AMPS_MASK) | AFE_DA_USER_AMPS_10MA);
+    }
+
     return write->setting == AFE_FIXED ? write->defaultValue : afe_values[write->setting - 1u];
 }
 
@@ -676,9 +720,8 @@ static uint8_t Afe_FillSubcommand(void)
 
     if (afe_op.kind == (uint8_t)AFE_OP_RAM_WRITE) /* data follow at 0x40 (auto-increment) */
     {
-        afe_tx[3] = afe_op.data[0];
-        afe_tx[4] = afe_op.data[1];       /* sent only when len is 2 */
-        len = (uint8_t)(3u + afe_op.len); /* 4 or 5 bytes: fits afe_tx[6] */
+        memcpy(&afe_tx[3], afe_op.data, afe_op.len);
+        len = (uint8_t)(3u + afe_op.len);
     }
 
     return len;
@@ -861,11 +904,10 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
                     return AFE_RUN_BUSY;
                 }
 
-                sum = (uint8_t)((uint8_t)afe_op.addr + (uint8_t)(afe_op.addr >> 8) + afe_op.data[0]);
-
-                if (afe_op.len == 2u) /* second data byte */
+                sum = (uint8_t)(afe_op.addr + (afe_op.addr >> 8));
+                for (uint8_t i = 0u; i < afe_op.len; i++)
                 {
-                    sum = (uint8_t)(sum + afe_op.data[1]);
+                    sum += afe_op.data[i];
                 }
 
                 afe_tx[0] = AFE_CMD_CHECKSUM;
@@ -1019,9 +1061,8 @@ static bool Afe_ConfigOp(uint8_t index, Afe_Op *op)
         const Afe_Write *write = &afe_writes[index - 2u]; /* index - 2 < AFE_WRITE_COUNT */
 
         Afe_Set(op, AFE_OP_RAM_WRITE, write->addr, write->len);
-        uint16_t value = Afe_WriteValue(write); /* fixed or user value               */
-        op->data[0] = (uint8_t)value;           /* little-endian low byte            */
-        op->data[1] = (uint8_t)(value >> 8);    /* high byte, sent only when len = 2 */
+        uint32_t value = Afe_WriteValue(write);
+        memcpy(op->data, &value, write->len); /* CC2340 is little-endian */
 
         return true;
     }
@@ -1421,6 +1462,7 @@ static void Afe_Absorb(void)
             }
             else /* DA Configuration: USER_VOLTS_CV picks 10 mV or 1 mV stack units */
             {
+                afe_daConfig = afe_rx[0];
                 afe_work.cc2Unit = 1u + (afe_rx[0] & 3u);
                 afe_stackUnitMv = ((afe_rx[0] & AFE_DA_USER_VOLTS_CV) != 0u) ? 10u : 1u;
             }
@@ -1651,10 +1693,13 @@ static bool Afe_VerifyMatches(void)
 {
     const Afe_Write *write = &afe_writes[afe_seq]; /* afe_seq < AFE_WRITE_COUNT (Afe_VerifyOp) */
 
-    uint16_t value = Afe_WriteValue(write); /* what was written */
+    uint32_t value = Afe_WriteValue(write);
+    if (write->addr == AFE_DM_DA_CONFIG)
+    {
+        afe_work.cc2Unit = 1u + (afe_rx[0] & 3u);
+    }
 
-    /* Low byte always; high byte only for a 2-byte setting. */
-    return (afe_rx[0] == (uint8_t)value) && ((write->len < 2u) || (afe_rx[1] == (uint8_t)(value >> 8)));
+    return memcmp(afe_rx, &value, write->len) == 0; /* little-endian CC2340 */
 }
 
 /*============================================================================*/
