@@ -69,7 +69,9 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 #define BMS_TLM_FRAME_MEMORY  (0xA8u) /* heap, stack, disconnects, reset     */
 #define BMS_TLM_FRAME_HEALTH  (0xA7u) /* uptime, cycles, SWI peak, failures  */
 #define BMS_TLM_FRAME_CELL_STATS (0xAFu) /* AFE max/min cell, delta V, cell sum */
-#define BMS_TLM_SET_SLOTS        (5u)    /* CELLS_A, CELLS_B, STATUS, CELL_STATS, HEALTH */
+#define BMS_TLM_FRAME_INPUTS     (0xB0u) /* model inputs: mean, SOC input, chart V/slope, step */
+#define BMS_TLM_FRAME_MODEL_CYC  (0xB1u) /* MATLAB V003 cycle count, capacity sum, steps     */
+#define BMS_TLM_SET_SLOTS        (6u)    /* CELLS_A, CELLS_B, STATUS, CELL_STATS, INPUTS, HEALTH */
 #define BMS_TLM_FRAME_ACK     (0xA6u) /* answer to one command               */
 
 /* Command ids: byte 0 written to 0xFFF3. */
@@ -150,7 +152,7 @@ static gattAttribute_t bmsTlm_attrTbl[] = {
 static BmsThresholds bmsTlm_thresholds;     /* thresholds as stored (and applied)          */
 static BmsThresholds_Source bmsTlm_source;  /* where they came from                        */
 static uint16_t bmsTlm_storedCrc;           /* their CRC (0xA3 [10..11])                   */
-static uint8_t bmsTlm_slot;                 /* rotation: 0 CELLS_A, 1 CELLS_B, 2 STATUS, 3 CELL_STATS, 4 HEALTH */
+static uint8_t bmsTlm_slot;                 /* index in the regular telemetry rotation */
 static uint8_t bmsTlm_setSeq;               /* set sequence, byte 1 of every frame         */
 static bool bmsTlm_sendThr;                 /* THR_A/THR_B requested by 0x10               */
 static bool bmsTlm_thrSecond;               /* THR_A sent, THR_B next */
@@ -160,10 +162,11 @@ static uint32_t bmsTlm_notifyFails;         /* refused notifications (0xA7 [16..
 static uint8_t bmsTlm_faults;               /* peripheral faults: low nibble active, high latched */
 static uint16_t bmsTlm_disconnects;         /* links ended since boot (0xA8)               */
 static uint8_t bmsTlm_lastReason;           /* last GAP termination reason (0xA8)          */
-static uint8_t bmsTlm_healthCount;          /* HEALTH frames since the last MEMORY frame   */
+static uint8_t bmsTlm_healthCount = 3u;     /* send slow pages after the first HEALTH */
 static bool bmsTlm_modelDue;                /* 0xA9 next                                   */
 static bool bmsTlm_ntcDue;                  /* 0xAA next                                   */
 static bool bmsTlm_faultMapDue;             /* 0xAB next                                   */
+static bool bmsTlm_modelCycDue;             /* 0xB1 next (after 0xAB)                      */
 static bool bmsTlm_liveStatusNext;          /* no AFE reading yet: live 0xA3 next, else 0xA7 */
 static uint8_t bmsTlm_txAttemptsLeft;       /* retries left for the current frame          */
 static uint8_t bmsTlm_logAge;               /* fault log record being sent (0 = newest)    */
@@ -198,7 +201,8 @@ static void BmsTlm_ResetStream(void)
     bmsTlm_modelDue = false;
     bmsTlm_ntcDue = false;
     bmsTlm_faultMapDue = false;
-    bmsTlm_healthCount = 0u;
+    bmsTlm_modelCycDue = false;
+    bmsTlm_healthCount = 3u;
     bmsTlm_infoDue = false;
     bmsTlm_cfgSending = false;
     BmsTlm_StopLog();
@@ -344,12 +348,22 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
             BmsTlm_Put16(&out[6], (uint16_t)((delta < 0) ? 0 : ((delta > 65535) ? 65535 : delta)));
             BmsTlm_Put32(&out[8], r->afeCellSumMv);    /* [8..11] AFE sum of cells, mV        */
             BmsTlm_Put32(&out[12], r->cellStatsCycle); /* [12..15] cycle of these, 0 = none  */
-            out[16] = flags;                           /* [16] bit0 read, bit1 map verified  */
-            out[17] = 0u;                              /* [17..19] reserved                  */
-            out[18] = 0u;
-            out[19] = 0u;
+            out[16] = flags | 4u;                      /* bit2: valid-step counter present */
+            BmsTlm_Put16(&out[17], (uint16_t)r->model.steps);
+            out[19] = (uint8_t)(r->model.steps >> 16); /* low 24 bits of valid steps */
             break;
         }
+
+        case BMS_TLM_FRAME_INPUTS:
+            /* CC2340R53 uses little-endian IEEE binary32. Report the actual wrapper inputs. */
+            memcpy(&out[2], &r->model.meanV, 4);
+            memcpy(&out[6], &r->model.socInputV, 4);
+            memcpy(&out[10], &r->model.chartSlope, 4);
+            BmsTlm_Put16(&out[14], r->model.chartVoltage100uV);
+            BmsTlm_Put16(&out[16], r->model.intervalTicks);
+            out[18] = r->model.batteryState | (r->model.ready ? 0x40u : 0u) | (r->model.sampleValid ? 0x80u : 0u);
+            out[19] = r->model.lastChargeExit;
+            break;
 
         case BMS_TLM_FRAME_STATUS:
         default:
@@ -1025,9 +1039,25 @@ static void BmsTlm_Service(void)
         bmsTlm_thrSecond = (bmsTlm_thrSecond == false);
         bmsTlm_sendThr = bmsTlm_thrSecond; /* done after THR_B */
     }
+    else if (bmsTlm_modelCycDue == true) /* 0xB1: after 0xAB */
+    {
+        bmsTlm_modelCycDue = false;
+        bmsTlm_dataValue[0] = BMS_TLM_FRAME_MODEL_CYC;                        /* [0] 0xB1                     */
+        bmsTlm_dataValue[1] = bmsTlm_setSeq;                                  /* [1] set sequence             */
+       
+        (void)memcpy(&bmsTlm_dataValue[2], &reading.model.cycleCount, 4u);  /* [2..5] cycle count, binary32 */
+        (void)memcpy(&bmsTlm_dataValue[6], &reading.model.capacitySum, 4u); /* [6..9] capacity sum, binary32 */
+       
+        BmsTlm_Put32(&bmsTlm_dataValue[10], reading.model.steps);            /* [10..13] valid model steps   */
+       
+        BmsTlm_Put32(&bmsTlm_dataValue[14], reading.cycles);                 /* [14..17] AFE cycle of these  */
+        bmsTlm_dataValue[18] = reading.model.cycleChartState;                /* [18] cycle chart state       */
+        bmsTlm_dataValue[19] = (uint8_t)(reading.model.sampleValid ? 1u : 0u); /* [19] bit0 last step valid */
+    }
     else if (bmsTlm_faultMapDue) /* 0xAB: after 0xAA */
     {
         bmsTlm_faultMapDue = false;
+        bmsTlm_modelCycDue = true; /* 0xB1 next */
         bmsTlm_dataValue[0] = 0xABu;                                   /* [0] 0xAB                   */
         bmsTlm_dataValue[1] = bmsTlm_setSeq;                           /* [1] set sequence           */
         BmsTlm_Put32(&bmsTlm_dataValue[2], reading.activeAfeFaults);   /* [2..5] faults active       */
@@ -1082,7 +1112,7 @@ static void BmsTlm_Service(void)
         bmsTlm_modelDue = true;
         bmsTlm_healthCount = 0u;
     }
-    else /* the rotation: CELLS_A, CELLS_B, STATUS, CELL_STATS, HEALTH */
+    else /* regular cell and model snapshot followed by HEALTH */
     {
         /* No completed AFE cycle yet: HEALTH (the board is alive) and a STATUS
          * with the engine's live state and last error in turn, so the
@@ -1109,7 +1139,7 @@ static void BmsTlm_Service(void)
             return;
         }
 
-        /* Slot 4: HEALTH. */
+        /* End each set with HEALTH. */
         if (bmsTlm_slot == (BMS_TLM_SET_SLOTS - 1u))
         {
             BmsTlm_BuildHealth(reading.cycles);
@@ -1131,8 +1161,11 @@ static void BmsTlm_Service(void)
             case 2u:
                 type = BMS_TLM_FRAME_STATUS;
                 break;
-            default: /* slot 3 */
+            case 3u:
                 type = BMS_TLM_FRAME_CELL_STATS;
+                break;
+            default:
+                type = BMS_TLM_FRAME_INPUTS;
                 break;
         }
 

@@ -1991,7 +1991,7 @@ void BmsAfe_Recover(void)
     afe_recovered = true; /* the SWI re-probes on its next step */
 }
 
-bool BmsAfe_Step(uint32_t tick)
+bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
 {
     Afe_Op op;              /* next operation of the script   */
     Afe_RunResult result;   /* state of the running operation */
@@ -2125,6 +2125,14 @@ bool BmsAfe_Step(uint32_t tick)
                 }
 
                 Afe_Absorb(); /* keep what was read */
+
+                /* Cells just read: step the models now, at a fixed offset from the
+                 * cycle start, before the slower temperature and status reads. */
+                if ((afe_state == BMS_AFE_ST_RUN) && (afe_seq == 1u) && (cellsReady != NULL))
+                {
+                    cellsReady(&afe_work, tick);
+                }
+
                 afe_seq++;    /* next operation     */
                 break;
         }

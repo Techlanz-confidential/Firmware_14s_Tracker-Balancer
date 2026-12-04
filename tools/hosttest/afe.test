@@ -345,6 +345,17 @@ static bool lowPowerCheck(const BmsAfe_Reading *r, uint32_t tick)
     return false;
 }
 
+static uint32_t cellTick, cellBursts;
+static void cellsReady(BmsAfe_Reading *sample, uint32_t tick)
+{
+    if (mode("cadence") && cellBursts > 1u)
+    {
+        assert(tick - cellTick == 10u);
+    }
+    cellTick = tick;
+    sample->model.steps = ++cellBursts;
+}
+
 int main(int argc, char **argv)
 {
     BmsThresholds thresholds;
@@ -373,11 +384,16 @@ int main(int argc, char **argv)
     if (mode("reg2_expire")) BmsAfe_RequestReg2(true);
     BmsThresholds_Defaults(&thresholds);
     assert(BmsAfe_Open(0, &thresholds));
-    for (tick = 0; tick < 10000; tick++) {
+    for (tick = 0; tick < 15000; tick++) {
         nowTick = tick;
         for (wake = 0; wake < 24; wake++) {
-            if (BmsAfe_Step(tick)) {
+            if (BmsAfe_Step(tick, cellsReady)) {
                 const BmsAfe_Reading *r = BmsAfe_Latest();
+                if (mode("cadence")) {
+                    assert(r->model.steps == r->cycles);
+                    if (r->cycles == 1400u) return 0;
+                    continue;
+                }
                 if (r->readsFailed) sawFailed = true;
                 if (mode("lowpower")) {
                     if (lowPowerCheck(r, tick)) return 0;

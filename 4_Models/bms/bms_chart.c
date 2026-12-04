@@ -63,7 +63,7 @@ void BmsChart_SetConfigRequest(bool request)
 }
 
 /*
- * One chart step, called once per completed AFE reading (100 ms awake, 5 s in
+ * One chart step, called once per valid cell burst (100 ms awake, 5 s in
  * low power) from BmsModels_Step. Sets the inputs, then runs the generated step.
  */
 void BmsChart_Step(uint16_t minMv, uint16_t maxMv, bool connected, uint16_t buttonSeconds)

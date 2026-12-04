@@ -19,9 +19,10 @@ LABELS = (
 
 
 class ConfigPanel(ttk.Frame):
-    def __init__(self, parent, link, later):
+    def __init__(self, parent, link, later, on_record=None):
         super().__init__(parent, padding=10)
         self.link, self.later = link, later
+        self.on_record = on_record
         self.connected = self.busy = self.staged_view = False
         self.generation = 0
         self.poll = None
@@ -116,6 +117,8 @@ class ConfigPanel(ttk.Frame):
         def loaded(result):
             self.status, self.record = result
             self.staged_view = staged
+            if self.on_record:
+                self.on_record("staged_configuration" if staged else "live_configuration", self.record)
             self.mode.set(f"{'Staged' if staged else 'Live'} configuration · NV generation {self.status.sequence}")
             self.populate()
             self.note.set(message or p.CFG_STATES.get(self.status.state, "Unknown edit state"))

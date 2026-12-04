@@ -5,8 +5,8 @@
  *        chart (stt_v002, via bms_chart.c). Generated code is not modified;
  *        all adaptation (filtering, gap handling, seeding) happens here.
  *
- * Context: the BMS software interrupt (bms_core.c), once per completed AFE
- * reading: every 100 ms awake, every 5 s in low power.
+ * Context: the BMS software interrupt (bms_core.c), on completion of each
+ * cell burst. Target spacing is 100 ms awake and 5 s in low power.
  */
 #include "bms_models.h"
 #include "../generated/soc_v003/asw_batt_soc_vol_based_est_V003.h" /* SOC model API and its state */
@@ -27,21 +27,20 @@ static uint16_t lastMap;    /* cell map of the previous reading                 
 static uint8_t warmup;      /* readings since the last re-seed, saturates at 20   */
 static float history[2];    /* the two previous mean voltages (median filter)    */
 static bool started;        /* generated models initialised                       */
+static uint8_t lastChargeExit;
+static uint32_t validSteps;
 
 /* Median of three: removes a single-sample spike from the mean cell voltage. */
 static float median(float a, float b, float c)
 {
-    if ((a >= b) == (a <= c)) /* a lies between b and c */
+    if (a > b)
     {
-        return a;
+        float swap = a;
+        a = b;
+        b = swap;
     }
 
-    if ((b >= a) == (b <= c)) /* b lies between a and c */
-    {
-        return b;
-    }
-
-    return c; /* otherwise c is the middle value */
+    return c < a ? a : (c > b ? b : c);
 }
 
 /*
@@ -57,6 +56,7 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     uint32_t sum = 0;                       /* sum of used cells, mV (14 x 5500 fits) */
     uint8_t count = 0, i;                   /* used cells, channel index              */
     float mean, filtered;                   /* mean cell voltage, after the median    */
+    uint8_t previousState;
 
     if (result == NULL) /* nowhere to report: nothing to do */
     {
@@ -64,6 +64,9 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     }
 
     result->ready = 0; /* not ready until this reading proves valid */
+    result->sampleValid = false;
+    result->steps = validSteps;
+    result->lastChargeExit = lastChargeExit;
 
     if (cells == NULL || cellMap == 0) /* no data or no cells configured */
     {
@@ -129,7 +132,9 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
         warmup = 0;                             /* 20 readings before results count       */
     }
 
-    lastTick = tick; /* remembered for the next gap check   */
+    uint32_t interval = lastPeriod == 0u ? 0u : tick - lastTick;
+    result->intervalTicks = interval > UINT16_MAX ? UINT16_MAX : (uint16_t)interval;
+    lastTick = tick;
     
     lastPeriod = periodTicks;
     lastMap = cellMap;
@@ -138,7 +143,17 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     history[0] = history[1];                         /* shift the median window             */
     history[1] = mean;
     
-    BmsChart_Step(minMv, maxMv, connected, buttonSeconds); /* state chart first                */
+    result->meanV = mean;
+    result->socInputV = filtered;
+    result->chartSlope = rtVxx_asw_filtered_voltage_deri;
+    result->chartVoltage100uV = (uint16_t)(rtVxx_asw_filtered_voltage * 10000.0F + 0.5F);
+    previousState = rtVnx_asw_batt_stt;
+    BmsChart_Step(minMv, maxMv, connected, buttonSeconds);
+    if (previousState == 3u && rtVnx_asw_batt_stt == 0u)
+    {
+        /* V002 can leave Charge on a falling slope or a sustained flat voltage. */
+        lastChargeExit = result->chartSlope < -0.0005F ? 2u : 1u;
+    }
     rtVxx_bsw_batt_voltage = filtered;                     /* SOC model input                  */
     
     rtasw_batt_soc_volt_based_est_e = 1.0F;                /* estimator enabled                */
@@ -149,8 +164,14 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
         warmup++;
     }
 
+    result->sampleValid = true;
+    result->steps = ++validSteps;
+    result->lastChargeExit = lastChargeExit;
     result->ready = (uint8_t)(warmup >= 20u);         /* SOC trusted after 20 readings  */
     result->socPercent = rtVnx_asw_soc_percent;       /* generated SOC output, 0..100   */
     result->estimatorState = rtVnx_asw_soc_est_state; /* generated estimator state      */
     result->batteryState = rtVnx_asw_batt_stt;        /* generated chart state (0..12)  */
+    result->cycleCount = rtVxx_asw_cycle_count;       /* generated cycle count output   */
+    result->capacitySum = rtDW_l.Vxx_asw_capacity_sum; /* progress toward the next one  */
+    result->cycleChartState = rtDW_l.is_c1_asw_batt_soc_vol_based_es;
 }

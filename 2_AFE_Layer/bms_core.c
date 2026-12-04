@@ -143,7 +143,6 @@ static volatile uint32_t core_peakSwiUs; /* longest SWI pass since start, us (te
 
 /* Seqlock: odd while the interrupt writes; a reader retries if it changed. */
 static volatile uint32_t core_seq;
-static BmsModel_Result core_model;     /* model outputs of the latest reading             */
 static volatile bool core_haveReading; /* at least one reading completed                  */
 
 /*============================================================================*/
@@ -260,7 +259,15 @@ static void Core_PlanClock(void)
     }
 }
 
-/* The BMS software interrupt: every engine step runs here, one at a time. */
+/* Run at cell-burst completion, before the slower temperature and status reads. */
+static void Core_CellsReady(BmsAfe_Reading *sample, uint32_t tick)
+{
+    uint32_t period = BmsAfe_LowPower() ? BMS_CORE_LP_PERIOD_TICKS : BMS_CORE_PERIOD_TICKS;
+    BmsModels_Step(sample->channelMv, sample->cellMap, tick, period, core_connected,
+                   core_wakePending ? 1u : core_buttonSeconds, &sample->model);
+    core_wakePending = core_wakePending && BmsChart_InSleep();
+}
+
 static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
 {
     uint32_t start = HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U); /* SysTimer, 1 us: duration of this pass */
@@ -278,16 +285,8 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
     core_seq++;                   /* odd: readers retry while the reading may change */
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
 
-    if (BmsAfe_Step(core_tick) == true) /* a measurement cycle has just completed */
+    if (BmsAfe_Step(core_tick, Core_CellsReady) == true)
     {
-        const BmsAfe_Reading *sample = BmsAfe_Latest();
-        /* Models step once per reading; they are told the reading period so their
-         * gap check fits (100 ms awake, 5 s in low power). */
-        BmsModels_Step(sample->channelMv, sample->cellMap, core_tick,
-                       (BmsAfe_LowPower() == true) ? BMS_CORE_LP_PERIOD_TICKS : BMS_CORE_PERIOD_TICKS, core_connected,
-                       core_wakePending ? 1u : core_buttonSeconds, &core_model);
-     
-        core_wakePending = core_wakePending && BmsChart_InSleep();
         core_haveReading = true; /* GetReading may now copy */
 
         /* Chart in Sleep (wrapper reads its output) and no central: low power,
@@ -407,7 +406,6 @@ bool BmsCore_GetReading(BmsAfe_Reading *out)
         {
             __atomic_signal_fence(__ATOMIC_SEQ_CST);
             *out = *BmsAfe_Latest(); /* whole reading */
-            out->model = core_model; /* with its model outputs */
             __atomic_signal_fence(__ATOMIC_SEQ_CST);
 
             if (core_seq == before) /* unchanged during the copy: consistent */

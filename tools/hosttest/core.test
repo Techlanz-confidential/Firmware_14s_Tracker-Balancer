@@ -67,10 +67,9 @@ void BmsAfe_Recover(void) {}
 bool BmsAfe_LowPower(void) { return lowPower; }
 void BmsAfe_SetLowPower(bool on) { lowPowerReq = on; lpRequests++; }
 uint32_t BmsAfe_IdleTicks(uint32_t tick) { return (nextWork > tick) ? nextWork - tick : 0u; }
-bool BmsAfe_Step(uint32_t tick)
+bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
 {
-    (void)tick;
-    if (cycleDone) { cycleDone = false; return true; }
+    if (cycleDone) { cycleDone = false; cellsReady(&reading, tick); return true; }
     return false;
 }
 bool BmsChart_InSleep(void) { return chartSleep; }

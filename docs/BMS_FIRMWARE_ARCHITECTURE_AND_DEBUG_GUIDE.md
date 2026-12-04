@@ -7,7 +7,7 @@ Related: [BLE_COMMUNICATION_PROTOCOL.md](BLE_COMMUNICATION_PROTOCOL.md), [MEMORY
 
 ## 1. Execution model in one paragraph
 
-There is exactly **one application RTOS task: the BLE task** (BLEAppUtil, priority 1, 1 KB stack). All BMS timing runs from a **10 ms TI ClockP timer that posts one software interrupt** (`2_AFE_Layer/bms_core.c`); that SWI runs the non-blocking BQ76952 engine (`2_AFE_Layer/bq76952_sm.c`, I2C in callback mode) and, after every completed 100 ms measurement cycle, the MATLAB state chart and SOC estimator (`4_Models/bms/bms_models.c`). The BLE task reads the results through a seqlock (`BmsCore_GetReading`) on its own **333 ms ClockP** (2 s in low power) and does everything that may block: GATT, NV writes, advertising data, I2C driver reopen, recovery and the watchdog.
+There is exactly **one application RTOS task: the BLE task** (BLEAppUtil, priority 1, 1 KB stack). All BMS timing runs from a **10 ms TI ClockP timer that posts one software interrupt** (`2_AFE_Layer/bms_core.c`); that SWI runs the non-blocking BQ76952 engine (`2_AFE_Layer/bq76952_sm.c`, I2C in callback mode) and, as soon as the cell burst completes at the nominal 100 ms awake cadence, the MATLAB state chart and SOC estimator (`4_Models/bms/bms_models.c`). The BLE task reads the results through a seqlock (`BmsCore_GetReading`) on its own **333 ms ClockP** (2 s in low power) and does everything that may block: GATT, NV writes, advertising data, I2C driver reopen, recovery and the watchdog.
 
 ## 2. Boot sequence
 

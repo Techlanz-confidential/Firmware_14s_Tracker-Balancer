@@ -74,5 +74,49 @@ int main(void)
         }
         assert(!BmsChart_InSleep() && n < 20);
     }
+    /* Equal prior means and a single downward spike at the estimator input.
+     * Two consecutive lower samples, however, must pass the median. */
+    {
+        uint32_t t = 500000u;
+        uint32_t steps = result.steps;
+        for (i = 0; i < 16; i++) cells[i] = 3800;
+        BmsModels_Step(cells, 0xcfff, t, 10, true, 0, &result);
+        BmsModels_Step(cells, 0xcfff, t += 10, 10, true, 0, &result);
+        for (i = 0; i < 16; i++) cells[i] = 3780;
+        BmsModels_Step(cells, 0xcfff, t += 10, 10, true, 0, &result);
+        assert(result.sampleValid && fabsf(result.meanV - 3.78F) < 1e-6F && fabsf(result.socInputV - 3.80F) < 1e-6F);
+        BmsModels_Step(cells, 0xcfff, t += 10, 10, true, 0, &result);
+        assert(fabsf(result.socInputV - 3.78F) < 1e-6F && result.intervalTicks == 10 && result.steps == steps + 4);
+        cells[0] = 0;
+        BmsModels_Step(cells, 0xcfff, t += 10, 10, true, 0, &result);
+        assert(!result.sampleValid && result.steps == steps + 4);
+        cells[0] = 3780;
+        BmsModels_Step(cells, 0xcfff, t += 10, 10, true, 0, &result);
+        assert(result.intervalTicks == 20);
+        /* A ramp followed by steady voltage exercises the actual generated exit guard. */
+        for (unsigned n = 0; n < 200; n++) {
+            for (i = 0; i < 16; i++) cells[i] = (int16_t)(3780 + n / 2);
+            BmsModels_Step(cells, 0xcfff, t += 10, 10, true, 0, &result);
+        }
+        assert(result.batteryState == 3);
+        for (unsigned n = 0; n < 200; n++) BmsModels_Step(cells, 0xcfff, t += 10, 10, true, 0, &result);
+        assert(result.batteryState == 0 && result.lastChargeExit == 1);
+    }
+    /* The V003 cycle count reaches the result: starts at 1, and sweeping the
+     * cell voltage across the OCV curve twice (about 200 SOC % changes) counts one. */
+    {
+        uint32_t t = 900000u;
+        float before = result.cycleCount;
+        int mv = 3000, dir = 1;
+        assert(before >= 1.0F && result.cycleChartState != 0u);
+        for (unsigned n = 0; n < 40000u && result.cycleCount < before + 1.0F; n++) {
+            mv += dir;
+            if (mv >= 4200 || mv <= 3000) dir = -dir;
+            for (i = 0; i < 16; i++) cells[i] = (int16_t)mv;
+            BmsModels_Step(cells, 0xcfff, t += 10, 10, true, 0, &result);
+        }
+        assert(result.cycleCount >= before + 1.0F);
+        assert(result.capacitySum >= 0.0F && result.capacitySum <= 50.25F);
+    }
     return 0;
 }

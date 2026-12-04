@@ -19,7 +19,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ["BMS_TESTER_HANDOVER_GUIDE.md", "BMS_FIRMWARE_ARCHITECTURE_AND_DEBUG_GUIDE.md",
         "BLE_COMMUNICATION_PROTOCOL.md", "BLE_AUDIT_REPORT.md", "MEMORY_AND_NVM_REPORT.md",
-        "SYSCONFIG_HARDWARE_CHECK.md", "FIRMWARE_VALIDATION_REPORT.md"]
+        "SYSCONFIG_HARDWARE_CHECK.md", "FIRMWARE_VALIDATION_REPORT.md", "TIMING.md"]
 
 
 def clear(folder):
@@ -102,6 +102,7 @@ def main():
         "# VouwlBatt BMS dashboard\n\n"
         "Windows 10/11, Bluetooth LE adapter, Python 3.10+ (tested 3.11) with Tk.\n\n"
         "```\npython -m pip install -r requirements.txt\npython bms_dashboard\n```\n\n"
+        "On the Live telemetry tab, Start CSV records the session. See ../Documentation/TIMING.md for model inputs and timing.\n"
         "Command-line logger: `python bms_compact_cli.py --seconds 3600`.\n"
         "See ../Documentation/BMS_TESTER_HANDOVER_GUIDE.md.\n")
 

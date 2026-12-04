@@ -35,10 +35,28 @@ def decode(frame, state):
     if len(frame) != 20:
         return None
     kind, seq = frame[0], frame[1]
+    if kind == 0xB0:
+        mean, model_input, slope, voltage, ticks, flags, exit_reason = struct.unpack_from("<fffHHBB", frame, 2)
+        valid = bool(flags & 0x80)
+        state.update(mean_cell_v=mean if valid else None, soc_input_v=model_input if valid else None,
+                     chart_input_v=voltage / 10000 if valid else None, chart_slope_v_s=slope if valid else None,
+                     model_interval_ms=ticks * 10 if valid and ticks else None, model_sample_valid=valid,
+                     input_seq=seq, input_chart_state=flags & 0x0F, input_ready=bool(flags & 0x40),
+                     last_charge_exit=exit_reason)
+        return f"Model input {model_input:.6f} V · step {ticks * 10} ms" if valid else "Model sample invalid"
+    if kind == 0xB1:
+        # MATLAB V003 cycle_count chart: count, capacity sum (+0.25 per SOC % change, a cycle at 50).
+        count, capacity, steps, cycle, chart, flags = struct.unpack_from("<ffIIBB", frame, 2)
+        state.update(matlab_cycle_count=count, matlab_capacity_sum=capacity, model_steps=steps,
+                     matlab_cycle_afe_cycle=cycle, matlab_cycle_state=chart, matlab_cycle_valid=bool(flags & 1))
+        return f"MATLAB cycle count {count:g} · capacity sum {capacity:g}/50 · model steps {steps}"
     if kind == 0xAF:
         # AFE DASTATUS5: max/min cell, delta V, cell sum (read on the AFE's 1 s slow cycle).
         high, low, delta, total, cycle = struct.unpack_from("<hhHII", frame, 2)
         flags = frame[16]
+        state.update(afe_max_mv=high if flags & 1 else None, afe_min_mv=low if flags & 1 else None,
+                     afe_delta_mv=delta if flags & 1 else None, afe_cell_sum_mv=total if flags & 1 else None,
+                     cell_stats_cycle=cycle, model_steps_24=int.from_bytes(frame[17:], "little") if flags & 4 else None)
         if not flags & 0x01:
             state["cell_delta"] = "Awaiting first AFE sample"
         elif not flags & 0x02:
@@ -60,8 +78,11 @@ def decode(frame, state):
         return state["afe_fault_map"]
     if kind == 0xAA:
         samples = struct.unpack_from("<6h", frame, 2)
+        pins = ("TS1", "TS2", "TS3", "CFETOFF", "DFETOFF", "DCHG")
+        state.update(ntc_mask=frame[14], ntc_cycle=int.from_bytes(frame[16:], "little"),
+                     ntc_raw={f"{pin}_deci_c": value for pin, value in zip(pins, samples)})
         labels = []
-        for i, (name, dc) in enumerate(zip(("TS1", "TS2", "TS3", "CFETOFF", "DFETOFF", "DCHG"), samples)):
+        for i, (name, dc) in enumerate(zip(pins, samples)):
             if i == 1:
                 value = "disabled"
             elif not frame[14] & (1 << i):
@@ -85,7 +106,7 @@ def decode(frame, state):
         state["chart_label"] = f"{CHART_STATES.get(battery, 'Unknown')} ({battery})"
         alerts, held = struct.unpack_from("<IH", frame, 10)
         usage = struct.unpack_from("<I", frame, 16)[0]
-        state.update(alert_edges=alerts, button_seconds=held, usage_seconds=usage)
+        state.update(model_cycle=cycle, alert_edges=alerts, button_seconds=held, usage_seconds=usage)
         value = f"{soc}%" if ready else "awaiting valid samples"
         return f"Sample {cycle} | SOC {value} | estimator {estimator} | battery chart state {state['chart_label']} | ALERT edges {alerts}, SW1 held {held} s | usage counter {usage} s"
     if kind == 0xA8:

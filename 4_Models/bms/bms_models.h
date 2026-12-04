@@ -13,6 +13,20 @@ typedef struct
     uint8_t batteryState;
     /* Set after the estimator warm-up following a gap or cell-map change. */
     uint8_t ready;
+    bool sampleValid;
+    uint8_t lastChargeExit; /* 0 none, 1 exit counter, 2 falling slope present */
+    uint16_t intervalTicks; /* time between valid model steps, in 10 ms ticks */
+    uint16_t chartVoltage100uV;
+    float meanV;
+    float socInputV;
+    float chartSlope;
+    uint32_t steps; /* valid steps since boot */
+    /* V003 cycle_count chart: Vxx_asw_cycle_count (starts at 1, RAM only, so it
+     * restarts at every boot), its capacity sum (+0.25 per SOC % change; a cycle
+     * is counted at 2 x Ah = 50) and its state (1 summing, 2 reset, 0 not run). */
+    float cycleCount;
+    float capacitySum;
+    uint8_t cycleChartState;
 } BmsModel_Result;
 
 /** @brief Any task: the state chart's app configuration request input

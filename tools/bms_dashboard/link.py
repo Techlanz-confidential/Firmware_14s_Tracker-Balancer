@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import queue
 import threading
+import time
 import struct
 from concurrent.futures import Future
 from typing import Optional
@@ -155,6 +156,8 @@ class BmsLink:
         frame = p.decode(bytes(data))
         if frame is None:
             return
+        frame.received_at = time.time()
+        frame.received_monotonic = time.monotonic()
         if frame.kind == 0xA6 and self._ack_waiter is not None:
             cmd, future = self._ack_waiter
             if frame.body.cmd == cmd and not future.done():

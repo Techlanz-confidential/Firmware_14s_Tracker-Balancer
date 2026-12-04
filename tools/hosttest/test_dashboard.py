@@ -4,6 +4,7 @@ The fault log record and advertising payload are produced by the firmware's own
 C code (gcc, host stubs) and decoded with tools/bms_dashboard/protocol.py.
 """
 import queue
+import csv
 import struct
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import time
 import tkinter as tk
 from concurrent.futures import Future
 from pathlib import Path
+from unittest.mock import patch
 
 here = Path(__file__).resolve().parent
 project = here.parents[1]
@@ -245,6 +247,10 @@ def test_dashboard_view():
         assert view.live.board.get("Board clock") == "not synchronized"
         assert str(view.live.read_clock_button.cget("state")) == "normal"
         assert view.board.get("Settings on the AFE") == "applied, verified"
+        assert not any(cmd[0] == p.CMD_FAULT_LOG for cmd in link.sent)
+        view.tabs.select(1)
+        view._tab_changed()
+        view.pump()
         rows = [view.log_table.item(item, "values") for item in view.log_table.get_children()]
         assert [int(row[0]) for row in rows] == [2, 1] and rows[0][2] == "Cell undervoltage"
 
@@ -278,6 +284,24 @@ def test_dashboard_view():
         view.last_frame = time.monotonic() - 9
         view.refresh()
         assert view.recovery.get("Telemetry").startswith("no frame for")
+
+        # The live tab's recording control captures BLE frames even on another tab.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "charge.csv"
+            with patch("tkinter.filedialog.asksaveasfilename", return_value=str(path)):
+                view.csv_button.invoke()
+            assert view.csv_button.cget("text") == "Stop CSV"
+            wire = struct.pack("<BBfffHHBB", 0xB0, 4, 3.81, 3.82, -0.0007, 38120, 10, 0xC0, 2)
+            link.events.put(("frame", p.decode(wire)))
+            view.pump()
+            view.csv_button.invoke()
+            with path.open(encoding="utf-8-sig", newline="") as file:
+                rows = list(csv.DictReader(file))
+            assert rows[0]["event"] == "recording_started" and rows[0]["device"] == "AA:BB"
+            assert any(r["event"] == "device_info" for r in rows)
+            assert rows[-1]["raw_hex"] == wire.hex() and rows[-1]["model_interval_ms"] == "100"
+            assert rows[-1]["FaultMap_reg12_config"] == "13" and rows[-1]["simulated_ma"] == "0"
+            assert abs(float(rows[-1]["soc_input_v"]) - 3.82) < 1e-6
 
         # REG2 asks first, then sends exactly 0x15 1 0 0.
         view.request_reg2(True)
