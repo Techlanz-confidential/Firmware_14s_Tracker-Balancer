@@ -1,4 +1,4 @@
-# BLE communication protocol (protocol 3, firmware 0.6.2)
+# BLE communication protocol (protocol 3, firmware 0.6.6)
 
 Firmware: `3_BLE/bms_telemetry.c` (layouts are also the comment block in `3_BLE/bms_telemetry.h`).
 Dashboard: `tools/bms_dashboard/` (`protocol.py` + `tools/bms_compact_cli.py` `decode`).
@@ -33,9 +33,9 @@ The BLE task services the stream every 333 ms (`BMS_TLM_PERIOD_MS`, ClockP → `
 
 1. 0xA6 ACK (a command is waiting)
 2. 0xAE config parts → 0xAD INFO → 0xAC log parts → 0xA4/0xA5 thresholds (each only after its command)
-3. rotation: `A1 A2 A3 AF A7` repeated; every 4th 0xA7 is followed by `A8 A9 AA AB`
+3. Firmware 0.6.6 repeats `A1 A2 A3 AF B0 A7`. The first A7 after subscription and every fourth A7 thereafter are followed by `A8 A9 AA AB B1`.
 
-So a complete cell set arrives every 1.67 s (3.0 s when A8..AB run), and the whole rotation repeats every 24 frames (8.0 s). Multi-frame answers hold the rotation back while they are sent (a 44-record fault log read at connect delays cell sets by tens of seconds; the dashboard marks the cell panel STALE during such gaps).
+A complete cell set normally arrives every 2.0 s, or 3.67 s when the five extra pages run. The dashboard advances MCU uptime locally between pages, so it ticks every second. Command replies and retries take additional slots. The dashboard loads historical records when the Faults and recovery tab opens. Older firmware retains its original rotation.
 
 A refused notification is retried with the same bytes on the next two passes, then dropped (`BMS_TLM_TX_ATTEMPTS`), counted in 0xA7 [16..19] and flagged in 0xAA [15] bit 2/6.
 
@@ -57,7 +57,9 @@ A refused notification is retried with the same bytes on the next two passes, th
 | 0xA5 | THR_B | [2..7] threshold fields 9..11 |
 | 0xA6 | ACK | [2] command, [3] result, [4..19] command-specific (below) |
 | 0xA7 | HEALTH | [2..5] uptime ms, [6..9] AFE cycles, [10..13] peak SWI µs, [14..15] **simulated** current mA (RTC-derived, not measured), [16..19] refused notifications |
-| 0xAF | CELL_STATS | AFE DASTATUS5 (0x0075), read on the AFE slow cycle (1 s awake, 5 s low power): [2..3] max cell int16 mV, [4..5] min cell int16 mV, [6..7] delta V = max - min uint16 mV, [8..11] AFE sum of cells uint32 mV, [12..15] AFE cycle of these values (0 = not read yet), [16] bit 0 read at least once, bit 1 AFE settings verified (Vcell Mode 0xCFFF: max/min cover the 14 cells only; otherwise unused VC13/VC14 may count), [17..19] 0. Same set sequence as A1..A3 |
+| 0xAF | CELL_STATS | DASTATUS5 [2..3] max and [4..5] min int16 mV, [6..7] delta uint16 mV, [8..11] sum uint32 mV, [12..15] source cycle. Byte 16 flags mark an available AFE reading (bit 0), verified cell map (bit 1) and available valid-model-step count (bit 2). Bytes 17..19 carry that count modulo 2²⁴ for the current cell set. |
+| 0xB0 | MODEL INPUTS | Same cell snapshot as A1..A3. Little-endian binary32 [2..5] mean cell V, [6..9] median passed to V003 in V, [10..13] slope consumed by V002 in V/s. [14..15] chart voltage in 100 µV units, [16..17] interval between valid steps in 10 ms ticks (0 on first step, saturates at 65535). Byte 18 contains chart state in the low nibble, warm-up complete in bit 6 and valid inputs in bit 7. With bit 7 clear, ignore input values and interval. Byte 19 retains the most recent Charge → Standby cause since boot (0 none, 1 exit counter reached, 2 falling slope present at exit). |
+| 0xB1 | MODEL CYCLES | Slow page after 0xAB. Little-endian binary32 [2..5] MATLAB V003 `Vxx_asw_cycle_count` (starts at 1, held in RAM by the model, so it restarts at each boot), [6..9] its capacity sum (+0.25 per SOC % change; a cycle is counted at 2 × Ah = 50). [10..13] valid model steps since boot, [14..17] AFE cycle of the snapshot, [18] V003 cycle_count chart state (1 summing, 2 reset, 0 not yet run), [19] bit 0 most recent model step valid. |
 | 0xA8 | MEMORY | [2..5] free heap, [6..9] minimum free heap, [10..11] BLE task stack minimum free bytes, [12..13] disconnects since boot, [14] last GAP reason, [15] usage storage status, [16..19] PMCTL reset reason |
 | 0xA9 | MODEL | [2] SOC %, [3] estimator state, [4] chart state, [5] ready, [6..9] sample cycle, [10..13] ALERT edges, [14..15] SW1 held s, [16..19] usage s |
 | 0xAA | NTC | [2..13] six int16 0.1 °C (TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG), [14] measured mask (0x3D: all but TS2), [15] peripheral faults (low nibble active, high latched: AFE retry, I2C recovery, BLE notify error, usage storage), [16..19] sample cycle |

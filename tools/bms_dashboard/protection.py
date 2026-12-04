@@ -30,9 +30,10 @@ def _display(field: str, value: int) -> str:
 
 
 class ProtectionPanel(ttk.Frame):
-    def __init__(self, parent, link, later):
+    def __init__(self, parent, link, later, on_record=None):
         super().__init__(parent, padding=12)
         self.link, self.later = link, later
+        self.on_record = on_record
         self.connected = self.busy = False
         self.session = 0
         self.values = {}
@@ -140,6 +141,8 @@ class ProtectionPanel(ttk.Frame):
                 if any(field not in values for field in FIELDS):
                     raise ValueError("Incomplete threshold set")
                 self.values = dict(values)
+                if self.on_record:
+                    self.on_record("thresholds", self.values)
                 for field in FIELDS:
                     self.table.set(field, "value", _display(field, values[field]))
                 self._select()

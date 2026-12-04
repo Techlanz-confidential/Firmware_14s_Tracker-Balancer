@@ -23,6 +23,17 @@
  *                 [14..15] MCU-generated simulated current mA, [16..19]
  *                 notification API failures. Little endian.
  *                 Sent even if the AFE has never produced a sample.
+ *  0xAF CELL_STATS: AFE cell extrema, delta and sum. With bit 2 of byte 16
+ *                 set, bytes 17..19 hold the valid model step count modulo 2^24.
+ *  0xB0 INPUTS  : [2..5] mean V, [6..9] SOC input V, [10..13] chart slope V/s
+ *                 (binary32), [14..15] chart voltage in 100 uV, [16..17] interval
+ *                 in 10 ms ticks, [18] chart state in low nibble, bit 6 ready,
+ *                 bit 7 valid step, [19] last Charge exit (0 none, 1 timer, 2 falling).
+ *  0xB1 MODEL_CYC: slow page after 0xAB. [2..5] MATLAB V003 Vxx_asw_cycle_count
+ *                 (binary32, starts at 1, RAM only), [6..9] its capacity sum
+ *                 (binary32, +0.25 per SOC % change, a cycle at 50), [10..13] valid
+ *                 model steps since boot, [14..17] AFE cycle, [18] cycle chart
+ *                 state (1 summing, 2 reset), [19] bit 0 last step valid.
  *  0xA8 MEMORY  : [2..5] current free RTOS heap bytes, [6..9] lifetime minimum,
  *                 [10..11] BLE application task stack minimum free bytes,
  *                 [12..13] disconnect count since boot, [14] last GAP reason,

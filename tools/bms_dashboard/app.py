@@ -5,17 +5,19 @@ import queue
 import time
 import tkinter as tk
 from concurrent.futures import Future
+from dataclasses import asdict
 from datetime import datetime
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 from typing import Callable, Optional
 
 from . import protocol as p
 from .live import LivePanel
+from .csv_capture import CsvCapture
 from .config_panel import ConfigPanel
 from .protection import ProtectionPanel
 
 STALE_FRAME_S = 3.0
-STALE_CYCLES_S = 5.0  # HEALTH (0xA7) every 1.7 s, at most 3.0 s apart when 0xA8..0xAB run
+STALE_CYCLES_S = 5.0  # Normally 2 s between HEALTH pages, 3.67 s across the slow pages.
 MAX_EVENTS = 300
 
 COLORS = {
@@ -115,6 +117,12 @@ class Dashboard:
         self.confirm = confirm
         self.callbacks: "queue.Queue[tuple[Callable, Future]]" = queue.Queue()
         self.connected = False
+        self.session = 0
+        self.address = ""
+        self.capture = None
+        self.advertising = None
+        self.device_info = None
+        self.needs_history = False
         self.scan_rows: dict[str, str] = {}
         self.last_frame = 0.0
         self.cycles: Optional[int] = None
@@ -175,12 +183,15 @@ class Dashboard:
         self.tabs = ttk.Notebook(root)
         self.tabs.pack(fill="both", expand=True, padx=18, pady=(0, 14))
         self.live = LivePanel(self.tabs, self.link, self.later)
+        self.csv_button = self._button(self.live.actions, "Start CSV", self.toggle_csv)
+        self.csv_button.pack(side="left", padx=6)
         grid = tk.Frame(self.tabs, bg=COLORS["bg"])
-        self.configuration = ConfigPanel(self.tabs, self.link, self.later)
-        self.protection = ProtectionPanel(self.tabs, self.link, self.later)
+        self.configuration = ConfigPanel(self.tabs, self.link, self.later, self.log_event)
+        self.protection = ProtectionPanel(self.tabs, self.link, self.later, self.log_event)
         for panel, title in ((self.live, "Live telemetry"), (grid, "Faults and recovery"),
                              (self.configuration, "Configuration"), (self.protection, "Protection thresholds")):
             self.tabs.add(panel, text=title)
+        self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
         grid.columnconfigure(0, weight=1, uniform="col")
         grid.columnconfigure(1, weight=1, uniform="col")
         scale = root.winfo_fpixels("1i") / 96
@@ -273,7 +284,8 @@ class Dashboard:
 
     def later(self, future: Future, handler: Callable[[Future], None]) -> None:
         """Run handler(future) on the Tk thread when the link's future completes."""
-        future.add_done_callback(lambda done: self.callbacks.put((handler, done)))
+        session = self.session
+        future.add_done_callback(lambda done: self.callbacks.put((session, handler, done)))
 
     def pump(self) -> None:
         """Drain link events and finished commands; call from Tk every 50 ms."""
@@ -285,10 +297,11 @@ class Dashboard:
             self.handle(event)
         while True:
             try:
-                handler, done = self.callbacks.get_nowait()
+                session, handler, done = self.callbacks.get_nowait()
             except queue.Empty:
                 break
-            handler(done)
+            if session == self.session:
+                handler(done)
         self.refresh()
 
     def note(self, text: str) -> None:
@@ -311,6 +324,9 @@ class Dashboard:
             self.note(event[1])
 
     def add_scan(self, address: str, name: str, rssi: int, summary: Optional[p.AdvertSummary]) -> None:
+        if self.capture is not None:
+            self.log_event("advertisement", dict(name=name, rssi_dbm=rssi, **(asdict(summary) if summary else {})),
+                           device=address)
         text = f"{name or 'unnamed'}  {address}  {rssi} dBm"
         if summary is not None:
             soc = "SOC —" if summary.soc is None else f"SOC {summary.soc}%"
@@ -327,6 +343,22 @@ class Dashboard:
         was = self.connected
         self.connected = connected
         if was != connected:
+            self.session += 1
+            self.log_event("connected" if connected else "disconnected", {"message": text}, device=self.address)
+            self.status = self.memory = self.fault_map = self.peripheral = self.advertising = None
+            self.device_info = None
+            self.cycles = self.log_seq16 = None
+            self.log_busy = False
+            self.needs_history = connected
+            self.log_rows.clear()
+            self.log_table.delete(*self.log_table.get_children())
+            for group in (self.board, self.reg2, self.recovery):
+                for key in group.values:
+                    group.set(key, "—")
+            self.log_caption.configure(text="Open Faults and recovery to load history" if connected else "Disconnected")
+            self.fault_caption.configure(text="Waiting for the first fault sample")
+            self.board_chips.show(0, 0)
+            self.afe_chips.show(0, 0)
             self.live.reset()
             self.live.set_connected(connected)
             self.configuration.set_connected(connected)
@@ -338,13 +370,17 @@ class Dashboard:
         if connected and not was:
             self.last_frame = time.monotonic()
             self.read_config()
-            self.read_log_all()
             self.live.request_clock(False)
+            self._tab_changed()
+
+    def _tab_changed(self, event=None):
+        if self.connected and self.needs_history and self.tabs.index("current") == 1:
+            self.read_log_all()
 
     def frame(self, frame: p.Frame) -> None:
-        self.last_frame = time.monotonic()
+        self.last_frame = frame.received_monotonic if frame.received_monotonic is not None else time.monotonic()
         if frame.raw:
-            self.live.receive(frame.raw)
+            self.live.receive(frame.raw, self.last_frame)
         body = frame.body
         if isinstance(body, p.FaultMap):
             self.fault_map_frame(body)
@@ -360,7 +396,6 @@ class Dashboard:
         elif isinstance(body, p.Health):
             if self.cycles != body.cycles:
                 self.cycles, self.cycles_changed = body.cycles, time.monotonic()
-            self.recovery.set("MCU uptime", uptime_text(body.uptime_ms // 1000))
             self.recovery.set("Notification failures", str(body.notify_failures),
                               "warn" if body.notify_failures else "text")
         elif isinstance(body, p.Memory):
@@ -373,6 +408,7 @@ class Dashboard:
                               f" (0x{body.reset_reason:08X})",
                               "warn" if (body.reset_reason & 0xF7) == 0x36 else "text")  # watchdog
         elif isinstance(body, p.AdvertisingStats):
+            self.advertising = body
             tone = "warn" if body.refused else "text"
             self.board.set("Advertising", f"{body.published} updates, {body.refused} refused"
                            f" (last status 0x{body.last_status:02X}), {body.reenabled} restarts", tone)
@@ -386,6 +422,9 @@ class Dashboard:
                                   "warn" if body.self_reset[0] else "text")
                 self.recovery.set("Watchdog", "armed (20 s)" if body.watchdog else "NOT armed",
                                   "text" if body.watchdog else "bad")
+
+        if self.capture is not None:
+            self.log_event("notification", frame=frame)
 
     def fault_map_frame(self, body: p.FaultMap) -> None:
         old = self.fault_map
@@ -425,6 +464,11 @@ class Dashboard:
 
     def refresh(self) -> None:
         self.live.refresh()
+        seconds, stale_time = self.live.uptime()
+        if seconds is not None:
+            text = uptime_text(seconds) + (" · stale" if stale_time else "")
+            if self.recovery.get("MCU uptime") != text:
+                self.recovery.set("MCU uptime", text, "warn" if stale_time else "text")
         now = time.monotonic()
         if not self.connected:
             self.recovery.set("Telemetry", "not connected", "muted")
@@ -448,6 +492,56 @@ class Dashboard:
 
     # ------------------------------------------------------------------ actions
 
+    def log_event(self, event, details=None, *, frame=None, device=None):
+        if self.capture is None:
+            return
+        values = {} if device is not None else self.capture.snapshot(
+            self.live, (self.status, self.peripheral, self.fault_map, self.advertising))
+        try:
+            self.capture.write(self.address if device is None else device, event, values, details, frame)
+        except OSError as exc:
+            self.stop_csv()
+            messagebox.showerror("CSV recording stopped", str(exc), parent=self.root)
+
+    def stop_csv(self):
+        if self.capture is not None:
+            file = self.capture.file
+            self.capture = None
+            self.csv_button.configure(text="Start CSV")
+            try:
+                file.close()
+            except OSError as exc:
+                messagebox.showerror("Closing CSV", str(exc), parent=self.root)
+
+    def toggle_csv(self):
+        if self.capture is not None:
+            self.stop_csv()
+            return
+        path = filedialog.asksaveasfilename(parent=self.root, title="Record dashboard telemetry",
+                                            initialfile=datetime.now().strftime("bms-%Y%m%d-%H%M%S.csv"),
+                                            defaultextension=".csv", filetypes=[("CSV", "*.csv")])
+        if not path:
+            return
+        try:
+            file = open(path, "w", encoding="utf-8-sig", newline="")
+            try:
+                self.capture = CsvCapture(file)
+            except OSError:
+                file.close()
+                raise
+        except OSError as exc:
+            messagebox.showerror("Opening CSV", str(exc), parent=self.root)
+            return
+        self.csv_button.configure(text="Stop CSV")
+        self.log_event("recording_started", {"connected": self.connected})
+        if self.device_info is not None:
+            self.log_event("device_info", asdict(self.device_info))
+        if self.configuration.record:
+            self.log_event("staged_configuration" if self.configuration.staged_view else "live_configuration",
+                           self.configuration.record)
+        if self.protection.values:
+            self.log_event("thresholds", self.protection.values)
+
     def scan(self) -> None:
         self.note("Scanning for boards advertising 0xFFF0")
         self.link.start_scan()
@@ -460,6 +554,7 @@ class Dashboard:
         if address is None:
             self.note("Pick a board from the list (Scan first)")
             return
+        self.address = address
         self.link.connect(address)
 
     def request_reg2(self, on: bool) -> None:
@@ -492,6 +587,8 @@ class Dashboard:
             return
         self.board.set("Firmware", f"{info.firmware} · protocol {info.protocol}",
                        "text" if info.protocol == p.PROTOCOL else "warn")
+        self.log_event("device_info", asdict(info))
+        self.device_info = info
         number = "not read yet" if info.device_number == 0 else f"BQ{info.device_number:04X}"
         self.board.set("AFE", f"{number} · {info.cells} cells (map 0x{info.cell_map:04X}) · "
                        f"{p.AFE_STATES.get(info.afe_state, info.afe_state)}")
@@ -506,6 +603,7 @@ class Dashboard:
     def read_log_all(self) -> None:
         if self.log_busy:
             return
+        self.needs_history = False
         self.log_busy = True
         self.later(self.link.send(p.log_command(p.LOG_SUMMARY_ONLY)), self._summary_done)
 
@@ -520,6 +618,7 @@ class Dashboard:
         self._read_ages(list(range(min(summary.stored, summary.newest_seq, summary.depth or p.LOG_DEPTH, p.LOG_DEPTH))))
 
     def show_summary(self, summary: p.LogSummary) -> None:
+        self.log_event("fault_log_summary", asdict(summary))
         tone = "text" if summary.status == 0 and summary.write_failures == 0 else "warn"
         self.recovery.set("Fault log storage", f"{summary.stored}/{summary.depth} records · "
                           f"{summary.status_text()} · {summary.write_failures} write failures", tone)
@@ -551,6 +650,7 @@ class Dashboard:
         self._read_ages(remaining)
 
     def add_record(self, record: p.LogRecord) -> None:
+        self.log_event("fault_log_record", asdict(record))
         cells = f"{record.min_cell_mv}–{record.max_cell_mv}" if record.measured else "—"
         stack = f"{record.stack_10mv / 100:.2f}" if record.measured else "—"
         ntc = (f"{record.min_ntc_dc / 10:.1f}–{record.max_ntc_dc / 10:.1f}"
@@ -598,6 +698,7 @@ def main() -> None:
         root.after(50, tick)
 
     def close() -> None:
+        dashboard.stop_csv()
         link.close()
         root.destroy()
 

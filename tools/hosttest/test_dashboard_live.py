@@ -1,5 +1,7 @@
 """Exercise live telemetry with fragmented cell sets and independent MCU heartbeats."""
 from concurrent.futures import Future
+import csv
+import io
 from pathlib import Path
 import struct
 import sys
@@ -8,6 +10,7 @@ import tkinter as tk
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bms_dashboard import protocol as p
 from bms_dashboard.live import LivePanel
+from bms_dashboard.csv_capture import CsvCapture
 
 
 def main():
@@ -31,9 +34,39 @@ def main():
         panel.receive(struct.pack("<BBIIIHI", 0xA7, 0, 1000, 150, 90, 221, 0))
         assert panel.pack_values.get("AFE cycles") == "150"
         assert panel.pack_values.get("Simulated current") == "221 mA"
-        assert panel.board.get("MCU uptime") == "1.00 s"
+        assert panel.board.get("MCU uptime") == "1 s"
+        ms, received = panel.uptime_anchor
+        panel.uptime_anchor = ms, received - 1.1
+        panel.refresh()
+        assert panel.board.get("MCU uptime") == "2 s"
+        panel.uptime_anchor = ms, received - 20
+        panel.refresh()
+        assert panel.board.get("MCU uptime") == "7 s · stale"
         assert panel.board.get("Peak SWI") == "90 µs"
         assert panel.board.get("Notification failures") == "0"
+        inputs = struct.pack("<BBfffHHBB", 0xB0, 255, 3.71, 3.72, -0.0006, 37112, 10, 0xC3, 2)
+        panel.receive(inputs)
+        assert panel.pack_values.get("SOC model input") == "3.72000 V"
+        assert panel.board.get("Model step interval") == "100 ms"
+        assert panel.board.get("Last charge exit") == "Falling voltage"
+        output = io.StringIO()
+        capture = CsvCapture(output)
+        capture.write("board", "notification", capture.snapshot(panel, []), frame=p.decode(inputs))
+        row = next(csv.DictReader(io.StringIO(output.getvalue())))
+        assert abs(float(row["mean_cell_v"]) - 3.71) < 1e-6 and int(row["model_interval_ms"]) == 100
+        assert row["cell_14_mv"] == "3714" and row["input_seq"] == row["cell_set_seq"] == "255"
+        assert row["raw_hex"] == inputs.hex() and row["uptime_ms"] == "1000"
+        cycles = struct.pack("<BBffIIBB", 0xB1, 7, 3.0, 12.5, 98765, 4321, 1, 1)
+        panel.receive(cycles)
+        assert panel.pack_values.get("MATLAB cycle count") == "3 · capacity sum 12.5 / 50"
+        assert panel.pack_values.get("Model steps") == "98765"
+        capture.write("board", "notification", capture.snapshot(panel, []), frame=p.decode(cycles))
+        row = list(csv.DictReader(io.StringIO(output.getvalue())))[-1]
+        assert row["matlab_cycle_count"] == "3.0" and row["model_steps"] == "98765"
+        assert row["matlab_capacity_sum"] == "12.5" and row["matlab_cycle_state"] == "1"
+        panel.receive(bytes([0xB0, 0]) + bytes(18))
+        assert panel.pack_values.get("SOC model input") == "No model step"
+        assert capture.snapshot(panel, [])["soc_input_v"] is None
         # 0xAF, firmware layout: max, min (int16 mV), delta (uint16 mV), sum (uint32 mV), cycle, flags.
         stats = struct.pack("<BBhhHIIB3x", 0xAF, 0, 3745, 3730, 15, 52349, 140, 0x03)
         assert len(stats) == 20

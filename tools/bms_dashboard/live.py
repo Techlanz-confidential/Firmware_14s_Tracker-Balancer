@@ -7,14 +7,13 @@ from datetime import datetime, timezone
 from . import protocol as p
 
 if __package__ == "bms_dashboard":  # python tools/bms_dashboard
-    from bms_compact_cli import decode
+    from bms_compact_cli import CHART_STATES, decode
 else:  # python -m tools.bms_dashboard
-    from ..bms_compact_cli import decode
+    from ..bms_compact_cli import CHART_STATES, decode
 
 USAGE_STATUS = {0: "hourly checkpoint", 1: "record unreadable; counting this boot",
                 2: "checkpoint write failed"}
-# A cell set (0xA1, 0xA2, 0xA3, then 0xAF and 0xA7) normally completes every 1.7 s,
-# 3.0 s when the 0xA8..0xAB frames run; command answers and fault log reads delay it further.
+# Command answers and historical log reads can postpone the normal 2 s cell sets.
 CELL_SET_STALE_S = 6.0
 
 
@@ -35,6 +34,7 @@ class LivePanel(tk.Frame):
         pack.grid(row=0, column=0, sticky="nsew", padx=(10, 4), pady=(10, 4))
         self.pack_values = KeyValues(pack.body, [
             "Stack voltage", "Cell delta (AFE)", "Cell sum (AFE)", "SOC", "Battery chart",
+            "Mean cell voltage", "SOC model input", "MATLAB cycle count", "Model steps",
             "Simulated current", "AFE sleep", "AFE cycles",
         ])
 
@@ -42,10 +42,11 @@ class LivePanel(tk.Frame):
         board.grid(row=0, column=1, rowspan=3, sticky="nsew", padx=(4, 10), pady=(10, 4))
         self.board = KeyValues(board.body, [
             "MCU uptime", "Peak SWI", "Heap", "BLE app stack", "Notification failures",
-            "Usage", "Inputs", "Estimator", "Safety status", "Board clock",
+            "Usage", "Inputs", "Estimator", "Model step interval", "Last charge exit", "Safety status", "Board clock",
         ])
         actions = tk.Frame(board.body, bg=COLORS["card"])
-        actions.grid(row=10, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        actions.grid(row=len(self.board.values), column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.actions = actions
         self.read_clock_button = self._button(actions, "Read clock", lambda: self.request_clock(False))
         self.read_clock_button.pack(side="left", padx=(0, 6))
         self.sync_clock_button = self._button(actions, "Sync to this PC", lambda: self.request_clock(True))
@@ -92,6 +93,9 @@ class LivePanel(tk.Frame):
         self.state = {}
         self.last_set = None
         self.last_sequence = None
+        self.uptime_anchor = None
+        self.uptime_seconds_sample = None
+        self.published_cells = {}
         self.usage_seconds = None
         self.usage_status = None
         self.stale = False
@@ -103,7 +107,19 @@ class LivePanel(tk.Frame):
                 group.set(key, "—")
         self.sample_age.set("Waiting for a complete cell set")
 
+    def uptime(self):
+        if self.uptime_anchor is None:
+            return None, False
+        ms, received = self.uptime_anchor
+        age = max(0, time.monotonic() - received)
+        return int(ms / 1000 + min(age, CELL_SET_STALE_S)), age > CELL_SET_STALE_S
+
     def refresh(self):
+        seconds, stale_time = self.uptime()
+        if seconds is not None:
+            display = f"{seconds} s" + (" · stale" if stale_time else "")
+            if self.board.get("MCU uptime") != display:
+                self.board.set("MCU uptime", display, "warn" if stale_time else "text")
         if self.last_set is not None:
             age = time.monotonic() - self.last_set
             stale = age > CELL_SET_STALE_S
@@ -122,13 +138,20 @@ class LivePanel(tk.Frame):
         # The firmware sends 0 for an open wire or a channel not in the cell map.
         return self.colors["bad"] if mv == 0 else self.colors["text"]
 
-    def receive(self, raw):
-        if len(raw) != 20 or raw[0] not in (0xA1, 0xA2, 0xA3, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAF):
+    def receive(self, raw, received=None):
+        if len(raw) != 20 or raw[0] not in (0xA1, 0xA2, 0xA3, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAF, 0xB0, 0xB1):
             return
         kind = raw[0]
+        if received is None:
+            received = time.monotonic()
         decode(raw, self.state)
         s = self.state
         if kind == 0xA3:
+            self.uptime_seconds_sample = int.from_bytes(raw[16:20], "little")
+            seconds, stale = self.uptime()
+            if seconds is None or stale or abs(seconds - self.uptime_seconds_sample) > 1:
+                self.uptime_anchor = self.uptime_seconds_sample * 1000, received
+                self.refresh()
             self.board.set("Safety status", f"A 0x{raw[2]:02X} · B 0x{raw[3]:02X} · C 0x{raw[4]:02X}")
             if s.get("seq") != raw[1] or not s.get("cells_complete"):
                 return
@@ -139,8 +162,11 @@ class LivePanel(tk.Frame):
             self.pack_values.set("Stack voltage", f"{s['stack_mv'] / 1000:.2f} V")
             self.pack_values.set("AFE sleep", s["afe_sleep"])
             self.temperature.set("AFE die", f"{s['die_c']:.1f} °C")
-            self.last_set = time.monotonic()
+            self.last_set = received
             self.last_sequence = raw[1]
+            self.published_cells = {f"cell_{i}_mv": mv for i, mv in enumerate(s["cells"], 1)}
+            self.published_cells.update(cell_set_seq=raw[1], stack_mv=s["stack_mv"], die_c=s["die_c"],
+                                        battery_status=s["batt"], alarm_status=s["alarm"], afe_sleep=s["afe_sleep"])
             s["cells_complete"] = False  # A repeated status page cannot refresh the display.
             self.refresh()
         elif kind == 0xA6 and raw[2] in (p.CMD_SET_CLOCK, p.CMD_READ_CLOCK) and raw[3] == 0:
@@ -152,7 +178,12 @@ class LivePanel(tk.Frame):
         elif kind == 0xA7:
             self.pack_values.set("Simulated current", f"{s['simulated_ma']} mA")
             self.pack_values.set("AFE cycles", str(s["cycles"]))
-            self.board.set("MCU uptime", f"{s['uptime_ms'] / 1000:.2f} s")
+            ms = s["uptime_ms"]
+            if self.uptime_seconds_sample is not None:
+                # A7 milliseconds wrap after 49.7 days. A3 supplies full uptime seconds.
+                ms += round((self.uptime_seconds_sample * 1000 - ms) / 2**32) * 2**32
+            self.uptime_anchor = ms, received
+            self.refresh()
             self.board.set("Peak SWI", f"{s['peak_us']} µs")
             failures = s["notify_failures"]
             self.board.set("Notification failures", str(failures), "warn" if failures else "text")
@@ -170,6 +201,22 @@ class LivePanel(tk.Frame):
             self._show_usage()
         elif kind == 0xAA:
             self.temperature.set("Thermistors", s["thermistors"])
+        elif kind == 0xB1:
+            # V003 Vxx_asw_cycle_count: RAM only in the model, so it restarts at 1 each boot.
+            self.pack_values.set("MATLAB cycle count",
+                                 f"{s['matlab_cycle_count']:g} · capacity sum {s['matlab_capacity_sum']:g} / 50")
+            self.pack_values.set("Model steps", str(s["model_steps"]))
+        elif kind == 0xB0:
+            valid = s["model_sample_valid"]
+            self.pack_values.set("Mean cell voltage", f"{s['mean_cell_v']:.5f} V" if valid else "Invalid sample")
+            self.pack_values.set("SOC model input", f"{s['soc_input_v']:.5f} V" if valid else "No model step")
+            interval = s["model_interval_ms"]
+            self.board.set("Model step interval", f"{interval} ms" if interval is not None else "—")
+            reason = {0: "None since boot", 1: "Flat-voltage timeout", 2: "Falling voltage"}
+            self.board.set("Last charge exit", reason.get(s["last_charge_exit"], "Unknown"))
+            chart = s["input_chart_state"]
+            self.pack_values.set("Battery chart", f"{CHART_STATES.get(chart, 'Unknown')} ({chart})"
+                                 if s["input_ready"] else "Awaiting valid samples")
 
     def _show_usage(self) -> None:
         if self.usage_seconds is None:

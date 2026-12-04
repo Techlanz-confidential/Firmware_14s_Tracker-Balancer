@@ -149,12 +149,14 @@ typedef struct
  */
 bool BmsAfe_Open(uint_least8_t i2cIndex, const BmsThresholds *thresholds);
 
+typedef void (*BmsAfe_CellsReady)(BmsAfe_Reading *cycle, uint32_t tick);
+
 /**
- * @brief BMS software interrupt: advance by as much as possible without waiting.
+ * @brief Advance in the BMS SWI. cellsReady runs once after a successful 16-cell burst.
  * @param tick 10 ms ticks since start.
  * @return true when a measurement cycle has just completed (read BmsAfe_Latest).
  */
-bool BmsAfe_Step(uint32_t tick);
+bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady);
 
 /** @brief The reading as of the last completed cycle (SWI or core sequence-checked reader). */
 const BmsAfe_Reading *BmsAfe_Latest(void);

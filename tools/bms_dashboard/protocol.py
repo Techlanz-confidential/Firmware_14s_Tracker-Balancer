@@ -264,6 +264,8 @@ class Frame:
     seq: int
     body: object = None
     raw: bytes = b""
+    received_at: Optional[float] = None
+    received_monotonic: Optional[float] = None
 
 
 def decode(frame: bytes) -> Optional[Frame]:
