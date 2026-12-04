@@ -104,6 +104,16 @@ typedef enum
 #define BMS_AFE_CFG_APPLIED  (1u << 0) /**< Written inside CONFIG_UPDATE.           */
 #define BMS_AFE_CFG_VERIFIED (1u << 1) /**< Every byte read back as written.        */
 
+/*
+ * Current-sense shunt across SRP/SRN, in micro-ohm: 0.12 mOhm. The engine writes
+ * CC Gain = 7.4768 / Rsense(mOhm) and Capacity Gain = CC Gain x 298261.6178 to
+ * AFE RAM (TRM SLUUBY2B 13.2.2.1-2) and USER_AMPS = 10 mA, so CC2 Current
+ * (cc2Raw x cc2Unit) is the real current up to +-327 A in 10 mA steps.
+ */
+#ifndef BMS_AFE_SHUNT_UOHM
+#define BMS_AFE_SHUNT_UOHM (120u)
+#endif
+
 /** One finished measurement cycle (published by bms_core.c). */
 typedef struct
 {

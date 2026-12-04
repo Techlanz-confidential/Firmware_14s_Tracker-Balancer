@@ -30,6 +30,11 @@ SOURCES = {0: "none", 1: "NVM", 2: "defaults", 3: "defaults (NOT stored)"}
 RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range", 4: "NVM write failed", 5: "unknown command"}
 
 
+def dio23_text(high):
+    """DIO23 charge cut-off: boots Low (charging allowed), High cuts charging."""
+    return "High · charging cut off" if high else "Low · charging allowed"
+
+
 def decode(frame, state):
     """One 20-byte frame into the running state; returns a line to print or None."""
     if len(frame) != 20:
@@ -47,8 +52,9 @@ def decode(frame, state):
     if kind == 0xB3:
         gained, raw, unit, high = struct.unpack_from("<IhBB", frame, 2)
         current = raw * (0.1, 1, 10, 100)[unit - 1] if 1 <= unit <= 4 else None
-        display = f"{current:g} mA" if current is not None else f"{raw} counts (scale unknown)"
-        state.update(soc_gained_pct=gained, cc2_ma=current, cc2_display=display, dio23="High" if high else "Low")
+        # CC2 Current: + charging; 10 mA userA after configuration (+-327 A, TRM Table 4-3).
+        display = (f"{current / 1000:+.2f} A" if abs(current) >= 1000 else f"{current:+g} mA") if current is not None else f"{raw} counts (scale unknown)"
+        state.update(soc_gained_pct=gained, cc2_ma=current, cc2_display=display, dio23=dio23_text(bool(high)))
         return f"SOC gained {gained}% | CC2 {display} | DIO23 {state['dio23']}"
     if kind == 0xB1:
         # MATLAB V003 cycle_count chart: count, capacity sum (+0.25 per SOC % change, a cycle at 50).

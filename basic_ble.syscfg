@@ -298,13 +298,15 @@ bmsBuzzer.$name = "CONFIG_GPIO_BUZZER";
 bmsBuzzer.mode = "Output";
 bmsBuzzer.initialOutputState = "Low";
 bmsBuzzer.gpioPin.$assign = "DIO7_A0_AR-";
-/* DIO23 -> R56 470R -> MOS_SW -> Q3 2N7002 -> Q2 IRF7324 pair on Cell1+.
- * R19 100k pulls MOS_SW up to Cell1+, so the switch is ON when nothing drives
- * it; the MCU holds that same state (high = ON; low would cut Cell1+). */
+/* DIO23 -> charge cut-off MOSFET (bench test, 2026-12-04): High cuts charging,
+ * Low allows it. Boots Low so charging is allowed from power-up; BLE command
+ * 0x1B switches it (RAM only, a reset returns it to Low). Earlier schematic
+ * notes described DIO23 -> R56 -> MOS_SW -> Q3 2N7002 -> Q2 IRF7324 on Cell1+
+ * with high = ON; nothing was connected to DIO23 before this test. */
 const bmsMosSw = bmsGpio.addInstance();
 bmsMosSw.$name = "CONFIG_GPIO_MOS_SW";
 bmsMosSw.mode = "Output";
-bmsMosSw.initialOutputState = "High";
+bmsMosSw.initialOutputState = "Low";
 bmsMosSw.gpioPin.$assign = "DIO23_A8";
 /* DIO10 -> R46 1k -> EN (J2 pin 18, cell terminal connector). Function not
  * shown on the sheets: defined low by the internal pull-down, never driven

@@ -169,7 +169,7 @@ static bool bmsTlm_modelDue;                /* 0xA9 next                        
 static bool bmsTlm_ntcDue;                  /* 0xAA next                                   */
 static bool bmsTlm_faultMapDue;             /* 0xAB next                                   */
 static bool bmsTlm_benchDue;
-static bool bmsTlm_mosHigh = true;
+static bool bmsTlm_mosHigh = false; /* DIO23 boots Low (SysConfig): charging allowed; High cuts it */
 static bool bmsTlm_modelCycDue;             /* 0xB1 next (after 0xAB)                      */
 static bool bmsTlm_liveStatusNext;          /* no AFE reading yet: live 0xA3 next, else 0xA7 */
 static uint8_t bmsTlm_txAttemptsLeft;       /* retries left for the current frame          */
@@ -671,7 +671,7 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
 
             return BMS_TLM_OK;
 
-        case 0x1Bu: /* DIO23 MOS_SW */
+        case 0x1Bu: /* DIO23 charge cut-off: 0x1B 1 High = cut charging, 0x1B 0 Low = allow */
             if (cmd[1] > 1u || cmd[2] || cmd[3])
             {
                 return BMS_TLM_ERR_RANGE;
