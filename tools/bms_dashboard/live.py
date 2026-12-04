@@ -35,7 +35,7 @@ class LivePanel(tk.Frame):
         self.pack_values = KeyValues(pack.body, [
             "Stack voltage", "Cell delta (AFE)", "Cell sum (AFE)", "SOC", "Battery chart",
             "Mean cell voltage", "SOC model input", "MATLAB cycle count", "Model steps",
-            "Simulated current", "AFE sleep", "AFE cycles",
+            "CC2 current", "Partial cycles", "DIO23", "AFE sleep", "AFE cycles",
         ])
 
         board = Card(self, "Board telemetry")
@@ -139,7 +139,7 @@ class LivePanel(tk.Frame):
         return self.colors["bad"] if mv == 0 else self.colors["text"]
 
     def receive(self, raw, received=None):
-        if len(raw) != 20 or raw[0] not in (0xA1, 0xA2, 0xA3, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAF, 0xB0, 0xB1):
+        if len(raw) != 20 or raw[0] not in (0xA1, 0xA2, 0xA3, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAF, 0xB0, 0xB1, 0xB3):
             return
         kind = raw[0]
         if received is None:
@@ -176,7 +176,6 @@ class LivePanel(tk.Frame):
                                  "text" if s["cell_delta_valid"] else "warn")
             self.pack_values.set("Cell sum (AFE)", s["cell_sum"])
         elif kind == 0xA7:
-            self.pack_values.set("Simulated current", f"{s['simulated_ma']} mA")
             self.pack_values.set("AFE cycles", str(s["cycles"]))
             ms = s["uptime_ms"]
             if self.uptime_seconds_sample is not None:
@@ -199,9 +198,13 @@ class LivePanel(tk.Frame):
             self.board.set("Inputs", f"ALERT edges {s['alert_edges']} · SW1 held {s['button_seconds']} s")
             self.usage_seconds = s["usage_seconds"]
             self._show_usage()
+        elif kind == 0xB3:
+            self.pack_values.set("CC2 current", s["cc2_display"])
+            self.pack_values.set("DIO23", s["dio23"])
         elif kind == 0xAA:
             self.temperature.set("Thermistors", s["thermistors"])
         elif kind == 0xB1:
+            self.pack_values.set("Partial cycles", f"{s['partial_cycles']:.3f}")
             # V003 Vxx_asw_cycle_count: RAM only in the model, so it restarts at 1 each boot.
             self.pack_values.set("MATLAB cycle count",
                                  f"{s['matlab_cycle_count']:g} · capacity sum {s['matlab_capacity_sum']:g} / 50")

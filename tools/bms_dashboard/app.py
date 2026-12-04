@@ -183,6 +183,12 @@ class Dashboard:
         self.tabs = ttk.Notebook(root)
         self.tabs.pack(fill="both", expand=True, padx=18, pady=(0, 14))
         self.live = LivePanel(self.tabs, self.link, self.later)
+        self.mos_buttons = []
+        for level in (0, 1):
+            label = "High" if level else "Low"
+            button = self._button(self.live.actions, f"DIO23 {label}", lambda value=level: self.set_mos(value))
+            button.pack(side="left")
+            self.mos_buttons.append(button)
         self.csv_button = self._button(self.live.actions, "Start CSV", self.toggle_csv)
         self.csv_button.pack(side="left", padx=6)
         grid = tk.Frame(self.tabs, bg=COLORS["bg"])
@@ -276,7 +282,7 @@ class Dashboard:
 
     def _set_controls(self) -> None:
         state = "normal" if self.connected else "disabled"
-        for button in (self.reg2_on, self.reg2_off):
+        for button in (self.reg2_on, self.reg2_off, *self.mos_buttons):
             button.configure(state=state)
         self.connect_button.configure(text="Disconnect" if self.connected else "Connect")
 
@@ -556,6 +562,18 @@ class Dashboard:
             return
         self.address = address
         self.link.connect(address)
+
+    def set_mos(self, level):
+        def completed(done):
+            try:
+                ack = done.result()
+                if ack.ok:
+                    self.live.pack_values.set("DIO23", "High" if level else "Low")
+                else:
+                    self.note(f"DIO23 refused: {p.ACK_RESULTS.get(ack.result, ack.result)}")
+            except Exception as exc:
+                self.note(f"DIO23 command failed: {exc}")
+        self.later(self.link.send(p.command(0x1B, level)), completed)
 
     def request_reg2(self, on: bool) -> None:
         verb = "on" if on else "off"

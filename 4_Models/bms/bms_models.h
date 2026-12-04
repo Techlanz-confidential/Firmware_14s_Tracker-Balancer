@@ -24,6 +24,7 @@ typedef struct
     /* V003 cycle_count chart: Vxx_asw_cycle_count (starts at 1, RAM only, so it
      * restarts at every boot), its capacity sum (+0.25 per SOC % change; a cycle
      * is counted at 2 x Ah = 50) and its state (1 summing, 2 reset, 0 not run). */
+    uint32_t socGained; /* cumulative positive SOC percentage points since boot */
     float cycleCount;
     float capacitySum;
     uint8_t cycleChartState;

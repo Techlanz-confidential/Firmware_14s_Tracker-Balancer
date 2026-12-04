@@ -300,7 +300,7 @@ def test_dashboard_view():
             assert rows[0]["event"] == "recording_started" and rows[0]["device"] == "AA:BB"
             assert any(r["event"] == "device_info" for r in rows)
             assert rows[-1]["raw_hex"] == wire.hex() and rows[-1]["model_interval_ms"] == "100"
-            assert rows[-1]["FaultMap_reg12_config"] == "13" and rows[-1]["simulated_ma"] == "0"
+            assert rows[-1]["FaultMap_reg12_config"] == "13" and rows[-1]["cc2_ma"] == ""
             assert abs(float(rows[-1]["soc_input_v"]) - 3.82) < 1e-6
 
         # REG2 asks first, then sends exactly 0x15 1 0 0.

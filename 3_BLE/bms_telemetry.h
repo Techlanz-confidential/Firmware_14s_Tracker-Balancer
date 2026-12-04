@@ -20,7 +20,7 @@
  *                 3 out of range, 4 NVM write failed, 5 unknown command)
  *  0xA7 HEALTH  : [2..5] tick uptime ms, [6..9] completed AFE cycles at the
  *                 start of this set, [10..13] peak SWI elapsed us since boot,
- *                 [14..15] MCU-generated simulated current mA, [16..19]
+ *                 [14..15] reserved (zero), [16..19]
  *                 notification API failures. Little endian.
  *                 Sent even if the AFE has never produced a sample.
  *  0xAF CELL_STATS: AFE cell extrema, delta and sum. With bit 2 of byte 16
@@ -29,6 +29,9 @@
  *                 (binary32), [14..15] chart voltage in 100 uV, [16..17] interval
  *                 in 10 ms ticks, [18] chart state in low nibble, bit 6 ready,
  *                 bit 7 valid step, [19] last Charge exit (0 none, 1 timer, 2 falling).
+ *  0xB3 BENCH: [2..5] cumulative positive SOC points, [6..7] signed CC2 raw,
+ *       [8] scale (0 unknown, 1..4 = 0.1/1/10/100 mA), [9] commanded DIO23 level.
+ *       Write 0x1B level 0 0 to set DIO23 (0 low, 1 high).
  *  0xB1 MODEL_CYC: slow page after 0xAB. [2..5] MATLAB V003 Vxx_asw_cycle_count
  *                 (binary32, starts at 1, RAM only), [6..9] its capacity sum
  *                 (binary32, +0.25 per SOC % change, a cycle at 50), [10..13] valid

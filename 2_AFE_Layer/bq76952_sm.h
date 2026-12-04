@@ -113,6 +113,8 @@ typedef struct
     int16_t channelMv[BMS_AFE_CHANNELS]; /**< VC1..VC16, mV (raw, signed).           */
     uint16_t batteryStatus;              /**< Battery Status (0x12).                 */
     uint16_t alarmStatus;                /**< Alarm Status (0x62).                   */
+    int16_t cc2Raw;
+    uint8_t cc2Unit; /* 0 unknown, 1..4 = 0.1, 1, 10, 100 mA */
     uint32_t stackMv;                    /**< Stack voltage, mV.                     */
     uint8_t safety[6];                   /**< Safety Alert/Status A, B, C (0x02..07). */
     int16_t ntcDc[6];                    /* TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG */

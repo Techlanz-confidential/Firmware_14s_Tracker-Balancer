@@ -13,7 +13,7 @@ CMD_UUID = "0000fff3-0000-1000-8000-00805f9b34fb"
 DATA_UUID = "0000fff4-0000-1000-8000-00805f9b34fb"
 COMPANY_ID = 0xFFFF
 FRAME_LEN = 20
-PROTOCOL = 3
+PROTOCOL = 5
 
 # Commands (bms_telemetry.h). Each is four bytes; the ACK frame 0xA6 answers it.
 THRESHOLD_FIELDS = ("covTripMv", "covClearMv", "cuvTripMv", "cuvClearMv", "covDelayMs", "cuvDelayMs",
