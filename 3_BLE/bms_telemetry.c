@@ -322,6 +322,7 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
         case BMS_TLM_FRAME_CELLS_B:
             BmsTlm_PackCells(r, 8u, 6u, &out[2]);           /* [2..13] cells 9..14, mV: 6 x 2 = 12 bytes */
             BmsTlm_Put16(&out[14], (uint16_t)r->dieTempDc); /* [14..15] die temperature, 0.1 degC signed */
+            
             BmsTlm_Put16(&out[16], r->batteryStatus);       /* [16..17] Battery Status (0x12)            */
             BmsTlm_Put16(&out[18], r->alarmStatus);         /* [18..19] Alarm Status (0x62)              */
             break;
@@ -347,8 +348,10 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
             /* [6..7] delta V = max - min, mV, 0..65535 */
             BmsTlm_Put16(&out[6], (uint16_t)((delta < 0) ? 0 : ((delta > 65535) ? 65535 : delta)));
             BmsTlm_Put32(&out[8], r->afeCellSumMv);    /* [8..11] AFE sum of cells, mV        */
+            
             BmsTlm_Put32(&out[12], r->cellStatsCycle); /* [12..15] cycle of these, 0 = none  */
             out[16] = flags | 4u;                      /* bit2: valid-step counter present */
+            
             BmsTlm_Put16(&out[17], (uint16_t)r->model.steps);
             out[19] = (uint8_t)(r->model.steps >> 16); /* low 24 bits of valid steps */
             break;
@@ -357,8 +360,10 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
         case BMS_TLM_FRAME_INPUTS:
             /* CC2340R53 uses little-endian IEEE binary32. Report the actual wrapper inputs. */
             memcpy(&out[2], &r->model.meanV, 4);
+           
             memcpy(&out[6], &r->model.socInputV, 4);
             memcpy(&out[10], &r->model.chartSlope, 4);
+           
             BmsTlm_Put16(&out[14], r->model.chartVoltage100uV);
             BmsTlm_Put16(&out[16], r->model.intervalTicks);
             out[18] = r->model.batteryState | (r->model.ready ? 0x40u : 0u) | (r->model.sampleValid ? 0x80u : 0u);
@@ -371,14 +376,17 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
             out[2] = r->safety[1];                    /* [2] Safety Status A                   */
             out[3] = r->safety[3];                    /* [3] Safety Status B                   */
             out[4] = r->safety[5];                    /* [4] Safety Status C                   */
+            
             out[5] = r->state;                        /* [5] engine state (BmsAfe_State)       */
             out[6] = r->lastError;                    /* [6] last error (BmsAfe_Error)         */
             out[7] = r->configFlags;                  /* [7] bit0 applied, bit1 verified       */
+            
             BmsTlm_Put16(&out[8], r->appliedCrc);     /* [8..9] thresholds CRC on the AFE      */
             BmsTlm_Put16(&out[10], bmsTlm_storedCrc); /* [10..11] thresholds CRC stored in NV  */
             out[12] = (uint8_t)bmsTlm_source;         /* [12] thresholds source                */
             out[13] = r->busRecoveries;               /* [13] I2C driver reopens (saturating)  */
             /* [14..15] failed transactions, saturating at 16 bits */
+            
             BmsTlm_Put16(&out[14], (uint16_t)((r->readsFailed > 65535u) ? 65535u : r->readsFailed));
             BmsTlm_Put16(&out[16], (uint16_t)uptimeS);         /* [16..17] uptime s, low half  */
             BmsTlm_Put16(&out[18], (uint16_t)(uptimeS >> 16)); /* [18..19] uptime s, high half */
@@ -399,11 +407,13 @@ static void BmsTlm_BuildMemory(void)
     vTaskGetInfo(NULL, &task, pdTRUE, eRunning);                           /* with its stack high-water mark */
     bmsTlm_dataValue[0] = BMS_TLM_FRAME_MEMORY;                            /* [0] 0xA8                   */
     bmsTlm_dataValue[1] = bmsTlm_setSeq;                                   /* [1] set sequence           */
+    
     BmsTlm_Put32(&bmsTlm_dataValue[2], xPortGetFreeHeapSize());            /* [2..5] free heap, bytes        */
     BmsTlm_Put32(&bmsTlm_dataValue[6], xPortGetMinimumEverFreeHeapSize()); /* [6..9] lowest free heap ever   */
     /* [10..11] BLE task stack never used, bytes (words x 4) */
     BmsTlm_Put16(&bmsTlm_dataValue[10], (uint16_t)(task.usStackHighWaterMark * sizeof(StackType_t)));
     BmsTlm_Put16(&bmsTlm_dataValue[12], bmsTlm_disconnects);    /* [12..13] disconnects since boot   */
+    
     bmsTlm_dataValue[14] = bmsTlm_lastReason;                   /* [14] last GAP reason              */
     bmsTlm_dataValue[15] = BmsUsage_StorageStatus();            /* [15] usage storage status         */
     BmsTlm_Put32(&bmsTlm_dataValue[16], PMCTLGetResetReason()); /* [16..19] PMCTL reset reason, raw  */
@@ -920,11 +930,14 @@ static void BmsTlm_Service(void)
             bmsTlm_dataValue[4] = cfg.state;                                          /* [4] idle/editing/awaiting   */
             bmsTlm_dataValue[5] = cfg.result;                                         /* [5] last result             */
             bmsTlm_dataValue[6] = cfg.source;                                         /* [6] NVM / defaults          */
+            
             bmsTlm_dataValue[7] = cfg.secondsLeft;                                    /* [7] to confirm with SW1     */
             BmsTlm_Put32(&bmsTlm_dataValue[8], cfg.sequence);                         /* [8..11] NV generation       */
+            
             BmsTlm_Put16(&bmsTlm_dataValue[12], cfg.crc);                             /* [12..13] CRC of the record  */
             BmsTlm_Put16(&bmsTlm_dataValue[14], (uint16_t)sizeof(BmsConfig));         /* [14..15] 152               */
             bmsTlm_dataValue[16] = (uint8_t)BMS_TLM_CFG_PARTS;                        /* [16] 10 parts follow        */
+            
             bmsTlm_dataValue[17] = (BmsConfig_Live()->password[0] != '\0') ? 1u : 0u; /* [17] password set */
             bmsTlm_dataValue[18] = (uint8_t)BMS_CFG_SHUNT_CAL_ENABLE;                 /* [18] shunt cal writable     */
             bmsTlm_dataValue[19] = (uint8_t)BMS_CFG_VERSION;                          /* [19] record version         */
@@ -937,12 +950,16 @@ static void BmsTlm_Service(void)
             bmsTlm_dataValue[5] = (uint8_t)BMS_FW_VERSION_MINOR;            /* [5] minor                */
             bmsTlm_dataValue[6] = (uint8_t)BMS_FW_VERSION_PATCH;            /* [6] patch                */
             bmsTlm_dataValue[7] = (uint8_t)BMS_TLM_PROTOCOL;                /* [7] protocol version     */
+           
             BmsTlm_Put16(&bmsTlm_dataValue[8], reading.deviceNumber);       /* [8..9] AFE device number */
             BmsTlm_Put16(&bmsTlm_dataValue[10], bmsTlm_thresholds.cellMap); /* [10..11] cell map        */
+            
             bmsTlm_dataValue[12] = reading.configFlags;                     /* [12] applied / verified  */
             bmsTlm_dataValue[13] = reading.reg12Config;                     /* [13] REG12 Config        */
+            
             BmsTlm_Put16(&bmsTlm_dataValue[14], reading.appliedCrc);        /* [14..15] CRC on the AFE  */
             BmsTlm_Put16(&bmsTlm_dataValue[16], bmsTlm_storedCrc);          /* [16..17] CRC stored      */
+            
             bmsTlm_dataValue[18] = (uint8_t)bmsTlm_source;                  /* [18] thresholds source   */
             bmsTlm_dataValue[19] = reading.state;                           /* [19] engine state        */
         }
@@ -988,10 +1005,15 @@ static void BmsTlm_Service(void)
         BmsTlm_Put16(&bmsTlm_dataValue[2], adv.published);          /* [2..3] advertising loads accepted */
         BmsTlm_Put16(&bmsTlm_dataValue[4], adv.failures);           /* [4..5] refused                    */
         BmsTlm_Put16(&bmsTlm_dataValue[6], adv.reenables);          /* [6..7] re-enabled after a refusal */
+        
         bmsTlm_dataValue[8] = adv.lastStatus;                       /* [8] last refusal status           */
+        
         bmsTlm_dataValue[9] = adv.attached;                         /* [9] advertising set known         */
+        
         bmsTlm_dataValue[10] = (uint8_t)BMS_ADV_FORMAT_VERSION;     /* [10] advertising format (2)       */
+        
         bmsTlm_dataValue[11] = (uint8_t)BMS_FAULT_LOG_DEPTH;        /* [11] fault log slots (44)         */
+        
         BmsTlm_Put16(&bmsTlm_dataValue[12], bmsTlm_guard.requests); /* [12..13] stalled-link drops       */
         bmsTlm_dataValue[14] = bmsTlm_guard.lastStatus;             /* [14] last drop status, 0xFF none  */
         {
@@ -1096,13 +1118,19 @@ static void BmsTlm_Service(void)
         bmsTlm_modelDue = false;
         bmsTlm_ntcDue = true;                                         /* 0xAA next                  */
         bmsTlm_dataValue[0] = BMS_TLM_FRAME_MODEL;                    /* [0] 0xA9                   */
+       
         bmsTlm_dataValue[1] = bmsTlm_setSeq;                          /* [1] set sequence           */
         bmsTlm_dataValue[2] = reading.model.socPercent;               /* [2] SOC %                  */
+       
         bmsTlm_dataValue[3] = reading.model.estimatorState;           /* [3] estimator state        */
         bmsTlm_dataValue[4] = reading.model.batteryState;             /* [4] chart state            */
+       
         bmsTlm_dataValue[5] = reading.model.ready;                    /* [5] 20 valid samples seen  */
+       
         BmsTlm_Put32(&bmsTlm_dataValue[6], reading.cycles);           /* [6..9] sample cycle        */
+      
         BmsTlm_Put32(&bmsTlm_dataValue[10], BmsCore_AlertEdges());    /* [10..13] ALERT edges       */
+      
         BmsTlm_Put16(&bmsTlm_dataValue[14], BmsCore_ButtonSeconds()); /* [14..15] SW1 held, s       */
         BmsTlm_Put32(&bmsTlm_dataValue[16], BmsUsage_Seconds());      /* [16..19] usage seconds     */
     }
@@ -1202,9 +1230,13 @@ uint8_t BmsTelemetry_Start(const BmsThresholds *thresholds, BmsThresholds_Source
     BmsUsage_Start(RTCGet48BitTime8Us());      /* usage counter from NV               */
     BmsFaultLog_Init(BmsCore_UptimeSeconds()); /* find the newest fault record        */
     (void)BmsConfig_Load();                    /* configuration record (or defaults)  */
+    
     BmsTlm_ApplyName();                        /* its name: GAP + scan response       */
+    
     bmsTlm_thresholds = *thresholds;
+    
     bmsTlm_source = source;
+    
     bmsTlm_storedCrc = BmsThresholds_Crc(thresholds);
     BmsLinkGuard_Init(&bmsTlm_guard);
 
