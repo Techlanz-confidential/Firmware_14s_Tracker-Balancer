@@ -19,6 +19,8 @@
 #include DeviceFamily_constructPath(driverlib/rtc.h)
 /* clang-format on */
 #include <ti/drivers/dpl/HwiP.h> /* short critical sections with the GATT callback */
+#include <ti/drivers/GPIO.h>
+#include "ti_drivers_config.h"
 #include <string.h>              /* memcpy, memset, strlen                         */
 
 #include "ti/ble/stack_util/icall/app/icall.h"
@@ -166,6 +168,8 @@ static uint8_t bmsTlm_healthCount = 3u;     /* send slow pages after the first H
 static bool bmsTlm_modelDue;                /* 0xA9 next                                   */
 static bool bmsTlm_ntcDue;                  /* 0xAA next                                   */
 static bool bmsTlm_faultMapDue;             /* 0xAB next                                   */
+static bool bmsTlm_benchDue;
+static bool bmsTlm_mosHigh = true;
 static bool bmsTlm_modelCycDue;             /* 0xB1 next (after 0xAB)                      */
 static bool bmsTlm_liveStatusNext;          /* no AFE reading yet: live 0xA3 next, else 0xA7 */
 static uint8_t bmsTlm_txAttemptsLeft;       /* retries left for the current frame          */
@@ -201,6 +205,7 @@ static void BmsTlm_ResetStream(void)
     bmsTlm_modelDue = false;
     bmsTlm_ntcDue = false;
     bmsTlm_faultMapDue = false;
+    bmsTlm_benchDue = false;
     bmsTlm_modelCycDue = false;
     bmsTlm_healthCount = 3u;
     bmsTlm_infoDue = false;
@@ -430,8 +435,7 @@ static void BmsTlm_BuildHealth(uint32_t cycles)
     BmsTlm_Put32(&bmsTlm_dataValue[2], ms);                   /* [2..5] uptime ms                      */
     BmsTlm_Put32(&bmsTlm_dataValue[6], cycles);               /* [6..9] completed AFE cycles           */
     BmsTlm_Put32(&bmsTlm_dataValue[10], BmsCore_PeakSwiUs()); /* [10..13] longest SWI pass, us         */
-    /* [14..15] simulated current 0..999 mA from the RTC (diagnostic only, no input to anything) */
-    BmsTlm_Put16(&bmsTlm_dataValue[14], (uint16_t)((RTCGet32BitTime8Us() / 12500u) % 1000u));
+    BmsTlm_Put16(&bmsTlm_dataValue[14], 0u); /* reserved */
 }
 
 /* 0xA4: fields 0..8 at [2..19] (9 x 2 = 18 bytes, the frame is full);
@@ -665,6 +669,15 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
 
             bmsTlm_infoDue = true; /* 0xAD follows the ACK */
 
+            return BMS_TLM_OK;
+
+        case 0x1Bu: /* DIO23 MOS_SW */
+            if (cmd[1] > 1u || cmd[2] || cmd[3])
+            {
+                return BMS_TLM_ERR_RANGE;
+            }
+            GPIO_write(CONFIG_GPIO_MOS_SW, cmd[1]);
+            bmsTlm_mosHigh = cmd[1] != 0u;
             return BMS_TLM_OK;
 
         case BMS_TLM_CMD_REG2:
@@ -1061,8 +1074,19 @@ static void BmsTlm_Service(void)
         bmsTlm_thrSecond = (bmsTlm_thrSecond == false);
         bmsTlm_sendThr = bmsTlm_thrSecond; /* done after THR_B */
     }
+    else if (bmsTlm_benchDue)
+    {
+        bmsTlm_benchDue = false;
+        bmsTlm_dataValue[0] = 0xB3u;
+        bmsTlm_dataValue[1] = bmsTlm_setSeq;
+        BmsTlm_Put32(&bmsTlm_dataValue[2], reading.model.socGained);
+        BmsTlm_Put16(&bmsTlm_dataValue[6], (uint16_t)reading.cc2Raw);
+        bmsTlm_dataValue[8] = reading.cc2Unit;
+        bmsTlm_dataValue[9] = bmsTlm_mosHigh;
+    }
     else if (bmsTlm_modelCycDue == true) /* 0xB1: after 0xAB */
     {
+        bmsTlm_benchDue = true;
         bmsTlm_modelCycDue = false;
         bmsTlm_dataValue[0] = BMS_TLM_FRAME_MODEL_CYC;                        /* [0] 0xB1                     */
         bmsTlm_dataValue[1] = bmsTlm_setSeq;                                  /* [1] set sequence             */

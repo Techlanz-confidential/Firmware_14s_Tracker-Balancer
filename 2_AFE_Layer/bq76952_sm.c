@@ -957,6 +957,7 @@ static bool Afe_ProbeOp(uint8_t index, Afe_Op *op)
             /* Stack voltage units; configuration cannot be read when SEALED. */
             if ((afe_work.batteryStatus & AFE_BATT_SEC_MASK) == AFE_BATT_SEC_SEALED) /* keep the default */
             {
+                afe_work.cc2Unit = 0u; /* userA scale unavailable */
                 return false;
             }
 
@@ -1070,7 +1071,7 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
 
             return true;
         case 2u: /* Stack voltage (0x34), 2 bytes in user units */
-            Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_STACK, 2u);
+            Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_STACK, 8u);
 
             return true;
         case 3u: /* Alarm Status (0x62), 2 bytes */
@@ -1420,6 +1421,7 @@ static void Afe_Absorb(void)
             }
             else /* DA Configuration: USER_VOLTS_CV picks 10 mV or 1 mV stack units */
             {
+                afe_work.cc2Unit = 1u + (afe_rx[0] & 3u);
                 afe_stackUnitMv = ((afe_rx[0] & AFE_DA_USER_VOLTS_CV) != 0u) ? 10u : 1u;
             }
 
@@ -1439,6 +1441,8 @@ static void Afe_Absorb(void)
 
                     break;
                 case 2u: /* stack voltage in user units */
+                    /* Burst 0x34..0x3B ends with signed CC2 Current. */
+                    afe_work.cc2Raw = (int16_t)Afe_U16(&afe_rx[6]);
                     afe_work.stackMv = (uint32_t)Afe_U16(afe_rx) * afe_stackUnitMv;
                     break; /* user-volts */
                 case 3u:   /* Alarm Status (cleared by op 8 if non-zero) */

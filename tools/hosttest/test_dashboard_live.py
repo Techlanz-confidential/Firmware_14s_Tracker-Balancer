@@ -33,7 +33,10 @@ def main():
         assert panel.temperature.get("AFE die") == "24.7 °C"
         panel.receive(struct.pack("<BBIIIHI", 0xA7, 0, 1000, 150, 90, 221, 0))
         assert panel.pack_values.get("AFE cycles") == "150"
-        assert panel.pack_values.get("Simulated current") == "221 mA"
+        panel.receive(struct.pack("<BBIhBB10x", 0xB3, 0, 126, -221, 2, 1))
+        assert panel.pack_values.get("CC2 current") == "-221 mA"
+        assert panel.pack_values.get("Partial cycles") == "—"
+        assert panel.pack_values.get("DIO23") == "High"
         assert panel.board.get("MCU uptime") == "1 s"
         ms, received = panel.uptime_anchor
         panel.uptime_anchor = ms, received - 1.1
@@ -57,7 +60,12 @@ def main():
         assert row["cell_14_mv"] == "3714" and row["input_seq"] == row["cell_set_seq"] == "255"
         assert row["raw_hex"] == inputs.hex() and row["uptime_ms"] == "1000"
         cycles = struct.pack("<BBffIIBB", 0xB1, 7, 3.0, 12.5, 98765, 4321, 1, 1)
+        panel.receive(struct.pack("<BBffIIBB", 0xB1, 6, 2, 0.25, 100, 100, 1, 1))
+        assert panel.pack_values.get("Partial cycles") == "0.005"
+        panel.receive(struct.pack("<BBffIIBB", 0xB1, 6, 3, 50, 200, 200, 2, 1))
+        assert panel.pack_values.get("Partial cycles") == "0.000"
         panel.receive(cycles)
+        assert panel.pack_values.get("Partial cycles") == "0.250"
         assert panel.pack_values.get("MATLAB cycle count") == "3 · capacity sum 12.5 / 50"
         assert panel.pack_values.get("Model steps") == "98765"
         capture.write("board", "notification", capture.snapshot(panel, []), frame=p.decode(cycles))

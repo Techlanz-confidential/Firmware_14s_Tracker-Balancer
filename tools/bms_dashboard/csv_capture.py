@@ -14,7 +14,7 @@ LIVE_FIELDS = (
     "matlab_cycle_afe_cycle input_seq input_chart_state input_ready last_charge_exit "
     "afe_max_mv afe_min_mv afe_delta_mv afe_cell_sum_mv cell_stats_cycle cell_delta_valid "
     "soc estimator battery_state chart_label model_ready model_cycle alert_edges button_seconds usage_seconds "
-    "uptime_ms cycles peak_us simulated_ma notify_failures usage_status heap_free heap_min stack_min "
+    "uptime_ms cycles peak_us partial_cycles cc2_ma dio23 notify_failures usage_status heap_free heap_min stack_min "
     "drops disconnect_reason reset_register epoch thermistors peripheral_faults ntc_mask ntc_cycle"
 ).split()
 NTC_PINS = ("TS1", "TS2", "TS3", "CFETOFF", "DFETOFF", "DCHG")

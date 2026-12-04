@@ -24,6 +24,9 @@ real32_T rtasw_batt_soc_volt_based_est_e; /* estimator enable (1.0 = run)      *
 static uint32_t lastTick;   /* 10 ms tick of the previous reading                 */
 static uint32_t lastPeriod; /* reading period (ticks) of the previous reading     */
 static uint16_t lastMap;    /* cell map of the previous reading                   */
+static uint32_t socGained;
+static uint8_t previousSoc;
+static bool socBaseline;
 static uint8_t warmup;      /* readings since the last re-seed, saturates at 20   */
 static float history[2];    /* the two previous mean voltages (median filter)    */
 static bool started;        /* generated models initialised                       */
@@ -63,6 +66,7 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
         return;
     }
 
+    result->socGained = socGained;
     result->ready = 0; /* not ready until this reading proves valid */
     result->sampleValid = false;
     result->steps = validSteps;
@@ -128,6 +132,7 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
         rtDW_l.Diff = 0.0F;                     /* no step                                */
         rtVxx_asw_filtered_voltage = mean;      /* chart input: filtered voltage          */
         rtVxx_asw_filtered_voltage_deri = 0.0F; /* chart input: slope 0 (no charge/load)  */
+        socBaseline = false;
         history[0] = history[1] = mean;         /* median filter history                  */
         warmup = 0;                             /* 20 readings before results count       */
     }
@@ -169,6 +174,16 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     result->lastChargeExit = lastChargeExit;
     result->ready = (uint8_t)(warmup >= 20u);         /* SOC trusted after 20 readings  */
     result->socPercent = rtVnx_asw_soc_percent;       /* generated SOC output, 0..100   */
+    if (result->ready)
+    {
+        if (socBaseline && result->socPercent > previousSoc)
+        {
+            socGained += result->socPercent - previousSoc;
+        }
+        previousSoc = result->socPercent;
+        socBaseline = true;
+        result->socGained = socGained;
+    }
     result->estimatorState = rtVnx_asw_soc_est_state; /* generated estimator state      */
     result->batteryState = rtVnx_asw_batt_stt;        /* generated chart state (0..12)  */
     result->cycleCount = rtVxx_asw_cycle_count;       /* generated cycle count output   */

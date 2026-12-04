@@ -44,12 +44,19 @@ def decode(frame, state):
                      input_seq=seq, input_chart_state=flags & 0x0F, input_ready=bool(flags & 0x40),
                      last_charge_exit=exit_reason)
         return f"Model input {model_input:.6f} V · step {ticks * 10} ms" if valid else "Model sample invalid"
+    if kind == 0xB3:
+        gained, raw, unit, high = struct.unpack_from("<IhBB", frame, 2)
+        current = raw * (0.1, 1, 10, 100)[unit - 1] if 1 <= unit <= 4 else None
+        display = f"{current:g} mA" if current is not None else f"{raw} counts (scale unknown)"
+        state.update(soc_gained_pct=gained, cc2_ma=current, cc2_display=display, dio23="High" if high else "Low")
+        return f"SOC gained {gained}% | CC2 {display} | DIO23 {state['dio23']}"
     if kind == 0xB1:
         # MATLAB V003 cycle_count chart: count, capacity sum (+0.25 per SOC % change, a cycle at 50).
         count, capacity, steps, cycle, chart, flags = struct.unpack_from("<ffIIBB", frame, 2)
-        state.update(matlab_cycle_count=count, matlab_capacity_sum=capacity, model_steps=steps,
+        partial = capacity / 50 if chart == 1 else 0.0  # reset state retains the previous sum
+        state.update(partial_cycles=partial, matlab_cycle_count=count, matlab_capacity_sum=capacity, model_steps=steps,
                      matlab_cycle_afe_cycle=cycle, matlab_cycle_state=chart, matlab_cycle_valid=bool(flags & 1))
-        return f"MATLAB cycle count {count:g} · capacity sum {capacity:g}/50 · model steps {steps}"
+        return f"MATLAB partial cycles {partial:.3f} · cycle count {count:g} · capacity sum {capacity:g}/50 · model steps {steps}"
     if kind == 0xAF:
         # AFE DASTATUS5: max/min cell, delta V, cell sum (read on the AFE's 1 s slow cycle).
         high, low, delta, total, cycle = struct.unpack_from("<hhHII", frame, 2)
@@ -117,11 +124,11 @@ def decode(frame, state):
         return (f"RTOS heap {free} B free, minimum {lowest} B | BLE app stack minimum {stack} B"
                 f" | disconnects {drops}, last reason {last} | reset register 0x{reset:08X}")
     if kind == 0xA7:
-        ms, cycles, peak, simulated, refused = struct.unpack_from("<IIIHI", frame, 2)
-        state.update(uptime_ms=ms, cycles=cycles, peak_us=peak, simulated_ma=simulated,
+        ms, cycles, peak, _, refused = struct.unpack_from("<IIIHI", frame, 2)
+        state.update(uptime_ms=ms, cycles=cycles, peak_us=peak,
                      notify_failures=refused)
         return (f"MCU {ms} ms | completed AFE cycles {cycles} | peak SWI {peak} us"
-                f" | simulated current {simulated} mA | notification failures {refused}")
+                f" | notification failures {refused}")
     if kind == 0xA1:
         state["cells"] = list(struct.unpack_from("<8H", frame, 2))
         state["stack_mv"] = struct.unpack_from("<H", frame, 18)[0] * 10
