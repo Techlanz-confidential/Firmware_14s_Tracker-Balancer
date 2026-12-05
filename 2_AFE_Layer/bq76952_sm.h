@@ -165,13 +165,19 @@ typedef enum
 #define BMS_AFE_CFG_VERIFIED (1u << 1) /**< Every byte read back as written.        */
 
 /*
- * Current-sense shunt across SRP/SRN, in micro-ohm: 0.12 mOhm. The engine writes
+ * Current-sense shunt across SRP/SRN, in micro-ohm, as the AFE effectively sees
+ * it: 67 uOhm, one-point calibration on the bench (2026-12-05). Fitted: two
+ * Littelfuse SSA3921L0M30FWR (0.3 mOhm) in parallel; 4.4 mV measured at J5 at
+ * 40.6 A (clamp), yet 0.12 mOhm gave -22.74 A: 120 x 22.74 / 40.6 = 67.2 uOhm.
+ * The value absorbs whatever loses signal between the shunt and SRP/SRN (still
+ * to be measured across C23); recalibrate when the board or shunt changes.
+ * The engine writes
  * CC Gain = 7.4768 / Rsense(mOhm) and Capacity Gain = CC Gain x 298261.6178 to
  * AFE RAM (TRM SLUUBY2B 13.2.2.1-2) and USER_AMPS = 10 mA, so CC2 Current
  * (cc2Raw x cc2Unit) is the real current up to +-327 A in 10 mA steps.
  */
 #ifndef BMS_AFE_SHUNT_UOHM
-#define BMS_AFE_SHUNT_UOHM (120u)
+#define BMS_AFE_SHUNT_UOHM (67u)
 #endif
 
 /** One finished measurement cycle (published by bms_core.c). */

@@ -34,7 +34,7 @@
 #define CFG_PACK_OFFSET_MV       (10)
 #define CFG_SHUNT_MIN            (100u)
 #define CFG_SHUNT_MAX            (10000u)
-#define CFG_SHUNT_DEFAULT        (1200u) /* 120 uOhm = BMS_AFE_SHUNT_UOHM (bq76952_sm.h) */
+#define CFG_SHUNT_DEFAULT        (670u)  /* 67 uOhm = BMS_AFE_SHUNT_UOHM (bq76952_sm.h), calibrated */
 #define CFG_NTC_R25_MIN          (1000u)
 #define CFG_NTC_R25_MAX          (50000u)
 #define CFG_NTC_OFFSET_C         (20)
