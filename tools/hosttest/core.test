@@ -105,11 +105,18 @@ int main(void)
     BmsCore_RequestCharge(true); assert(!mosHigh);
     reading.channelMv[0] = 4211; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     reading.channelMv[0] = 4210; cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    reading.ntcDc[0] = 600; reading.ntcDc[2] = 100;
-    cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-    reading.ntcDc[0] = 500; reading.ntcDc[2] = 199;
-    cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-    reading.ntcDc[2] = 200; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    for (unsigned i = 1; i < 6; ++i) reading.ntcDc[i] = (i % 2) ? 600 : 100;
+    cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.ntcDc[0] = -450; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.ntcDc[0] = 1400; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.ntcDc[0] = 600; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    reading.ntcDc[0] = 1400; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    reading.ntcDc[0] = 501; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    reading.ntcDc[0] = 500; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.ntcDc[0] = 100; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    reading.ntcDc[0] = -450; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    reading.ntcDc[0] = 199; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    reading.ntcDc[0] = 200; cycleDone = true; swiFn(0, 0); assert(mosHigh);
     reading.safety[1] = 0x10; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     reading.safety[1] = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
 

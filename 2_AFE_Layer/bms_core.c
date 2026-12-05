@@ -293,8 +293,9 @@ bool BmsCore_ChargeHigh(void)
 
 static void Core_CheckCharge(const BmsAfe_Reading *r)
 {
-    static bool overVoltage, hot, cold;
-    int16_t highest = 0, hottest = INT16_MIN, coldest = INT16_MAX;
+    static bool overVoltage;
+    static bool hot, cold;
+    int16_t highest = 0;
     bool valid = r->cellMap != 0u && r->ntcMeasured;
 
     for (unsigned i = 0; i < BMS_AFE_CHANNELS; ++i)
@@ -305,20 +306,16 @@ static void Core_CheckCharge(const BmsAfe_Reading *r)
             if (r->channelMv[i] > highest) highest = r->channelMv[i];
         }
     }
-    for (unsigned i = 0; i < 6u; ++i)
-    {
-        if (i == 1u) continue; /* TS2 is disabled on this board. */
-        if (r->ntcDc[i] > hottest) hottest = r->ntcDc[i];
-        if (r->ntcDc[i] < coldest) coldest = r->ntcDc[i];
-    }
     if (highest >= 4250) overVoltage = true;
     else if (valid && highest <= 4210) overVoltage = false;
-    if (r->ntcMeasured)
+    /* TS1 is the only fitted charge thermistor. Open/short readings hold its state. */
+    int16_t ts1Dc = r->ntcDc[0];
+    if (r->ntcMeasured && ts1Dc > -450 && ts1Dc < 1400)
     {
-        if (hottest >= 600) hot = true;
-        else if (hottest <= 500) hot = false;
-        if (coldest <= 100) cold = true;
-        else if (coldest >= 200) cold = false;
+        if (ts1Dc >= 600) hot = true;
+        else if (ts1Dc <= 500) hot = false;
+        if (ts1Dc <= 100) cold = true;
+        else if (ts1Dc >= 200) cold = false;
     }
 
     /* Safety Status A bit 4 is the AFE charge-overcurrent fault. */
