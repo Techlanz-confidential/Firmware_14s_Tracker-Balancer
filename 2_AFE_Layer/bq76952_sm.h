@@ -177,7 +177,7 @@ typedef enum
  * (cc2Raw x cc2Unit) is the real current up to +-327 A in 10 mA steps.
  */
 #ifndef BMS_AFE_SHUNT_UOHM
-#define BMS_AFE_SHUNT_UOHM (67u)
+#define BMS_AFE_SHUNT_UOHM (110u)
 #endif
 
 /** One finished measurement cycle (published by bms_core.c). */

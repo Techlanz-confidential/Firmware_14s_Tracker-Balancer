@@ -54,6 +54,10 @@ void BmsCore_SetConnected(bool connected);
 /* True after the sampling timer has been constructed. */
 bool BmsCore_IsRunning(void);
 
+/* DIO23 High allows charge. A manual allow remains subject to protection. */
+void BmsCore_RequestCharge(bool allow);
+bool BmsCore_ChargeHigh(void);
+
 /** @brief Milliseconds since BmsCore_Start (10 ms resolution). */
 uint32_t BmsCore_UptimeMs(void);
 uint32_t BmsCore_UptimeSeconds(void);

@@ -42,6 +42,8 @@ int osal_snv_write(unsigned id, osalSnvLen_t n, void *d) { (void)id; (void)n; (v
 static GPIO_CallbackFxn buttonFn, alertFn;
 static GPIO_PinConfig alertConfig = 0x1234;   /* "SysConfig" setting */
 static bool alertIntOn = true;
+static bool mosHigh;
+void GPIO_write(unsigned pin, unsigned level) { assert(pin == CONFIG_GPIO_MOS_SW); mosHigh = level; }
 static unsigned buttonLevel = 1;
 unsigned GPIO_read(unsigned pin) { return pin == CONFIG_GPIO_PUSH_IN ? buttonLevel : 1; }
 void GPIO_setCallback(unsigned pin, GPIO_CallbackFxn f)
@@ -92,6 +94,22 @@ int main(void)
     BmsThresholds t;
     BmsThresholds_Defaults(&t);
     assert(BmsCore_Start(&t) && active && period == 10000u && buttonFn != NULL);
+
+    reading.cellMap = 1;
+    reading.ntcMeasured = true;
+    for (unsigned i = 0; i < 6; ++i) reading.ntcDc[i] = 250;
+    reading.channelMv[0] = 4250;
+    cycleDone = true; swiFn(0, 0);
+    BmsCore_RequestCharge(true); assert(!mosHigh);
+    reading.channelMv[0] = 4211; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    reading.channelMv[0] = 4210; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.ntcDc[0] = 600; reading.ntcDc[2] = 100;
+    cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    reading.ntcDc[0] = 500; reading.ntcDc[2] = 199;
+    cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    reading.ntcDc[2] = 200; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.safety[1] = 0x10; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    reading.safety[1] = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
     /* Awake: a 10 ms tick, uptime from system time. */
     runTo(1000000u);

@@ -298,13 +298,11 @@ bmsBuzzer.$name = "CONFIG_GPIO_BUZZER";
 bmsBuzzer.mode = "Output";
 bmsBuzzer.initialOutputState = "Low";
 bmsBuzzer.gpioPin.$assign = "DIO7_A0_AR-";
-/* DIO23 (MOS_SW): held High from power-up (user, 2026-12-05). BLE command 0x1B
- * can still switch it (RAM only, a reset returns it to High). Schematic notes:
- * DIO23 -> R56 -> MOS_SW -> Q3 2N7002 -> Q2 IRF7324 on Cell1+, high = ON. */
+/* DIO23 Low cuts charging until the first valid protection sample. */
 const bmsMosSw = bmsGpio.addInstance();
 bmsMosSw.$name = "CONFIG_GPIO_MOS_SW";
 bmsMosSw.mode = "Output";
-bmsMosSw.initialOutputState = "High";
+bmsMosSw.initialOutputState = "Low";
 bmsMosSw.gpioPin.$assign = "DIO23_A8";
 /* DIO10 -> R46 1k -> EN (J2 pin 18, cell terminal connector). Function not
  * shown on the sheets: defined low by the internal pull-down, never driven
