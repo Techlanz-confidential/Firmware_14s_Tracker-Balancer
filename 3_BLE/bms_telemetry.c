@@ -173,7 +173,6 @@ static bool bmsTlm_benchDue;
 #if BMS_AFE_OTP_PROVISION
 static bool bmsTlm_otpDue;                  /* 0xB2 next (after 0xB3), provisioning images  */
 #endif
-static bool bmsTlm_mosHigh = true; /* DIO23 boots High (SysConfig) and is held High; 0x1B can change it */
 static bool bmsTlm_modelCycDue;             /* 0xB1 next (after 0xAB)                      */
 static bool bmsTlm_liveStatusNext;          /* no AFE reading yet: live 0xA3 next, else 0xA7 */
 static uint8_t bmsTlm_txAttemptsLeft;       /* retries left for the current frame          */
@@ -689,13 +688,12 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
 
             return BMS_TLM_OK;
 
-        case 0x1Bu: /* DIO23 charge cut-off: 0x1B 1 High = cut charging, 0x1B 0 Low = allow */
+        case 0x1Bu: /* DIO23 charge cut-off: 0x1B 1 High requests charging, 0 Low cuts off */
             if (cmd[1] > 1u || cmd[2] || cmd[3])
             {
                 return BMS_TLM_ERR_RANGE;
             }
-            GPIO_write(CONFIG_GPIO_MOS_SW, cmd[1]);
-            bmsTlm_mosHigh = cmd[1] != 0u;
+            BmsCore_RequestCharge(cmd[1] != 0u);
             return BMS_TLM_OK;
 
         case BMS_TLM_CMD_REG2:
@@ -1127,7 +1125,7 @@ static void BmsTlm_Service(void)
         BmsTlm_Put32(&bmsTlm_dataValue[2], reading.model.socGained);
         BmsTlm_Put16(&bmsTlm_dataValue[6], (uint16_t)reading.cc2Raw);
         bmsTlm_dataValue[8] = reading.cc2Unit;
-        bmsTlm_dataValue[9] = bmsTlm_mosHigh;
+        bmsTlm_dataValue[9] = BmsCore_ChargeHigh();
     }
     else if (bmsTlm_modelCycDue == true) /* 0xB1: after 0xAB */
     {

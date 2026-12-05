@@ -36,8 +36,8 @@ def cc2_text(current_ma):
 
 
 def dio23_text(high):
-    """DIO23 charge cut-off: boots Low (charging allowed), High cuts charging."""
-    return "High · charging cut off" if high else "Low · charging allowed"
+    """DIO23 charge cut-off: High allows charging, Low cuts charging."""
+    return "High · charging allowed" if high else "Low · charging cut off"
 
 
 def decode(frame, state):

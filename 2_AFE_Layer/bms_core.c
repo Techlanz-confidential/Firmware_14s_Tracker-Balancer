@@ -268,6 +268,64 @@ static void Core_CellsReady(BmsAfe_Reading *sample, uint32_t tick)
     core_wakePending = core_wakePending && BmsChart_InSleep();
 }
 
+static bool chargeRequested = true;
+static bool chargeBlocked = true;
+static volatile bool chargeHigh;
+
+static void Core_ApplyCharge(void)
+{
+    chargeHigh = chargeRequested && !chargeBlocked;
+    GPIO_write(CONFIG_GPIO_MOS_SW, chargeHigh);
+}
+
+void BmsCore_RequestCharge(bool allow)
+{
+    uintptr_t key = HwiP_disable();
+    chargeRequested = allow;
+    Core_ApplyCharge();
+    HwiP_restore(key);
+}
+
+bool BmsCore_ChargeHigh(void)
+{
+    return chargeHigh;
+}
+
+static void Core_CheckCharge(const BmsAfe_Reading *r)
+{
+    static bool overVoltage, hot, cold;
+    int16_t highest = 0, hottest = INT16_MIN, coldest = INT16_MAX;
+    bool valid = r->cellMap != 0u && r->ntcMeasured;
+
+    for (unsigned i = 0; i < BMS_AFE_CHANNELS; ++i)
+    {
+        if (r->cellMap & (1u << i))
+        {
+            if (r->channelMv[i] <= 0) valid = false;
+            if (r->channelMv[i] > highest) highest = r->channelMv[i];
+        }
+    }
+    for (unsigned i = 0; i < 6u; ++i)
+    {
+        if (i == 1u) continue; /* TS2 is disabled on this board. */
+        if (r->ntcDc[i] > hottest) hottest = r->ntcDc[i];
+        if (r->ntcDc[i] < coldest) coldest = r->ntcDc[i];
+    }
+    if (highest >= 4250) overVoltage = true;
+    else if (valid && highest <= 4210) overVoltage = false;
+    if (r->ntcMeasured)
+    {
+        if (hottest >= 600) hot = true;
+        else if (hottest <= 500) hot = false;
+        if (coldest <= 100) cold = true;
+        else if (coldest >= 200) cold = false;
+    }
+
+    /* Safety Status A bit 4 is the AFE charge-overcurrent fault. */
+    chargeBlocked = !valid || overVoltage || hot || cold || (r->safety[1] & 0x10u);
+    Core_ApplyCharge();
+}
+
 static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
 {
     uint32_t start = HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U); /* SysTimer, 1 us: duration of this pass */
@@ -287,6 +345,7 @@ static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
 
     if (BmsAfe_Step(core_tick, Core_CellsReady) == true)
     {
+        Core_CheckCharge(BmsAfe_Latest());
         core_haveReading = true; /* GetReading may now copy */
 
         /* Chart in Sleep (wrapper reads its output) and no central: low power,
