@@ -33,6 +33,11 @@ def main():
         assert panel.temperature.get("AFE die") == "24.7 °C"
         panel.receive(struct.pack("<BBIIIHI", 0xA7, 0, 1000, 150, 90, 221, 0))
         assert panel.pack_values.get("AFE cycles") == "150"
+        assert panel.pack_values.get("CC2 current") == "+2.21 A"  # 0xA7 [14..15]: 221 x 10 mA, every set
+        panel.receive(struct.pack("<BBIIIhI", 0xA7, 0, 1000, 151, 90, -10000, 0))
+        assert panel.pack_values.get("CC2 current") == "-100.00 A"
+        panel.receive(struct.pack("<BBIIIhI", 0xA7, 0, 1000, 152, 90, -32768, 0))  # 0x8000: not measured
+        assert panel.pack_values.get("CC2 current") == "-100.00 A"  # last value kept
         panel.receive(struct.pack("<BBIhBB10x", 0xB3, 0, 126, -221, 2, 1))
         assert panel.pack_values.get("CC2 current") == "-221 mA"
         panel.receive(struct.pack("<BBIhBB10x", 0xB3, 0, 126, -9500, 3, 1))  # -95 A discharging, 10 mA units

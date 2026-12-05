@@ -177,6 +177,8 @@ class LivePanel(tk.Frame):
             self.pack_values.set("Cell sum (AFE)", s["cell_sum"])
         elif kind == 0xA7:
             self.pack_values.set("AFE cycles", str(s["cycles"]))
+            if int.from_bytes(raw[14:16], "little", signed=True) != -32768:  # current in every set (~2 s)
+                self.pack_values.set("CC2 current", s["cc2_display"])
             ms = s["uptime_ms"]
             if self.uptime_seconds_sample is not None:
                 # A7 milliseconds wrap after 49.7 days. A3 supplies full uptime seconds.

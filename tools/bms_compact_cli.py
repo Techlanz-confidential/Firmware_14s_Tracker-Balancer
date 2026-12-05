@@ -30,6 +30,11 @@ SOURCES = {0: "none", 1: "NVM", 2: "defaults", 3: "defaults (NOT stored)"}
 RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range", 4: "NVM write failed", 5: "unknown command"}
 
 
+def cc2_text(current_ma):
+    """Pack current, + charging: amps from 1 A up, else mA."""
+    return f"{current_ma / 1000:+.2f} A" if abs(current_ma) >= 1000 else f"{current_ma:+g} mA"
+
+
 def dio23_text(high):
     """DIO23 charge cut-off: boots Low (charging allowed), High cuts charging."""
     return "High · charging cut off" if high else "Low · charging allowed"
@@ -61,7 +66,7 @@ def decode(frame, state):
         gained, raw, unit, high = struct.unpack_from("<IhBB", frame, 2)
         current = raw * (0.1, 1, 10, 100)[unit - 1] if 1 <= unit <= 4 else None
         # CC2 Current: + charging; 10 mA userA after configuration (+-327 A, TRM Table 4-3).
-        display = (f"{current / 1000:+.2f} A" if abs(current) >= 1000 else f"{current:+g} mA") if current is not None else f"{raw} counts (scale unknown)"
+        display = cc2_text(current) if current is not None else f"{raw} counts (scale unknown)"
         state.update(soc_gained_pct=gained, cc2_ma=current, cc2_display=display, dio23=dio23_text(bool(high)))
         return f"SOC gained {gained}% | CC2 {display} | DIO23 {state['dio23']}"
     if kind == 0xB1:
@@ -138,10 +143,13 @@ def decode(frame, state):
         return (f"RTOS heap {free} B free, minimum {lowest} B | BLE app stack minimum {stack} B"
                 f" | disconnects {drops}, last reason {last} | reset register 0x{reset:08X}")
     if kind == 0xA7:
-        ms, cycles, peak, _, refused = struct.unpack_from("<IIIHI", frame, 2)
-        state.update(uptime_ms=ms, cycles=cycles, peak_us=peak,
-                     notify_failures=refused)
-        return (f"MCU {ms} ms | completed AFE cycles {cycles} | peak SWI {peak} us"
+        # [14..15]: pack current (CC2), signed 10 mA, + charging; 0x8000 = not measured (every ~2 s set).
+        ms, cycles, peak, current10, refused = struct.unpack_from("<IIIhI", frame, 2)
+        state.update(uptime_ms=ms, cycles=cycles, peak_us=peak, notify_failures=refused)
+        if current10 != -32768:
+            state.update(cc2_ma=current10 * 10, cc2_display=cc2_text(current10 * 10))
+        current = state["cc2_display"] if current10 != -32768 else "not measured yet"
+        return (f"MCU {ms} ms | completed AFE cycles {cycles} | peak SWI {peak} us | current {current}"
                 f" | notification failures {refused}")
     if kind == 0xA1:
         state["cells"] = list(struct.unpack_from("<8H", frame, 2))

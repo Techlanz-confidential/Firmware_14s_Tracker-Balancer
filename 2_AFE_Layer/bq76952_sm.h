@@ -75,7 +75,7 @@ typedef enum
  * OTP_WR_CHECK returns 0x80. Every result goes out in telemetry frame 0xB2.
  */
 #ifndef BMS_AFE_OTP_PROVISION
-#define BMS_AFE_OTP_PROVISION (2)
+#define BMS_AFE_OTP_PROVISION (0)
 #endif
 #if (BMS_AFE_OTP_PROVISION != 0) && (BMS_AFE_OTP_PROVISION != 1) && (BMS_AFE_OTP_PROVISION != 2)
 #error "BMS_AFE_OTP_PROVISION must be 0 (normal), 1 (trial) or 2 (burn)"

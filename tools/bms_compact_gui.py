@@ -251,6 +251,8 @@ class Monitor:
             self.rows["AFE cycles"].set(str(s["cycles"]))
             self.rows["Peak SWI"].set(f"{s['peak_us']} µs")
             self.rows["Notification failures"].set(str(s["notify_failures"]))
+            if int.from_bytes(bytes(data[14:16]), "little", signed=True) != -32768:  # current every set
+                self.rows["CC2 current"].set(s["cc2_display"])
         elif data[0] == 0xAB:
             self.rows["AFE fault map"].set(s["afe_fault_map"])
         elif data[0] == 0xB1:

@@ -20,7 +20,8 @@
  *                 3 out of range, 4 NVM write failed, 5 unknown command)
  *  0xA7 HEALTH  : [2..5] tick uptime ms, [6..9] completed AFE cycles at the
  *                 start of this set, [10..13] peak SWI elapsed us since boot,
- *                 [14..15] reserved (zero), [16..19]
+ *                 [14..15] pack current (AFE CC2), signed 10 mA, + charging,
+ *                 0x8000 = not measured yet (every set, ~2 s), [16..19]
  *                 notification API failures. Little endian.
  *                 Sent even if the AFE has never produced a sample.
  *  0xAF CELL_STATS: AFE cell extrema, delta and sum. With bit 2 of byte 16

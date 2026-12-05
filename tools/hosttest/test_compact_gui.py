@@ -22,6 +22,7 @@ try:
     health = struct.pack("<BBIIIHI", 0xA7, 2, 300000, 120, 83, 672, 9)
     monitor.receive(None, health)
     assert health.hex() in capture.getvalue()
+    assert monitor.rows["CC2 current"].get() == "+6.72 A"  # 0xA7 [14..15]: 672 x 10 mA
     monitor.receive(None, struct.pack("<BBIhBB10x", 0xB3, 0, 25, 672, 1, 0))
     assert monitor.rows["CC2 current"].get() == "+67.2 mA"
     monitor.receive(None, struct.pack("<BBIhBB10x", 0xB3, 0, 25, 10000, 3, 0))  # 10000 x 10 mA
