@@ -243,9 +243,9 @@ class Dashboard:
         board = Card(bottom, "Board configuration")
         board.grid(row=0, column=1, sticky="nsew", padx=8)
         self.board = KeyValues(board.body, ["Firmware", "AFE", "Settings on the AFE", "Thresholds",
-                                            "Advertising"])
+                                            "Advertising", "Regulator OTP"])
         self._button(board.body, "Read configuration", self.read_config).grid(
-            row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
+            row=len(self.board.values), column=0, columnspan=2, sticky="w", pady=(8, 0))
 
         log = Card(grid, "Fault log")
         log.grid(row=1, column=0, columnspan=2, sticky="nsew")
@@ -387,6 +387,13 @@ class Dashboard:
         self.last_frame = frame.received_monotonic if frame.received_monotonic is not None else time.monotonic()
         if frame.raw:
             self.live.receive(frame.raw, self.last_frame)
+        if len(frame.raw) == p.FRAME_LEN and frame.raw[0] == 0xB2:  # regulator OTP provisioning image
+            text = p.otp_text(frame.raw)
+            outcome = frame.raw[3]
+            tone = "text" if outcome in (2, 8, 9) else ("muted" if outcome in (0, 1) else "bad")
+            if self.board.get("Regulator OTP") != text:
+                self.note(f"Regulator OTP: {text}")
+            self.board.set("Regulator OTP", text, tone)
         body = frame.body
         if isinstance(body, p.FaultMap):
             self.fault_map_frame(body)

@@ -30,6 +30,11 @@ static bool pageAdvanced;
 /* TI SLUC701 / MSPM0 demo: 2 ms between the 0x3E data write and the 0x60 trailer. */
 static uint32_t nowTick, dataWriteTick;
 static unsigned respLen(void);
+/* Regulator OTP: checks and writes seen, what the fuse holds, OTP_WRITE busy
+ * echo polls left, NACKs injected while it programs, data-memory writes. */
+static unsigned otpChecks, otpWrites, otpNacks, otpBusy, dmWrites;
+static bool otpCheckOk;
+static uint8_t otp12, otp0;
 
 static bool mode(const char *name) { return strcmp(name, scenario) == 0; }
 static unsigned respLen(void) { return selected >= 0x9000u ? 32u : length[selected]; }
@@ -118,7 +123,9 @@ static void respond(void)
     if ((mode("nack") && !injected) ||
         (mode("reg2_nack") && !injected && reg == 0x3e && txn->writeCount == 4 &&
          (tx[1] | (tx[2] << 8)) == 0x0098) ||
-        (mode("reg2_nack2") && !injected && reg == 0x60 && !txn->readCount && selected == 0x0098)) {
+        (mode("reg2_nack2") && !injected && reg == 0x60 && !txn->readCount && selected == 0x0098) ||
+        (mode("otp_midfail") && !injected && reg == 0x3e && txn->writeCount == 4 &&
+         (tx[1] | (tx[2] << 8)) == 0x9236)) {
         injected = true;
         txn->status = I2C_STATUS_ADDR_NACK;
         driver.transferCallbackFxn(&driver, txn, false);
@@ -147,11 +154,45 @@ static void respond(void)
             battery |= 1;
         } else if (selected == 0x0092) {
             battery &= (uint16_t)~9u;
+        } else if (selected == 0x00a0 || selected == 0x00a1) {
+            /* OTP_WR_CHECK / OTP_WRITE: provisioning images only, in CONFIG_UPDATE, FULLACCESS. */
+            assert(BMS_AFE_OTP_PROVISION != 0);
+            assert(txn->writeCount == 3 && (battery & 1) && (battery & 0x0300) == 0x0100);
+            if (selected == 0x00a0) {
+                otpChecks++;
+                memory[0xa0] = (mode("otp_checkfail") || mode("otp_burn_checkfail")) ? 0x02 : 0x80;
+                memory[0xa1] = memory[0xa2] = 0;
+                length[0xa0] = 3;
+                otpCheckOk = memory[0xa0] == 0x80;
+            } else {
+                /* Burn image only, once, after a passing check, exactly REG12 0xCD and REG0 on. */
+                assert(BMS_AFE_OTP_PROVISION == 2 && otpCheckOk && otpWrites == 0);
+                assert(memory[0x9236] == 0xcd && (memory[0x9237] & 1));
+                otpWrites++;
+                otp12 = memory[0x9236];
+                otp0 = memory[0x9237];
+                memory[0xa1] = 0x80;
+                memory[0xa2] = memory[0xa3] = 0;
+                length[0xa1] = 3;
+                otpBusy = 15; /* programming: 150 ms of 0xFFFF echoes, beyond the normal 10 polls */
+            }
         } else if (txn->writeCount > 3) {
+            /* A provisioning image writes REG12/REG0 Config only (and REG12_CONTROL). */
+            if (BMS_AFE_OTP_PROVISION != 0) assert(selected == 0x9236 || selected == 0x9237 || selected == 0x0098);
+            if (selected >= 0x9000u) dmWrites++;
             length[selected] = (uint8_t)(txn->writeCount - 3);
             dataWriteTick = nowTick;
             memcpy(memory + selected, tx + 3, length[selected]);
         }
+    } else if (reg == 0x3e && selected == 0x00a1 && otpBusy) {
+        otpBusy--;
+        if (mode("otp_burn_nack") && otpNacks < 4) { /* no answer while it programs */
+            otpNacks++;
+            txn->status = I2C_STATUS_ADDR_NACK;
+            driver.transferCallbackFxn(&driver, txn, false);
+            return;
+        }
+        rx[0] = rx[1] = 0xff;
     } else if (reg == 0x3e) {
         rx[0] = (uint8_t)selected;
         rx[1] = (uint8_t)(selected >> 8);
@@ -356,6 +397,85 @@ static void cellsReady(BmsAfe_Reading *sample, uint32_t tick)
     sample->model.steps = ++cellBursts;
 }
 
+#if BMS_AFE_OTP_PROVISION
+/* Regulator OTP provisioning images: the run, then measuring without configuring. */
+static void otpAssert(const BmsAfe_OtpReport *rep, const BmsAfe_Reading *r)
+{
+    bool burns = mode("otp_burn") || mode("otp_burn_nack") || mode("otp_burn_late");
+    assert(rep->mode == BMS_AFE_OTP_PROVISION && r->configFlags == 0);
+    assert(!(battery & 1));                       /* never left in CONFIG_UPDATE      */
+    assert(otpWrites == (burns ? 1u : 0u));       /* burned once, and only when it should */
+    if (mode("otp_trial") || mode("otp_reg1only") || mode("otp_late")) {
+        assert(rep->outcome == BMS_AFE_OTP_TRIAL_DONE && rep->check[0] == 0x80);
+        assert(rep->exitOk && rep->liveSent && !rep->writeSent);
+        assert(rep->reg12Before == (mode("otp_reg1only") ? 0x0d : 0x00) && rep->reg0Before == 0);
+        assert(rep->reg12After == 0xcd && (rep->reg0After & 1));
+        assert(reg12Live == 0xcd && reg12Writes == 1);          /* REG1 on now, REG2 off */
+        assert(configEntries == 1 && otpChecks == 1 && dmWrites == 2); /* REG0 and REG12 only */
+    } else if (burns) {
+        assert(rep->outcome == BMS_AFE_OTP_BURNED && rep->write[0] == 0x80 && rep->writeSent);
+        assert(rep->exitOk && rep->liveSent && reg12Live == 0xcd);
+        assert(otp12 == 0xcd && (otp0 & 1) && configEntries == 1 && otpChecks == 1);
+        if (mode("otp_burn_nack")) assert(otpNacks == 4 && r->readsFailed >= 4);
+    } else if (mode("otp_midfail")) {
+        /* NACK on the REG12 write inside CONFIG_UPDATE: left it, no check, no burn, nothing live. */
+        assert(rep->outcome == BMS_AFE_OTP_COMM_ERROR && rep->exitOk && !rep->liveSent && !rep->writeSent);
+        assert(configEntries == 1 && otpChecks == 0 && reg12Writes == 0 && dmWrites == 1);
+    } else if (mode("otp_checkfail") || mode("otp_burn_checkfail")) {
+        assert(rep->outcome == BMS_AFE_OTP_CHECK_FAILED && rep->check[0] == 0x02);
+        assert(rep->exitOk && !rep->liveSent && !rep->writeSent && configEntries == 1 && reg12Writes == 0);
+    } else {
+        BmsAfe_OtpOutcome want = (mode("otp_done") || mode("otp_burn_done")) ? BMS_AFE_OTP_ALREADY_DONE
+                               : mode("otp_nopor") ? BMS_AFE_OTP_NEED_POWER_CYCLE
+                               : mode("otp_held") ? BMS_AFE_OTP_REGULATOR_HELD : BMS_AFE_OTP_NOT_FULLACCESS;
+        assert(rep->outcome == want);
+        /* Refused before anything: no CONFIG_UPDATE, no write, no check. */
+        assert(configEntries == 0 && dmWrites == 0 && otpChecks == 0 && reg12Writes == 0 && !rep->exitOk);
+    }
+}
+
+static int otpRun(BmsThresholds *thresholds)
+{
+    BmsAfe_OtpReport rep;
+    bool staged = false;
+    bool provisioned = mode("otp_done") || mode("otp_burn_done");
+    /* REG12 / REG0 Config as the AFE powers up (OTP + defaults). */
+    memory[0x9236] = provisioned ? 0xcd : mode("otp_held") ? 0xdd : mode("otp_reg1only") ? 0x0d : 0x00;
+    memory[0x9237] = (provisioned || mode("otp_held")) ? 0x01 : 0x00;
+    reg12Live = memory[0x9236];
+    bool late = mode("otp_late") || mode("otp_burn_late"); /* refused first, then the bench supply is cycled */
+    battery = mode("otp_unsealed") ? 0x8204 : mode("otp_sealed") ? 0x8304 : 0x8104;
+    if (!mode("otp_nopor") && !late) battery |= 0x0008; /* fresh AFE power-up */
+    assert(BmsAfe_Open(0, thresholds));
+    for (uint32_t tick = 0; tick < 20000; tick++) {
+        nowTick = tick;
+        for (unsigned wake = 0; wake < 24; wake++) {
+            if (BmsAfe_Step(tick, cellsReady)) {
+                const BmsAfe_Reading *r = BmsAfe_Latest();
+                BmsAfe_GetOtpReport(&rep);
+                /* Measuring starts only once the run is over (the cycle that sees a
+                 * power-cycled AFE is still published as the re-run starts). */
+                assert(rep.outcome != BMS_AFE_OTP_NOT_RUN && (rep.outcome != BMS_AFE_OTP_RUNNING || (late && injected)));
+                if (!staged) { BmsAfe_RequestConfig(thresholds); staged = true; } /* must be ignored */
+                if (late && !injected && r->cycles >= 3) {
+                    /* Refused (not a fresh AFE); now the AFE is power-cycled with the MCU still up. */
+                    assert(rep.outcome == BMS_AFE_OTP_NEED_POWER_CYCLE && configEntries == 0 && otpWrites == 0);
+                    battery |= 0x0008;
+                    injected = true;
+                }
+                if (r->cycles >= (late ? 12u : 5u)) { otpAssert(&rep, r); return 0; }
+            }
+            if (BmsAfe_NeedsRecovery() && tick % 33 == 0 && wake == 0) BmsAfe_Recover();
+            if (pending == NULL) break;
+            respond();
+            if (pending != NULL) break;
+        }
+    }
+    assert(0 && "provisioning image never measured");
+    return 1;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     BmsThresholds thresholds;
@@ -383,6 +503,10 @@ int main(int argc, char **argv)
     reg12Live = memory[0x9236];
     if (mode("reg2_expire")) BmsAfe_RequestReg2(true);
     BmsThresholds_Defaults(&thresholds);
+#if BMS_AFE_OTP_PROVISION
+    assert(strncmp(scenario, "otp", 3) == 0); /* provisioning builds run only these */
+    return otpRun(&thresholds);
+#endif
     assert(BmsAfe_Open(0, &thresholds));
     for (tick = 0; tick < 15000; tick++) {
         nowTick = tick;

@@ -35,7 +35,41 @@ ACK_RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range",
 
 AFE_STATES = {0: "Idle", 1: "Probing", 2: "Writing settings", 3: "Verifying settings",
               4: "Measuring", 5: "Waiting for I2C recovery", 6: "Backing off after a failed step",
-              7: "Disabling AFE sleep", 8: "Switching REG2"}
+              7: "Disabling AFE sleep", 8: "Switching REG2", 9: "Regulator OTP provisioning"}
+
+# Regulator OTP provisioning report, frame 0xB2 (provisioning images only; bq76952_sm.h BmsAfe_OtpOutcome).
+OTP_MODES = {1: "TRIAL", 2: "BURN"}
+OTP_OUTCOMES = {0: "not run", 1: "running", 2: "ALREADY PROVISIONED (REG0 on, REG12 0xCD)",
+                3: "refused: power-cycle the AFE first (POR = 0 or CONFIG_UPDATE open)",
+                4: "refused: AFE not in FULLACCESS", 5: "refused: a regulator is already on at another setting",
+                6: "refused: RAM read-back differs", 7: "refused: OTP_WR_CHECK failed (BAT 10-12 V, <= 45 °C?)",
+                8: "TRIAL OK: RAM written, check passed, nothing burned", 9: "BURNED",
+                10: "OTP_WRITE answered without success", 11: "I2C error"}
+
+
+def otp_text(raw: bytes) -> str:
+    """One line for frame 0xB2."""
+    mode, outcome = raw[2], raw[3]
+    flags = raw[16]
+    text = f"{OTP_MODES.get(mode, mode)} image: {OTP_OUTCOMES.get(outcome, outcome)}"
+    if outcome in (6, 7, 8, 9, 10, 11) or raw[8] != raw[6] or raw[9] != raw[7]:
+        text += (f" · REG0 0x{raw[6]:02X}→0x{raw[8]:02X} · REG12 0x{raw[7]:02X}→0x{raw[9]:02X}"
+                 f" · check 0x{raw[10]:02X}")
+    if flags & 4:
+        text += f" · write 0x{raw[13]:02X}"
+    if outcome == 11 and flags & 4:
+        text += " (OTP_WRITE was sent: power-cycle and run again; ALREADY PROVISIONED means it burned)"
+    if outcome in (8, 9) and flags & 2:
+        text += " · REG1 on now"
+    if not flags & 1 and outcome in (6, 7, 8, 9, 10, 11):
+        text += " · CONFIG_UPDATE may still be open"
+    return text
+AFE_ERRORS = {0: "none", 1: "NACK", 2: "timeout", 3: "bus error", 4: "wrong device / not ready",
+              5: "subcommand not echoed", 6: "checksum", 7: "CONFIG_UPDATE stuck",
+              8: "setting read back different", 9: "sealed", 10: "I2C driver would not open"}
+THRESHOLD_SOURCES = {0: "none", 1: "NVM", 2: "defaults", 3: "defaults (NOT stored)"}
+
+
 AFE_ERRORS = {0: "none", 1: "NACK", 2: "timeout", 3: "bus error", 4: "wrong device / not ready",
               5: "subcommand not echoed", 6: "checksum", 7: "CONFIG_UPDATE stuck",
               8: "setting read back different", 9: "sealed", 10: "I2C driver would not open"}

@@ -52,8 +52,68 @@ typedef enum
     BMS_AFE_ST_RECOVER = 5, /**< Waiting for the BLE task to reopen the I2C driver. */
     BMS_AFE_ST_BACKOFF = 6, /**< A failed step: retrying after a pause.             */
     BMS_AFE_ST_WAKE = 7,    /**< Volatile SLEEP_DISABLE command after initialization. */
-    BMS_AFE_ST_REG2 = 8     /**< Guarded REG12_CONTROL for a REG2 request.        */
+    BMS_AFE_ST_REG2 = 8,    /**< Guarded REG12_CONTROL for a REG2 request.        */
+    BMS_AFE_ST_OTP = 9      /**< Regulator OTP provisioning (provisioning images only). */
 } BmsAfe_State;
+
+/*
+ * Regulator OTP provisioning image (docs/OTP_REGULATOR_PROVISIONING.md).
+ *
+ *   0 (default): normal firmware. No OTP code is compiled at all.
+ *   1: TRIAL. Once per boot, writes REG0 Config 0x01 and REG12 Config 0xCD to
+ *      the AFE's RAM, runs OTP_WR_CHECK, leaves CONFIG_UPDATE and switches REG1
+ *      on live (REG12_CONTROL 0xCD). Nothing is burned.
+ *   2: BURN. The same, then OTP_WRITE after OTP_WR_CHECK passes.
+ *
+ * Fixed targets, not configurable: REG0 on, REG1 3.3 V on, REG2 off (its
+ * voltage code 3.3 V; the firmware switches REG2 on in RAM when J12 needs it).
+ * Provisioning images never write thresholds or any other data memory, so
+ * OTP_WRITE can only burn these two bytes. Nothing is written unless Battery
+ * Status shows POR = 1 and not CONFIG_UPDATE (RAM is OTP + defaults), the AFE
+ * is in FULLACCESS, the regulators are not already provisioned, and no enabled
+ * output would be switched off or re-voltaged. OTP_WRITE only after
+ * OTP_WR_CHECK returns 0x80. Every result goes out in telemetry frame 0xB2.
+ */
+#ifndef BMS_AFE_OTP_PROVISION
+#define BMS_AFE_OTP_PROVISION (2)
+#endif
+#if (BMS_AFE_OTP_PROVISION != 0) && (BMS_AFE_OTP_PROVISION != 1) && (BMS_AFE_OTP_PROVISION != 2)
+#error "BMS_AFE_OTP_PROVISION must be 0 (normal), 1 (trial) or 2 (burn)"
+#endif
+
+/** Regulator OTP provisioning result (frame 0xB2 [3]). */
+typedef enum
+{
+    BMS_AFE_OTP_NOT_RUN = 0,          /**< Not attempted yet this boot.                         */
+    BMS_AFE_OTP_RUNNING = 1,          /**< In progress.                                         */
+    BMS_AFE_OTP_ALREADY_DONE = 2,     /**< REG0/REG12 already at target after a full reset.     */
+    BMS_AFE_OTP_NEED_POWER_CYCLE = 3, /**< POR = 0 or CONFIG_UPDATE open: nothing written.      */
+    BMS_AFE_OTP_NOT_FULLACCESS = 4,   /**< Not FULLACCESS (sealed/unsealed): nothing written.   */
+    BMS_AFE_OTP_REGULATOR_HELD = 5,   /**< An enabled output differs from target: not touched.  */
+    BMS_AFE_OTP_VERIFY_FAILED = 6,    /**< RAM read back differs: not burned.                   */
+    BMS_AFE_OTP_CHECK_FAILED = 7,     /**< OTP_WR_CHECK not 0x80 (voltage, temp, OTP): not burned. */
+    BMS_AFE_OTP_TRIAL_DONE = 8,       /**< Trial: RAM written, check passed, nothing burned.    */
+    BMS_AFE_OTP_BURNED = 9,           /**< OTP_WRITE reported success.                          */
+    BMS_AFE_OTP_WRITE_FAILED = 10,    /**< OTP_WRITE answered without success.                  */
+    BMS_AFE_OTP_COMM_ERROR = 11       /**< An I2C step failed (result of OTP_WRITE unknown if sent). */
+} BmsAfe_OtpOutcome;
+
+/** Regulator OTP provisioning report (frame 0xB2). */
+typedef struct
+{
+    uint8_t mode;           /**< BMS_AFE_OTP_PROVISION: 1 trial, 2 burn.              */
+    uint8_t outcome;        /**< BmsAfe_OtpOutcome.                                    */
+    uint16_t batteryStatus; /**< Battery Status before anything was written.           */
+    uint8_t reg0Before;     /**< REG0 Config as found (OTP + defaults).                */
+    uint8_t reg12Before;    /**< REG12 Config as found.                                */
+    uint8_t reg0After;      /**< Read back after the RAM write.                        */
+    uint8_t reg12After;
+    uint8_t check[3];       /**< OTP_WR_CHECK response bytes 0..2.                     */
+    uint8_t write[3];       /**< OTP_WRITE response bytes 0..2 (burn only).            */
+    uint8_t exitOk;         /**< CONFIG_UPDATE left (1) after entering it.             */
+    uint8_t liveSent;       /**< REG12_CONTROL 0xCD sent: REG1 on now from the AFE.    */
+    uint8_t writeSent;      /**< OTP_WRITE was sent (burn image only).                 */
+} BmsAfe_OtpReport;
 
 /** Result of the last REG2 request, sent in telemetry. */
 typedef enum
@@ -194,6 +254,11 @@ void BmsAfe_Recover(void);
 
 /** @brief BLE task: new thresholds; applied and verified at the next opportunity. */
 void BmsAfe_RequestConfig(const BmsThresholds *thresholds);
+
+#if BMS_AFE_OTP_PROVISION
+/** @brief Any task: copy of the regulator OTP provisioning report (frame 0xB2). */
+void BmsAfe_GetOtpReport(BmsAfe_OtpReport *out);
+#endif
 
 /**
  * @brief BLE task: switch REG2 on or off. Taken at the start of the next

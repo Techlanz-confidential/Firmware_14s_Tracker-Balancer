@@ -139,6 +139,7 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_TICKS_BACKOFF     (10u)  /* wait 100 ms after a failure */
 #define AFE_SLOW_EVERY        (10u)  /* safety and die temperature: every 1 s */
 #define AFE_ECHO_POLLS        (10u)  /* subcommand echo polls before giving up */
+#define AFE_ECHO_POLLS_LONG   (60u)  /* slow subcommands (op data[1] = 1): ~600 ms */
 #define AFE_CFG_POLLS         (20u)  /* CFGUPDATE polls (~200 ms) before giving up */
 #define AFE_FAILS_TO_RECOVER  (3u)   /* timeouts/bus errors in a row */
 #define AFE_CFG_ATTEMPTS      (3u)   /* then measure unverified, never loop in CONFIG_UPDATE */
@@ -147,6 +148,22 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_REG2_REQ_NONE (0u) /* no REG2 request */
 #define AFE_REG2_REQ_OFF  (1u) /* switch REG2 off */
 #define AFE_REG2_REQ_ON   (2u) /* switch REG2 on */
+
+#if BMS_AFE_OTP_PROVISION
+/* Regulator OTP provisioning (bq76952_sm.h). TRM SLUUBY2B 3.2: OTP_WR_CHECK and
+ * OTP_WRITE need FULLACCESS + CONFIG_UPDATE; byte 0 bit 7 = OK. */
+#define AFE_SUB_OTP_WR_CHECK (0x00A0u)
+#define AFE_SUB_OTP_WRITE    (0x00A1u)
+#define AFE_DM_REG0_CONFIG   (0x9237u) /* REG0 Config, right after REG12 Config */
+#define AFE_REG0_EN          (0x01u)
+#define AFE_OTP_REG0_TARGET  (0x01u)   /* REG0 preregulator on                         */
+#define AFE_OTP_REG12_TARGET (0xCDu)   /* REG1 3.3 V on; REG2 3.3 V code, off (RAM use) */
+#define AFE_OTP_OK           (0x80u)
+#define AFE_OP_RESUME        (0xA5u)   /* SUB_READ data[0]: address already sent, poll the answer */
+#define AFE_OTP_RESUMES      (5u)      /* OTP_WRITE answer polls after a failed read, never a resend */
+#define AFE_OTP_READ_TRIES   (3u)      /* reads before anything is written */
+#define AFE_OTP_EXIT_TRIES   (3u)      /* EXIT_CFGUPDATE attempts after a failure */
+#endif
 
 /*
  * Busy bus. TI's driver must never be started on a busy bus: in callback
@@ -344,6 +361,32 @@ static volatile bool afe_reg2Stamped; /* afe_reg2Since is valid for this request
 static uint32_t afe_reg2Since;        /* tick the request was first seen (5 s expiry) */
 static bool afe_reg2On;               /* the request being carried out */
 
+#if BMS_AFE_OTP_PROVISION
+/* Provisioning steps, in order (the >= / <= comparisons in Afe_OtpFailed rely on it). */
+enum
+{
+    AFE_OTP_STEP_STATUS = 0, /* Battery Status: POR, CONFIG_UPDATE, security */
+    AFE_OTP_STEP_READ,       /* REG12 + REG0 Config as found                 */
+    AFE_OTP_STEP_ENTER,      /* SET_CFGUPDATE                                */
+    AFE_OTP_STEP_WAIT_IN,    /* CFGUPDATE = 1                                */
+    AFE_OTP_STEP_REG0,       /* REG0 Config RAM write                        */
+    AFE_OTP_STEP_REG12,      /* REG12 Config RAM write                       */
+    AFE_OTP_STEP_VERIFY,     /* read both back                               */
+    AFE_OTP_STEP_CHECK,      /* OTP_WR_CHECK                                 */
+    AFE_OTP_STEP_WRITE,      /* OTP_WRITE (burn image only)                  */
+    AFE_OTP_STEP_WRITE_POLL, /* its answer again, never a resend             */
+    AFE_OTP_STEP_EXIT,       /* EXIT_CFGUPDATE                               */
+    AFE_OTP_STEP_WAIT_OUT,   /* CFGUPDATE = 0                                */
+    AFE_OTP_STEP_LIVE,       /* REG12_CONTROL 0xCD: REG1 on now              */
+    AFE_OTP_STEP_DONE
+};
+static BmsAfe_OtpReport afe_otp; /* SWI writes; BmsAfe_GetOtpReport copies with interrupts off */
+static uint8_t afe_otpStep;      /* next step                                                  */
+static bool afe_otpRan;          /* run at least once this boot                                */
+static bool afe_otpPorCleared;   /* a Battery Status read showed POR = 0 since the last run    */
+static uint8_t afe_otpResumes, afe_otpReadTries, afe_otpExitTries;
+#endif
+
 static BmsAfe_Reading afe_reading;    /* last completed cycle (published)       */
 static BmsAfe_Reading afe_work;       /* being filled by the current cycle      */
 static uint8_t afe_daConfig; /* captured at probe, preserve all non-current settings */
@@ -420,6 +463,13 @@ static void Afe_Reg2Failed(void)
 static void Afe_SetBatteryStatus(uint16_t status)
 {
     afe_work.batteryStatus = status;
+
+#if BMS_AFE_OTP_PROVISION
+    if ((status & AFE_BATT_POR) == 0u) /* a later POR = 1 means the AFE was power-cycled */
+    {
+        afe_otpPorCleared = true;
+    }
+#endif
 
     /* POR set: the AFE reset since; REG2 is back at its power-up setting. */
     if (((status & AFE_BATT_POR) != 0u) && (afe_work.reg2Live != (uint8_t)BMS_AFE_REG2_LIVE_POWER_UP))
@@ -701,6 +751,14 @@ static void Afe_Begin(const Afe_Op *op)
     afe_polls = 0u;
     afe_opActive = 1u;
     afe_startWaiting = false; /* nothing of a previous operation is retried */
+
+#if BMS_AFE_OTP_PROVISION
+    /* The subcommand was written before (OTP_WRITE): only poll for its answer. */
+    if ((op->kind == (uint8_t)AFE_OP_SUB_READ) && (op->data[0] == AFE_OP_RESUME))
+    {
+        afe_phase = 1u; /* afe_waitUntil has passed: the echo is read at once */
+    }
+#endif
 }
 
 /* Start a transfer; a refusal fails the operation as a bus error (lastError set by Afe_Start). */
@@ -811,7 +869,8 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
                     {
                         afe_phase = 3u; /* echo matches: read the length */
                     }
-                    else if (++afe_polls >= AFE_ECHO_POLLS) /* 0xFFFF (busy) 10 times: give up */
+                    else if (++afe_polls >= ((afe_op.data[1] != 0u) ? AFE_ECHO_POLLS_LONG : AFE_ECHO_POLLS))
+                        /* 0xFFFF (busy) 10 times (60 for a slow subcommand): give up */
                     {
                         afe_work.lastError = (uint8_t)BMS_AFE_ERR_ECHO;
 
@@ -1297,6 +1356,339 @@ static void Afe_Enter(BmsAfe_State state)
     afe_work.state = (uint8_t)state;
 }
 
+#if BMS_AFE_OTP_PROVISION
+/*============================================================================*/
+/*         REGULATOR OTP PROVISIONING - BMS_AFE_OTP_PROVISION IMAGES ONLY      */
+/*============================================================================*/
+/*
+ * Port of the 6S tracker's BQ76952_otpProvisionRegulators (blocking) to this
+ * engine: one bus operation per wake, sequenced by afe_otpStep, so a refusal
+ * ends before anything is written and a failure after SET_CFGUPDATE still
+ * leaves CONFIG_UPDATE. OTP_WRITE is sent at most once per boot: a failed
+ * read while its answer is awaited only polls that answer again
+ * (AFE_OP_RESUME). If that fails too the outcome is COMM_ERROR with
+ * writeSent = 1: power-cycle the AFE and run again, ALREADY_DONE then means
+ * it was burned.
+ */
+
+/* Start the run (PROBE found the AFE): nothing is written by the first two steps. */
+static void Afe_OtpStart(void)
+{
+    (void)memset(&afe_otp, 0, sizeof(afe_otp));
+    afe_otp.mode = (uint8_t)BMS_AFE_OTP_PROVISION;
+    afe_otp.outcome = (uint8_t)BMS_AFE_OTP_RUNNING;
+    afe_otpStep = AFE_OTP_STEP_STATUS;
+    afe_otpResumes = 0u;
+    afe_otpReadTries = 0u;
+    afe_otpExitTries = 0u;
+    afe_otpPorCleared = false;
+    Afe_Enter(BMS_AFE_ST_OTP);
+}
+
+/*
+ * Run again? Only when the last run burned nothing and sent no OTP_WRITE
+ * (refused, check failed, or an I2C error before OTP_WRITE), and the AFE has
+ * since been power-cycled: POR was seen 0 after that run and reads 1 now. So
+ * switching the bench supply off and on is enough; the MCU need not restart.
+ * Never after BURNED, WRITE_FAILED, ALREADY_DONE, TRIAL_DONE or a held regulator.
+ */
+static bool Afe_OtpRetry(void)
+{
+    uint8_t outcome = afe_otp.outcome;
+    bool nothingBurned = (outcome == (uint8_t)BMS_AFE_OTP_NEED_POWER_CYCLE) ||
+                         (outcome == (uint8_t)BMS_AFE_OTP_NOT_FULLACCESS) ||
+                         (outcome == (uint8_t)BMS_AFE_OTP_VERIFY_FAILED) ||
+                         (outcome == (uint8_t)BMS_AFE_OTP_CHECK_FAILED) ||
+                         ((outcome == (uint8_t)BMS_AFE_OTP_COMM_ERROR) && (afe_otp.writeSent == 0u));
+
+    return (afe_otpRan == true) && nothingBurned && (afe_otpPorCleared == true) &&
+           ((afe_work.batteryStatus & AFE_BATT_POR) != 0u) && ((afe_work.batteryStatus & AFE_BATT_CFGUPDATE) == 0u);
+}
+
+/* An enabled output the target would switch off or re-voltage: never touched. */
+static bool Afe_OtpHeld(uint8_t reg12)
+{
+    bool reg1Other = ((reg12 & 0x01u) != 0u) && ((reg12 & AFE_REG1_MASK) != (AFE_OTP_REG12_TARGET & AFE_REG1_MASK));
+    bool reg2On = (reg12 & AFE_REG2_EN) != 0u; /* the target leaves REG2 off */
+
+    return reg1Other || reg2On;
+}
+
+/* Next operation of the run. @return false when it is over. */
+static bool Afe_OtpOp(Afe_Op *op)
+{
+    switch (afe_otpStep)
+    {
+        case AFE_OTP_STEP_STATUS:
+            Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_BATTERY_STATUS, 2u);
+
+            return true;
+        case AFE_OTP_STEP_READ:
+        case AFE_OTP_STEP_VERIFY: /* 2 bytes from 0x9236: REG12 Config, REG0 Config */
+            Afe_Set(op, AFE_OP_SUB_READ, AFE_DM_REG12_CONFIG, 2u);
+
+            return true;
+        case AFE_OTP_STEP_ENTER:
+            Afe_Set(op, AFE_OP_SUB_CMD, AFE_SUB_CONFIG_ENTER, 0u);
+
+            return true;
+        case AFE_OTP_STEP_WAIT_IN:
+            Afe_Set(op, AFE_OP_WAIT_CFG, AFE_CMD_BATTERY_STATUS, 2u);
+            op->data[0] = 1u;
+
+            return true;
+        case AFE_OTP_STEP_REG0: /* other REG0 bits kept as found */
+            Afe_Set(op, AFE_OP_RAM_WRITE, AFE_DM_REG0_CONFIG, 1u);
+            op->data[0] = (uint8_t)(afe_otp.reg0Before | AFE_OTP_REG0_TARGET);
+
+            return true;
+        case AFE_OTP_STEP_REG12:
+            Afe_Set(op, AFE_OP_RAM_WRITE, AFE_DM_REG12_CONFIG, 1u);
+            op->data[0] = AFE_OTP_REG12_TARGET;
+
+            return true;
+        case AFE_OTP_STEP_CHECK:
+            Afe_Set(op, AFE_OP_SUB_READ, AFE_SUB_OTP_WR_CHECK, 1u);
+            op->data[1] = 1u; /* slow subcommand: long echo wait */
+
+            return true;
+#if BMS_AFE_OTP_PROVISION == 2
+        case AFE_OTP_STEP_WRITE: /* irreversible: reached only after every check */
+        case AFE_OTP_STEP_WRITE_POLL:
+            Afe_Set(op, AFE_OP_SUB_READ, AFE_SUB_OTP_WRITE, 1u);
+            op->data[1] = 1u;
+
+            if (afe_otpStep == AFE_OTP_STEP_WRITE_POLL)
+            {
+                op->data[0] = AFE_OP_RESUME; /* the answer only: never sent twice */
+            }
+
+            return true;
+#endif
+        case AFE_OTP_STEP_EXIT:
+            Afe_Set(op, AFE_OP_SUB_CMD, AFE_SUB_CONFIG_EXIT, 0u);
+
+            return true;
+        case AFE_OTP_STEP_WAIT_OUT:
+            Afe_Set(op, AFE_OP_WAIT_CFG, AFE_CMD_BATTERY_STATUS, 2u);
+            op->data[0] = 0u;
+
+            return true;
+        case AFE_OTP_STEP_LIVE: /* the new power-up settings, live now: REG1 on, REG2 off */
+            Afe_Set(op, AFE_OP_RAM_WRITE, AFE_SUB_REG12_CONTROL, 1u);
+            op->data[0] = AFE_OTP_REG12_TARGET;
+
+            return true;
+        default: /* AFE_OTP_STEP_DONE */
+            return false;
+    }
+}
+
+/* A step succeeded: keep its result and choose the next step. */
+static void Afe_OtpAbsorb(void)
+{
+    uint16_t security;
+    uint8_t i;
+
+    switch (afe_otpStep)
+    {
+        case AFE_OTP_STEP_STATUS:
+            Afe_SetBatteryStatus(Afe_U16(afe_rx));
+            afe_otp.batteryStatus = afe_work.batteryStatus;
+            security = (uint16_t)(afe_otp.batteryStatus & AFE_BATT_SEC_MASK);
+
+            /* POR = 0 or CONFIG_UPDATE open: RAM may hold settings OTP_WRITE would also burn. */
+            if (((afe_otp.batteryStatus & AFE_BATT_POR) == 0u) || ((afe_otp.batteryStatus & AFE_BATT_CFGUPDATE) != 0u))
+            {
+                afe_otp.outcome = (uint8_t)BMS_AFE_OTP_NEED_POWER_CYCLE;
+                afe_otpStep = AFE_OTP_STEP_DONE;
+            }
+            else if ((security == AFE_BATT_SEC_SEALED) || (security == AFE_BATT_SEC_NOT_READY))
+            {
+                afe_otp.outcome = (uint8_t)BMS_AFE_OTP_NOT_FULLACCESS; /* data memory not readable */
+                afe_otpStep = AFE_OTP_STEP_DONE;
+            }
+            else
+            {
+                afe_otpStep = AFE_OTP_STEP_READ;
+            }
+
+            break;
+
+        case AFE_OTP_STEP_READ:
+            afe_otp.reg12Before = afe_rx[0];
+            afe_otp.reg0Before = afe_rx[1];
+            afe_otp.reg12After = afe_rx[0];
+            afe_otp.reg0After = afe_rx[1];
+
+            if (((afe_otp.reg0Before & AFE_REG0_EN) != 0u) && (afe_otp.reg12Before == AFE_OTP_REG12_TARGET))
+            {
+                afe_otp.outcome = (uint8_t)BMS_AFE_OTP_ALREADY_DONE; /* a provisioned part: nothing to do */
+                afe_otpStep = AFE_OTP_STEP_DONE;
+            }
+            else if ((afe_otp.batteryStatus & AFE_BATT_SEC_MASK) != AFE_BATT_SEC_FULL)
+            {
+                afe_otp.outcome = (uint8_t)BMS_AFE_OTP_NOT_FULLACCESS;
+                afe_otpStep = AFE_OTP_STEP_DONE;
+            }
+            else if (Afe_OtpHeld(afe_otp.reg12Before) == true)
+            {
+                afe_otp.outcome = (uint8_t)BMS_AFE_OTP_REGULATOR_HELD;
+                afe_otpStep = AFE_OTP_STEP_DONE;
+            }
+            else
+            {
+                afe_otpStep = AFE_OTP_STEP_ENTER;
+            }
+
+            break;
+
+        case AFE_OTP_STEP_VERIFY:
+            afe_otp.reg12After = afe_rx[0];
+            afe_otp.reg0After = afe_rx[1];
+
+            if (((afe_otp.reg0After & AFE_REG0_EN) == 0u) || (afe_otp.reg12After != AFE_OTP_REG12_TARGET))
+            {
+                afe_otp.outcome = (uint8_t)BMS_AFE_OTP_VERIFY_FAILED;
+                afe_otpStep = AFE_OTP_STEP_EXIT;
+            }
+            else
+            {
+                afe_otpStep = AFE_OTP_STEP_CHECK;
+            }
+
+            break;
+
+        case AFE_OTP_STEP_CHECK: /* FULLACCESS, BAT 10-12 V, <= 45 degC, OTP bits programmable */
+            for (i = 0u; (i < 3u) && (i < afe_subLen); i++)
+            {
+                afe_otp.check[i] = afe_rx[i];
+            }
+
+            if (afe_otp.check[0] != AFE_OTP_OK)
+            {
+                afe_otp.outcome = (uint8_t)BMS_AFE_OTP_CHECK_FAILED;
+                afe_otpStep = AFE_OTP_STEP_EXIT;
+            }
+            else
+            {
+#if BMS_AFE_OTP_PROVISION == 2
+                afe_otpStep = AFE_OTP_STEP_WRITE;
+#else
+                afe_otp.outcome = (uint8_t)BMS_AFE_OTP_TRIAL_DONE;
+                afe_otpStep = AFE_OTP_STEP_EXIT;
+#endif
+            }
+
+            break;
+
+        case AFE_OTP_STEP_WRITE:
+        case AFE_OTP_STEP_WRITE_POLL:
+            afe_otp.writeSent = 1u;
+
+            for (i = 0u; (i < 3u) && (i < afe_subLen); i++)
+            {
+                afe_otp.write[i] = afe_rx[i];
+            }
+
+            afe_otp.outcome = (uint8_t)(((afe_otp.write[0] & AFE_OTP_OK) != 0u) ? BMS_AFE_OTP_BURNED
+                                                                                 : BMS_AFE_OTP_WRITE_FAILED);
+            afe_otpStep = AFE_OTP_STEP_EXIT;
+            break;
+
+        case AFE_OTP_STEP_WAIT_OUT:
+            afe_otp.exitOk = 1u;
+            afe_otpStep = ((afe_otp.outcome == (uint8_t)BMS_AFE_OTP_TRIAL_DONE) ||
+                           (afe_otp.outcome == (uint8_t)BMS_AFE_OTP_BURNED))
+                              ? AFE_OTP_STEP_LIVE
+                              : AFE_OTP_STEP_DONE;
+            break;
+
+        case AFE_OTP_STEP_LIVE:
+            afe_otp.liveSent = 1u;
+            afe_otpStep = AFE_OTP_STEP_DONE;
+            break;
+
+        default: /* ENTER, WAIT_IN, REG0, REG12, EXIT: on to the next step */
+            afe_otpStep++;
+            break;
+    }
+}
+
+/* A step failed. Never retried blindly: reads before any write are repeated a
+ * few times, OTP_WRITE's answer is polled again, and anything that may have
+ * entered CONFIG_UPDATE goes to the exit. */
+static void Afe_OtpFailed(uint32_t tick)
+{
+    bool writeOut = ((afe_otpStep == AFE_OTP_STEP_WRITE) && (afe_phase >= 1u)) ||
+                    (afe_otpStep == AFE_OTP_STEP_WRITE_POLL); /* OTP_WRITE reached the AFE */
+
+    if (writeOut == true)
+    {
+        afe_otp.writeSent = 1u;
+    }
+
+    if ((writeOut == true) && (afe_otpResumes < AFE_OTP_RESUMES))
+    {
+        afe_otpResumes++;
+        afe_otpStep = AFE_OTP_STEP_WRITE_POLL; /* the AFE may not answer while it programs */
+    }
+    else if ((afe_otpStep <= AFE_OTP_STEP_READ) && (afe_otpReadTries < AFE_OTP_READ_TRIES))
+    {
+        afe_otpReadTries++;
+        afe_otpStep = AFE_OTP_STEP_STATUS; /* nothing written yet: read again */
+    }
+    else
+    {
+        if (afe_otp.outcome == (uint8_t)BMS_AFE_OTP_RUNNING)
+        {
+            afe_otp.outcome = (uint8_t)BMS_AFE_OTP_COMM_ERROR;
+        }
+
+        if ((afe_otpStep >= AFE_OTP_STEP_ENTER) && (afe_otpStep <= AFE_OTP_STEP_WAIT_OUT)) /* maybe in CONFIG_UPDATE */
+        {
+            if (afe_otpExitTries < AFE_OTP_EXIT_TRIES)
+            {
+                afe_otpExitTries++;
+                afe_otpStep = AFE_OTP_STEP_EXIT;
+            }
+            else
+            {
+                if (afe_otp.outcome == (uint8_t)BMS_AFE_OTP_TRIAL_DONE) /* never switched anything on */
+                {
+                    afe_otp.outcome = (uint8_t)BMS_AFE_OTP_COMM_ERROR;
+                }
+
+                afe_otpStep = AFE_OTP_STEP_DONE; /* RUN leaves a stuck CONFIG_UPDATE (exit only) */
+            }
+        }
+        else
+        {
+            afe_otpStep = AFE_OTP_STEP_DONE; /* reads, or REG12_CONTROL after the exit */
+        }
+    }
+
+    afe_backoffTo = BMS_AFE_ST_OTP; /* resumes at afe_otpStep */
+    afe_backoffUntil = tick + AFE_TICKS_BACKOFF;
+    Afe_Enter(BMS_AFE_ST_BACKOFF);
+}
+
+/* Any task: copy of the report, consistent against the SWI. */
+void BmsAfe_GetOtpReport(BmsAfe_OtpReport *out)
+{
+    uintptr_t key;
+
+    if (out == NULL)
+    {
+        return;
+    }
+
+    key = HwiP_disable();
+    *out = afe_otp;
+    HwiP_restore(key);
+}
+#endif
+
 /*
  * An operation failed (afe_work.lastError says why). Bus-level failures in a
  * row lead to RECOVER (driver reopen in the BLE task); anything else backs
@@ -1324,6 +1716,15 @@ static void Afe_Fail(uint32_t tick)
     {
         return; /* Afe_Poll already handed the driver to the BLE task */
     }
+
+#if BMS_AFE_OTP_PROVISION
+    if (afe_state == BMS_AFE_ST_OTP) /* its own rules: never a blind retry */
+    {
+        Afe_OtpFailed(tick);
+
+        return;
+    }
+#endif
 
     /* 3 bus failures in a row, or TI's driver holding a dead BUS_BUSY
      * transaction (every later transfer would queue behind it): reopen it. */
@@ -1543,6 +1944,12 @@ static void Afe_Absorb(void)
 
             break;
 
+#if BMS_AFE_OTP_PROVISION
+        case BMS_AFE_ST_OTP:
+            Afe_OtpAbsorb();
+            break;
+#endif
+
         default: /* other states keep nothing */
             break;
     }
@@ -1575,6 +1982,10 @@ static bool Afe_NextOp(Afe_Op *op)
             return Afe_CycleOp(afe_seq, op);
         case BMS_AFE_ST_REG2: /* switch REG2 */
             return Afe_Reg2Op(afe_seq, op);
+#if BMS_AFE_OTP_PROVISION
+        case BMS_AFE_ST_OTP: /* regulator OTP provisioning, sequenced by afe_otpStep */
+            return Afe_OtpOp(op);
+#endif
         default: /* IDLE, RECOVER, BACKOFF run no script */
             return false;
     }
@@ -1596,6 +2007,21 @@ static bool Afe_ScriptDone(uint32_t tick)
                 afe_work.lastError = (uint8_t)BMS_AFE_ERR_DEVICE_ID;
                 Afe_Fail(tick);
             }
+#if BMS_AFE_OTP_PROVISION
+            /* Provisioning image: OTP (first run, or again after the AFE was power-cycled
+             * following a run that burned nothing), then measure. Thresholds, current
+             * gains and DA Configuration are never written: OTP_WRITE would burn them too. */
+            else if ((afe_otpRan == false) || (Afe_OtpRetry() == true))
+            {
+                Afe_OtpStart();
+            }
+            else
+            {
+                afe_work.configFlags = 0u;
+                afe_nextCycle = tick;
+                Afe_Enter(BMS_AFE_ST_WAKE);
+            }
+#else
             else if ((afe_work.batteryStatus & AFE_BATT_SEC_MASK) == AFE_BATT_SEC_SEALED)
             {
                 afe_work.lastError = (uint8_t)BMS_AFE_ERR_SEALED; /* measure, but cannot configure */
@@ -1607,8 +2033,26 @@ static bool Afe_ScriptDone(uint32_t tick)
             {
                 Afe_Enter(BMS_AFE_ST_CONFIG);
             }
+#endif
 
             return false;
+
+#if BMS_AFE_OTP_PROVISION
+        case BMS_AFE_ST_OTP: /* run over: measure without configuring */
+            afe_otpRan = true;
+            afe_failsInRow = 0u; /* NACKs while OTP programmed are not a dead bus */
+
+            if (afe_otp.outcome == (uint8_t)BMS_AFE_OTP_RUNNING)
+            {
+                afe_otp.outcome = (uint8_t)BMS_AFE_OTP_COMM_ERROR;
+            }
+
+            afe_work.configFlags = 0u;
+            afe_nextCycle = tick;
+            Afe_Enter(BMS_AFE_ST_WAKE);
+
+            return false;
+#endif
 
         case BMS_AFE_ST_CONFIG:
             /* EXIT_CFGUPDATE reapplies REG12 Config, including the OTP-on display rail. */
@@ -1654,6 +2098,20 @@ static bool Afe_ScriptDone(uint32_t tick)
             afe_reading = afe_work;    /* publish the whole cycle at once */
             Afe_Enter(BMS_AFE_ST_RUN); /* next cycle from op 0            */
 
+#if BMS_AFE_OTP_PROVISION
+            /* Provisioning image: never configure. Re-run OTP when the AFE was power-cycled
+             * after a run that burned nothing; close a CONFIG_UPDATE left open. */
+            if (Afe_OtpRetry() == true)
+            {
+                Afe_OtpStart();
+            }
+            else if (((afe_work.batteryStatus & AFE_BATT_CFGUPDATE) != 0u) &&
+                     ((afe_work.batteryStatus & AFE_BATT_SEC_MASK) != AFE_BATT_SEC_SEALED))
+            {
+                afe_exitOnly = true;
+                Afe_Enter(BMS_AFE_ST_CONFIG);
+            }
+#else
             /* Settings lost (AFE reset) or left in CONFIG_UPDATE: apply again.
              * A reset earns fresh attempts; a stuck CONFIG_UPDATE keeps the count. */
             if (((afe_work.batteryStatus & (AFE_BATT_POR | AFE_BATT_CFGUPDATE)) != 0u) &&
@@ -1668,6 +2126,7 @@ static bool Afe_ScriptDone(uint32_t tick)
                 afe_work.configFlags = 0u;
                 Afe_Enter(BMS_AFE_ST_CONFIG);
             }
+#endif
             else if ((afe_lowPower == true) && ((afe_work.batteryStatus & AFE_BATT_SLEEP_ALLOWED) == 0u))
             {
                 /* Low power but SLEEP not allowed (AFE reset or refused): ask again, once per 5 s cycle. */
@@ -1791,7 +2250,7 @@ void BmsAfe_RequestConfig(const BmsThresholds *thresholds)
 {
     uintptr_t key;
 
-    if (thresholds == NULL) /* nothing to stage */
+    if ((thresholds == NULL) || (BMS_AFE_OTP_PROVISION != 0)) /* nothing to stage; a provisioning image never configures */
     {
         return;
     }
@@ -2085,7 +2544,7 @@ bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
                 if (afe_opActive == 0u) /* between operations: anything to do first? */
                 {
                     /* New thresholds at a cycle boundary (not possible when sealed). */
-                    if ((afe_seq == 0u) && (afe_stagedPending == true) &&
+                    if ((BMS_AFE_OTP_PROVISION == 0) && (afe_seq == 0u) && (afe_stagedPending == true) &&
                         ((afe_work.batteryStatus & AFE_BATT_SEC_MASK) != AFE_BATT_SEC_SEALED))
                     {
                         Afe_TakeStaged();
