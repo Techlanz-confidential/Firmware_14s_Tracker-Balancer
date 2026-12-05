@@ -269,8 +269,8 @@ static void Core_CellsReady(BmsAfe_Reading *sample, uint32_t tick)
 }
 
 static bool chargeRequested = true;
-static bool chargeBlocked = true;
-static volatile bool chargeHigh;
+static bool chargeBlocked;
+static volatile bool chargeHigh = true; /* Matches the SysConfig startup level. */
 
 static void Core_ApplyCharge(void)
 {
@@ -322,7 +322,7 @@ static void Core_CheckCharge(const BmsAfe_Reading *r)
     }
 
     /* Safety Status A bit 4 is the AFE charge-overcurrent fault. */
-    chargeBlocked = !valid || overVoltage || hot || cold || (r->safety[1] & 0x10u);
+    chargeBlocked = (!valid && chargeBlocked) || overVoltage || hot || cold || (r->safety[1] & 0x10u);
     Core_ApplyCharge();
 }
 
