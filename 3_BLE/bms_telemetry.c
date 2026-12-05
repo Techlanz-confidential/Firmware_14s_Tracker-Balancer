@@ -173,7 +173,7 @@ static bool bmsTlm_benchDue;
 #if BMS_AFE_OTP_PROVISION
 static bool bmsTlm_otpDue;                  /* 0xB2 next (after 0xB3), provisioning images  */
 #endif
-static bool bmsTlm_mosHigh = false; /* DIO23 boots Low (SysConfig): charging allowed; High cuts it */
+static bool bmsTlm_mosHigh = true; /* DIO23 boots High (SysConfig) and is held High; 0x1B can change it */
 static bool bmsTlm_modelCycDue;             /* 0xB1 next (after 0xAB)                      */
 static bool bmsTlm_liveStatusNext;          /* no AFE reading yet: live 0xA3 next, else 0xA7 */
 static uint8_t bmsTlm_txAttemptsLeft;       /* retries left for the current frame          */
@@ -432,9 +432,18 @@ static void BmsTlm_BuildMemory(void)
 }
 
 /* 0xA7: sent even before the first AFE reading (the board is alive). */
-static void BmsTlm_BuildHealth(uint32_t cycles)
+static void BmsTlm_BuildHealth(const BmsAfe_Reading *r) /* r NULL: no AFE reading yet */
 {
+    static const int32_t unitTenthMa[4] = {1, 10, 100, 1000}; /* cc2Unit 1..4: 0.1, 1, 10, 100 mA */
     uint32_t ms = BmsCore_UptimeMs();
+    uint32_t cycles = (r != NULL) ? r->cycles : 0u;
+    int32_t current10 = INT16_MIN; /* 0x8000: not measured */
+
+    if ((r != NULL) && (r->cc2Unit >= 1u) && (r->cc2Unit <= 4u))
+    {
+        current10 = ((int32_t)r->cc2Raw * unitTenthMa[r->cc2Unit - 1u]) / 100; /* 10 mA units */
+        current10 = (current10 > INT16_MAX) ? INT16_MAX : ((current10 < (INT16_MIN + 1)) ? (INT16_MIN + 1) : current10);
+    }
 
     bmsTlm_dataValue[0] = BMS_TLM_FRAME_HEALTH;               /* [0] 0xA7                              */
     bmsTlm_dataValue[1] = bmsTlm_setSeq;                      /* [1] set sequence                      */
@@ -442,7 +451,9 @@ static void BmsTlm_BuildHealth(uint32_t cycles)
     BmsTlm_Put32(&bmsTlm_dataValue[2], ms);                   /* [2..5] uptime ms                      */
     BmsTlm_Put32(&bmsTlm_dataValue[6], cycles);               /* [6..9] completed AFE cycles           */
     BmsTlm_Put32(&bmsTlm_dataValue[10], BmsCore_PeakSwiUs()); /* [10..13] longest SWI pass, us         */
-    BmsTlm_Put16(&bmsTlm_dataValue[14], 0u); /* reserved */
+    /* [14..15] pack current (CC2), signed 10 mA, + charging; 0x8000 = not measured.
+     * In every regular set (~2 s), unlike 0xB3 on the slow pages. */
+    BmsTlm_Put16(&bmsTlm_dataValue[14], (uint16_t)(int16_t)current10);
 }
 
 /* 0xA4: fields 0..8 at [2..19] (9 x 2 = 18 bytes, the frame is full);
@@ -1215,7 +1226,7 @@ static void BmsTlm_Service(void)
             }
             else
             {
-                BmsTlm_BuildHealth(reading.cycles);
+                BmsTlm_BuildHealth(NULL); /* no AFE reading yet: current not measured */
                 bmsTlm_healthCount++;
             }
 
@@ -1228,7 +1239,7 @@ static void BmsTlm_Service(void)
         /* End each set with HEALTH. */
         if (bmsTlm_slot == (BMS_TLM_SET_SLOTS - 1u))
         {
-            BmsTlm_BuildHealth(reading.cycles);
+            BmsTlm_BuildHealth(&reading);
             bmsTlm_healthCount++;
             bmsTlm_slot = 0u;
             BmsTlm_Notify();

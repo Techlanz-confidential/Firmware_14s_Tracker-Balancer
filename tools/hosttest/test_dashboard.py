@@ -300,7 +300,7 @@ def test_dashboard_view():
             assert rows[0]["event"] == "recording_started" and rows[0]["device"] == "AA:BB"
             assert any(r["event"] == "device_info" for r in rows)
             assert rows[-1]["raw_hex"] == wire.hex() and rows[-1]["model_interval_ms"] == "100"
-            assert rows[-1]["FaultMap_reg12_config"] == "13" and rows[-1]["cc2_ma"] == ""
+            assert rows[-1]["FaultMap_reg12_config"] == "13" and rows[-1]["cc2_ma"] == "0"  # 0xA7 [14..15] = 0 mA
             assert abs(float(rows[-1]["soc_input_v"]) - 3.82) < 1e-6
 
         # Regulator OTP provisioning image: frame 0xB2 in Board configuration.
