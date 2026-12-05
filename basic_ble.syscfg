@@ -298,11 +298,11 @@ bmsBuzzer.$name = "CONFIG_GPIO_BUZZER";
 bmsBuzzer.mode = "Output";
 bmsBuzzer.initialOutputState = "Low";
 bmsBuzzer.gpioPin.$assign = "DIO7_A0_AR-";
-/* DIO23 Low cuts charging until the first valid protection sample. */
+/* DIO23 High allows charging at startup. */
 const bmsMosSw = bmsGpio.addInstance();
 bmsMosSw.$name = "CONFIG_GPIO_MOS_SW";
 bmsMosSw.mode = "Output";
-bmsMosSw.initialOutputState = "Low";
+bmsMosSw.initialOutputState = "High";
 bmsMosSw.gpioPin.$assign = "DIO23_A8";
 /* DIO10 -> R46 1k -> EN (J2 pin 18, cell terminal connector). Function not
  * shown on the sheets: defined low by the internal pull-down, never driven

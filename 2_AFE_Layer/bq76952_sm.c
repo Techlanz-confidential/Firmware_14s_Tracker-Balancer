@@ -6,8 +6,9 @@
  * Development Guide): direct commands are register reads with clock
  * stretching; subcommands write 0x3E/0x3F, then 0x3E is read until it echoes
  * the command (0xFF while busy), then 0x60/0x61 give checksum and length and
- * the data is read from 0x40. RAM writes put address and data at 0x3E and the
- * checksum and length at 0x60/0x61. I2C CRC mode is off (device default).
+ * the data is read from 0x40. RAM writes put the address at 0x3E/0x3F, data at
+ * 0x40.., and checksum and length at 0x60/0x61. I2C CRC mode is off
+ * (device default).
  *
  * Every wait is a timer state counted in 10 ms ticks, never a delay loop.
  */
@@ -180,7 +181,7 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_RECOVER_PASSES (3u) /* BLE task passes (~1 s) a cancelled transfer may take to call back */
 
 /* Bus clear (task context, driver closed). */
-#define AFE_STUCK_US     (1000u) /* SDA low this long (us) = bus stuck */
+#define AFE_STUCK_US      (1000u) /* SDA low this long (us) = bus stuck */
 #define AFE_CLEAR_HALF_US (5u)    /* half clock period: 100 kHz */
 #define AFE_CLEAR_PULSES  (9u)    /* I2C recovery: up to 9 clocks */
 
@@ -194,7 +195,7 @@ typedef enum
     AFE_OP_DIRECT_READ = 0, /* read @len bytes from direct command @addr */
     AFE_OP_SUB_CMD,         /* command-only subcommand @addr */
     AFE_OP_SUB_READ,        /* subcommand or data-memory read, @len bytes */
-    AFE_OP_RAM_WRITE,       /* data-memory write of @len (1 or 2) bytes */
+    AFE_OP_RAM_WRITE,       /* data-memory write of @len (1..4) bytes */
     AFE_OP_WAIT_CFG,        /* poll Battery Status until CFGUPDATE == @data[0] */
     AFE_OP_DIRECT_WRITE     /* write @len (2) bytes to direct command @addr */
 } Afe_OpKind;
@@ -203,7 +204,7 @@ typedef enum
 typedef struct
 {
     uint8_t kind;    /* Afe_OpKind                                   */
-    uint8_t len;     /* bytes to read (<= 32) or write (1 or 2)      */
+    uint8_t len;     /* bytes to read (<= 32) or write (1..4)        */
     uint16_t addr;   /* direct command, subcommand or DM address     */
     uint8_t data[4]; /* write data, or the wanted CFGUPDATE value    */
 } Afe_Op;
@@ -219,10 +220,10 @@ typedef enum
 /* One data-memory setting written in CONFIG and read back in VERIFY. */
 typedef struct
 {
-    uint16_t addr;        /* data memory address                      */
-    uint8_t len;          /* 1 or 2 bytes                             */
+    uint16_t addr;         /* data memory address                      */
+    uint8_t len;           /* 1, 2, or 4 bytes                         */
     uint32_t defaultValue; /* value written when setting is AFE_FIXED  */
-    uint8_t setting;      /* which user value, or AFE_FIXED           */
+    uint8_t setting;       /* which user value, or AFE_FIXED           */
 } Afe_Write;
 
 /* Where a setting's value comes from. */
@@ -282,8 +283,8 @@ static void (*afe_wakeFn)(void);   /* posts the BMS SWI (bms_core.c)            
 
 /* The transaction is static: after a cancel TI still writes its status. */
 static I2C_Transaction afe_txn;
-/* Register, 16-bit address and up to four data bytes. */
-static uint8_t afe_tx[7];
+/* Register, 16-bit address or 0x40 + up to 4 data bytes (max 5 bytes). */
+static uint8_t afe_tx[8];
 /* Read buffer: the longest read is the 32-byte cell burst (0x14..0x33, VC1..VC16)
  * or a subcommand response (data length <= 32, checked against the length byte). */
 static uint8_t afe_rx[32];
@@ -389,7 +390,7 @@ static uint8_t afe_otpResumes, afe_otpReadTries, afe_otpExitTries;
 
 static BmsAfe_Reading afe_reading;    /* last completed cycle (published)       */
 static BmsAfe_Reading afe_work;       /* being filled by the current cycle      */
-static uint8_t afe_daConfig; /* captured at probe, preserve all non-current settings */
+static uint8_t afe_daConfig;          /* captured at probe, preserve all non-current settings */
 static uint8_t afe_stackUnitMv = 10u; /* DA Configuration default (centivolts) */
 
 /*============================================================================*/
@@ -452,8 +453,8 @@ static void Afe_Reg2Failed(void)
 
     afe_work.reg2Outcome = (uint8_t)BMS_AFE_REG2_COMM_ERROR;
 
-    /* Phase 1 = the checksum/length write: if it reached the AFE, the command ran. */
-    if ((afe_op.kind == (uint8_t)AFE_OP_RAM_WRITE) && (afe_op.addr == AFE_SUB_REG12_CONTROL) && (afe_phase >= 1u))
+    /* Phase >= 2 = checksum/length write: if it reached the AFE, the command ran. */
+    if ((afe_op.kind == (uint8_t)AFE_OP_RAM_WRITE) && (afe_op.addr == AFE_SUB_REG12_CONTROL) && (afe_phase >= 2u))
     {
         afe_work.reg2Live = (uint8_t)BMS_AFE_REG2_LIVE_UNKNOWN;
     }
@@ -632,7 +633,7 @@ static Afe_RunResult Afe_Start(uint32_t tick, uint8_t txLen, uint8_t *rxBuf, uin
     (void)memset(&afe_txn, 0, sizeof(afe_txn));
     afe_txn.targetAddress = AFE_I2C_ADDRESS; /* 0x08 */
     afe_txn.writeBuf = afe_tx;
-    afe_txn.writeCount = txLen; /* <= 6 = sizeof(afe_tx)  */
+    afe_txn.writeCount = txLen; /* <= 5 = sizeof(afe_tx)  */
     afe_txn.readBuf = rxBuf;   /* afe_rx, or afe_checksum for the 0x60 read */
     afe_txn.readCount = rxLen; /* <= 32 = sizeof(afe_rx) */
 
@@ -767,22 +768,14 @@ static Afe_RunResult Afe_StartOrFail(uint32_t tick, uint8_t txLen, uint8_t rxLen
     return Afe_Start(tick, txLen, afe_rx, rxLen);
 }
 
-/* Subcommand / data-memory address to 0x3E, then any data bytes. */
+/* Subcommand / data-memory address to 0x3E (data for RAM writes goes to 0x40). */
 static uint8_t Afe_FillSubcommand(void)
 {
-    uint8_t len = 3u; /* register + 2 address bytes */
-
     afe_tx[0] = AFE_CMD_SUBCMD;              /* 0x3E: subcommand / data-memory address register */
     afe_tx[1] = (uint8_t)afe_op.addr;        /* address low                                      */
     afe_tx[2] = (uint8_t)(afe_op.addr >> 8); /* address high                                     */
 
-    if (afe_op.kind == (uint8_t)AFE_OP_RAM_WRITE) /* data follow at 0x40 (auto-increment) */
-    {
-        memcpy(&afe_tx[3], afe_op.data, afe_op.len);
-        len = (uint8_t)(3u + afe_op.len);
-    }
-
-    return len;
+    return 3u;
 }
 
 /* One call per wake: starts at most one transaction. */
@@ -819,17 +812,20 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
                 break;
 
             case AFE_OP_RAM_WRITE:
-                if (afe_phase == 0u) /* address and data written */
+                if (afe_phase == 0u) /* 0x3E/0x3F address written: write data at 0x40 next */
                 {
-                    /* TI SLUC701 and MSPM0 bq769x2_control_i2c wait 2 ms here: writing
-                     * 0x3E/0x3F makes the AFE fill its transfer buffer (TRM 3.1). */
-                    afe_phase = 1u; /* checksum and length next, after the wait */
+                    afe_phase = 1u;
                     afe_waitUntil = tick + AFE_TICKS_EXEC_WAIT;
                 }
-                else /* checksum and length written: the AFE stores the value */
+                else if (afe_phase == 1u) /* 0x40 data written: write checksum and length at 0x60 next */
                 {
                     afe_phase = 2u;
-                    afe_waitUntil = tick + AFE_TICKS_EXEC_WAIT; /* >= 10 ms; REG12_CONTROL needs 450 us */
+                    afe_waitUntil = tick + AFE_TICKS_EXEC_WAIT;
+                }
+                else /* 0x60 checksum/length written: wait for AFE commit */
+                {
+                    afe_phase = 3u;
+                    afe_waitUntil = tick + AFE_TICKS_EXEC_WAIT;
                 }
 
                 break;
@@ -951,22 +947,35 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
             return (Afe_Reached(tick, afe_waitUntil) == true) ? AFE_RUN_DONE : AFE_RUN_BUSY; /* execution wait */
 
         case AFE_OP_RAM_WRITE:
-            if (afe_phase == 0u) /* [0x3E, lo, hi, data0 (, data1)] */
+            if (afe_phase == 0u) /* [0x3E, lo, hi] */
             {
                 return Afe_StartOrFail(tick, Afe_FillSubcommand(), 0u);
             }
 
-            if (afe_phase == 1u) /* [0x60, ~sum, 4 + len]: the AFE executes on this write */
+            if (afe_phase == 1u) /* [0x40, data0..dataN] */
             {
                 if (Afe_Reached(tick, afe_waitUntil) == false) /* >= 10 ms after the 0x3E write */
                 {
                     return AFE_RUN_BUSY;
                 }
 
-                sum = (uint8_t)(afe_op.addr + (afe_op.addr >> 8));
-                for (uint8_t i = 0u; i < afe_op.len; i++)
+                afe_tx[0] = AFE_CMD_DATA;
+                (void)memcpy(&afe_tx[1], afe_op.data, afe_op.len);
+
+                return Afe_StartOrFail(tick, (uint8_t)(1u + afe_op.len), 0u);
+            }
+
+            if (afe_phase == 2u) /* [0x60, ~sum, 4 + len]: commits the RAM write */
+            {
+                if (Afe_Reached(tick, afe_waitUntil) == false) /* >= 10 ms after the 0x40 write */
                 {
-                    sum += afe_op.data[i];
+                    return AFE_RUN_BUSY;
+                }
+
+                sum = (uint8_t)((uint8_t)afe_op.addr + (uint8_t)(afe_op.addr >> 8));
+                for (index = 0u; index < afe_op.len; index++)
+                {
+                    sum = (uint8_t)(sum + afe_op.data[index]);
                 }
 
                 afe_tx[0] = AFE_CMD_CHECKSUM;
@@ -976,7 +985,7 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
                 return Afe_StartOrFail(tick, 3u, 0u);
             }
 
-            return (Afe_Reached(tick, afe_waitUntil) == true) ? AFE_RUN_DONE : AFE_RUN_BUSY; /* phase 2: wait */
+            return (Afe_Reached(tick, afe_waitUntil) == true) ? AFE_RUN_DONE : AFE_RUN_BUSY; /* phase 3: commit wait */
 
         case AFE_OP_WAIT_CFG:
             if ((afe_phase == 1u) && (Afe_Reached(tick, afe_waitUntil) == false)) /* between polls */
@@ -1152,7 +1161,7 @@ static bool Afe_VerifyOp(uint8_t index, Afe_Op *op)
         return false;
     }
 
-    Afe_Set(op, AFE_OP_SUB_READ, afe_writes[index].addr, afe_writes[index].len); /* 1 or 2 bytes */
+    Afe_Set(op, AFE_OP_SUB_READ, afe_writes[index].addr, afe_writes[index].len); /* 1, 2, or 4 bytes */
 
     return true;
 }
@@ -1170,7 +1179,7 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
             Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_CELL1, 32u);
 
             return true;
-        case 2u: /* Stack voltage (0x34), 2 bytes in user units */
+        case 2u: /* Stack voltage (0x34) through CC2 Current (0x3B): 8 bytes */
             Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_STACK, 8u);
 
             return true;
@@ -2082,12 +2091,14 @@ static bool Afe_ScriptDone(uint32_t tick)
             return false;
 
         case BMS_AFE_ST_WAKE: /* SLEEP permission set: measure */
+            afe_nextCycle = tick;
             Afe_Enter(BMS_AFE_ST_RUN);
 
             return false;
 
         case BMS_AFE_ST_REG2:
             /* Sent or refused (outcome set): measuring resumes at once. */
+            afe_nextCycle = tick;
             Afe_Enter(BMS_AFE_ST_RUN);
 
             return false;
@@ -2151,14 +2162,14 @@ static bool Afe_ScriptDone(uint32_t tick)
 static bool Afe_VerifyMatches(void)
 {
     const Afe_Write *write = &afe_writes[afe_seq]; /* afe_seq < AFE_WRITE_COUNT (Afe_VerifyOp) */
+    uint32_t expected = Afe_WriteValue(write);
 
-    uint32_t value = Afe_WriteValue(write);
     if (write->addr == AFE_DM_DA_CONFIG)
     {
         afe_work.cc2Unit = 1u + (afe_rx[0] & 3u);
     }
 
-    return memcmp(afe_rx, &value, write->len) == 0; /* little-endian CC2340 */
+    return memcmp(afe_rx, &expected, write->len) == 0; /* little-endian CC2340 */
 }
 
 /*============================================================================*/
