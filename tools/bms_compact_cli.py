@@ -49,6 +49,14 @@ def decode(frame, state):
                      input_seq=seq, input_chart_state=flags & 0x0F, input_ready=bool(flags & 0x40),
                      last_charge_exit=exit_reason)
         return f"Model input {model_input:.6f} V · step {ticks * 10} ms" if valid else "Model sample invalid"
+    if kind == 0xB2:
+        # Regulator OTP provisioning report (provisioning images only).
+        state.update(otp_mode=frame[2], otp_outcome=frame[3], otp_battery_status=frame[4] | (frame[5] << 8),
+                     otp_reg0_before=frame[6], otp_reg12_before=frame[7], otp_reg0_after=frame[8],
+                     otp_reg12_after=frame[9], otp_check=frame[10], otp_write=frame[13], otp_flags=frame[16])
+        return (f"OTP {'TRIAL' if frame[2] == 1 else 'BURN'}: outcome {frame[3]} | REG0 0x{frame[6]:02X}->0x{frame[8]:02X}"
+                f" REG12 0x{frame[7]:02X}->0x{frame[9]:02X} | check 0x{frame[10]:02X} write 0x{frame[13]:02X}"
+                f" | flags 0x{frame[16]:02X}")
     if kind == 0xB3:
         gained, raw, unit, high = struct.unpack_from("<IhBB", frame, 2)
         current = raw * (0.1, 1, 10, 100)[unit - 1] if 1 <= unit <= 4 else None

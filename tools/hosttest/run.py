@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([exe], check=True)
     print("Threshold persistence tests passed")
     afe = Path(tmp) / "afe.exe"
-    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here),
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DBMS_AFE_OTP_PROVISION=0", "-I", str(here),
                     "-I", str(root), "-x", "c", str(here / "afe.test"),
                     str(root / "2_AFE_Layer/bq76952_sm.c"), str(root / "5_Storage/bms_thresholds.c"),
                     "-o", str(afe)], check=True)
@@ -23,6 +23,26 @@ with tempfile.TemporaryDirectory() as tmp:
                      "reg2_cfg", "reg2_por", "reg2_nack", "reg2_nack2", "reg2_expire", "lowpower"):
         subprocess.run([afe, scenario], check=True)
         print(f"AFE {scenario} passed")
+    # Regulator OTP provisioning images (BMS_AFE_OTP_PROVISION 1 trial, 2 burn).
+    for level, scenarios in ((1, ("otp_trial", "otp_reg1only", "otp_done", "otp_nopor", "otp_unsealed",
+                                  "otp_sealed", "otp_held", "otp_checkfail", "otp_midfail", "otp_late")),
+                             (2, ("otp_burn", "otp_burn_nack", "otp_burn_done", "otp_burn_checkfail",
+                                  "otp_nopor", "otp_held", "otp_midfail", "otp_burn_late"))):
+        otp = Path(tmp) / f"afe_otp{level}.exe"
+        subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", f"-DBMS_AFE_OTP_PROVISION={level}",
+                        "-I", str(here), "-I", str(root), "-x", "c", str(here / "afe.test"),
+                        str(root / "2_AFE_Layer/bq76952_sm.c"), str(root / "5_Storage/bms_thresholds.c"),
+                        "-o", str(otp)], check=True)
+        for scenario in scenarios:
+            subprocess.run([otp, scenario], check=True)
+            print(f"AFE OTP {'trial' if level == 1 else 'burn'} {scenario} passed")
+    # The normal image has no OTP code at all.
+    normal = Path(tmp) / "afe_normal.o"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DBMS_AFE_OTP_PROVISION=0", "-I", str(here), "-I", str(root), "-c",
+                    str(root / "2_AFE_Layer/bq76952_sm.c"), "-o", str(normal)], check=True)
+    symbols = subprocess.run(["nm", str(normal)], check=True, capture_output=True, text=True).stdout
+    assert "otp" not in symbols.lower(), "OTP code compiled into the normal image"
+    print("Normal image: no OTP symbols")
     faultlog = Path(tmp) / "faultlog.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here),
                     "-I", str(root), "-x", "c", str(here / "faultlog.test"),

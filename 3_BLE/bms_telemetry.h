@@ -37,6 +37,14 @@
  *                 (binary32, +0.25 per SOC % change, a cycle at 50), [10..13] valid
  *                 model steps since boot, [14..17] AFE cycle, [18] cycle chart
  *                 state (1 summing, 2 reset), [19] bit 0 last step valid.
+ *  0xB2 OTP     : regulator OTP provisioning images only (BMS_AFE_OTP_PROVISION),
+ *                 slow page after 0xB1. [2] 1 trial / 2 burn, [3] BmsAfe_OtpOutcome,
+ *                 [4..5] Battery Status as found, [6] REG0 / [7] REG12 Config as
+ *                 found, [8] / [9] read back after the RAM write, [10..12]
+ *                 OTP_WR_CHECK bytes, [13..15] OTP_WRITE bytes, [16] bit0 left
+ *                 CONFIG_UPDATE, bit1 REG12_CONTROL 0xCD sent (REG1 on now), bit2
+ *                 OTP_WRITE sent, [17] REG12 target 0xCD, [18] REG0 target 0x01,
+ *                 [19] AFE engine state now.
  *  0xA8 MEMORY  : [2..5] current free RTOS heap bytes, [6..9] lifetime minimum,
  *                 [10..11] BLE application task stack minimum free bytes,
  *                 [12..13] disconnect count since boot, [14] last GAP reason,

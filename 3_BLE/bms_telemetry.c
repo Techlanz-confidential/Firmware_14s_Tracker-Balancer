@@ -73,6 +73,7 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 #define BMS_TLM_FRAME_CELL_STATS (0xAFu) /* AFE max/min cell, delta V, cell sum */
 #define BMS_TLM_FRAME_INPUTS     (0xB0u) /* model inputs: mean, SOC input, chart V/slope, step */
 #define BMS_TLM_FRAME_MODEL_CYC  (0xB1u) /* MATLAB V003 cycle count, capacity sum, steps     */
+#define BMS_TLM_FRAME_OTP        (0xB2u) /* regulator OTP provisioning report (provisioning images) */
 #define BMS_TLM_SET_SLOTS        (6u)    /* CELLS_A, CELLS_B, STATUS, CELL_STATS, INPUTS, HEALTH */
 #define BMS_TLM_FRAME_ACK     (0xA6u) /* answer to one command               */
 
@@ -169,6 +170,9 @@ static bool bmsTlm_modelDue;                /* 0xA9 next                        
 static bool bmsTlm_ntcDue;                  /* 0xAA next                                   */
 static bool bmsTlm_faultMapDue;             /* 0xAB next                                   */
 static bool bmsTlm_benchDue;
+#if BMS_AFE_OTP_PROVISION
+static bool bmsTlm_otpDue;                  /* 0xB2 next (after 0xB3), provisioning images  */
+#endif
 static bool bmsTlm_mosHigh = false; /* DIO23 boots Low (SysConfig): charging allowed; High cuts it */
 static bool bmsTlm_modelCycDue;             /* 0xB1 next (after 0xAB)                      */
 static bool bmsTlm_liveStatusNext;          /* no AFE reading yet: live 0xA3 next, else 0xA7 */
@@ -207,6 +211,9 @@ static void BmsTlm_ResetStream(void)
     bmsTlm_faultMapDue = false;
     bmsTlm_benchDue = false;
     bmsTlm_modelCycDue = false;
+#if BMS_AFE_OTP_PROVISION
+    bmsTlm_otpDue = false;
+#endif
     bmsTlm_healthCount = 3u;
     bmsTlm_infoDue = false;
     bmsTlm_cfgSending = false;
@@ -1074,9 +1081,36 @@ static void BmsTlm_Service(void)
         bmsTlm_thrSecond = (bmsTlm_thrSecond == false);
         bmsTlm_sendThr = bmsTlm_thrSecond; /* done after THR_B */
     }
+#if BMS_AFE_OTP_PROVISION
+    else if (bmsTlm_otpDue == true) /* 0xB2: after 0xB3, provisioning images only */
+    {
+        BmsAfe_OtpReport otp;
+        bmsTlm_otpDue = false;
+        BmsAfe_GetOtpReport(&otp);
+        bmsTlm_dataValue[0] = BMS_TLM_FRAME_OTP;               /* [0] 0xB2                        */
+        bmsTlm_dataValue[1] = bmsTlm_setSeq;                   /* [1] set sequence                */
+        bmsTlm_dataValue[2] = otp.mode;                        /* [2] 1 trial, 2 burn             */
+        bmsTlm_dataValue[3] = otp.outcome;                     /* [3] BmsAfe_OtpOutcome           */
+        BmsTlm_Put16(&bmsTlm_dataValue[4], otp.batteryStatus); /* [4..5] Battery Status as found  */
+        bmsTlm_dataValue[6] = otp.reg0Before;                  /* [6] REG0 Config as found        */
+        bmsTlm_dataValue[7] = otp.reg12Before;                 /* [7] REG12 Config as found       */
+        bmsTlm_dataValue[8] = otp.reg0After;                   /* [8] read back after RAM write   */
+        bmsTlm_dataValue[9] = otp.reg12After;                  /* [9]                             */
+        (void)memcpy(&bmsTlm_dataValue[10], otp.check, 3u);    /* [10..12] OTP_WR_CHECK bytes     */
+        (void)memcpy(&bmsTlm_dataValue[13], otp.write, 3u);    /* [13..15] OTP_WRITE bytes        */
+        bmsTlm_dataValue[16] = (uint8_t)((otp.exitOk ? 1u : 0u) | (otp.liveSent ? 2u : 0u) |
+                                         (otp.writeSent ? 4u : 0u)); /* [16] flags                 */
+        bmsTlm_dataValue[17] = 0xCDu;                          /* [17] REG12 target               */
+        bmsTlm_dataValue[18] = 0x01u;                          /* [18] REG0 target                */
+        bmsTlm_dataValue[19] = BmsAfe_EngineState();           /* [19] AFE engine state now       */
+    }
+#endif
     else if (bmsTlm_benchDue)
     {
         bmsTlm_benchDue = false;
+#if BMS_AFE_OTP_PROVISION
+        bmsTlm_otpDue = true; /* 0xB2 next */
+#endif
         bmsTlm_dataValue[0] = 0xB3u;
         bmsTlm_dataValue[1] = bmsTlm_setSeq;
         BmsTlm_Put32(&bmsTlm_dataValue[2], reading.model.socGained);

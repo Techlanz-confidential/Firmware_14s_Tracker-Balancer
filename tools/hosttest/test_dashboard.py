@@ -303,6 +303,17 @@ def test_dashboard_view():
             assert rows[-1]["FaultMap_reg12_config"] == "13" and rows[-1]["cc2_ma"] == ""
             assert abs(float(rows[-1]["soc_input_v"]) - 3.82) < 1e-6
 
+        # Regulator OTP provisioning image: frame 0xB2 in Board configuration.
+        otp = bytes([0xB2, 9, 1, 8, 0x08, 0x81, 0x00, 0x00, 0x01, 0xCD, 0x80, 0, 0, 0, 0, 0, 0x03, 0xCD, 0x01, 4])
+        link.events.put(("frame", p.decode(otp)))
+        view.pump()
+        row = view.board.get("Regulator OTP")
+        assert row.startswith("TRIAL image: TRIAL OK") and "REG12 0x00→0xCD" in row and "REG1 on now" in row
+        burned = bytes([0xB2, 10, 2, 9]) + otp[4:13] + bytes([0x80, 0, 0, 0x07]) + otp[17:]
+        assert p.otp_text(burned).startswith("BURN image: BURNED") and "write 0x80" in p.otp_text(burned)
+        lost = bytes([0xB2, 10, 2, 11]) + otp[4:16] + bytes([0x05]) + otp[17:]
+        assert "OTP_WRITE was sent" in p.otp_text(lost)  # I2C error after the write: unknown result
+
         # REG2 asks first, then sends exactly 0x15 1 0 0.
         view.request_reg2(True)
         view.pump()
