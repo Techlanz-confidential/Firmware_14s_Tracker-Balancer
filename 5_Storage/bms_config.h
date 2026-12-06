@@ -44,7 +44,7 @@ extern "C"
 #define BMS_CFG_SHUNT_CAL_ENABLE (0) /* no shunt on this board: shunt/current calibration read-only */
 #endif
 
-#define BMS_CFG_VERSION        (1u)
+#define BMS_CFG_VERSION        (2u)
 #define BMS_CFG_CELLS          (14u)
 #define BMS_CFG_NTCS           (6u)
 #define BMS_CFG_CHEMISTRY_LEN  (11u) /* buffers include the terminator */
@@ -98,7 +98,10 @@ typedef struct
     /* NUL-terminated pack identifier. */
     char batteryId[BMS_CFG_BATTERY_ID_LEN];
     char password[BMS_CFG_PASSWORD_LEN]; /**< Never sent over BLE.               */
-    uint8_t reserved[5];                 /**< Zero.                              */
+    uint8_t activeStartMv;  /* v2 thresholds use three previously reserved bytes. */
+    uint8_t activeStopMv;
+    uint8_t passiveStopMv;
+    uint8_t reserved[2];                 /**< Zero.                              */
 } BmsConfig;
 
 /** Field ids for BLE writes (command 0x19) and the GUI. */
@@ -129,6 +132,9 @@ typedef enum
     BMS_CFG_F_NTC_OFFSET,
     BMS_CFG_F_NTC_MASK,
     BMS_CFG_F_CELL_IR,
+    BMS_CFG_F_ACTIVE_START,
+    BMS_CFG_F_ACTIVE_STOP,
+    BMS_CFG_F_PASSIVE_STOP,
     BMS_CFG_FIELD_COUNT
 } BmsConfig_Field;
 

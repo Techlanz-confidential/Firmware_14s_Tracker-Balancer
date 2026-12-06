@@ -364,12 +364,12 @@ static bool lowPowerCheck(const BmsAfe_Reading *r, uint32_t tick)
     } else if (r->cycles == 4) {
         /* Switched at the boundary: SLEEP_ENABLE once, no SLEEP_DISABLE after it. */
         assert(BmsAfe_LowPower() && sleepEnables == 1 && (battery & 0x8004) == 0x8004);
-        assert(BmsAfe_IdleTicks(tick) > 400 && BmsAfe_IdleTicks(tick) <= 500);
+        assert(BmsAfe_IdleTicks(tick) > 150 && BmsAfe_IdleTicks(tick) <= 200);
         reads = tempReads;
     } else if (r->cycles >= 5 && r->cycles <= 7) {
-        /* Every 5 s, start to start; publication of the cycle after SLEEP_ENABLE
-         * is up to 2 ticks late (command execution wait), so the gap after it may be 498. */
-        assert(tick - lastTick >= 497 && tick - lastTick <= 502);
+        /* Every 2 s, start to start; publication of the cycle after SLEEP_ENABLE
+         * is up to 2 ticks late (command execution wait), so the gap after it may be 198. */
+        assert(tick - lastTick >= 197 && tick - lastTick <= 202);
         assert(tempReads == reads + (r->cycles - 4));                /* full read each cycle */
         assert(sleepDisables == 1 && sleepEnables == 1);             /* the AFE stays allowed */
         if (r->cycles == 5) alarm = 0x4000;                          /* SSA latches: ALERT low */
@@ -397,6 +397,7 @@ static void cellsReady(BmsAfe_Reading *sample, uint32_t tick)
     }
     if (mode("storage")) {
         sample->model.sampleValid = true;
+        sample->storageActive = true;
         BmsAfe_RequestBalance(balWrites >= 2 ? 0 : 0x4001);
     }
     cellTick = tick;

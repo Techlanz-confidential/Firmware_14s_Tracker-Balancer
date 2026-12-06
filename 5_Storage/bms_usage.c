@@ -41,35 +41,44 @@ typedef struct
 _Static_assert(sizeof(UsageRecordV2) == 16u && offsetof(UsageRecordV2, crc) == 14u, "usage record v2");
 
 static uint32_t savedCycles;
+static uint32_t resetModelCount; /* subtract the pre-reset whole cycles for the rest of this boot */
 static uint64_t anchor;              /* RTC value of the last whole second counted                    */
 static uint64_t unixSeconds;         /* zero until host sync; independent of saved usage */
 static uint32_t seconds;             /* usage seconds (saturates at UINT32_MAX, ~136 years)            */
 static uint16_t secondsToCheckpoint; /* seconds left until the next NV write                   */
 static uint8_t status;               /* 0 OK, 1 stored record unreadable, 2 last write failed          */
 
-/* BLE task, once: restore usage from NV (or start at 0). @p now RTC 8 us units. */
+/**
+ * @brief Restore persisted usage uptime and cycle count from NVOCMP item BMS_NV_USAGE at boot.
+ *
+ * @param[in] now  Initial 48-bit RTC hardware timestamp in 8-us ticks (from app_main.c).
+ */
 void BmsUsage_Start(uint64_t now)
 {
     UsageRecord record;
+    /* Probe first 8 bytes (common V1/V2/V3 prefix) from customer NV item BMS_NV_USAGE. */
     uint8_t rc = osal_snv_read(USAGE_ID, sizeof(record), &record); /* 8 bytes */
     anchor = now;                                                  /* count from here           */
     unixSeconds = 0;                                               /* clock unsynced after reset */
     seconds = 0;
+    resetModelCount = 0u;
     savedCycles = 1u; /* V003 starts its counter at one. */
+    /* Allow overwriting only if NV item is empty (fresh board) or validates cleanly below. */
     bool writable = rc == NVINTF_NOTFOUND; /* a blank store may be written */
 
-    /* A valid record: version 1 and its CRC over the 6 bytes before the CRC. */
+    /* Accept V1 (8-byte uptime only) record if version == 1 and CRC16 matches bytes 0..5. */
     if (rc == SUCCESS && record.version == 1u && record.crc == BmsCrc16(&record, offsetof(UsageRecord, crc)))
     {
         seconds = record.seconds; /* continue from the checkpoint */
         writable = true;
     }
 
-    if (rc == SUCCESS && record.version == 2u)
+    /* Accept V2/V3 (16-byte uptime + whole cycles) record after reading full UsageRecordV2 and checking CRC16. */
+    if (rc == SUCCESS && (record.version == 2u || record.version == 3u))
     {
         UsageRecordV2 full;
         if (osal_snv_read(USAGE_ID, sizeof(full), &full) == SUCCESS &&
-            full.usage.version == 2u && full.cycles >= 1u &&
+            full.usage.version == record.version && (full.cycles >= 1u || record.version == 3u) &&
             full.crc == BmsCrc16(&full, offsetof(UsageRecordV2, crc)))
         {
             seconds = full.usage.seconds;
@@ -77,23 +86,35 @@ void BmsUsage_Start(uint64_t now)
             writable = true;
         }
     }
+    /* Lock out writes (status = 1) if existing NV data is corrupt/unknown so evidence is preserved. */
     status = writable ? 0u : 1u; /* an unreadable record is never overwritten */
     secondsToCheckpoint = CHECKPOINT_SECONDS;
 }
 
-/* BLE task, periodically: add the whole seconds elapsed; checkpoint hourly. */
+/**
+ * @brief Return the whole cycle baseline loaded from NV at boot (or latest verified checkpoint).
+ *
+ * @return Saved whole cycle count used by BmsModels_RestoreCycles() and BmsUsage_Update().
+ */
 uint32_t BmsUsage_SavedCycles(void)
 {
     return savedCycles;
 }
 
+/**
+ * @brief Serialize UsageRecordV2 with CRC16 into BMS_NV_USAGE and verify by immediate read-back.
+ *
+ * @param[in] cycles  Total whole cycle count to persist alongside seconds.
+ */
 static void BmsUsage_Checkpoint(uint32_t cycles)
 {
     UsageRecordV2 record = {0}, check;
     record.usage.seconds = seconds;
-    record.usage.version = 2u;
+    /* Use V3 tag when resetting cycles to 0 explicitly; otherwise V2. */
+    record.usage.version = cycles == 0u ? 3u : 2u; /* V3 permits an explicit zero. */
     record.cycles = cycles;
     record.crc = BmsCrc16(&record, offsetof(UsageRecordV2, crc));
+    /* Reset 1-hour countdown before attempting flash write; mark status = 2 until verified. */
     secondsToCheckpoint = CHECKPOINT_SECONDS;
     status = 2u;
     if (osal_snv_write(USAGE_ID, sizeof(record), &record) == SUCCESS &&
@@ -105,25 +126,66 @@ static void BmsUsage_Checkpoint(uint32_t cycles)
     }
 }
 
-void BmsUsage_Update(uint64_t now, uint32_t cycles)
+/**
+ * @brief Translate MATLAB model cycle count relative to any in-session cycle reset baseline.
+ *
+ * @param[in] modelCount  Current V003 cumulative cycle count from BmsModels_TotalCycles().
+ *
+ * @return User-visible whole cycles since last maintenance reset.
+ */
+uint32_t BmsUsage_Cycles(uint32_t modelCount)
 {
+    return modelCount >= resetModelCount ? modelCount - resetModelCount : 0u;
+}
+
+/**
+ * @brief Reset persisted whole cycle counter to zero (triggered by BLE command 0x1C + SW1 confirm).
+ *
+ * @param[in] modelCount  Current V003 cycle count subtracted as new baseline offset.
+ *
+ * @return true if checkpoint succeeded cleanly; false if NV store is locked or write failed.
+ */
+bool BmsUsage_ResetCycles(uint32_t modelCount)
+{
+    /* Refuse reset if boot detected an unreadable NV record (status == 1). */
+    if (status == 1u) return false;
+    BmsUsage_Checkpoint(0u);
+    if (status != 0u) return false;
+    resetModelCount = modelCount;
+    return true;
+}
+
+/**
+ * @brief Accumulate whole powered seconds from 48-bit RTC and checkpoint hourly or on new cycles.
+ *
+ * @param[in] now         Current 48-bit RTC hardware value in 8-us ticks (from app_main.c).
+ * @param[in] modelCount  Current cumulative cycles from BmsModels_TotalCycles().
+ */
+void BmsUsage_Update(uint64_t now, uint32_t modelCount)
+{
+    /* Compute elapsed whole seconds using 48-bit modular subtraction; preserve sub-second remainder. */
     uint64_t elapsed = ((now - anchor) & RTC_MASK) / TICKS_PER_SECOND; /* whole seconds, 48-bit wrap-safe */
+    uint32_t cycles = BmsUsage_Cycles(modelCount);
     if (cycles < savedCycles) cycles = savedCycles;
     anchor = (anchor + elapsed * TICKS_PER_SECOND) & RTC_MASK; /* keep the fraction for next time */
 
+    /* Advance synchronized host Unix clock in RAM while saturating at year 9999 ceiling. */
     if (unixSeconds != 0u) /* clock synced: advance it, saturating at 9999-12-31 23:59:59 */
     {
         const uint64_t lastCivilSecond = 253402300799ULL;
         unixSeconds = elapsed > lastCivilSecond - unixSeconds ? lastCivilSecond : unixSeconds + elapsed;
     }
 
+    /* Saturating increment of cumulative power-on uptime seconds. */
     seconds = elapsed > UINT32_MAX - seconds ? UINT32_MAX : seconds + (uint32_t)elapsed; /* saturating add */
 
+    /* Never overwrite unreadable NV records so post-mortem forensics stay intact. */
     if (status == 1u) /* stored record unreadable: never overwrite it */
     {
         return;
     }
 
+    /* Checkpoint whenever a whole cycle completes OR the 3600 s hourly timer expires. */
     bool cycleDue = cycles > savedCycles && (status != 2u || elapsed > 0u);
     if (!cycleDue && elapsed < secondsToCheckpoint) /* checkpoint not due yet */
     {
@@ -135,19 +197,29 @@ void BmsUsage_Update(uint64_t now, uint32_t cycles)
     BmsUsage_Checkpoint(cycles);
 }
 
-/* Usage seconds (telemetry 0xA9 bytes 16..19). */
+/**
+ * @brief Return cumulative power-on uptime seconds (telemetry frame 0xA9[16..19]).
+ */
 uint32_t BmsUsage_Seconds(void)
 {
     return seconds;
 }
 
-/* Storage status (telemetry 0xA8 byte 15): 0 OK, 1 unreadable, 2 write failed. */
+/**
+ * @brief Return usage NVM health byte: 0 OK, 1 unreadable record, 2 write failure (0xA8[15]).
+ */
 uint8_t BmsUsage_StorageStatus(void)
 {
     return status;
 }
 
-/* Command 0x13: set the RAM Unix clock. @return false if out of range. */
+/**
+ * @brief Synchronize RAM Unix epoch seconds from host command 0x13 (year <= 9999).
+ *
+ * @param[in] value  Unix UTC seconds passed from 9-byte command 0x13.
+ *
+ * @return true if valid non-zero civil timestamp; false if 0 or > year 9999.
+ */
 bool BmsUsage_SetEpoch(uint64_t value)
 {
     /* Civil UTC seconds through 9999-12-31, excluding the unsynced sentinel. */
@@ -161,7 +233,9 @@ bool BmsUsage_SetEpoch(uint64_t value)
     return true;
 }
 
-/* Unix seconds, 0 if never synced (fault log records, command 0x14). */
+/**
+ * @brief Return synchronized Unix seconds, or 0 before command 0x13 synchronization.
+ */
 uint64_t BmsUsage_Epoch(void)
 {
     return unixSeconds;

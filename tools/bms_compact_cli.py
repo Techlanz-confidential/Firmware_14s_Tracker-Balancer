@@ -45,15 +45,6 @@ def decode(frame, state):
     if len(frame) != 20:
         return None
     kind, seq = frame[0], frame[1]
-    if kind == 0xB0:
-        mean, model_input, slope, voltage, ticks, flags, exit_reason = struct.unpack_from("<fffHHBB", frame, 2)
-        valid = bool(flags & 0x80)
-        state.update(mean_cell_v=mean if valid else None, soc_input_v=model_input if valid else None,
-                     chart_input_v=voltage / 10000 if valid else None, chart_slope_v_s=slope if valid else None,
-                     model_interval_ms=ticks * 10 if valid and ticks else None, model_sample_valid=valid,
-                     input_seq=seq, input_chart_state=flags & 0x0F, input_ready=bool(flags & 0x40),
-                     last_charge_exit=exit_reason)
-        return f"Model input {model_input:.6f} V · step {ticks * 10} ms" if valid else "Model sample invalid"
     if kind == 0xB2:
         # Regulator OTP provisioning report (provisioning images only).
         state.update(otp_mode=frame[2], otp_outcome=frame[3], otp_battery_status=frame[4] | (frame[5] << 8),
@@ -71,18 +62,18 @@ def decode(frame, state):
         return f"SOC gained {gained}% | CC2 {display} | DIO23 {state['dio23']}"
     if kind == 0xB1:
         # MATLAB V003 cycle_count chart: count, capacity sum (+0.25 per SOC % change, a cycle at 50).
-        count, capacity, steps, cycle, chart, flags = struct.unpack_from("<ffIIBB", frame, 2)
+        count, capacity, cycle, chart, flags = struct.unpack_from("<ff4xIBB", frame, 2)
         partial = capacity / 50 if chart == 1 else 0.0  # reset state retains the previous sum
-        state.update(partial_cycles=partial, matlab_cycle_count=count, matlab_capacity_sum=capacity, model_steps=steps,
+        state.update(partial_cycles=partial, matlab_cycle_count=count, matlab_capacity_sum=capacity,
                      matlab_cycle_afe_cycle=cycle, matlab_cycle_state=chart, matlab_cycle_valid=bool(flags & 1))
-        return f"MATLAB partial cycles {partial:.3f} · cycle count {count:g} · capacity sum {capacity:g}/50 · model steps {steps}"
+        return f"MATLAB partial cycles {partial:.3f} · cycle count {count:g} · capacity sum {capacity:g}/50"
     if kind == 0xAF:
         # AFE DASTATUS5: max/min cell, delta V, cell sum (read on the AFE's 1 s slow cycle).
         high, low, delta, total, cycle = struct.unpack_from("<hhHII", frame, 2)
         flags = frame[16]
         state.update(afe_max_mv=high if flags & 1 else None, afe_min_mv=low if flags & 1 else None,
                      afe_delta_mv=delta if flags & 1 else None, afe_cell_sum_mv=total if flags & 1 else None,
-                     cell_stats_cycle=cycle, model_steps_24=int.from_bytes(frame[17:], "little") if flags & 4 else None)
+                     cell_stats_cycle=cycle)
         if not flags & 0x01:
             state["cell_delta"] = "Awaiting first AFE sample"
         elif not flags & 0x02:
@@ -127,29 +118,27 @@ def decode(frame, state):
         state["thermistors"] = " · ".join(labels)
         return state["thermistors"] + " | " + state["peripheral_faults"]
     if kind == 0xA9:
-        soc, estimator, battery, ready, cycle = struct.unpack_from("<BBBBI", frame, 2)
-        state.update(soc=soc, estimator=estimator, battery_state=battery, model_ready=bool(ready))
+        soc, battery, ready, cycle = struct.unpack_from("<BxBBI", frame, 2)
+        state.update(soc=soc, battery_state=battery, model_ready=bool(ready))
         state["chart_label"] = f"{CHART_STATES.get(battery, 'Unknown')} ({battery})"
-        alerts, held = struct.unpack_from("<IH", frame, 10)
         usage = struct.unpack_from("<I", frame, 16)[0]
-        state.update(model_cycle=cycle, alert_edges=alerts, button_seconds=held, usage_seconds=usage)
+        state.update(model_cycle=cycle, usage_seconds=usage)
         value = f"{soc}%" if ready else "awaiting valid samples"
-        return f"Sample {cycle} | SOC {value} | estimator {estimator} | battery chart state {state['chart_label']} | ALERT edges {alerts}, SW1 held {held} s | usage counter {usage} s"
+        return f"Sample {cycle} | SOC {value} | battery chart state {state['chart_label']} | usage counter {usage} s"
     if kind == 0xA8:
-        free, lowest, stack, drops, reason, reset = struct.unpack_from("<IIHHBxI", frame, 2)
-        state.update(usage_status=frame[15], heap_free=free, heap_min=lowest, stack_min=stack, drops=drops,
+        drops, reason, reset = struct.unpack_from("<HBxI", frame, 12)
+        state.update(usage_status=frame[15], drops=drops,
                      disconnect_reason=reason, reset_register=reset)
         last = f"0x{reason:02X}" if drops else "none"
-        return (f"RTOS heap {free} B free, minimum {lowest} B | BLE app stack minimum {stack} B"
-                f" | disconnects {drops}, last reason {last} | reset register 0x{reset:08X}")
+        return f"Disconnects {drops}, last reason {last} | reset register 0x{reset:08X}"
     if kind == 0xA7:
         # [14..15]: pack current (CC2), signed 10 mA, + charging; 0x8000 = not measured (every ~2 s set).
-        ms, cycles, peak, current10, refused = struct.unpack_from("<IIIhI", frame, 2)
-        state.update(uptime_ms=ms, cycles=cycles, peak_us=peak, notify_failures=refused)
+        ms, cycles, current10, refused = struct.unpack_from("<II4xhI", frame, 2)
+        state.update(uptime_ms=ms, cycles=cycles, notify_failures=refused)
         if current10 != -32768:
             state.update(cc2_ma=current10 * 10, cc2_display=cc2_text(current10 * 10))
         current = state["cc2_display"] if current10 != -32768 else "not measured yet"
-        return (f"MCU {ms} ms | completed AFE cycles {cycles} | peak SWI {peak} us | current {current}"
+        return (f"MCU {ms} ms | completed AFE cycles {cycles} | current {current}"
                 f" | notification failures {refused}")
     if kind == 0xA1:
         state["cells"] = list(struct.unpack_from("<8H", frame, 2))
@@ -261,7 +250,6 @@ async def main():
         if args.seconds > 0:
             max_gap = max(state["max_gap"], time.monotonic() - state["last"])
             print(f"Received {state['frames']} frames; longest silence {max_gap:.1f} s; "
-                  f"minimum free heap {state.get('heap_min', 'unreported')} B; "
                   f"last AFE cycle {state.get('cycles', 'unreported')}.")
             if not client.is_connected or state["frames"] == 0 or max_gap > 5:
                 raise SystemExit("Continuous BLE telemetry check failed.")

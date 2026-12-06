@@ -69,6 +69,8 @@ int main(void)
     /* Blank NV: defaults, nothing written. */
     assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_DEFAULTS && writes == 0);
     assert(strcmp(BmsConfig_Live()->deviceName, "VouwlBatt") == 0 && BmsConfig_Live()->cellCount == 14);
+    assert(BmsConfig_Live()->activeStartMv == 120 && BmsConfig_Live()->activeStopMv == 50 &&
+           BmsConfig_Live()->passiveStopMv == 20);
 
     /* Field checks: id, range, length, disabled fields, string bounds. */
     assert(BmsConfig_Write(BMS_CFG_FIELD_COUNT, 0, four, 1, t) == BMS_CFG_ERR_ID);

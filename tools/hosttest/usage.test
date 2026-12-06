@@ -68,5 +68,10 @@ int main(void)
     BmsUsage_Update(125000, 3);
     BmsUsage_Start(0);
     assert(BmsUsage_SavedCycles() == 3);
+    assert(BmsUsage_Cycles(5) == 5);
+    assert(BmsUsage_ResetCycles(5));
+    assert(BmsUsage_Cycles(5) == 0 && BmsUsage_Cycles(6) == 1);
+    BmsUsage_Start(0);
+    assert(BmsUsage_SavedCycles() == 0);
     return 0;
 }

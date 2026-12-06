@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VouwlBatt 14S BMS · Web Bluetooth Telemetry Dashboard</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --surface: #131a26;
+      --surface-2: #1a2333;
+      --border: #263248;
+      --text: #e6edf7;
+      --muted: #8b9bb4;
+      --accent: #3b82f6;
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --bad: #ef4444;
+      --chip-off: #1e293b;
+      --chip-warn: #452708;
+      --chip-bad: #451218;
+      --mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+      --sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.45;
+      padding: 16px;
+      max-width: 1440px;
+      margin: 0 auto;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 14px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand h1 { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      background: var(--chip-off); color: var(--muted); border: 1px solid var(--border);
+    }
+    .pill.ok { background: rgba(16, 185, 129, 0.14); color: var(--ok); border-color: rgba(16, 185, 129, 0.4); }
+    .pill.bad { background: rgba(239, 68, 68, 0.14); color: var(--bad); border-color: rgba(239, 68, 68, 0.4); }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
+    button {
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 7px; padding: 7px 13px; font-size: 12px; font-weight: 600;
+      cursor: pointer; transition: background 0.12s, border-color 0.12s;
+    }
+    button:hover:not(:disabled) { background: #243047; border-color: #3d4f70; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: var(--accent); border-color: #2563eb; color: #fff; }
+    button.primary:hover:not(:disabled) { background: #2563eb; }
+    button.danger { border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
+    button.ok-btn { border-color: rgba(16, 185, 129, 0.45); color: #6ee7b7; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(12, 1fr);
+      gap: 12px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .card h2 {
+      font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em;
+      color: var(--muted); font-weight: 700; display: flex; justify-content: space-between; align-items: center;
+    }
+    .col-4 { grid-column: span 4; }
+    .col-5 { grid-column: span 5; }
+    .col-6 { grid-column: span 6; }
+    .col-7 { grid-column: span 7; }
+    .col-8 { grid-column: span 8; }
+    .col-12 { grid-column: span 12; }
+    @media (max-width: 1080px) {
+      .col-4, .col-5, .col-6, .col-7, .col-8 { grid-column: span 12; }
+    }
+    .kv-list { display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px; }
+    .kv-k { color: var(--muted); font-size: 12px; }
+    .kv-v { font-family: var(--mono); font-weight: 600; font-size: 12.5px; word-break: break-word; }
+    .kv-v.ok { color: var(--ok); }
+    .kv-v.warn { color: var(--warn); }
+    .kv-v.bad { color: var(--bad); }
+    .cells-grid {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 8px;
+    }
+    @media (max-width: 820px) {
+      .cells-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .cell-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 9px;
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .cell-box.min { border-color: rgba(245, 158, 11, 0.65); }
+    .cell-box.max { border-color: rgba(59, 130, 246, 0.7); }
+    .cell-box.open { border-color: rgba(239, 68, 68, 0.75); }
+    .cell-top { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+    .cell-mv { font-family: var(--mono); font-size: 14px; font-weight: 700; }
+    .cell-bar { height: 4px; background: #0f1623; border-radius: 2px; overflow: hidden; }
+    .cell-fill { height: 100%; background: var(--accent); width: 0%; transition: width 0.12s linear; }
+    .chips { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+    .chip {
+      background: var(--chip-off); color: var(--muted); border: 1px solid var(--border);
+      border-radius: 6px; padding: 5px 8px; font-size: 11.5px; font-weight: 600;
+    }
+    .chip.active { background: var(--chip-bad); color: #fca5a5; border-color: rgba(239, 68, 68, 0.55); }
+    .chip.latched { background: var(--chip-warn); color: #fcd34d; border-color: rgba(245, 158, 11, 0.55); }
+    canvas { width: 100%; height: 140px; background: #0d131f; border: 1px solid var(--border); border-radius: 8px; }
+    .log-box {
+      font-family: var(--mono); font-size: 11.5px; background: #0d131f; border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 10px; height: 135px; overflow-y: auto; white-space: pre-wrap;
+    }
+    .banner {
+      display: none; margin-bottom: 12px; padding: 10px 14px; border-radius: 8px;
+      background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45); color: #fde68a;
+    }
+    .stats-row { display: flex; flex-wrap: wrap; gap: 10px; }
+    .stat-tile {
+      flex: 1 1 130px; background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: 8px; padding: 9px 11px;
+    }
+    .stat-tile .lbl { color: var(--muted); font-size: 11px; }
+    .stat-tile .val { font-family: var(--mono); font-size: 17px; font-weight: 700; margin-top: 2px; }
+  </style>
+</head>
+<body>
+  <div id="compatBanner" class="banner"></div>
+  <header>
+    <div class="brand">
+      <h1>VouwlBatt 14S BMS · WebBLE Live Dashboard</h1>
+      <span id="connPill" class="pill">Disconnected</span>
+      <span id="fpsPill" class="pill">0.0 Hz frames</span>
+    </div>
+    <div class="toolbar">
+      <button id="btnConnect" class="primary">Connect BMS (0xFFF0)</button>
+      <button id="btnDisconnect" disabled>Disconnect</button>
+      <button id="btnMosOn" class="ok-btn" disabled>Allow Charge (DIO23 High)</button>
+      <button id="btnMosOff" class="danger" disabled>Cutoff Charge (DIO23 Low)</button>
+      <button id="btnReadInfo" disabled>Read Info</button>
+      <button id="btnSyncClk" disabled>Sync Clock</button>
+      <button id="btnCsv">Start CSV</button>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="card col-12">
+      <div class="stats-row">
+        <div class="stat-tile"><div class="lbl">Stack Voltage</div><div id="tStack" class="val">—</div></div>
+        <div class="stat-tile"><div class="lbl">SOC / Readiness</div><div id="tSoc" class="val">—</div></div>
+        <div class="stat-tile"><div class="lbl">Battery Chart State</div><div id="tChart" class="val">—</div></div>
+        <div class="stat-tile"><div class="lbl">Cell Delta V (AFE)</div><div id="tDelta" class="val">—</div></div>
+        <div class="stat-tile"><div class="lbl">DIO23 Charge Path</div><div id="tDio23" class="val">—</div></div>
+        <div class="stat-tile"><div class="lbl">AFE Sleep / Cycles</div><div id="tAfe" class="val">—</div></div>
+      </div>
+    </section>
+
+    <section class="card col-8">
+      <h2>
+        <span>14S Cell Voltages</span>
+        <span id="cellMeta" style="font-family:var(--mono);font-weight:500;">Awaiting complete cell set…</span>
+      </h2>
+      <div id="cellsGrid" class="cells-grid"></div>
+      <h2 style="margin-top:4px;">
+        <span>Real-Time Delta V (mV) Waveform (Last 120 Samples)</span>
+        <span id="deltaMeta" style="font-family:var(--mono);font-weight:500;">Peak delta: —</span>
+      </h2>
+      <canvas id="deltaChart" width="900" height="150"></canvas>
+    </section>
+
+    <section class="card col-4">
+      <h2>Pack, Model &amp; Thermistors</h2>
+      <div id="packKv" class="kv-list"></div>
+      <h2 style="margin-top:6px;">Board Health &amp; Recovery</h2>
+      <div id="healthKv" class="kv-list"></div>
+    </section>
+
+    <section class="card col-6">
+      <h2>AFE Fault Map (Active = Red · Latched = Amber)</h2>
+      <div id="afeChips" class="chips"></div>
+    </section>
+
+    <section class="card col-6">
+      <h2>Event Log &amp; Threshold Readback</h2>
+      <div id="thrLine" class="kv-v" style="color:var(--muted);font-size:11.5px;">Click Connect to stream 0xFFF4 frames.</div>
+      <div id="eventLog" class="log-box"></div>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      const SERVICE_UUID = "0000fff0-0000-1000-8000-00805f9b34fb";
+      const CMD_UUID     = "0000fff3-0000-1000-8000-00805f9b34fb";
+      const DATA_UUID    = "0000fff4-0000-1000-8000-00805f9b34fb";
+
+      const CHART_STATES = {
+        0: "Standby", 2: "Discharge", 3: "Charge", 5: "Config confirm",
+        6: "OTA update", 11: "Sleep", 12: "Storage"
+      };
+      const AFE_STATES = {
+        0: "Idle", 1: "Probing", 2: "Config", 3: "Verify", 4: "Measuring",
+        5: "I2C Recover", 6: "Backoff", 7: "Wake", 8: "REG2", 9: "OTP"
+      };
+      const FAULT_BITS = {
+        0: "COV", 1: "CUV", 8: "Die OT", 9: "AFE Watchdog",
+        10: "VREF", 11: "VSS", 12: "Thermistor", 13: "Open Wire",
+        14: "AFE Sealed", 15: "AFE POR", 28: "Permanent Fail", 31: "I2C Reopened"
+      };
+      const PIN_NAMES = ["TS1", "TS2", "TS3", "CFETOFF", "DFETOFF", "DCHG"];
+
+      const state = {
+        device: null, server: null, cmdChar: null, dataChar: null,
+        connected: false, seq: null, cellsComplete: false,
+        cells: new Array(14).fill(null),
+        stackMv: null, dieC: null, batt: 0, alarm: 0,
+        safety: [0, 0, 0], afeState: null, lastError: 0, uptimeS: null,
+        cycles: null, notifyFails: 0, cc2Display: "—", dio23High: null,
+        soc: null, modelReady: false, battState: null, usageS: 0,
+        partialCycles: null, totalCycles: null, capSum: 0,
+        afeDeltaMv: null, afeMaxMv: null, afeMinMv: null, afeSumMv: null, afeDeltaValid: false,
+        ntcText: "—", activeFaults: 0, latchedFaults: 0,
+        disconnects: 0, resetReg: null, fw: "—",
+        lastSetAt: 0, frameCount: 0, rateHz: 0, peakDeltaMv: 0,
+        deltaHistory: [], csvRows: [], csvActive: false, dirty: false
+      };
+
+      const el = (id) => document.getElementById(id);
+      const packKvEl = el("packKv");
+      const healthKvEl = el("healthKv");
+      const cellsGridEl = el("cellsGrid");
+      const afeChipsEl = el("afeChips");
+      const eventLogEl = el("eventLog");
+
+      const packKeys = ["Cell Sum (AFE)", "CC2 Current", "Partial Cycles", "MATLAB Cycles", "Thermistors", "Board Clock"];
+      const healthKeys = ["MCU Uptime", "Safety A/B/C", "AFE Engine", "Disconnects", "Reset Register", "Notify Failures"];
+      const kvDom = {};
+      function buildKv(container, keys) {
+        keys.forEach((k) => {
+          const dk = document.createElement("div"); dk.className = "kv-k"; dk.textContent = k;
+          const dv = document.createElement("div"); dv.className = "kv-v"; dv.textContent = "—";
+          container.appendChild(dk); container.appendChild(dv);
+          kvDom[k] = dv;
+        });
+      }
+      buildKv(packKvEl, packKeys);
+      buildKv(healthKvEl, healthKeys);
+
+      const cellDom = [];
+      for (let i = 0; i < 14; i++) {
+        const box = document.createElement("div");
+        box.className = "cell-box";
+        box.innerHTML = `<div class="cell-top"><span>C${i + 1}</span><span class="tag"></span></div><div class="cell-mv">—</div><div class="cell-bar"><div class="cell-fill"></div></div>`;
+        cellsGridEl.appendChild(box);
+        cellDom.push({
+          box,
+          tag: box.querySelector(".tag"),
+          mv: box.querySelector(".cell-mv"),
+          fill: box.querySelector(".cell-fill")
+        });
+      }
+
+      const chipDom = {};
+      Object.entries(FAULT_BITS).forEach(([bit, label]) => {
+        const chip = document.createElement("div");
+        chip.className = "chip";
+        chip.textContent = label;
+        afeChipsEl.appendChild(chip);
+        chipDom[Number(bit)] = chip;
+      });
+
+      function note(msg) {
+        const ts = new Date().toLocaleTimeString();
+        eventLogEl.textContent = `${ts}  ${msg}\n` + eventLogEl.textContent.slice(0, 6000);
+      }
+
+      if (!("bluetooth" in navigator)) {
+        const banner = el("compatBanner");
+        banner.style.display = "block";
+        banner.textContent = "Web Bluetooth is unavailable in this browser/context. Use Google Chrome or Microsoft Edge over HTTPS or http://localhost.";
+      }
+
+      function cc2Text(ma) {
+        return Math.abs(ma) >= 1000 ? `${(ma / 1000).toFixed(2)} A` : `${ma} mA`;
+      }
+
+      function decodeFrame(dv) {
+        if (dv.byteLength !== 20) return;
+        const kind = dv.getUint8(0);
+        const seq = dv.getUint8(1);
+        state.frameCount++;
+
+        if (kind === 0xA1) {
+          for (let i = 0; i < 8; i++) state.cells[i] = dv.getUint16(2 + i * 2, true);
+          state.stackMv = dv.getUint16(18, true) * 10;
+          state.seq = seq;
+          state.cellsComplete = false;
+        } else if (kind === 0xA2 && state.seq === seq) {
+          for (let i = 0; i < 6; i++) state.cells[8 + i] = dv.getUint16(2 + i * 2, true);
+          state.dieC = dv.getInt16(14, true) / 10;
+          state.batt = dv.getUint16(16, true);
+          state.alarm = dv.getUint16(18, true);
+          state.cellsComplete = true;
+        } else if (kind === 0xA3) {
+          state.safety = [dv.getUint8(2), dv.getUint8(3), dv.getUint8(4)];
+          state.afeState = dv.getUint8(5);
+          state.lastError = dv.getUint8(6);
+          state.uptimeS = dv.getUint32(16, true);
+          if (state.seq === seq && state.cellsComplete) {
+            state.lastSetAt = performance.now();
+            const valid = state.cells.filter((v) => v !== null && v > 0);
+            if (valid.length > 0) {
+              const delta = Math.max(...valid) - Math.min(...valid);
+              state.peakDeltaMv = Math.max(state.peakDeltaMv, delta);
+              state.deltaHistory.push(delta);
+              if (state.deltaHistory.length > 120) state.deltaHistory.shift();
+            }
+            if (state.csvActive) {
+              state.csvRows.push([new Date().toISOString(), seq, state.stackMv, ...state.cells, state.afeDeltaMv ?? "", state.soc ?? "", state.battState ?? ""].join(","));
+            }
+          }
+        } else if (kind === 0xAF) {
+          const flags = dv.getUint8(16);
+          state.afeDeltaValid = (flags & 0x03) === 0x03;
+          if (flags & 0x01) {
+            state.afeMaxMv = dv.getInt16(2, true);
+            state.afeMinMv = dv.getInt16(4, true);
+            state.afeDeltaMv = dv.getUint16(6, true);
+            state.afeSumMv = dv.getUint32(8, true);
+          }
+        } else if (kind === 0xA7) {
+          state.cycles = dv.getUint32(6, true);
+          const cur10 = dv.getInt16(14, true);
+          if (cur10 !== -32768) state.cc2Display = cc2Text(cur10 * 10);
+          state.notifyFails = dv.getUint32(16, true);
+        } else if (kind === 0xA8) {
+          state.disconnects = dv.getUint16(12, true);
+          state.resetReg = dv.getUint32(16, true);
+        } else if (kind === 0xA9) {
+          state.soc = dv.getUint8(2);
+          state.battState = dv.getUint8(4);
+          state.modelReady = dv.getUint8(5) !== 0;
+          state.usageS = dv.getUint32(16, true);
+        } else if (kind === 0xAA) {
+          const mask = dv.getUint8(14);
+          const parts = [];
+          for (let i = 0; i < 6; i++) {
+            if (i === 1) continue;
+            const dc = dv.getInt16(2 + i * 2, true);
+            if (!(mask & (1 << i))) parts.push(`${PIN_NAMES[i]} --`);
+            else if (dc <= -450) parts.push(`${PIN_NAMES[i]} open`);
+            else if (dc >= 1400) parts.push(`${PIN_NAMES[i]} short`);
+            else parts.push(`${PIN_NAMES[i]} ${(dc / 10).toFixed(1)}C`);
+          }
+          state.ntcText = parts.join(" · ");
+        } else if (kind === 0xAB) {
+          state.activeFaults = dv.getUint32(2, true);
+          state.latchedFaults = dv.getUint32(6, true);
+        } else if (kind === 0xB1) {
+          state.totalCycles = dv.getFloat32(2, true);
+          state.capSum = dv.getFloat32(6, true);
+          state.partialCycles = dv.getUint8(18) === 1 ? state.capSum / 50 : 0;
+        } else if (kind === 0xB3) {
+          const raw = dv.getInt16(6, true);
+          const unit = dv.getUint8(8);
+          state.dio23High = dv.getUint8(9) !== 0;
+          const scales = [0.1, 1, 10, 100];
+          if (unit >= 1 && unit <= 4) state.cc2Display = cc2Text(raw * scales[unit - 1]);
+        } else if (kind === 0xA6) {
+          const cmd = dv.getUint8(2);
+          const res = dv.getUint8(3);
+          if (cmd === 0x17 && res === 0) {
+            const fw = `${dv.getUint8(4)}.${dv.getUint8(5)}.${dv.getUint8(6)} (proto ${dv.getUint8(7)})`;
+            const dev = dv.getUint16(8, true).toString(16).toUpperCase().padStart(4, "0");
+            const cmap = dv.getUint16(10, true).toString(16).toUpperCase().padStart(4, "0");
+            el("thrLine").textContent = `FW ${fw} · BQ${dev} · map 0x${cmap} · cfgFlags 0x${dv.getUint8(12).toString(16)}`;
+          } else if ((cmd === 0x13 || cmd === 0x14) && res === 0) {
+            const lo = dv.getUint32(4, true), hi = dv.getUint32(8, true);
+            const epoch = lo + hi * 4294967296;
+            kvDom["Board Clock"].textContent = epoch ? new Date(epoch * 1000).toISOString() : "not synchronized";
+          }
+          note(`ACK cmd=0x${cmd.toString(16).toUpperCase()} status=${res === 0 ? "OK" : "ERR(" + res + ")"}`);
+        }
+        state.dirty = true;
+      }
+
+      function renderChart() {
+        const canvas = el("deltaChart");
+        const ctx = canvas.getContext("2d");
+        const w = canvas.width, h = canvas.height;
+        ctx.clearRect(0, 0, w, h);
+        const pts = state.deltaHistory;
+        if (pts.length < 2) return;
+        const maxY = Math.max(50, ...pts);
+        ctx.strokeStyle = "#1f2b42"; ctx.lineWidth = 1;
+        for (let g = 1; g <= 3; g++) {
+          const y = (h * g) / 4;
+          ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+        }
+        ctx.strokeStyle = "#3b82f6"; ctx.lineWidth = 2;
+        ctx.beginPath();
+        pts.forEach((v, idx) => {
+          const x = (idx / (pts.length - 1)) * (w - 12) + 6;
+          const y = h - 10 - (v / maxY) * (h - 22);
+          if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+        ctx.fillStyle = "#8b9bb4"; ctx.font = "12px Consolas, monospace";
+        ctx.fillText(`0 mV`, 8, h - 6);
+        ctx.fillText(`Max ${maxY} mV`, 8, 16);
+      }
+
+      function render() {
+        if (state.dirty) {
+          state.dirty = false;
+          el("tStack").textContent = state.stackMv != null ? `${(state.stackMv / 1000).toFixed(2)} V` : "—";
+          el("tSoc").textContent = state.soc != null ? (state.modelReady ? `${state.soc}%` : "Warming up") : "—";
+          el("tChart").textContent = state.battState != null ? `${CHART_STATES[state.battState] || state.battState} (${state.battState})` : "—";
+          el("tDelta").textContent = state.afeDeltaMv != null ? `${state.afeDeltaMv} mV` : "—";
+          el("tDio23").textContent = state.dio23High == null ? "—" : (state.dio23High ? "High (Allowed)" : "Low (Cutoff)");
+          el("tDio23").style.color = state.dio23High == null ? "var(--text)" : (state.dio23High ? "var(--ok)" : "var(--bad)");
+          const slp = (state.batt & 0x8000) ? "Sleep" : "Awake";
+          el("tAfe").textContent = state.cycles != null ? `${slp} · ${state.cycles}` : "—";
+
+          const valid = state.cells.filter((v) => v != null && v > 0);
+          const minMv = valid.length ? Math.min(...valid) : null;
+          const maxMv = valid.length ? Math.max(...valid) : null;
+          const liveDelta = (minMv != null && maxMv != null) ? (maxMv - minMv) : null;
+          el("cellMeta").textContent = state.seq != null ? `Set #${state.seq} · Die ${state.dieC?.toFixed(1) ?? "—"} °C · Live Δ ${liveDelta ?? "—"} mV` : "Awaiting complete cell set…";
+          el("deltaMeta").textContent = `Current: ${liveDelta ?? "—"} mV · Peak seen: ${state.peakDeltaMv} mV`;
+
+          for (let i = 0; i < 14; i++) {
+            const mv = state.cells[i];
+            const c = cellDom[i];
+            if (mv == null) {
+              c.mv.textContent = "—"; c.fill.style.width = "0%"; c.box.className = "cell-box"; c.tag.textContent = "";
+              continue;
+            }
+            c.mv.textContent = `${(mv / 1000).toFixed(3)} V`;
+            const pct = Math.max(0, Math.min(100, ((mv - 2800) / (4250 - 2800)) * 100));
+            c.fill.style.width = `${pct.toFixed(0)}%`;
+            let cls = "cell-box", tag = "";
+            if (mv === 0) { cls += " open"; tag = "OPEN"; c.fill.style.background = "var(--bad)"; }
+            else if (mv === maxMv) { cls += " max"; tag = "MAX"; c.fill.style.background = "var(--accent)"; }
+            else if (mv === minMv) { cls += " min"; tag = "MIN"; c.fill.style.background = "var(--warn)"; }
+            else { c.fill.style.background = "var(--ok)"; }
+            c.box.className = cls; c.tag.textContent = tag;
+          }
+
+          kvDom["Cell Sum (AFE)"].textContent = state.afeSumMv != null ? `${(state.afeSumMv / 1000).toFixed(2)} V` : "—";
+          kvDom["CC2 Current"].textContent = state.cc2Display;
+          kvDom["Partial Cycles"].textContent = state.partialCycles != null ? state.partialCycles.toFixed(3) : "—";
+          kvDom["MATLAB Cycles"].textContent = state.totalCycles != null ? `${state.totalCycles.toFixed(0)} (${state.capSum.toFixed(1)}/50)` : "—";
+          kvDom["Thermistors"].textContent = state.ntcText;
+
+          kvDom["MCU Uptime"].textContent = state.uptimeS != null ? `${state.uptimeS} s (${(state.usageS / 3600).toFixed(2)} h)` : "—";
+          kvDom["Safety A/B/C"].textContent = `A 0x${state.safety[0].toString(16).padStart(2, "0")} · B 0x${state.safety[1].toString(16).padStart(2, "0")} · C 0x${state.safety[2].toString(16).padStart(2, "0")}`;
+          kvDom["AFE Engine"].textContent = state.afeState != null ? `${AFE_STATES[state.afeState] || state.afeState} (err ${state.lastError})` : "—";
+          kvDom["Disconnects"].textContent = String(state.disconnects);
+          kvDom["Reset Register"].textContent = state.resetReg != null ? `0x${state.resetReg.toString(16).toUpperCase().padStart(8, "0")}` : "—";
+          kvDom["Notify Failures"].textContent = String(state.notifyFails);
+
+          Object.entries(chipDom).forEach(([bitStr, chip]) => {
+            const bit = Number(bitStr);
+            if (state.activeFaults & (1 << bit)) chip.className = "chip active";
+            else if (state.latchedFaults & (1 << bit)) chip.className = "chip latched";
+            else chip.className = "chip";
+          });
+
+          renderChart();
+        }
+        requestAnimationFrame(render);
+      }
+      requestAnimationFrame(render);
+
+      setInterval(() => {
+        el("fpsPill").textContent = `${state.frameCount} fps`;
+        state.frameCount = 0;
+      }, 1000);
+
+      function setConnectedUi(ok, name = "") {
+        state.connected = ok;
+        el("connPill").textContent = ok ? `Connected · ${name}` : "Disconnected";
+        el("connPill").className = ok ? "pill ok" : "pill";
+        el("btnConnect").disabled = ok;
+        ["btnDisconnect", "btnMosOn", "btnMosOff", "btnReadInfo", "btnSyncClk"].forEach((id) => el(id).disabled = !ok);
+      }
+
+      async function sendCmd(bytes) {
+        if (!state.cmdChar) return;
+        try {
+          await state.cmdChar.writeValueWithResponse(new Uint8Array(bytes));
+        } catch (err) {
+          note(`Command write failed: ${err.message}`);
+        }
+      }
+
+      el("btnConnect").addEventListener("click", async () => {
+        try {
+          const device = await navigator.bluetooth.requestDevice({
+            filters: [{ services: [SERVICE_UUID] }, { namePrefix: "Vouwl" }],
+            optionalServices: [SERVICE_UUID]
+          });
+          state.device = device;
+          device.addEventListener("gattserverdisconnected", () => {
+            setConnectedUi(false);
+            note("Disconnected from board.");
+          });
+          note(`Connecting to ${device.name || device.id}...`);
+          const server = await device.gatt.connect();
+          const service = await server.getPrimaryService(SERVICE_UUID);
+          state.cmdChar = await service.getCharacteristic(CMD_UUID);
+          state.dataChar = await service.getCharacteristic(DATA_UUID);
+          state.dataChar.addEventListener("characteristicvaluechanged", (ev) => decodeFrame(ev.target.value));
+          await state.dataChar.startNotifications();
+          setConnectedUi(true, device.name || device.id);
+          note("Notifications enabled (0xFFF4).");
+          await sendCmd([0x17, 0, 0, 0]);
+        } catch (err) {
+          note(`Connect error: ${err.message}`);
+        }
+      });
+
+      el("btnDisconnect").addEventListener("click", () => {
+        if (state.device && state.device.gatt.connected) state.device.gatt.disconnect();
+      });
+      el("btnMosOn").addEventListener("click", () => sendCmd([0x1B, 1, 0, 0]));
+      el("btnMosOff").addEventListener("click", () => sendCmd([0x1B, 0, 0, 0]));
+      el("btnReadInfo").addEventListener("click", () => sendCmd([0x17, 0, 0, 0]));
+      el("btnSyncClk").addEventListener("click", () => {
+        const sec = Math.floor(Date.now() / 1000);
+        const buf = new ArrayBuffer(9);
+        const dv = new DataView(buf);
+        dv.setUint8(0, 0x13);
+        dv.setUint32(1, sec >>> 0, true);
+        dv.setUint32(5, Math.floor(sec / 4294967296), true);
+        sendCmd(new Uint8Array(buf));
+      });
+      el("btnCsv").addEventListener("click", () => {
+        if (!state.csvActive) {
+          state.csvRows = ["iso_time,seq,stack_mv," + Array.from({length: 14}, (_, i) => `c${i+1}_mv`).join(",") + ",afe_delta_mv,soc_pct,chart_state"];
+          state.csvActive = true;
+          el("btnCsv").textContent = "Download CSV";
+          note("CSV capture started.");
+        } else {
+          state.csvActive = false;
+          el("btnCsv").textContent = "Start CSV";
+          const blob = new Blob([state.csvRows.join("\n")], { type: "text/csv" });
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = `vouwlbatt-${Date.now()}.csv`;
+          a.click();
+          note(`Saved ${state.csvRows.length - 1} CSV samples.`);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

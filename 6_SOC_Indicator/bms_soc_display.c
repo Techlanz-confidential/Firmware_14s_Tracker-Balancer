@@ -58,14 +58,21 @@ static uint32_t socd_failed;    /* diagnostics: not written                     
 /*                                  UART                                      */
 /*============================================================================*/
 
+/**
+ * @brief Park DIO20 UART TX in high-impedance GPIO_CFG_NO_DIR when display power (REG2) is off.
+ */
 static void SocD_ParkPin(void)
 {
-    /* No direction: output driver and input buffer off, no pull. */
+    /* No direction: output driver and input buffer off, so DIO20 cannot back-power STM8. */
     GPIO_setConfig(CONFIG_GPIO_UART2_SOC_TX, GPIO_CFG_NO_DIR);
 }
 
+/**
+ * @brief Close CONFIG_UART2_SOC if open and park DIO20 safely before turning REG2 off.
+ */
 static void SocD_Close(void)
 {
+    /* Only close handle if UART2_open() succeeded earlier. */
     if (socd_uart != NULL)
     {
         UART2_close(socd_uart); /* returns DIO20 to its SysConfig GPIO setting */
@@ -75,6 +82,11 @@ static void SocD_Close(void)
     SocD_ParkPin();
 }
 
+/**
+ * @brief Open TX-only 9600-baud 8N2 non-blocking UART2 for driving the STM8 SOC indicator.
+ *
+ * @return true if UART handle is ready; false if driver open failed (pin stays parked).
+ */
 static bool SocD_Open(void)
 {
     UART2_Params params;
@@ -107,7 +119,13 @@ static bool SocD_Open(void)
 /*                                 MESSAGES                                   */
 /*============================================================================*/
 
-/* mV -> centivolts (rounded), the protocol's voltage unit; 0xFFFF = not available. */
+/**
+ * @brief Convert millivolts to nearest indicator protocol centivolt (10 mV) value.
+ *
+ * @param[in] mv  Measured cell or pack voltage in mV.
+ *
+ * @return Rounded centivolts, or 0xFFFF sentinel if out of range / unmeasured.
+ */
 static uint16_t SocD_Cv(int32_t mv)
 {
     int32_t cv = (mv + 5) / 10; /* round to the nearest 10 mV */
@@ -115,7 +133,13 @@ static uint16_t SocD_Cv(int32_t mv)
     return ((cv < 0) || (cv >= 0xFFFF)) ? 0xFFFFu : (uint16_t)cv;
 }
 
-/* 0.1 degC -> whole degC rounded half away from zero, clamped to int8 (-128 = not available). */
+/**
+ * @brief Convert signed 0.1 degC thermistor reading into clamped whole int8 degC.
+ *
+ * @param[in] dc  NTC temperature in tenths of a degree Celsius.
+ *
+ * @return Signed temperature (-127..+127 C) for indicator LOAD temperature fields.
+ */
 static int8_t SocD_DegC(int16_t dc)
 {
     int32_t whole = (dc >= 0) ? (((int32_t)dc + 5) / 10) : (((int32_t)dc - 5) / 10);
@@ -125,6 +149,15 @@ static int8_t SocD_DegC(int16_t dc)
 
 /* LOAD from the latest reading; 0 if there is none or the cell count is not
  * one the indicator accepts (6, 12, 14, 18). */
+/**
+ * @brief Pack latest BmsAfe_Reading snapshot into a protocol v5 LOAD frame inside socd_msg.
+ *
+ * @param[in] haveReading  True if BmsCore_GetReading() populated socd_reading cleanly.
+ * @param[in] connected    True while BLE central is connected (sets status bit 1).
+ * @param[in] counter      SW1 press screen counter (byte 3 of wire frame).
+ *
+ * @return Encoded LOAD frame length (50 B for 14S), or 0 if no reading or unsupported cell count.
+ */
 static uint8_t SocD_BuildLoad(bool haveReading, bool connected, uint8_t counter)
 {
     protocol_load_t load;
@@ -191,10 +224,19 @@ static uint8_t SocD_BuildLoad(bool haveReading, bool connected, uint8_t counter)
     return protocol_build_load(&load, counter, socd_msg); /* length (50 for 14S), 0 if refused */
 }
 
+/**
+ * @brief Snapshot latest BmsAfe_Reading, encode LOAD packet, and enqueue non-blocking UART2 TX.
+ *
+ * @param[in] connected  True when BLE central is connected (forwarded into protocol_load_t).
+ *
+ * @return true if complete frame was copied into UART2 TX ring buffer; false otherwise.
+ */
 static bool SocD_Send(bool connected)
 {
     size_t written = 0u;
+    /* Copy latest AFE snapshot safely via seqlock and serialize into protocol_load_t. */
     uint8_t length = SocD_BuildLoad(BmsCore_GetReading(&socd_reading), connected, socd_counter);
+    /* Open UART2 lazily only after REG2 has warmed up, then write entire message atomically. */
     if (length != 0u && SocD_Open())
     {
         (void)UART2_write(socd_uart, socd_msg, length, &written);
@@ -208,8 +250,12 @@ static bool SocD_Send(bool connected)
     return false;
 }
 
+/**
+ * @brief Initialize SOC display module in main() right after Board_init() to park DIO20 TX.
+ */
 void BmsSocDisplay_Start(void)
 {
+    /* Close/park DIO20 immediately and latch initial SW1 press count baseline. */
     SocD_Close();
     socd_state = SOCD_OFF;
     socd_bootGrace = true;
@@ -217,12 +263,19 @@ void BmsSocDisplay_Start(void)
     socd_pressBase = BmsCore_ButtonPresses(NULL);
 }
 
-/* BLE task only. Explicit BLE power requests use the same timeout as SW1. */
+/**
+ * @brief Request REG2 display rail ON or OFF, opening/closing UART2 cleanly to match.
+ *
+ * @param[in] on     True to power display via AFE REG2 (3.3 V); false to park TX and power off.
+ * @param[in] nowMs  Current millisecond timestamp for 10 s display dwell / off-retry timing.
+ */
 void BmsSocDisplay_RequestPower(bool on, uint32_t nowMs)
 {
+    /* Any explicit power command ends boot grace delay immediately. */
     socd_bootGrace = false;
     if (on)
     {
+        /* Refresh 10 s illuminated window and ask AFE engine to assert REG2 if OFF. */
         socd_lastPress = nowMs;
         if (socd_state == SOCD_OFF)
         {
@@ -235,6 +288,7 @@ void BmsSocDisplay_RequestPower(bool on, uint32_t nowMs)
     }
     else
     {
+        /* Park UART TX BEFORE asking AFE to cut REG2 so MCU never back-powers STM8 GPIOs. */
         SocD_Close(); /* release TX before the AFE can remove display power */
         socd_state = SOCD_OFF;
         socd_lastOffRequest = nowMs;
@@ -243,11 +297,17 @@ void BmsSocDisplay_RequestPower(bool on, uint32_t nowMs)
     }
 }
 
+/**
+ * @brief Scheduler task: step display power/boot state machine and transmit LOAD updates over UART2.
+ *
+ * @param[in] connected  True while a BLE central is connected (from app_main.c).
+ */
 void BmsSocDisplay_Service(bool connected)
 {
     uint32_t pressMs;
     uint32_t presses = BmsCore_ButtonPresses(&pressMs);
     uint32_t nowMs = BmsCore_UptimeMs();
+    /* Detect new debounced SW1 presses since last pass and wake REG2 if press is recent (< 10 s). */
     uint32_t count = presses - socd_pressBase;
     socd_pressBase = presses;
     if (count != 0u && nowMs - pressMs < BMS_SOCD_LIVE_MS)
@@ -259,6 +319,7 @@ void BmsSocDisplay_Service(bool connected)
     }
 
     BmsAfe_Reg2Live rail = BmsAfe_Reg2State();
+    /* In OFF state, ensure REG2 powers down after boot grace period (and stays off on AFE POR). */
     if (socd_state == SOCD_OFF)
     {
         if (socd_bootGrace && nowMs < BMS_SOCD_STARTUP_MS)
@@ -278,12 +339,14 @@ void BmsSocDisplay_Service(bool connected)
         return;
     }
 
+    /* Power off display if 10 s idle timeout expired OR if REG2 unexpectedly dropped out. */
     if (nowMs - socd_lastPress >= BMS_SOCD_LIVE_MS ||
         (socd_state != SOCD_WAIT_POWER && rail != BMS_AFE_REG2_LIVE_ON))
     {
         BmsSocDisplay_RequestPower(false, nowMs);
         return;
     }
+    /* Wait for AFE engine to confirm REG2 switch-on command completed before starting STM8 boot timer. */
     if (socd_state == SOCD_WAIT_POWER)
     {
         if (rail == BMS_AFE_REG2_LIVE_ON)
@@ -293,6 +356,7 @@ void BmsSocDisplay_Service(bool connected)
         }
         return;
     }
+    /* Wait STM8 power-on stabilization delay (BMS_SOCD_BOOT_MS) before driving UART frames. */
     if (socd_state == SOCD_BOOTING)
     {
         if (nowMs - socd_since < BMS_SOCD_BOOT_MS)
@@ -301,6 +365,7 @@ void BmsSocDisplay_Service(bool connected)
         }
         socd_state = SOCD_READY;
     }
+    /* Send LOAD immediately on press (dirty) or periodically every BMS_SOCD_REFRESH_MS (5 s). */
     if (socd_show && (socd_dirty || nowMs - socd_lastLoad >= BMS_SOCD_REFRESH_MS) && SocD_Send(connected))
     {
         socd_dirty = false;
@@ -308,11 +373,17 @@ void BmsSocDisplay_Service(bool connected)
     }
 }
 
+/**
+ * @brief Return total protocol v5 LOAD frames successfully queued to UART2.
+ */
 uint32_t BmsSocDisplay_Sent(void)
 {
     return socd_sent;
 }
 
+/**
+ * @brief Return count of failed display build/UART transmission attempts.
+ */
 uint32_t BmsSocDisplay_Failed(void)
 {
     return socd_failed;

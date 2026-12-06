@@ -6,10 +6,11 @@
  *        all adaptation (filtering, gap handling, seeding) happens here.
  *
  * Context: the BMS software interrupt (bms_core.c), on completion of each
- * cell burst. Target spacing is 100 ms awake and 5 s in low power.
+ * cell burst. Target spacing is 100 ms awake and 2 s in low power.
  */
 #include "bms_models.h"
 #include "../generated/soc_v003/asw_batt_soc_vol_based_est_V003.h" /* SOC model API and its state */
+#include <math.h>                                                  /* fabsf                       */
 #include <stddef.h>                                                /* NULL                        */
 
 /* Chart wrapper and generated chart symbols (defined in bms_chart.c). */
@@ -28,12 +29,23 @@ static uint32_t socGained;
 static uint32_t cycleBase = 1u;
 static volatile uint32_t totalCycles = 1u;
 
+/**
+ * @brief Restore persisted whole charge cycle baseline from NV usage record at boot.
+ *
+ * @param[in] count  Saved cycle count returned by BmsUsage_SavedCycles() (from app_main.c).
+ */
 void BmsModels_RestoreCycles(uint32_t count)
 {
+    /* Anchor whole cycle accumulator and telemetry total to restored NV baseline. */
     cycleBase = count;
     totalCycles = count;
 }
 
+/**
+ * @brief Read total whole charge cycles tracked across NVM restore and live runtime.
+ *
+ * @return Total whole cycle count (atomic 32-bit read for BLE task).
+ */
 uint32_t BmsModels_TotalCycles(void)
 {
     return totalCycles;
@@ -46,9 +58,138 @@ static bool started;        /* generated models initialised                     
 static uint8_t lastChargeExit;
 static uint32_t validSteps;
 
-/* Median of three: removes a single-sample spike from the mean cell voltage. */
+/* SkyRC torn-scan guard, charge pause ride-through, and Sleep wakeup states. */
+#define BMS_MODELS_SPREAD_JUMP_MV   (150u)   /* sudden 1-scan delta jump blocked as pulse glitch */
+#define BMS_MODELS_SPREAD_STREAK    (8u)     /* accept persistent spread after 800 ms            */
+#define BMS_MODELS_CHG_DROP_V       (0.002F) /* charger pause sag threshold (2 mV)               */
+#define BMS_MODELS_CHG_HOLD_STEPS   (20u)    /* bridge charger pauses up to 2.0 s                */
+#define BMS_MODELS_SLEEP_WAKE_STEPV (0.010F) /* 10 mV shift in Sleep triggers fast wake          */
+
+static bool     bCleanBase;
+static uint16_t u16CleanSpreadMv;
+static float    fCleanMeanV;
+static uint16_t u16CleanMinMv;
+static uint16_t u16CleanMaxMv;
+static uint8_t  u8SpreadStreak;
+static float    fChargeFilterV;
+static uint8_t  u8ChargeDropHold;
+static bool     bSleepAnchor;
+static float    fSleepAnchorV;
+
+static float median(float a, float b, float c);
+
+/**
+ * @brief Guard against charger-pulse torn AFE scans, apply charge pause hold, and accelerate Sleep wake.
+ *
+ * @param[in,out] pfMean          Pack-mean single-cell voltage (V); replaced with clean hold on torn scans.
+ * @param[in,out] pu16MinMv       Lowest cell voltage (mV) passed to V002 chart.
+ * @param[in,out] pu16MaxMv       Highest cell voltage (mV) passed to V002 chart.
+ * @param[in]     u32PeriodTicks  Active cadence in 10 ms ticks (10 = awake, 200/500 = Sleep).
+ * @param[in]     bReseeded       True if models were re-seeded on this step.
+ *
+ * @return Conditioned cell mean voltage (V) fed into V003 SOC/slope estimator.
+ */
+static float BmsModels_FilterVoltage(float *pfMean, uint16_t *pu16MinMv, uint16_t *pu16MaxMv,
+                                     uint32_t u32PeriodTicks, bool bReseeded)
+{
+    uint16_t u16SpreadMv = (uint16_t)(*pu16MaxMv - *pu16MinMv);
+    float    fFiltered;
+
+    if (bReseeded == true)
+    {
+        /* Reset torn-scan, charge-hold, and Sleep baseline trackers after gaps or rate switches. */
+        bCleanBase       = false;
+        u8SpreadStreak   = 0u;
+        u8ChargeDropHold = 0u;
+        fChargeFilterV   = *pfMean;
+        bSleepAnchor     = false;
+    }
+
+    if (u32PeriodTicks < 100u)
+    {
+        /* Awake mode (100 ms): reject isolated scans whose spread suddenly jumps >= 150 mV (SkyRC pulse skew). */
+        if ((bCleanBase == true) &&
+            (u16SpreadMv > (uint16_t)(u16CleanSpreadMv + BMS_MODELS_SPREAD_JUMP_MV)) &&
+            (u8SpreadStreak < BMS_MODELS_SPREAD_STREAK))
+        {
+            u8SpreadStreak++;
+            *pfMean    = fCleanMeanV;
+            *pu16MinMv = u16CleanMinMv;
+            *pu16MaxMv = u16CleanMaxMv;
+        }
+        else
+        {
+            bCleanBase       = true;
+            u16CleanSpreadMv = u16SpreadMv;
+            fCleanMeanV      = *pfMean;
+            u16CleanMinMv    = *pu16MinMv;
+            u16CleanMaxMv    = *pu16MaxMv;
+            u8SpreadStreak   = 0u;
+        }
+
+        bSleepAnchor = false;
+        fFiltered    = median(history[0], history[1], *pfMean);
+        history[0]   = history[1];
+        history[1]   = *pfMean;
+
+        if (rtVnx_asw_batt_stt == 3u)
+        {
+            /* While charging, ride through transient SkyRC PWM/balance pauses up to 2.0 s
+             * so short downward glitches never trip V002's zero-debounce -0.5 mV/s cutoff. */
+            if ((*pfMean < (fChargeFilterV - BMS_MODELS_CHG_DROP_V)) &&
+                (u8ChargeDropHold < BMS_MODELS_CHG_HOLD_STEPS))
+            {
+                u8ChargeDropHold++;
+                fFiltered = fChargeFilterV;
+            }
+            else
+            {
+                u8ChargeDropHold = 0u;
+                fChargeFilterV   = fFiltered;
+            }
+        }
+        else
+        {
+            u8ChargeDropHold = 0u;
+            fChargeFilterV   = fFiltered;
+        }
+
+        return fFiltered;
+    }
+
+    /* Low-power Sleep mode: bypass 3-sample median lag and wake immediately on >= 10 mV shift
+     * instead of waiting up to 10 slow polls for V003's TID[1] derivative timer. */
+    u8ChargeDropHold = 0u;
+    history[0]       = *pfMean;
+    history[1]       = *pfMean;
+    fChargeFilterV   = *pfMean;
+
+    if (bSleepAnchor == false)
+    {
+        fSleepAnchorV = *pfMean;
+        bSleepAnchor  = true;
+    }
+    else if (((rtVnx_asw_batt_stt == 11u) || (rtVnx_asw_batt_stt == 12u)) &&
+             (fabsf(*pfMean - fSleepAnchorV) >= BMS_MODELS_SLEEP_WAKE_STEPV))
+    {
+        rtVxx_asw_filtered_voltage_deri = *pfMean - fSleepAnchorV;
+    }
+
+    return *pfMean;
+}
+
+/**
+ * @brief Compute 3-sample median to suppress single-sample voltage spikes before SOC differentiation.
+ *
+ * @param[in] a  Two-samples-ago mean cell voltage (V).
+ * @param[in] b  Previous-sample mean cell voltage (V).
+ * @param[in] c  Current-sample mean cell voltage (V).
+ *
+ * @return Middle value of (a, b, c) in Volts.
+ */
 static float median(float a, float b, float c)
 {
+    /* Order the first two samples so a <= b before clamping c into [a, b]. */
     if (a > b)
     {
         float swap = a;
@@ -56,14 +197,20 @@ static float median(float a, float b, float c)
         b = swap;
     }
 
+    /* Return middle sample so any isolated 1-step transient spike is discarded. */
     return c < a ? a : (c > b ? b : c);
 }
 
-/*
- * One model step for one AFE reading.
- * cells: VC1..VC16 in mV (raw AFE channels), cellMap: used channels,
- * tick: 10 ms tick of this reading, periodTicks: expected ticks between
- * readings, connected/buttonSeconds: chart inputs, result: model outputs.
+/**
+ * @brief Execute one BMS SOC/cycle/chart step using a completed BQ76952 cell reading burst.
+ *
+ * @param[in]  cells          16 raw AFE channel voltages in mV (from BmsAfe_Reading.channelMv).
+ * @param[in]  cellMap        Bitmask of populated VC channels (0xCFFF on 14S).
+ * @param[in]  tick           Current 10 ms core tick count (from bms_core.c).
+ * @param[in]  periodTicks    Active sampling cadence in ticks (10 = 100 ms awake, 500 = 5 s sleep).
+ * @param[in]  connected      True while a BLE central is connected (from bms_core.c).
+ * @param[in]  buttonSeconds  Debounced SW1 hold duration in whole seconds (from bms_core.c).
+ * @param[out] result         Destination BmsModel_Result embedded in the AFE reading snapshot.
  */
 void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, uint32_t periodTicks, bool connected,
                     uint16_t buttonSeconds, BmsModel_Result *result)
@@ -74,11 +221,13 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     float mean, filtered;                   /* mean cell voltage, after the median    */
     uint8_t previousState;
 
+    /* Reject null output buffer so SWI never dereferences invalid pointer. */
     if (result == NULL) /* nowhere to report: nothing to do */
     {
         return;
     }
 
+    /* Preserve persistent cumulative counters in result before checking current sample validity. */
     result->socGained = socGained;
     result->cycleCount = (float)totalCycles;
     result->ready = 0; /* not ready until this reading proves valid */
@@ -86,6 +235,7 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     result->steps = validSteps;
     result->lastChargeExit = lastChargeExit;
 
+    /* Reset warmup if no cells array or empty channel mask is supplied. */
     if (cells == NULL || cellMap == 0) /* no data or no cells configured */
     {
         warmup = 0; /* start the 20-sample warm-up again later */
@@ -93,13 +243,16 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
         return;
     }
 
+    /* Validate every populated channel and extract min, max, and sum for mean cell voltage. */
     for (i = 0; i < 16; i++) /* the 16 AFE channels */
     {
+        /* Skip unpopulated BQ76952 pins (e.g. VC13/VC14 shorted on 14S). */
         if ((cellMap & (1u << i)) == 0u) /* channel not used on this pack */
         {
             continue;
         }
 
+        /* Invalidate entire step on open-wire (<= 0 mV) or implausible ADC spike (> 5500 mV). */
         if (cells[i] <= 0 || cells[i] > 5500) /* open wire or implausible: do not feed the models */
         {
             warmup = 0;
@@ -121,6 +274,7 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
         count++;
     }
 
+    /* Run Simulink model initialization once on the very first valid AFE burst. */
     if (!started) /* first valid reading: initialise both generated models once */
     {
         asw_batt_soc_vol_based_est_V003_initialize();
@@ -128,13 +282,14 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
         started = true;
     }
 
+    /* Convert sum of valid cells into pack-average single-cell voltage in Volts. */
     mean = (float)sum / ((float)count * 1000.0F); /* mean cell voltage, volts */
-    /* Wrapper only (generated code unmodified): a "gap" is judged against the
-     * current reading period (100 ms awake, 5 s in low power). A change of
-     * period also re-seeds once, so the first slow sample cannot look like a
-     * step and wake the chart from Sleep by itself. */
+    bool bReseeded = false;
+    /* Re-seed filter/differentiators on warmup, gap > 2 periods, rate switch, or cell-map change
+     * so entering/leaving low-power mode cannot look like a voltage slope step. */
     if (warmup == 0 || (tick - lastTick) > (2u * periodTicks) || periodTicks != lastPeriod || cellMap != lastMap)
     {
+        bReseeded = true;
         /* Seed both differentiators at the real operating point after a gap, so
          * the voltage slope (charge/discharge detection) starts at zero. */
         rtDW_l.UD_DSTATE_i = mean;              /* SOC model: first differentiator state  */
@@ -151,33 +306,37 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
         warmup = 0;                             /* 20 readings before results count       */
     }
 
+    /* Record diagnostic sample interval ticks and update state tracking for next call. */
     uint32_t interval = lastPeriod == 0u ? 0u : tick - lastTick;
     result->intervalTicks = interval > UINT16_MAX ? UINT16_MAX : (uint16_t)interval;
     lastTick = tick;
-    
+
     lastPeriod = periodTicks;
     lastMap = cellMap;
-    filtered = median(history[0], history[1], mean); /* spike-free mean                     */
-    
-    history[0] = history[1];                         /* shift the median window             */
-    history[1] = mean;
-    
+    /* Run torn-scan guard, SkyRC charge-pause hold, or fast Sleep wakeup conditioning. */
+    filtered = BmsModels_FilterVoltage(&mean, &minMv, &maxMv, periodTicks, bReseeded);
+
+    /* Copy instantaneous diagnostics (unfiltered mean, median input, V003 derivative/voltage). */
     result->meanV = mean;
     result->socInputV = filtered;
     result->chartSlope = rtVxx_asw_filtered_voltage_deri;
     result->chartVoltage100uV = (uint16_t)(rtVxx_asw_filtered_voltage * 10000.0F + 0.5F);
     previousState = rtVnx_asw_batt_stt;
+    /* Step V002 Stateflow chart (reads rtVxx_asw_filtered_voltage & rtVxx_asw_filtered_voltage_deri). */
     BmsChart_Step(minMv, maxMv, connected, buttonSeconds);
+    /* Classify Charge->Standby transitions by slope (< -0.5 mV/s) vs flat CV dwell termination. */
     if (previousState == 3u && rtVnx_asw_batt_stt == 0u)
     {
         /* V002 can leave Charge on a falling slope or a sustained flat voltage. */
         lastChargeExit = result->chartSlope < -0.0005F ? 2u : 1u;
     }
+    /* Feed spike-filtered cell mean voltage into V003 SOC estimator and step it. */
     rtVxx_bsw_batt_voltage = filtered;                     /* SOC model input                  */
-    
+
     rtasw_batt_soc_volt_based_est_e = 1.0F;                /* estimator enabled                */
     asw_batt_soc_vol_based_est_V003_step();                /* generated SOC step               */
 
+    /* Require 20 valid samples after reset/gap before declaring SOC ready for UI/beacons. */
     if (warmup < 20u) /* count up to 20 valid readings after a re-seed */
     {
         warmup++;
@@ -188,6 +347,7 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     result->lastChargeExit = lastChargeExit;
     result->ready = (uint8_t)(warmup >= 20u);         /* SOC trusted after 20 readings  */
     result->socPercent = rtVnx_asw_soc_percent;       /* generated SOC output, 0..100   */
+    /* Accumulate positive SOC increments once warmup completes (for frame 0xB3 tracking). */
     if (result->ready)
     {
         if (socBaseline && result->socPercent > previousSoc)
@@ -198,6 +358,7 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
         socBaseline = true;
         result->socGained = socGained;
     }
+    /* Publish estimator state, battery chart state, and saturated total cycle count. */
     result->estimatorState = rtVnx_asw_soc_est_state; /* generated estimator state      */
     result->batteryState = rtVnx_asw_batt_stt;        /* generated chart state (0..12)  */
     uint32_t completed = rtVxx_asw_cycle_count >= 1.0F ? (uint32_t)rtVxx_asw_cycle_count - 1u : 0u;

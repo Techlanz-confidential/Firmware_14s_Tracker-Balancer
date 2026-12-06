@@ -63,6 +63,7 @@ static bool lowPower, lowPowerReq, chartSleep, cycleDone;
 static uint32_t nextWork, lpRequests, modelPeriod;
 static uint16_t balanceMask;
 void BmsAfe_RequestBalance(uint16_t mask) { balanceMask = mask; }
+bool BmsAfe_PassiveOff(void) { return true; }
 bool BmsAfe_Open(uint_least8_t i, const BmsThresholds *t) { (void)i; (void)t; return true; }
 void BmsAfe_SetWakeFn(void (*f)(void)) { (void)f; }
 const BmsAfe_Reading *BmsAfe_Latest(void) { return &reading; }
@@ -214,19 +215,23 @@ int main(void)
     assert(period == 0u);
     runTo(3620010000ull);
     assert(BmsCore_UptimeSeconds() == 3620u && period == 10000u);
+    BmsCore_SetStorage(UINT32_MAX, 3800, 3400);
     BmsCore_SetStorage(1, 3800, 3400);
+    BmsCore_SetBalanceThresholds(120, 50, 20);
+    reading.activeAfeFaults = 0;
+    reading.configFlags = BMS_AFE_CFG_VERIFIED;
     reading.cellMap = 0xc003;
     reading.channelMv[0] = 3820; reading.channelMv[1] = 4100;
     reading.channelMv[14] = 4090; reading.channelMv[15] = 3900;
     reading.model.sampleValid = true;
     reading.model.batteryState = 11;
     cycleDone = true; swiFn(0, 0);
-    assert(!balanceMask);
+    assert(!balanceMask && !reading.storageActive);
     nowUs += 60000000;
     cycleDone = true; swiFn(0, 0);
-    assert(balanceMask == 0x8002 && reading.model.batteryState == 12);
+    assert(balanceMask == 0x8002 && reading.storageActive);
     BmsCore_SetConnected(true);
     cycleDone = true; swiFn(0, 0);
-    assert(!balanceMask);
+    assert(!balanceMask && !reading.storageActive);
     return 0;
 }

@@ -31,12 +31,12 @@ def main():
         assert panel.pack_values.get("Stack voltage") == "52.19 V"
         assert panel.pack_values.get("AFE sleep") == "Sleeping · autonomous sleep allowed"
         assert panel.temperature.get("AFE die") == "24.7 °C"
-        panel.receive(struct.pack("<BBIIIHI", 0xA7, 0, 1000, 150, 90, 221, 0))
+        panel.receive(struct.pack("<BBII4xhI", 0xA7, 0, 1000, 150, 221, 0))
         assert panel.pack_values.get("AFE cycles") == "150"
         assert panel.pack_values.get("CC2 current") == "+2.21 A"  # 0xA7 [14..15]: 221 x 10 mA, every set
-        panel.receive(struct.pack("<BBIIIhI", 0xA7, 0, 1000, 151, 90, -10000, 0))
+        panel.receive(struct.pack("<BBII4xhI", 0xA7, 0, 1000, 151, -10000, 0))
         assert panel.pack_values.get("CC2 current") == "-100.00 A"
-        panel.receive(struct.pack("<BBIIIhI", 0xA7, 0, 1000, 152, 90, -32768, 0))  # 0x8000: not measured
+        panel.receive(struct.pack("<BBII4xhI", 0xA7, 0, 1000, 152, -32768, 0))  # 0x8000: not measured
         assert panel.pack_values.get("CC2 current") == "-100.00 A"  # last value kept
         panel.receive(struct.pack("<BBIhBB10x", 0xB3, 0, 126, -221, 2, 1))
         assert panel.pack_values.get("CC2 current") == "-221 mA"
@@ -51,37 +51,24 @@ def main():
         assert panel.board.get("MCU uptime") == "2 s"
         panel.uptime_anchor = ms, received - 20
         panel.refresh()
-        assert panel.board.get("MCU uptime") == "7 s · stale"
-        assert panel.board.get("Peak SWI") == "90 µs"
+        assert panel.board.get("MCU uptime") == "9 s · stale"
         assert panel.board.get("Notification failures") == "0"
-        inputs = struct.pack("<BBfffHHBB", 0xB0, 255, 3.71, 3.72, -0.0006, 37112, 10, 0xC3, 2)
-        panel.receive(inputs)
-        assert panel.pack_values.get("SOC model input") == "3.72000 V"
-        assert panel.board.get("Model step interval") == "100 ms"
-        assert panel.board.get("Last charge exit") == "Falling voltage"
         output = io.StringIO()
         capture = CsvCapture(output)
-        capture.write("board", "notification", capture.snapshot(panel, []), frame=p.decode(inputs))
-        row = next(csv.DictReader(io.StringIO(output.getvalue())))
-        assert abs(float(row["mean_cell_v"]) - 3.71) < 1e-6 and int(row["model_interval_ms"]) == 100
-        assert row["cell_14_mv"] == "3714" and row["input_seq"] == row["cell_set_seq"] == "255"
-        assert row["raw_hex"] == inputs.hex() and row["uptime_ms"] == "1000"
-        cycles = struct.pack("<BBffIIBB", 0xB1, 7, 3.0, 12.5, 98765, 4321, 1, 1)
-        panel.receive(struct.pack("<BBffIIBB", 0xB1, 6, 2, 0.25, 100, 100, 1, 1))
+        cycles = struct.pack("<BBff4xIBB", 0xB1, 255, 3.0, 12.5, 4321, 1, 1)
+        panel.receive(struct.pack("<BBff4xIBB", 0xB1, 6, 2, 0.25, 100, 1, 1))
         assert panel.pack_values.get("Partial cycles") == "0.005"
-        panel.receive(struct.pack("<BBffIIBB", 0xB1, 6, 3, 50, 200, 200, 2, 1))
+        panel.receive(struct.pack("<BBff4xIBB", 0xB1, 6, 3, 50, 200, 2, 1))
         assert panel.pack_values.get("Partial cycles") == "0.000"
         panel.receive(cycles)
         assert panel.pack_values.get("Partial cycles") == "0.250"
         assert panel.pack_values.get("MATLAB cycle count") == "3 · capacity sum 12.5 / 50"
-        assert panel.pack_values.get("Model steps") == "98765"
         capture.write("board", "notification", capture.snapshot(panel, []), frame=p.decode(cycles))
         row = list(csv.DictReader(io.StringIO(output.getvalue())))[-1]
-        assert row["matlab_cycle_count"] == "3.0" and row["model_steps"] == "98765"
+        assert row["cell_14_mv"] == "3714" and row["cell_set_seq"] == "255"
+        assert row["raw_hex"] == cycles.hex() and row["uptime_ms"] == "1000"
+        assert row["matlab_cycle_count"] == "3.0"
         assert row["matlab_capacity_sum"] == "12.5" and row["matlab_cycle_state"] == "1"
-        panel.receive(bytes([0xB0, 0]) + bytes(18))
-        assert panel.pack_values.get("SOC model input") == "No model step"
-        assert capture.snapshot(panel, [])["soc_input_v"] is None
         # 0xAF, firmware layout: max, min (int16 mV), delta (uint16 mV), sum (uint32 mV), cycle, flags.
         stats = struct.pack("<BBhhHIIB3x", 0xAF, 0, 3745, 3730, 15, 52349, 140, 0x03)
         assert len(stats) == 20
@@ -92,15 +79,10 @@ def main():
         assert "not verified" in panel.pack_values.get("Cell delta (AFE)")
         panel.receive(bytes([0xAF, 0]) + bytes(18))
         assert panel.pack_values.get("Cell delta (AFE)") == "Awaiting first AFE sample"
-        panel.receive(struct.pack("<6BI10x", 0xA9, 0, 60, 2, 11, 1, 150))
+        panel.receive(struct.pack("<BBBxBBI6xI", 0xA9, 0, 60, 11, 1, 150, 7200))
         assert panel.pack_values.get("Battery chart") == "Sleep (11)"
-        panel.receive(struct.pack("<6BIIHI", 0xA9, 0, 60, 2, 11, 1, 150, 9, 4, 7200))
-        assert panel.board.get("Estimator") == "2"
-        assert panel.board.get("Inputs") == "ALERT edges 9 · SW1 held 4 s"
         assert panel.board.get("Usage") == "2.00 h"
-        panel.receive(struct.pack("<BBIIHHBBI", 0xA8, 0, 5000, 1500, 880, 1, 8, 2, 0x1234))
-        assert panel.board.get("Heap") == "5000 B free · minimum 1500 B"
-        assert panel.board.get("BLE app stack") == "880 B minimum free"
+        panel.receive(struct.pack("<BB10xHBBI", 0xA8, 0, 1, 8, 2, 0x1234))
         assert panel.board.get("Usage") == "2.00 h (checkpoint write failed)"
         panel.receive(bytes([0xA3, 255, 0x08, 0x40, 0x02]) + bytes(15))
         assert panel.board.get("Safety status") == "A 0x08 · B 0x40 · C 0x02"

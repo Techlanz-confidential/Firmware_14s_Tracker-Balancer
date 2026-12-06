@@ -13,8 +13,8 @@ else:  # python -m tools.bms_dashboard
 
 USAGE_STATUS = {0: "hourly checkpoint", 1: "record unreadable; counting this boot",
                 2: "checkpoint write failed"}
-# Command answers and historical log reads can postpone the normal 2 s cell sets.
-CELL_SET_STALE_S = 6.0
+# Command answers, slow pages, and historical log reads can space out cell sets.
+CELL_SET_STALE_S = 8.0
 
 
 class LivePanel(tk.Frame):
@@ -34,15 +34,15 @@ class LivePanel(tk.Frame):
         pack.grid(row=0, column=0, sticky="nsew", padx=(10, 4), pady=(10, 4))
         self.pack_values = KeyValues(pack.body, [
             "Stack voltage", "Cell delta (AFE)", "Cell sum (AFE)", "SOC", "Battery chart",
-            "Mean cell voltage", "SOC model input", "MATLAB cycle count", "Model steps",
+            "MATLAB cycle count",
             "CC2 current", "Partial cycles", "DIO23", "AFE sleep", "AFE cycles",
         ])
 
         board = Card(self, "Board telemetry")
         board.grid(row=0, column=1, rowspan=3, sticky="nsew", padx=(4, 10), pady=(10, 4))
         self.board = KeyValues(board.body, [
-            "MCU uptime", "Peak SWI", "Heap", "BLE app stack", "Notification failures",
-            "Usage", "Inputs", "Estimator", "Model step interval", "Last charge exit", "Safety status", "Board clock",
+            "MCU uptime", "Notification failures",
+            "Usage", "Safety status", "Board clock",
         ])
         actions = tk.Frame(board.body, bg=COLORS["card"])
         actions.grid(row=len(self.board.values), column=0, columnspan=2, sticky="w", pady=(8, 0))
@@ -55,6 +55,7 @@ class LivePanel(tk.Frame):
         cells = Card(self, "Cell voltages")
         cells.grid(row=1, column=0, sticky="nsew", padx=(10, 4), pady=4)
         self.cell_values = []
+        self._cell_cache = [None] * 14
         for i in range(14):
             row, col = divmod(i, 7)
             cells.body.columnconfigure(col, weight=1, uniform="cell")
@@ -99,6 +100,7 @@ class LivePanel(tk.Frame):
         self.usage_seconds = None
         self.usage_status = None
         self.stale = False
+        self._cell_cache = [(None, None)] * 14
         for label in self.cell_values:
             label.configure(text="—", fg=self.colors["text"])
         self.sample_age_label.configure(fg=self.colors["muted"])
@@ -131,15 +133,18 @@ class LivePanel(tk.Frame):
             if stale != self.stale:  # dim the readings while they are old
                 self.stale = stale
                 self.sample_age_label.configure(fg=self.colors["warn" if stale else "muted"])
-                for label, mv in zip(self.cell_values, self.state.get("cells", [])):
-                    label.configure(fg=self.colors["muted"] if stale else self._cell_color(mv))
+                for idx, (label, mv) in enumerate(zip(self.cell_values, self.state.get("cells", []))):
+                    fg = self.colors["muted"] if stale else self._cell_color(mv)
+                    label.configure(fg=fg)
+                    if idx < len(self._cell_cache):
+                        self._cell_cache[idx] = (self._cell_cache[idx][0], fg)
 
     def _cell_color(self, mv):
         # The firmware sends 0 for an open wire or a channel not in the cell map.
         return self.colors["bad"] if mv == 0 else self.colors["text"]
 
     def receive(self, raw, received=None):
-        if len(raw) != 20 or raw[0] not in (0xA1, 0xA2, 0xA3, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAF, 0xB0, 0xB1, 0xB2, 0xB3):
+        if len(raw) != 20 or raw[0] not in (0xA1, 0xA2, 0xA3, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAF, 0xB1, 0xB2, 0xB3):
             return
         kind = raw[0]
         if received is None:
@@ -149,14 +154,19 @@ class LivePanel(tk.Frame):
         if kind == 0xA3:
             self.uptime_seconds_sample = int.from_bytes(raw[16:20], "little")
             seconds, stale = self.uptime()
-            if seconds is None or stale or abs(seconds - self.uptime_seconds_sample) > 1:
+            if seconds is None or stale or abs(seconds - self.uptime_seconds_sample) > 2:
                 self.uptime_anchor = self.uptime_seconds_sample * 1000, received
                 self.refresh()
             self.board.set("Safety status", f"A 0x{raw[2]:02X} · B 0x{raw[3]:02X} · C 0x{raw[4]:02X}")
             if s.get("seq") != raw[1] or not s.get("cells_complete"):
                 return
-            for value, mv in zip(self.cell_values, s["cells"]):
-                value.configure(text=f"{mv / 1000:.3f} V", fg=self._cell_color(mv))
+            for idx, (value, mv) in enumerate(zip(self.cell_values, s["cells"])):
+                text = f"{mv / 1000:.3f} V"
+                fg = self._cell_color(mv)
+                entry = (text, fg)
+                if self._cell_cache[idx] != entry:
+                    self._cell_cache[idx] = entry
+                    value.configure(text=text, fg=fg)
             self.stale = False
             self.sample_age_label.configure(fg=self.colors["muted"])
             self.pack_values.set("Stack voltage", f"{s['stack_mv'] / 1000:.2f} V")
@@ -185,19 +195,14 @@ class LivePanel(tk.Frame):
                 ms += round((self.uptime_seconds_sample * 1000 - ms) / 2**32) * 2**32
             self.uptime_anchor = ms, received
             self.refresh()
-            self.board.set("Peak SWI", f"{s['peak_us']} µs")
             failures = s["notify_failures"]
             self.board.set("Notification failures", str(failures), "warn" if failures else "text")
         elif kind == 0xA8:
-            self.board.set("Heap", f"{s['heap_free']} B free · minimum {s['heap_min']} B")
-            self.board.set("BLE app stack", f"{s['stack_min']} B minimum free")
             self.usage_status = s["usage_status"]
             self._show_usage()
         elif kind == 0xA9:
             self.pack_values.set("SOC", f"{s['soc']}%" if s["model_ready"] else "Awaiting valid samples")
             self.pack_values.set("Battery chart", s["chart_label"] if s["model_ready"] else "Awaiting valid samples")
-            self.board.set("Estimator", str(s["estimator"]))
-            self.board.set("Inputs", f"ALERT edges {s['alert_edges']} · SW1 held {s['button_seconds']} s")
             self.usage_seconds = s["usage_seconds"]
             self._show_usage()
         elif kind == 0xB3:
@@ -210,19 +215,6 @@ class LivePanel(tk.Frame):
             # V003 Vxx_asw_cycle_count: whole count restored at boot; partial progress is volatile.
             self.pack_values.set("MATLAB cycle count",
                                  f"{s['matlab_cycle_count']:g} · capacity sum {s['matlab_capacity_sum']:g} / 50")
-            self.pack_values.set("Model steps", str(s["model_steps"]))
-        elif kind == 0xB0:
-            valid = s["model_sample_valid"]
-            self.pack_values.set("Mean cell voltage", f"{s['mean_cell_v']:.5f} V" if valid else "Invalid sample")
-            self.pack_values.set("SOC model input", f"{s['soc_input_v']:.5f} V" if valid else "No model step")
-            interval = s["model_interval_ms"]
-            self.board.set("Model step interval", f"{interval} ms" if interval is not None else "—")
-            reason = {0: "None since boot", 1: "Flat-voltage timeout", 2: "Falling voltage"}
-            self.board.set("Last charge exit", reason.get(s["last_charge_exit"], "Unknown"))
-            chart = s["input_chart_state"]
-            self.pack_values.set("Battery chart", f"{CHART_STATES.get(chart, 'Unknown')} ({chart})"
-                                 if s["input_ready"] else "Awaiting valid samples")
-
     def _show_usage(self) -> None:
         if self.usage_seconds is None:
             return

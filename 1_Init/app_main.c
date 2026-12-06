@@ -2,7 +2,7 @@
 
 @file  app_main.c
 
-@brief This file contains the application main functionality
+@brief Application entry point and bare-metal-style initialization flow.
 
 Group: WCS, BTS
 Target Device: cc23xx
@@ -39,157 +39,271 @@ Target Device: cc23xx
  OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
  EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-******************************************************************************
-
-
 *****************************************************************************/
 
-//*****************************************************************************
-//! Includes
-//*****************************************************************************
+#include <ti/devices/DeviceFamily.h>
+/* TI include path macro: the argument is a path, not a division. */
+/* clang-format off */
+#include DeviceFamily_constructPath(driverlib/rtc.h)
+/* clang-format on */
+
 #include "ti_ble_config.h"
 #include "ti/ble/app_util/framework/bleapputil_api.h"
+#include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 #include "app_main.h"
 
+#include "1_Init/bms_scheduler.h"
 #include "2_AFE_Layer/bms_core.h"
 #include "3_BLE/bms_telemetry.h"
+#include "4_Models/bms/bms_models.h"
+#include "5_Storage/bms_config.h"
+#include "5_Storage/bms_fault_log.h"
 #include "5_Storage/bms_thresholds.h"
+#include "5_Storage/bms_usage.h"
+#include "6_SOC_Indicator/bms_soc_display.h"
 #include "7_Recovery/bms_recovery.h"
 
-/* Start-up steps in the reset record (BMS_RECOVERY_STARTUP code). */
-#define APP_START_TELEMETRY  (1u) /* GATT service or its timer          */
-#define APP_START_PERIPHERAL (2u) /* advertising sets / GAP handlers    */
+/*============================================================================*/
+/*                                CONSTANTS                                   */
+/*============================================================================*/
 
-//*****************************************************************************
-//! Defines
-//*****************************************************************************
+#define APP_START_TELEMETRY          (1u)
+#define APP_START_PERIPHERAL         (2u)
+#define APP_START_SCHEDULER          (3u)
 
-//*****************************************************************************
-//! Globals
-//*****************************************************************************
+#define APP_TASK_PERIOD_AFE_REC_MS   (100u)
+#define APP_TASK_PERIOD_CONFIG_MS    (100u)
+#define APP_TASK_PERIOD_DISPLAY_MS   (200u)
+#define APP_TASK_PERIOD_PWRMODE_MS   (200u)
+#define APP_TASK_PERIOD_WATCHDOG_MS  (333u)
+#define APP_TASK_PERIOD_FAULTLOG_MS  (333u)
+#define APP_TASK_PERIOD_BLE_TLM_MS   (100u)
+#define APP_TASK_PERIOD_USAGE_MS     (1000u)
 
-// Parameters that should be given as input to the BLEAppUtil_init function
+/*============================================================================*/
+/*                             BLE STACK PARAMS                               */
+/*============================================================================*/
+
 BLEAppUtil_GeneralParams_t appMainParams =
 {
-    .taskPriority = 1,
-    .taskStackSize = 1024,
-    .profileRole = (BLEAppUtil_Profile_Roles_e)(HOST_CONFIG),
-    .addressMode = DEFAULT_ADDRESS_MODE,
-    .deviceNameAtt = attDeviceName,
-    .pDeviceRandomAddress = pRandomAddress,
+    .taskPriority          = 1,
+    .taskStackSize         = 1024,
+    .profileRole           = (BLEAppUtil_Profile_Roles_e)(HOST_CONFIG),
+    .addressMode           = DEFAULT_ADDRESS_MODE,
+    .deviceNameAtt         = attDeviceName,
+    .pDeviceRandomAddress  = pRandomAddress,
 };
 
 #if defined( HOST_CONFIG ) && ( HOST_CONFIG & ( PERIPHERAL_CFG | CENTRAL_CFG ) )
 BLEAppUtil_PeriCentParams_t appMainPeriCentParams =
 {
 #if defined( HOST_CONFIG ) && ( HOST_CONFIG & ( PERIPHERAL_CFG ) )
- .connParamUpdateDecision = DEFAULT_PARAM_UPDATE_REQ_DECISION,
-#endif //#if defined( HOST_CONFIG ) && ( HOST_CONFIG & ( PERIPHERAL_CFG ) )
-
+    .connParamUpdateDecision = DEFAULT_PARAM_UPDATE_REQ_DECISION,
+#endif
 #ifdef GAP_BOND_MGR
- .gapBondParams = &gapBondParams
-#endif //GAP_BOND_MGR
+    .gapBondParams           = &gapBondParams
+#endif
 };
-#else //observer || broadcaster
+#else
 BLEAppUtil_PeriCentParams_t appMainPeriCentParams;
-#endif //#if defined( HOST_CONFIG ) && ( HOST_CONFIG & ( PERIPHERAL_CFG | CENTRAL_CFG ) )
+#endif
 
+/*============================================================================*/
+/*                          BARE-METAL TASK WRAPPERS                          */
+/*============================================================================*/
 
-
-//*****************************************************************************
-//! Functions
-//*****************************************************************************
-
-/*********************************************************************
- * @fn      criticalErrorHandler
+/**
+ * @brief Scheduler task: clear hardware watchdog and service deferred safe resets.
  *
- * @brief   Application task entry point
- *
- * @return  none
+ * @param[in] u32NowMs  Current scheduler millisecond timestamp (unused).
  */
-void criticalErrorHandler(int32 errorCode , void* pInfo)
+static void App_TaskWatchdogAndRecovery(uint32_t u32NowMs)
 {
-    /*
-     * BLEAppUtil (SDK 9.23) stores this callback but never calls it; the
-     * stack's fatal errors arrive in AssertHandler (main_freertos.c) instead.
-     * Kept for the BLEAppUtil_init signature.
-     */
+    (void)u32NowMs;
+    BmsRecovery_Service();
+}
+
+/**
+ * @brief Scheduler task: reopen the I2C driver in task context when requested by SWI.
+ *
+ * @param[in] u32NowMs  Current scheduler millisecond timestamp (unused).
+ */
+static void App_TaskAfeRecovery(uint32_t u32NowMs)
+{
+    (void)u32NowMs;
+    BmsCore_ServiceFromTask();
+}
+
+/**
+ * @brief Scheduler task: update RTC usage seconds, Unix clock, and NVM cycle checkpoints.
+ *
+ * @param[in] u32NowMs  Current scheduler millisecond timestamp (unused).
+ */
+static void App_TaskUsageAndClock(uint32_t u32NowMs)
+{
+    (void)u32NowMs;
+    BmsUsage_Update(RTCGet48BitTime8Us(), BmsModels_TotalCycles());
+}
+
+/**
+ * @brief Scheduler task: drive the UART2 SOC indicator and REG2 display power session.
+ *
+ * @param[in] u32NowMs  Current scheduler millisecond timestamp (unused).
+ */
+static void App_TaskSocDisplay(uint32_t u32NowMs)
+{
+    (void)u32NowMs;
+    BmsSocDisplay_Service(linkDB_NumActive() != 0u);
+}
+
+/*============================================================================*/
+/*                         ORDERED STARTUP STAGES                             */
+/*============================================================================*/
+
+/**
+ * @brief Stage 1: Load NVM thresholds, usage/cycles, fault log (60 s suppression), and config.
+ *
+ * @param[out] pstThresholds  Loaded protection thresholds.
+ * @param[out] peSource       Threshold source (NVM or defaults).
+ */
+static void App_InitPersistentStorage(BmsThresholds *pstThresholds, BmsThresholds_Source *peSource)
+{
+    /* Restore OV/UV/temperature protection thresholds from NVM (or defaults). */
+    *peSource = BmsThresholds_Load(pstThresholds);
+    /* Seed usage/epoch timer from the 48-bit CC2340 RTC and NVM checkpoint. */
+    BmsUsage_Start(RTCGet48BitTime8Us());
+    /* Restore whole charge-cycle counter for the MATLAB SOC/cycle estimator. */
+    BmsModels_RestoreCycles(BmsUsage_SavedCycles());
+    /* Initialize persistent fault ring buffer and arm 60 s startup suppression. */
+    BmsFaultLog_Init(BmsCore_UptimeSeconds());
+    /* Load stored pack geometry, balancing deltas, and user config fields. */
+    (void)BmsConfig_Load();
+}
+
+/**
+ * @brief Stage 2: Start BLE GATT telemetry, peripheral advertising, and connection handling.
+ *
+ * @param[in] pstThresholds  Loaded protection thresholds.
+ * @param[in] eSource        Threshold source (NVM or defaults).
+ */
+static void App_InitBleServices(const BmsThresholds *pstThresholds, BmsThresholds_Source eSource)
+{
+    bStatus_t eStatus;
+
+    /* Register custom 0xFFF0 GATT service and initial telemetry thresholds. */
+    eStatus = BmsTelemetry_Start(pstThresholds, eSource);
+    if ((eStatus != SUCCESS) && (BmsRecovery_StartupMayReset(BmsRecovery_Last()) == true))
+    {
+        BmsRecovery_ResetNow(BMS_RECOVERY_STARTUP, APP_START_TELEMETRY, (uint8_t)eStatus);
+    }
+
+    /* Bring up GAP peripheral advertising set with live telemetry payload. */
+    eStatus = Peripheral_start();
+    if ((eStatus != SUCCESS) && (BmsRecovery_StartupMayReset(BmsRecovery_Last()) == true))
+    {
+        BmsRecovery_Request(BMS_RECOVERY_STARTUP, APP_START_PERIPHERAL, (uint8_t)eStatus);
+    }
+
+    /* Register GAP connection / parameter update handlers. */
+    (void)Connection_start();
+}
+
+/**
+ * @brief Stage 3: Initialize the 10 ms AFE/DIO23 core engine and 20 s hardware watchdog.
+ *
+ * @param[in] pstThresholds  Loaded protection thresholds.
+ */
+static void App_InitNonBleHardware(const BmsThresholds *pstThresholds)
+{
+    bool bWdtActive;
+
+    /* Start the 10 ms ClockP/SwiP BMS acquisition, DIO23 cutoff, and balancing core. */
+    (void)BmsCore_Start(pstThresholds);
+    /* Start the 20 s LFCLK hardware watchdog that keeps running during standby. */
+    bWdtActive = BmsRecovery_StartWatchdog();
+    /* Expose watchdog status inside telemetry frame 0xAD for diagnostics. */
+    BmsTelemetry_SetWatchdogActive(bWdtActive);
+}
+
+/**
+ * @brief Stage 4: Build the bare-metal RTC cooperative schedule and start its wake timer.
+ */
+static void App_InitScheduler(void)
+{
+    uint8_t u8BleTaskId = 0u;
+
+    BmsSched_Init(RTCGet48BitTime8Us());
+
+    /* Non-BLE periodic tasks (executed cooperatively in BLE task context). */
+    (void)BmsSched_RegisterTask(App_TaskWatchdogAndRecovery, APP_TASK_PERIOD_WATCHDOG_MS, true, NULL);
+    
+    (void)BmsSched_RegisterTask(App_TaskAfeRecovery,         APP_TASK_PERIOD_AFE_REC_MS,  true, NULL);
+    
+    (void)BmsSched_RegisterTask(App_TaskUsageAndClock,       APP_TASK_PERIOD_USAGE_MS,    true, NULL);
+    
+    (void)BmsSched_RegisterTask(BmsTelemetry_ServiceFaultLog, APP_TASK_PERIOD_FAULTLOG_MS, true, NULL);
+    
+    (void)BmsSched_RegisterTask(BmsTelemetry_ServiceConfig,  APP_TASK_PERIOD_CONFIG_MS,   true, NULL);
+    
+    (void)BmsSched_RegisterTask(App_TaskSocDisplay,          APP_TASK_PERIOD_DISPLAY_MS,  true, NULL);
+    
+    (void)BmsSched_RegisterTask(BmsTelemetry_SyncPowerMode,  APP_TASK_PERIOD_PWRMODE_MS,  true, NULL);
+
+    /* BLE advertising and GATT notification stream (period scales 100 ms <-> 2000 ms). */
+    if (BmsSched_RegisterTask(BmsTelemetry_ServiceBle, APP_TASK_PERIOD_BLE_TLM_MS, true, &u8BleTaskId) == true)
+    {
+        BmsTelemetry_SetBleTaskId(u8BleTaskId);
+    }
+
+    if ((BmsSched_StartTimer() == false) && (BmsRecovery_StartupMayReset(BmsRecovery_Last()) == true))
+    {
+        BmsRecovery_Request(BMS_RECOVERY_STARTUP, APP_START_SCHEDULER, 1u);
+    }
+}
+
+/*============================================================================*/
+/*                           TI SDK ENTRY POINTS                              */
+/*============================================================================*/
+
+/**
+ * @brief Unused critical error callback required by BLEAppUtil_init() signature.
+ *
+ * @param[in] errorCode  Stack error code.
+ * @param[in] pInfo      Optional error context pointer.
+ */
+void criticalErrorHandler(int32 errorCode, void *pInfo)
+{
     (void)errorCode;
     (void)pInfo;
 }
 
-/*********************************************************************
- * @fn      App_StackInitDone
+/**
+ * @brief BLE stack initialization callback: executes the 4-stage bare-metal startup sequence.
  *
- * @brief   This function will be called when the BLE stack init is
- *          done.
- *          It should call the applications modules start functions.
- *
- * @return  none
+ * @param[in] deviceInitDoneData  TI BLE stack device init completion event (unused).
  */
 void App_StackInitDoneHandler(gapDeviceInitDoneEvent_t *deviceInitDoneData)
 {
-    bStatus_t status = SUCCESS;
-    static BmsThresholds bmsThresholds;
-    BmsThresholds_Source bmsSource;
+    static BmsThresholds App_stThresholds;
+    BmsThresholds_Source eSource;
 
     (void)deviceInitDoneData;
 
-    /*
-     * BMS, in place of TI's sample GATT service and menu. Thresholds come from
-     * NVM (RAM defaults if absent), here in the BLE task as the NV API
-     * requires. Then the telemetry service, then the 10 ms timer and BMS
-     * software interrupt, which apply and verify the thresholds on the AFE.
-     */
-    bmsSource = BmsThresholds_Load(&bmsThresholds);
-    status = BmsTelemetry_Start(&bmsThresholds, bmsSource);
-    if (status != SUCCESS)
-    {
-        /*
-         * No GATT service or no service timer: the board could never be read
-         * or serviced. Reset once (the AFE engine has not started this boot,
-         * so it cannot be inside CONFIG_UPDATE); if the retry fails too, stay
-         * up: a reset loop would only hide a build or memory problem.
-         */
-        if (BmsRecovery_StartupMayReset(BmsRecovery_Last()) == true)
-        {
-            BmsRecovery_ResetNow(BMS_RECOVERY_STARTUP, APP_START_TELEMETRY, (uint8_t)status);
-        }
-    }
-
-    /* A false start is retried by every telemetry service pass: no reset. */
-    (void)BmsCore_Start(&bmsThresholds);
-
-    // Peripheral role: advertise and accept the central's connection.
-    status = Peripheral_start();
-    
-    /*Recovery Reason of BLE Stack why it may have reset*/
-    if ((status != SUCCESS) && (BmsRecovery_StartupMayReset(BmsRecovery_Last()) == true))
-    {
-        /* Not advertising: nobody can connect. Reset once, after the AFE
-         * engine is out of CONFIG_UPDATE (served by the telemetry pass). */
-        BmsRecovery_Request(BMS_RECOVERY_STARTUP, APP_START_PERIPHERAL, (uint8_t)status);
-    }
-
-    /*
-     * Answers the central's connection-parameter requests and watches for
-     * HCI hardware errors. Without it a central's update request goes
-     * unanswered (the central may end the link, the board advertises again):
-     * degraded, not dead, so no reset.
-     */
-    (void)Connection_start();
+    /* Stage 1: Load NVM thresholds, usage history, fault log, and config. */
+    App_InitPersistentStorage(&App_stThresholds, &eSource);
+    /* Stage 2: Start AFE polling, DIO23 protection, balancing, and watchdog. */
+    App_InitNonBleHardware(&App_stThresholds);
+    /* Stage 3: Register GATT telemetry service, advertising, and GAP events. */
+    App_InitBleServices(&App_stThresholds, eSource);
+    /* Stage 4: Register cooperative RTC tasks and arm wakeup timer. */
+    App_InitScheduler();
 }
 
-/*********************************************************************
- * @fn      appMain
- *
- * @brief   Application main function
- *
- * @return  none
+/**
+ * @brief Initialize BLEAppUtil task and register the stack-init completion handler.
  */
 void appMain(void)
 {
-    // Call the BLEAppUtil module init function
     BLEAppUtil_init(&criticalErrorHandler, &App_StackInitDoneHandler,
                     &appMainParams, &appMainPeriCentParams);
 }

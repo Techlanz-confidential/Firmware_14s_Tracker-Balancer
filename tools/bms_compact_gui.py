@@ -24,9 +24,9 @@ class Monitor:
         self.button = ttk.Button(panel, text="Connect", command=self.toggle)
         self.button.grid(row=0, column=2)
         self.rows = {}
-        for row, key in enumerate(("Connection", "AFE sampling", "Cells (mV)", "Pack", "SOC", "Battery chart state", "AFE sleep status", "Temperature", "Thermistors", "Peripheral faults", "AFE fault map", "Board UTC", "Board inputs", "Usage counter",
-                                   "CC2 current", "Partial cycles", "DIO23", "MCU uptime", "AFE cycles", "Peak SWI",
-                                   "Heap", "BLE app stack", "Notification failures", "Last disconnect",
+        for row, key in enumerate(("Connection", "AFE sampling", "Cells (mV)", "Pack", "SOC", "Battery chart state", "AFE sleep status", "Temperature", "Thermistors", "Peripheral faults", "AFE fault map", "Board UTC", "Usage counter",
+                                   "CC2 current", "Partial cycles", "DIO23", "MCU uptime", "AFE cycles",
+                                   "Notification failures", "Last disconnect",
                                    "Reset register"), start=1):
             ttk.Label(panel, text=key).grid(row=row, column=0, sticky="nw", padx=(0, 12), pady=2)
             self.rows[key] = tk.StringVar(value="—")
@@ -249,7 +249,6 @@ class Monitor:
                 self.last_cycle = now
             self.rows["MCU uptime"].set(f"{s['uptime_ms'] / 1000:.2f} s")
             self.rows["AFE cycles"].set(str(s["cycles"]))
-            self.rows["Peak SWI"].set(f"{s['peak_us']} µs")
             self.rows["Notification failures"].set(str(s["notify_failures"]))
             if int.from_bytes(bytes(data[14:16]), "little", signed=True) != -32768:  # current every set
                 self.rows["CC2 current"].set(s["cc2_display"])
@@ -267,12 +266,9 @@ class Monitor:
             status = {0: "hourly checkpoint", 1: "record unreadable; counting this boot",
                       2: "checkpoint write failed"}.get(s.get("usage_status"), "storage status unknown")
             self.rows["Usage counter"].set(f"{s['usage_seconds'] / 3600:.2f} h ({status})")
-            self.rows["Board inputs"].set(f"ALERT edges {s['alert_edges']} · SW1 held {s['button_seconds']} s")
             self.rows["SOC"].set(f"{s['soc']}%" if s["model_ready"] else "Awaiting valid samples")
             self.rows["Battery chart state"].set(s["chart_label"] if s["model_ready"] else "Awaiting valid samples")
         elif data[0] == 0xA8:
-            self.rows["Heap"].set(f"{s['heap_free']} B free · minimum {s['heap_min']} B")
-            self.rows["BLE app stack"].set(f"{s['stack_min']} B minimum free")
             self.rows["Last disconnect"].set(
                 f"0x{s['disconnect_reason']:02X} · {s['drops']} since boot" if s["drops"] else "None since boot")
             self.rows["Reset register"].set(f"0x{s['reset_register']:08X}")
@@ -288,13 +284,13 @@ class Monitor:
         now = time.monotonic()
         age = now - self.last_frame
         self.rows["Connection"].set(f"Connected · last frame {age:.1f} s ago")
-        if age >= 5:
+        if age >= 8:
             label = "Unknown · telemetry interrupted"
         elif self.last_cycle is None:
             label = "Awaiting completed cycle"
         else:
             elapsed = now - self.last_cycle
-            label = (f"No cycle advance observed for {elapsed:.1f} s" if elapsed >= 5
+            label = (f"No cycle advance observed for {elapsed:.1f} s" if elapsed >= 8
                      else f"Cycle advance observed {elapsed:.1f} s ago")
         self.rows["AFE sampling"].set(label)
 

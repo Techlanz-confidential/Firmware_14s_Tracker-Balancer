@@ -15,6 +15,7 @@ LABELS = (
     "BLE name", "Battery ID", "Password", "Cell {} offset (mV)", "Pack offset (mV)",
     "Shunt (0.1 micro-ohm)", "Calibration meter current (mA)", "Calibration AFE current (mA)",
     "NTC {} nominal resistance (ohm)", "NTC {} offset (°C)", "NTC enable mask", "Cell resistance (milliohm)",
+    "Active balancing start (mV)", "Active balancing stop (mV)", "Passive balancing stop (mV)",
 )
 
 
@@ -133,6 +134,8 @@ class ConfigPanel(ttk.Frame):
         previous = self.table.selection()
         self.table.delete(*self.table.get_children())
         for field, name, kind, count in p.CFG_FIELDS:
+            if field >= 25 and self.status.version < 2:
+                continue
             values = self.record[name]
             if kind == "s" or count == 1:
                 values = [values]

@@ -196,6 +196,7 @@ typedef struct
     int16_t ntcDc[6];                    /* TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG */
     bool ntcMeasured;
     int16_t dieTempDc; /**< Internal temperature, 0.1 degC.        */
+    bool storageActive; /* application storage mode, separate from MATLAB state */
     uint32_t activeAfeFaults;
     uint32_t latchedAfeFaults;
     uint32_t faultSampleCycle;
@@ -291,6 +292,8 @@ uint32_t BmsAfe_TakeFaultEdges(void);
  */
 /* Requested populated VC mask, produced in the core SWI. */
 void BmsAfe_RequestBalance(uint16_t mask);
+/* SWI: request an AFE status read before energizing the external balancer. */
+bool BmsAfe_PassiveOff(void);
 void BmsAfe_SetLowPower(bool lowPower);
 /** Current acquisition schedule. Read Battery Status bit 15 separately for actual silicon sleep. */
 bool BmsAfe_LowPower(void);

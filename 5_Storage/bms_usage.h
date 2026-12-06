@@ -7,6 +7,9 @@
 void BmsUsage_Start(uint64_t now);
 /* Accumulate elapsed whole seconds from the wrapping RTC and service the hourly checkpoint. */
 uint32_t BmsUsage_SavedCycles(void);
+/* BLE task only. Maintenance changes the persisted whole count independent of model state. */
+uint32_t BmsUsage_Cycles(uint32_t modelCount);
+bool BmsUsage_ResetCycles(uint32_t modelCount);
 void BmsUsage_Update(uint64_t now, uint32_t cycles);
 /* Total accumulated uptime in seconds, saturated at UINT32_MAX. */
 uint32_t BmsUsage_Seconds(void);

@@ -95,9 +95,11 @@ uint8_t protocol_crc8(const uint8_t *data, uint8_t length)
     uint8_t index;
     uint8_t bit;
 
+    /* Fold every payload byte MSB-first using standard 0x07 CRC-8 polynomial. */
     for (index = 0U; index < length; index++)
     {
         crc = (uint8_t)(crc ^ data[index]);
+        /* Shift 8 bits, XORing 0x07 whenever the outgoing MSB was set. */
         for (bit = 0U; bit < PB_BYTE_BITS; bit++)
         {
             if ((crc & PB_CRC_TOP_BIT) != 0U)

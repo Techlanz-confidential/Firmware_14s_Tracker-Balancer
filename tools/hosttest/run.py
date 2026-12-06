@@ -102,4 +102,13 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(root),
                     "-x", "c", str(here / "recovery.test"), "-o", str(recovery)], check=True)
     subprocess.run([recovery], check=True)
+    scheduler = Path(tmp) / "scheduler.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here),
+                    "-I", str(root), "-x", "c", str(here / "scheduler.test"),
+                    str(root / "1_Init/bms_scheduler.c"), "-o", str(scheduler)], check=True)
+    subprocess.run([scheduler], check=True)
+    print("Bare-metal RTC scheduler, rollover, and ClockP tests passed")
     subprocess.run([sys.executable, str(here / "test_dashboard.py")], check=True)
+    subprocess.run([sys.executable, str(here / "test_dashboard_live.py")], check=True)
+    subprocess.run([sys.executable, str(here / "test_dashboard_protection.py")], check=True)
+    subprocess.run([sys.executable, str(here / "test_compact_gui.py")], check=True)

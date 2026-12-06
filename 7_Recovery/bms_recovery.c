@@ -39,39 +39,67 @@ static uint32_t recovery_requestMs; /* when it was asked for                    
 /*                                   API                                      */
 /*============================================================================*/
 
+/**
+ * @brief Read current 48-bit CC2340 hardware RTC timestamp converted to wrapping 32-bit milliseconds.
+ *
+ * @return Milliseconds since boot (wraps every 49.7 days; always compare with modular subtraction).
+ */
 uint32_t BmsRecovery_NowMs(void)
 {
+    /* Divide 8-us RTC hardware ticks by 125 to obtain milliseconds independent of BMS SwiP. */
     return (uint32_t)(RTCGet48BitTime8Us() / 125u); /* 8 us ticks -> ms, low 32 bits wrap-safe */
 }
 
+/**
+ * @brief Latch the pre-reset BmsRecovery_Record from .TI.noinit on boot before any new fault occurs.
+ */
 void BmsRecovery_Boot(void)
 {
+    /* Read PMCTL reset status register to verify whether boot followed a firmware system reset. */
     uint32_t reason = PMCTLGetResetReason();
     bool systemReset =
         (reason & (PMCTL_RSTSTA_SYSSRC_M | PMCTL_RSTSTA_RESETSRC_M)) == PMCTL_RESET_SYSTEM; /* Power_reset() */
 
+    /* Only trust recovery_noinit when PMCTL confirms Power_reset() and CRC/magic both validate. */
     if (BmsRecovery_Valid(&recovery_noinit, systemReset) == true)
     {
         recovery_last = recovery_noinit;
     }
     else
     {
+        /* POR, debugger, pin, or watchdog reset leaves random SRAM; report NONE. */
         recovery_last.source = BMS_RECOVERY_NONE; /* power-on, pin, watchdog, debugger: no record */
     }
 
+    /* Clear .TI.noinit sentinel immediately so subsequent hardware resets never replay stale data. */
     recovery_noinit.magic = 0u; /* taken once: a later reset without a record is not this one */
     recovery_noinit.source = BMS_RECOVERY_NONE;
 }
 
+/**
+ * @brief Expose read-only pointer to the previous boot's validated self-reset record.
+ *
+ * @return Pointer to static recovery_last (source == BMS_RECOVERY_NONE when none stored).
+ */
 const BmsRecovery_Record *BmsRecovery_Last(void)
 {
     return &recovery_last;
 }
 
+/**
+ * @brief Store reason in .TI.noinit and execute an immediate Power_reset() from any context.
+ *
+ * @param[in] source  Reset policy source ID (BMS_RECOVERY_STACK_ASSERT / LINK_WEDGED / STARTUP).
+ * @param[in] code    Module step or TI HAL assert cause byte.
+ * @param[in] sub     Subcause byte or last BLE status code.
+ */
 void BmsRecovery_ResetNow(uint8_t source, uint8_t code, uint8_t sub)
 {
+    /* Mask all interrupts so neither BLE nor SWI modifies state while writing reset metadata. */
     (void)HwiP_disable(); /* nothing else runs from here on */
+    /* Populate magic, source/code/sub, uptime minutes, and hash into uninitialized SRAM. */
     BmsRecovery_Fill(&recovery_noinit, source, code, sub, BmsCore_UptimeSeconds());
+    /* Trigger hardware PMCTL system reset (does not return). */
     Power_reset();
 
     for (;;) /* Power_reset does not return */
@@ -79,13 +107,22 @@ void BmsRecovery_ResetNow(uint8_t source, uint8_t code, uint8_t sub)
     }
 }
 
+/**
+ * @brief Request a deferred system reset so the AFE can safely finish CONFIG_UPDATE first.
+ *
+ * @param[in] source  Reset reason category passed from app_main/bms_telemetry.
+ * @param[in] code    Detail code or disconnect attempt count.
+ * @param[in] sub     Diagnostic subcode or BLE error status.
+ */
 void BmsRecovery_Request(uint8_t source, uint8_t code, uint8_t sub)
 {
+    /* Keep the earliest pending reset trigger if multiple modules report errors. */
     if (recovery_pending == true) /* the first reason is kept */
     {
         return;
     }
 
+    /* Latch reset metadata and start the 30 s max CONFIG_UPDATE deferral timer. */
     recovery_source = source;
     recovery_code = code;
     recovery_sub = sub;
@@ -93,16 +130,21 @@ void BmsRecovery_Request(uint8_t source, uint8_t code, uint8_t sub)
     recovery_pending = true;
 }
 
+/**
+ * @brief Clear hardware watchdog each scheduler pass and run any pending deferred reset safely.
+ */
 void BmsRecovery_Service(void)
 {
     uint8_t state;
     bool configuring;
 
+    /* Pet the 20 s LFCLK watchdog because the BLE task scheduler executed this pass. */
     if (recovery_wdt != NULL) /* the BLE task ran: it is alive */
     {
         Watchdog_clear(recovery_wdt);
     }
 
+    /* Return immediately when no controlled MCU reset was requested. */
     if (recovery_pending == false)
     {
         return;
@@ -114,16 +156,23 @@ void BmsRecovery_Service(void)
     configuring = (state == (uint8_t)BMS_AFE_ST_CONFIG) || (state == (uint8_t)BMS_AFE_ST_VERIFY) ||
                   (state == (uint8_t)BMS_AFE_ST_BACKOFF);
 
+    /* Wait until AFE exits CONFIG_UPDATE, or force reset after BMS_RECOVERY_DEFER_MS (30 s). */
     if (BmsRecovery_DeferDone(configuring, (uint32_t)(BmsRecovery_NowMs() - recovery_requestMs)) == true)
     {
         BmsRecovery_ResetNow(recovery_source, recovery_code, recovery_sub);
     }
 }
 
+/**
+ * @brief Open and arm the 20 s CC2340 hardware watchdog (runs on LFCLK even in standby).
+ *
+ * @return true if CONFIG_WATCHDOG0 opened cleanly; false if driver open failed.
+ */
 bool BmsRecovery_StartWatchdog(void)
 {
     Watchdog_Params params;
 
+    /* Guard against re-opening since LPF3 Watchdog cannot be stopped or reopened. */
     if (recovery_wdt != NULL)
     {
         return true;
@@ -131,6 +180,7 @@ bool BmsRecovery_StartWatchdog(void)
 
     Watchdog_init();
     Watchdog_Params_init(&params);
+    /* Stall watchdog countdown while halted on a debugger breakpoint. */
     params.debugStallMode = Watchdog_DEBUG_STALL_ON; /* no reset while halted at a breakpoint */
     recovery_wdt = Watchdog_open(CONFIG_WATCHDOG0, &params);
 
@@ -139,7 +189,7 @@ bool BmsRecovery_StartWatchdog(void)
         return false;
     }
 
-    /* 20 s: 60 awake service passes (333 ms) or 10 low-power passes (2 s). */
+    /* Reload for 20 s (BMS_RECOVERY_WDT_MS): ~60 awake passes or 10 low-power passes. */
     (void)Watchdog_setReload(recovery_wdt, Watchdog_convertMsToTicks(recovery_wdt, BMS_RECOVERY_WDT_MS));
 
     return true;
