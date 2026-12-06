@@ -106,6 +106,13 @@ void BmsTelemetry_ServiceFaultLog(uint32_t u32NowMs);
 void BmsTelemetry_ServiceConfig(uint32_t u32NowMs);
 
 /**
+ * @brief Record an active or latched BLE / radio fault bit into peripheral faults (0xAA[15]).
+ *
+ * @param[in] bActive  True to assert active bit 2 and latch bit 6; false to clear active bit only.
+ */
+void BmsTelemetry_ReportRadioFault(bool bActive);
+
+/**
  * @brief Scheduler task: update advertising, link guard, and GATT telemetry streaming.
  *
  * @param[in] u32NowMs  Current scheduler millisecond timestamp.

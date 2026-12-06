@@ -24,6 +24,7 @@
 #include "ti/ble/stack_util/icall/app/icall.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h" /* GATT, GGS, linkDB through ICall */
 #include "ti/ble/app_util/framework/bleapputil_api.h"  /* BLEAppUtil timer dispatch        */
+#include "ti/ble/stack_util/health_toolkit/assert.h"   /* HAL_ASSERT_CAUSE_RF_DRIVER_ERROR */
 
 #include "2_AFE_Layer/bms_core.h"            /* readings, uptime, button, low power  */
 #include "5_Storage/bms_fault_log.h"       /* fault log (0x16 / 0xAC)              */
@@ -1338,9 +1339,18 @@ void BmsTelemetry_ServiceBle(uint32_t u32NowMs)
     /* Refresh dynamic ADV payload with latest cells/SOC/faults while disconnected. */
     if ((linkDB_NumActive() == 0u) && (bmsTlm_slot == 0u))
     {
-        bool bHave = BmsCore_GetReading(&BmsTlm_stReading);
+        uint8_t u8AdvErr = 0u;
+        bool    bHave    = BmsCore_GetReading(&BmsTlm_stReading);
+
         BmsAdv_Service(bHave ? &BmsTlm_stReading : NULL, (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()), false,
                        BmsCore_UptimeMs());
+
+        /* Escalate sustained advertising/radio failures while disconnected to safe MCU recovery. */
+        if (BmsAdv_Healthy(&u8AdvErr) == false)
+        {
+            BmsTelemetry_ReportRadioFault(true);
+            BmsRecovery_Request(BMS_RECOVERY_STACK_ASSERT, HAL_ASSERT_CAUSE_RF_DRIVER_ERROR, u8AdvErr);
+        }
     }
 
     bSubscribed = (bmsTlm_cfgEntry.connHandle != LINKDB_CONNHANDLE_INVALID) &&
@@ -1395,6 +1405,28 @@ void BmsTelemetry_ServiceBle(uint32_t u32NowMs)
     (void)memset(bmsTlm_dataValue, 0, sizeof(bmsTlm_dataValue));
     BmsTlm_BuildNextStreamFrame();
     BmsTlm_Notify();
+}
+
+/**
+ * @brief Record an active or latched BLE / radio fault bit into peripheral faults (0xAA[15]).
+ */
+void BmsTelemetry_ReportRadioFault(bool bActive)
+{
+    /* Guard against concurrent access from BLE task callbacks or GATT context. */
+    uintptr_t uKey = HwiP_disable();
+
+    /* Bit 2 tracks active BLE/radio fault; bit 6 latches any occurrence since boot. */
+    if (bActive == true)
+    {
+        bmsTlm_faults |= 0x44u;
+    }
+    else
+    {
+        bmsTlm_faults &= (uint8_t)~4u;
+    }
+
+    /* Re-enable interrupts after updating the peripheral fault status byte. */
+    HwiP_restore(uKey);
 }
 
 /**
