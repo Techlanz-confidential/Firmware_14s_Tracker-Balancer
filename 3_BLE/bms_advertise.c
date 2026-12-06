@@ -69,8 +69,8 @@ static uint8_t adv_live[BMS_ADV_DATA_LEN] = {
 };
 static uint8_t adv_stage[BMS_ADV_PAYLOAD_LEN]; /* next payload, compared with adv_live before publishing */
 
-/* Scan response: name AD, TX power 0 dBm AD, connection interval 80..104 (x1.25 ms),
- * the same as SysConfig's scanResData1. Edited only between prepare and load. */
+/* Scan response: name AD, TX power 0 dBm AD, connection interval 40..64 (x1.25 ms = 50..80 ms),
+ * matching SysConfig's scanResData1. Edited only between prepare and load. */
 #define ADV_SCAN_TAIL_LEN (9u)
 #define ADV_SCAN_MAX      (2u + BMS_ADV_NAME_MAX + ADV_SCAN_TAIL_LEN)
 _Static_assert(ADV_SCAN_MAX <= 31u, "legacy scan response is 31 bytes at most");
@@ -92,14 +92,18 @@ static BmsAdv_Stats adv_stats;               /* counters for command 0x17 / fram
 /*                                 ENCODER                                    */
 /*============================================================================*/
 
-/* Little-endian 16-bit store. */
+/**
+ * @brief Write a 16-bit unsigned integer into @p out in little-endian wire order.
+ */
 static void Adv_Put16(uint8_t *out, uint16_t value)
 {
     out[0] = (uint8_t)value;
     out[1] = (uint8_t)(value >> 8);
 }
 
-/* Deci-degrees to whole degrees, rounded half away from zero, clamped to int8. */
+/**
+ * @brief Convert signed 0.1 degC reading to rounded int8 degC (clamped [-127..+127]).
+ */
 static uint8_t Adv_Degrees(int16_t dc)
 {
     int32_t whole = (dc >= 0) ? (((int32_t)dc + 5) / 10) : (((int32_t)dc - 5) / 10);
@@ -109,6 +113,13 @@ static uint8_t Adv_Degrees(int16_t dc)
     return (uint8_t)(int8_t)whole;
 }
 
+/**
+ * @brief Encode latest AFE reading snapshot and peripheral faults into 16-byte beacon payload.
+ *
+ * @param[out] out           16-byte destination slice inside adv_live (manufacturer payload).
+ * @param[in]  r             Latest BmsAfe_Reading snapshot (or NULL if AFE not ready yet).
+ * @param[in]  periphFaults  Combined peripheral + AFE transport fault byte.
+ */
 void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, uint8_t periphFaults)
 {
     uint8_t channel;           /* AFE channel / NTC pin index       */
@@ -140,7 +151,7 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
     flags |= (r->state != (uint8_t)BMS_AFE_ST_RUN) ? ADV_FLAG_AFE_DOWN : 0u;         /* bit 6 */
     /* [1] chart state (0..14, else 15) in bits 3..0, flags in bits 7..4 */
     out[1] =
-        (uint8_t)(((r->model.batteryState < ADV_STATE_UNKNOWN) ? r->model.batteryState : ADV_STATE_UNKNOWN) | flags);
+        (uint8_t)((r->storageActive ? 12u : (r->model.batteryState < ADV_STATE_UNKNOWN) ? r->model.batteryState : ADV_STATE_UNKNOWN) | flags);
     /* [2] SOC 0..100 once the estimator has 20 valid readings */
     out[2] = ((r->model.ready != 0u) && (r->model.socPercent <= 100u)) ? r->model.socPercent : ADV_SOC_UNKNOWN;
     /* [3..4] stack in 10 mV: 16 bits reach 655 V (14S max 61 V) */
@@ -181,7 +192,9 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
 /*                                PUBLISHER                                   */
 /*============================================================================*/
 
-/* Saturating counter increment. */
+/**
+ * @brief Increment a 16-bit advertising diagnostic counter without wrapping.
+ */
 static void Adv_Count(uint16_t *counter)
 {
     if (*counter < 0xFFFFu)
@@ -190,6 +203,9 @@ static void Adv_Count(uint16_t *counter)
     }
 }
 
+/**
+ * @brief Publish updated manufacturer payload safely using TI GAP prepareLoad/loadByHandle protocol.
+ */
 static void Adv_Publish(void)
 {
     bStatus_t prepared;
@@ -237,13 +253,18 @@ static void Adv_Publish(void)
 }
 
 /* Scan response with the staged name. @return false if refused (retried). */
+/**
+ * @brief Build and publish complete scan response (0x09 local name, TX power, 50..80 ms conn interval).
+ *
+ * @return true if stack accepted new scan response; false if refused (retried next service pass).
+ */
 static bool Adv_PublishName(void)
 {
     /* After the name, exactly as SysConfig's scanResData1 (9 bytes):
      * TX power AD [0x02, 0x0A, 0 dBm], connection interval AD
-     * [0x05, 0x12, min 80 lo/hi, max 104 lo/hi] (x 1.25 ms = 100..130 ms). */
+     * [0x05, 0x12, min 40 lo/hi, max 64 lo/hi] (x 1.25 ms = 50..80 ms). */
     static const uint8_t tail[ADV_SCAN_TAIL_LEN] = {
-        0x02u, GAP_ADTYPE_POWER_LEVEL, 0x00u, 0x05u, GAP_ADTYPE_PERIPHERAL_CONN_INTERVAL_RANGE, 80u, 0u, 104u, 0u,
+        0x02u, GAP_ADTYPE_POWER_LEVEL, 0x00u, 0x05u, GAP_ADTYPE_PERIPHERAL_CONN_INTERVAL_RANGE, 40u, 0u, 64u, 0u,
     };
     bStatus_t prepared;                         /* prepare result (was advertising on?) */
     bStatus_t status;                           /* load result                          */
@@ -289,6 +310,9 @@ static bool Adv_PublishName(void)
 }
 
 /* Interval change: TI requires the set disabled for GapAdv_setParam. */
+/**
+ * @brief Reprogram primary advertising interval (100 ms fast awake vs 1285 ms slow low-power).
+ */
 static void Adv_ApplyInterval(void)
 {
     /* x 0.625 ms: 160 = 100 ms, 2056 = 1285 ms. TI's parameter is a uint32_t. */
@@ -326,13 +350,17 @@ static void Adv_ApplyInterval(void)
     (void)GapAdv_enable(adv_handle, GAP_ADV_ENABLE_OPTIONS_USE_MAX, 0u);
 }
 
-/* BLE task: request the slow (low power) or normal interval. */
+/**
+ * @brief Select slow low-power advertising (1285 ms) vs fast awake advertising (100 ms).
+ */
 void BmsAdv_SetSlow(bool slow)
 {
     adv_slowWanted = slow;
 }
 
-/* BLE task: stage a name for the scan response (published when disconnected). */
+/**
+ * @brief Stage a validated pack name (1..20 chars) for the next scan-response update.
+ */
 void BmsAdv_SetName(const char *name)
 {
     size_t length; /* characters, without the terminator */
@@ -354,7 +382,9 @@ void BmsAdv_SetName(const char *name)
     adv_nameDirty = true;
 }
 
-/* BLE task: the advertising set exists (Peripheral_start). */
+/**
+ * @brief Bind SysConfig advertising handle (from Peripheral_start) to the live beacon publisher.
+ */
 void BmsAdv_Attach(uint8_t advHandle)
 {
     adv_handle = advHandle;
@@ -362,6 +392,14 @@ void BmsAdv_Attach(uint8_t advHandle)
     adv_stats.attached = 1u;
 }
 
+/**
+ * @brief Service BLE advertising rate limits, power-mode intervals, renamed scan-rsp, and live payload.
+ *
+ * @param[in] r             Latest AFE reading snapshot from BmsCore_GetReading() (NULL if none yet).
+ * @param[in] periphFaults  Board peripheral fault bitmask.
+ * @param[in] connected     True while a central is connected (advertising updates skipped).
+ * @param[in] nowMs         Current millisecond uptime for 2 s / 5 s publish rate limiting.
+ */
 void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connected, uint32_t nowMs)
 {
     if ((adv_attached == false) || (connected == true)) /* no set yet, or a central: nothing to advertise */
@@ -408,7 +446,9 @@ void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connecte
     Adv_Publish();
 }
 
-/* Counters for frame 0xAD. */
+/**
+ * @brief Copy accumulated advertising publish/refusal counters for frame 0xAD.
+ */
 void BmsAdv_GetStats(BmsAdv_Stats *out)
 {
     if (out != NULL)

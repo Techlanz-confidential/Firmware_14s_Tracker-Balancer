@@ -186,7 +186,7 @@ int main(void)
     assert(scanLoads == 1 && loads == 5 && advertising && !open_);
     assert(scanLen == 2 + 14 + 9 && scanRsp[0] == 15 && scanRsp[1] == 0x09 && memcmp(&scanRsp[2], "VouwlPack-0042", 14) == 0);
     assert(scanRsp[16] == 2 && scanRsp[17] == 0x0A && scanRsp[18] == 0 && scanRsp[19] == 5 && scanRsp[20] == 0x12);
-    assert(scanRsp[21] == 80 && scanRsp[22] == 0 && scanRsp[23] == 104 && scanRsp[24] == 0);
+    assert(scanRsp[21] == 40 && scanRsp[22] == 0 && scanRsp[23] == 64 && scanRsp[24] == 0);
     BmsAdv_Service(&r, 0, false, t += 2000);   /* name done; data unchanged: nothing */
     assert(scanLoads == 1 && prepares == 7);
 

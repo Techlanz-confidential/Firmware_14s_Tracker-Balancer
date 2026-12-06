@@ -19,7 +19,7 @@ try:
     monitor.connected = True
     capture = io.StringIO()
     monitor.log_file, monitor.log_writer = capture, csv.writer(capture)
-    health = struct.pack("<BBIIIHI", 0xA7, 2, 300000, 120, 83, 672, 9)
+    health = struct.pack("<BBII4xhI", 0xA7, 2, 300000, 120, 672, 9)
     monitor.receive(None, health)
     assert health.hex() in capture.getvalue()
     assert monitor.rows["CC2 current"].get() == "+6.72 A"  # 0xA7 [14..15]: 672 x 10 mA
@@ -27,19 +27,17 @@ try:
     assert monitor.rows["CC2 current"].get() == "+67.2 mA"
     monitor.receive(None, struct.pack("<BBIhBB10x", 0xB3, 0, 25, 10000, 3, 0))  # 10000 x 10 mA
     assert monitor.rows["CC2 current"].get() == "+100.00 A"
-    monitor.receive(None, struct.pack("<BBffIIBB", 0xB1, 3, 1, 12.5, 100, 100, 1, 1))
+    monitor.receive(None, struct.pack("<BBff4xIBB", 0xB1, 3, 1, 12.5, 100, 1, 1))
     assert monitor.rows["Partial cycles"].get() == "0.250"
-    monitor.last_cycle = time.monotonic() - 7
+    monitor.last_cycle = time.monotonic() - 9
     monitor.receive(None, health)
     monitor.refresh()
     assert "No cycle advance" in monitor.rows["AFE sampling"].get()
-    monitor.last_frame = time.monotonic() - 8
+    monitor.last_frame = time.monotonic() - 9
     monitor.refresh()
     assert "telemetry interrupted" in monitor.rows["AFE sampling"].get()
-    memory = struct.pack("<BBIIHHBxI", 0xA8, 2, 5000, 1500, 880, 1, 8, 0x1234)
+    memory = struct.pack("<BB10xHBBI", 0xA8, 2, 1, 8, 0, 0x1234)
     monitor.receive(None, memory)
-    assert "1500 B" in monitor.rows["Heap"].get()
-    assert "880 B" in monitor.rows["BLE app stack"].get()
     assert "0x08" in monitor.rows["Last disconnect"].get()
     ntc = struct.pack("<BB6hBBI", 0xAA, 2, -450, 11, 247, 1400, -120, 180, 0x3d, 0x52, 120)
     monitor.receive(None, ntc)
@@ -51,7 +49,7 @@ try:
     assert "TS3 24.7" in monitor.rows["Thermistors"].get()
     assert "TS1 open" in monitor.rows["Thermistors"].get()
     assert "CFETOFF short" in monitor.rows["Thermistors"].get()
-    model = struct.pack("<6BI10x", 0xA9, 2, 60, 1, 0, 1, 120)
+    model = struct.pack("<BBBxBBI6xI", 0xA9, 2, 60, 0, 1, 120, 0)
     monitor.receive(None, model)
     assert monitor.rows["SOC"].get() == "60%"
     assert monitor.rows["Battery chart state"].get() == "Standby (0)"

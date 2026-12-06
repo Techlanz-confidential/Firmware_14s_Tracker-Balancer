@@ -129,6 +129,9 @@ static const Cfg_FieldInfo cfg_fields[BMS_CFG_FIELD_COUNT] = {
     F(ntcOffsetC, CFG_I8, BMS_CFG_NTCS, 0u, -CFG_NTC_OFFSET_C, CFG_NTC_OFFSET_C),
     F(ntcEnabledMask, CFG_U8, 1u, 0u, 0, (1 << BMS_CFG_NTCS) - 1),
     F(cellIrMilliOhm, CFG_U16, 1u, 0u, 0, 0xFFFF),
+    F(activeStartMv, CFG_U8, 1u, 0u, 1, 255),
+    F(activeStopMv, CFG_U8, 1u, 0u, 1, 255),
+    F(passiveStopMv, CFG_U8, 1u, 0u, 1, 255),
 };
 
 /*============================================================================*/
@@ -148,13 +151,23 @@ static bool cfg_released;           /* SW1 seen released since the submit */
 /*                                 HELPERS                                    */
 /*============================================================================*/
 
-/* Wrap-safe: at least @p span ms since @p since. */
+/**
+ * @brief Wrap-safe elapsed time comparison on 32-bit uptime millisecond counters.
+ *
+ * @param[in] now    Current uptime milliseconds.
+ * @param[in] since  Start timestamp latched when edit or submit began.
+ * @param[in] span   Required duration in milliseconds before expiry.
+ *
+ * @return true if at least @p span ms have elapsed since @p since.
+ */
 static bool Cfg_Reached(uint32_t now, uint32_t since, uint32_t span)
 {
     return ((uint32_t)(now - since) >= span);
 }
 
-/* Bytes per element. */
+/**
+ * @brief Return byte width of a field element kind (1, 2, or 4 bytes).
+ */
 static uint8_t Cfg_Size(uint8_t kind)
 {
     switch (kind)
@@ -171,7 +184,15 @@ static uint8_t Cfg_Size(uint8_t kind)
     }
 }
 
-/* Element @p index of field @p f, sign-extended to 64 bits for range checks. */
+/**
+ * @brief Extract element @p index of field @p f from BmsConfig without unaligned access.
+ *
+ * @param[in] c      Source configuration structure (staged or NV candidate).
+ * @param[in] f      Field metadata row from cfg_fields[].
+ * @param[in] index  Element index within array fields (0 for scalar fields).
+ *
+ * @return Sign-extended int64 value ready for min/max comparison.
+ */
 static int64_t Cfg_Get(const BmsConfig *c, const Cfg_FieldInfo *f, uint8_t index)
 {
     const uint8_t *at = (const uint8_t *)c + f->offset + (index * Cfg_Size(f->kind)); /* the element's bytes */
@@ -196,9 +217,12 @@ static int64_t Cfg_Get(const BmsConfig *c, const Cfg_FieldInfo *f, uint8_t index
     }
 }
 
-/* An accepted write: start (or continue) the staged copy. */
+/**
+ * @brief Seed staged configuration buffer on first write and restart 60 s idle edit timer.
+ */
 static void Cfg_StartEdit(uint32_t nowMs)
 {
+    /* Clone live record once when entering EDITING so untouched fields persist verbatim. */
     if (cfg_state == BMS_CFG_IDLE) /* first write: start from the live record */
     {
         cfg_staged = cfg_live;
@@ -208,7 +232,9 @@ static void Cfg_StartEdit(uint32_t nowMs)
     cfg_since = nowMs; /* the 60 s idle timer restarts on every write */
 }
 
-/* Printable ASCII, terminated inside the field. */
+/**
+ * @brief Validate a fixed-width NUL-terminated printable ASCII string field.
+ */
 static bool Cfg_TextOk(const char *text, uint8_t size)
 {
     uint8_t i;
@@ -233,6 +259,21 @@ static bool Cfg_TextOk(const char *text, uint8_t size)
 /*                              DEFAULTS, CHECKS                              */
 /*============================================================================*/
 
+/**
+ * @brief Populate default staged Active/Passive delta thresholds (120 / 50 / 20 mV).
+ */
+static void Cfg_BalanceDefaults(BmsConfig *c)
+{
+    c->activeStartMv = 120u;
+    c->activeStopMv = 50u;
+    c->passiveStopMv = 20u;
+}
+
+/**
+ * @brief Fill caller BmsConfig with proven factory-default pack parameters.
+ *
+ * @param[out] out  Caller config structure (cfg_live on blank store or test caller).
+ */
 void BmsConfig_Defaults(BmsConfig *out)
 {
     uint8_t i;
@@ -246,6 +287,7 @@ void BmsConfig_Defaults(BmsConfig *out)
     out->maxChargeCurrentMa = 35000u;                                  /* informational (no shunt)    */
     
     out->maxDischargeCurrentMa = 110000u;
+    Cfg_BalanceDefaults(out);
     out->balStartMv = 50u; /* spread-based levelling is disabled */
     out->balStopMv = 20u;
    
@@ -272,6 +314,14 @@ void BmsConfig_Defaults(BmsConfig *out)
     out->ntcEnabledMask = 0x3Du; /* TS2 not fitted (AFE pin disabled), as telemetry 0xAA */
 }
 
+/**
+ * @brief Validate every field range, ASCII string, balancing monotonicity, and NV threshold cross-rules.
+ *
+ * @param[in] c  Candidate BmsConfig record to verify.
+ * @param[in] t  Active BmsThresholds record for storageMv > cuvTripMv check (or NULL).
+ *
+ * @return true when all per-field and cross-field safety invariants pass.
+ */
 bool BmsConfig_Valid(const BmsConfig *c, const BmsThresholds *t)
 {
     uint8_t field;          /* field id                 */
@@ -311,7 +361,8 @@ bool BmsConfig_Valid(const BmsConfig *c, const BmsThresholds *t)
 
     /* Cross-field rules of the old firmware. */
     if ((strncmp(c->deviceName, BMS_CFG_NAME_PREFIX, sizeof(BMS_CFG_NAME_PREFIX) - 1u) != 0) ||
-        (c->balStopMv >= c->balStartMv))
+        (c->balStopMv >= c->balStartMv) || c->activeStartMv <= c->activeStopMv ||
+        c->activeStopMv <= c->passiveStopMv)
     {
         return false;
     }
@@ -344,7 +395,9 @@ bool BmsConfig_Valid(const BmsConfig *c, const BmsThresholds *t)
 /*                                   NV                                       */
 /*============================================================================*/
 
-/* CRC16 of the slot's first 162 bytes. */
+/**
+ * @brief Compute 16-bit CCITT CRC over bytes 0..161 of NV config slot @p slot.
+ */
 static uint16_t Cfg_SlotCrc(const Cfg_Slot *slot)
 {
     return BmsCrc16(slot, offsetof(Cfg_Slot, crc));
@@ -362,14 +415,28 @@ typedef struct
     bool readError;    /* a slot could not be read (NV error)        */
 } Cfg_Selection;
 
-/* cfg_scratch holds a slot that may be trusted: format, length, CRC, ranges. */
+/**
+ * @brief Verify length, CRC16, version migration (V1->V2), and all value ranges inside cfg_scratch.
+ */
 static bool Cfg_SlotOk(void)
 {
-    return (cfg_scratch.version == BMS_CFG_VERSION) && (cfg_scratch.length == sizeof(BmsConfig)) &&
-           (cfg_scratch.crc == Cfg_SlotCrc(&cfg_scratch)) && (BmsConfig_Valid(&cfg_scratch.values, NULL) == true);
+    if (cfg_scratch.length != sizeof(BmsConfig) || cfg_scratch.crc != Cfg_SlotCrc(&cfg_scratch))
+        return false;
+
+    /* Migrate V1 NV records cleanly by seeding default balancing deltas when reserved bytes are zero. */
+    if (cfg_scratch.version == 1u)
+    {
+        BmsConfig *v = &cfg_scratch.values;
+        if (v->activeStartMv || v->activeStopMv || v->passiveStopMv) return false;
+        Cfg_BalanceDefaults(v); /* Convert the validated V1 copy in RAM. */
+    }
+    else if (cfg_scratch.version != BMS_CFG_VERSION) return false;
+    return BmsConfig_Valid(&cfg_scratch.values, NULL);
 }
 
-/* Read both slots: which is the newest valid one, and which may be written. */
+/**
+ * @brief Read both alternating config NV slots (A/B) and pick newest valid copy + next write slot.
+ */
 static void Cfg_Select(Cfg_Selection *sel)
 {
     uint8_t i; /* slot 0 or 1          */
@@ -408,12 +475,20 @@ static void Cfg_Select(Cfg_Selection *sel)
     sel->next = (sel->found == true) ? (uint8_t)(1u - sel->newest) : 0u; /* the other slot, or slot 0 */
 }
 
+/**
+ * @brief Validate and write candidate BmsConfig into the alternate NVOCMP slot with read-back.
+ *
+ * @param[in] c  Validated staged configuration record ready for persistence.
+ *
+ * @return true if NV write + read-back verification matched; false otherwise (live slot untouched).
+ */
 static bool Cfg_Save(const BmsConfig *c)
 {
     Cfg_Selection sel; /* where to write        */
     uint32_t sequence; /* generation written    */
     uint16_t crc;      /* CRC written           */
 
+    /* Scan slots A/B to locate newest generation and safe inactive alternate destination. */
     Cfg_Select(&sel);
 
     if (sel.readError == true)
@@ -421,6 +496,7 @@ static bool Cfg_Save(const BmsConfig *c)
         return false; /* never overwrite what could not be read */
     }
 
+    /* Increment generation sequence, populate version/length header, and append CRC16. */
     sequence = (sel.found == true) ? (sel.sequence + 1u) : 1u; /* one newer than the newest valid */
     (void)memset(&cfg_scratch, 0, sizeof(cfg_scratch));        /* reserved = 0                    */
     cfg_scratch.version = BMS_CFG_VERSION;
@@ -430,6 +506,7 @@ static bool Cfg_Save(const BmsConfig *c)
     cfg_scratch.crc = Cfg_SlotCrc(&cfg_scratch); /* last */
     crc = cfg_scratch.crc;                       /* kept for the read-back check */
 
+    /* Write inactive alternate slot so power loss during programming preserves existing live slot. */
     if (osal_snv_write((osalSnvId_t)(CFG_SLOT_FIRST + sel.next), (osalSnvLen_t)sizeof(cfg_scratch), &cfg_scratch) !=
         SUCCESS) /* never over the newest valid slot: it survives a failed write */
     {
@@ -456,6 +533,11 @@ static bool Cfg_Save(const BmsConfig *c)
 /*                                   API                                      */
 /*============================================================================*/
 
+/**
+ * @brief Load active BmsConfig from newest valid NVOCMP slot at boot (or load defaults).
+ *
+ * @return BMS_THRESHOLDS_FROM_NVM if loaded cleanly from flash, else BMS_THRESHOLDS_FROM_DEFAULTS.
+ */
 BmsThresholds_Source BmsConfig_Load(void)
 {
     Cfg_Selection sel; /* newest valid slot */
@@ -483,18 +565,39 @@ BmsThresholds_Source BmsConfig_Load(void)
     return (BmsThresholds_Source)cfg_source;
 }
 
-/* The record in use. */
+/**
+ * @brief Return read-only pointer to currently active committed BmsConfig record.
+ *
+ * @return Pointer to @c cfg_live (thresholds, pack parameters, BLE name, limits).
+ */
 const BmsConfig *BmsConfig_Live(void)
 {
     return &cfg_live;
 }
 
-/* The staged copy while one exists, else the live record (command 0x18). */
+/**
+ * @brief Select staged edit copy (if active) or live record for command 0x18 readback.
+ *
+ * @param[in] staged  true to inspect uncommitted staged edits while session is non-IDLE.
+ *
+ * @return Pointer to staged or live BmsConfig structure.
+ */
 const BmsConfig *BmsConfig_View(bool staged)
 {
     return ((staged == true) && (cfg_state != BMS_CFG_IDLE)) ? &cfg_staged : &cfg_live;
 }
 
+/**
+ * @brief Write one staged field over BLE command 0x19 into cfg_staged after type/range checks.
+ *
+ * @param[in] field  BmsConfig_Field enum ID (0..27).
+ * @param[in] index  Element index (numbers) or byte offset (strings).
+ * @param[in] data   Raw little-endian payload bytes from BLE write attribute.
+ * @param[in] len    Payload byte length (1..16).
+ * @param[in] nowMs  Current millisecond timestamp to restart idle edit timeout.
+ *
+ * @return BMS_CFG_OK on accept, or corresponding BMS_CFG_ERR_* ACK code.
+ */
 BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *data, uint8_t len, uint32_t nowMs)
 {
     const Cfg_FieldInfo *f; /* field's table row                 */
@@ -578,6 +681,14 @@ BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *da
     return BMS_CFG_OK;
 }
 
+/**
+ * @brief Freeze staged copy and arm the 12 s physical SW1 hold confirmation window (cmd 0x1A 1).
+ *
+ * @param[in] t      Live protection thresholds for cross-validation (storageMv > cuvTripMv).
+ * @param[in] nowMs  Current millisecond timestamp starting the 12 s expiry clock.
+ *
+ * @return BMS_CFG_OK if AWAITING started, BMS_CFG_ERR_STATE/RANGE if rejected.
+ */
 BmsConfig_Answer BmsConfig_Submit(const BmsThresholds *t, uint32_t nowMs)
 {
     if (cfg_state != BMS_CFG_EDITING) /* nothing staged, or already submitted */
@@ -599,7 +710,9 @@ BmsConfig_Answer BmsConfig_Submit(const BmsThresholds *t, uint32_t nowMs)
     return BMS_CFG_OK;
 }
 
-/* Command 0x1A 0: drop the staged copy; the live record is untouched. */
+/**
+ * @brief Cancel staged configuration session (command 0x1A 0) while leaving cfg_live untouched.
+ */
 void BmsConfig_Discard(void)
 {
     if (cfg_state != BMS_CFG_IDLE)
@@ -609,6 +722,15 @@ void BmsConfig_Discard(void)
     }
 }
 
+/**
+ * @brief Step config confirmation state machine (100 ms BLE task): idle timeout, link drop, SW1 confirm.
+ *
+ * @param[in] nowMs          Current millisecond uptime.
+ * @param[in] buttonSeconds  Debounced SW1 hold duration in whole seconds (from bms_core.c).
+ * @param[in] connected      True while BLE link remains open (link drop cancels AWAITING).
+ *
+ * @return true only when a submitted configuration was persisted, verified, and made live.
+ */
 bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected)
 {
     switch (cfg_state)
@@ -669,12 +791,20 @@ bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected)
     }
 }
 
-/* True while waiting for SW1 (the state chart's config request input). */
+/**
+ * @brief Return true while staged configuration is submitted and awaiting physical SW1 confirmation.
+ */
 bool BmsConfig_Awaiting(void)
 {
     return (cfg_state == BMS_CFG_AWAITING);
 }
 
+/**
+ * @brief Copy live NV sequence, CRC16, state, last result, and remaining confirm seconds for 0x18 ACK.
+ *
+ * @param[out] out    Destination BmsConfig_Status struct (passed from bms_telemetry.c).
+ * @param[in]  nowMs  Current millisecond uptime to calculate secondsLeft countdown.
+ */
 void BmsConfig_GetStatus(BmsConfig_Status *out, uint32_t nowMs)
 {
     uint32_t elapsed;

@@ -54,8 +54,8 @@ int main(void)
     r.state = 4; r.lastError = 6; r.busRecoveries = 7; r.reg2Live = 2;
     r.model.ready = 1; r.model.socPercent = 42; r.model.batteryState = 2;
     BmsFaultLog_Init(0);
-    BmsFaultLog_Note(0x80000001u); BmsFaultLog_Note(0x2u);
-    if (!BmsFaultLog_Write(&r, 1700000123ull, 10, 0x21)) return 1;
+    BmsFaultLog_Note(0x80000001u, 60); BmsFaultLog_Note(0x2u, 60);
+    if (!BmsFaultLog_Write(&r, 1700000123ull, 60, 0x21)) return 1;
     for (i = 0; i < 48; i++) printf("%02x", slot[i]);
     printf("\n");
     BmsAdv_Encode(adv, &r, 0x12);
@@ -95,7 +95,7 @@ def test_layouts_match_firmware():
     assert cfg["ntcNominalR"] == [10000] * 6 and cfg["ntcEnabledMask"] == 0x3D and cfg["shuntUohmX10"] == 670
     assert cfg["lvl1LandingDv"] == 609 and cfg["lvl2LandingDv"] == 469 and cfg["password"] == ""
     record = p.log_record(record_bytes)
-    assert record.crc_ok and record.seq == 1 and record.epoch == 1700000123 and record.uptime_s == 10
+    assert record.crc_ok and record.seq == 1 and record.epoch == 1700000123 and record.uptime_s == 60
     assert record.new_faults == 0x80000003 and record.merged == 1 and record.active_faults == 0x102
     assert record.battery_status == 0x0208 and record.alarm_status == 0xBEEF
     assert (record.min_cell_mv, record.max_cell_mv, record.stack_10mv) == (3321, 3456, 677)
@@ -280,7 +280,7 @@ def test_dashboard_view():
         # Recovery view: AFE engine, stalled cycles, stale telemetry.
         status = struct.pack("<BB3BBBBHHBBHHH", 0xA3, 1, 0, 0, 0, 5, 2, 3, 0, 0, 1, 4, 17, 100, 0)
         link.events.put(("frame", p.decode(status)))
-        link.events.put(("frame", p.decode(struct.pack("<BBIIIHI", 0xA7, 1, 5000, 99, 300, 0, 3))))
+        link.events.put(("frame", p.decode(struct.pack("<BBII4xhI", 0xA7, 1, 5000, 99, 0, 3))))
         view.pump()
         assert view.recovery.get("AFE engine").startswith("Waiting for I2C recovery")
         assert view.recovery.get("I2C driver reopened") == "4" and view.recovery.get("Failed AFE transactions") == "17"
@@ -297,7 +297,7 @@ def test_dashboard_view():
             with patch("tkinter.filedialog.asksaveasfilename", return_value=str(path)):
                 view.csv_button.invoke()
             assert view.csv_button.cget("text") == "Stop CSV"
-            wire = struct.pack("<BBfffHHBB", 0xB0, 4, 3.81, 3.82, -0.0007, 38120, 10, 0xC0, 2)
+            wire = struct.pack("<BBff4xIBB", 0xB1, 4, 3.0, 12.5, 99, 1, 1)
             link.events.put(("frame", p.decode(wire)))
             view.pump()
             view.csv_button.invoke()
@@ -305,9 +305,9 @@ def test_dashboard_view():
                 rows = list(csv.DictReader(file))
             assert rows[0]["event"] == "recording_started" and rows[0]["device"] == "AA:BB"
             assert any(r["event"] == "device_info" for r in rows)
-            assert rows[-1]["raw_hex"] == wire.hex() and rows[-1]["model_interval_ms"] == "100"
+            assert rows[-1]["raw_hex"] == wire.hex() and rows[-1]["matlab_cycle_count"] == "3.0"
             assert rows[-1]["FaultMap_reg12_config"] == "13" and rows[-1]["cc2_ma"] == "0"  # 0xA7 [14..15] = 0 mA
-            assert abs(float(rows[-1]["soc_input_v"]) - 3.82) < 1e-6
+            assert abs(float(rows[-1]["matlab_capacity_sum"]) - 12.5) < 1e-6
 
         # Regulator OTP provisioning image: frame 0xB2 in Board configuration.
         otp = bytes([0xB2, 9, 1, 8, 0x08, 0x81, 0x00, 0x00, 0x01, 0xCD, 0x80, 0, 0, 0, 0, 0, 0x03, 0xCD, 0x01, 4])

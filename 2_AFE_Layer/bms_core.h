@@ -1,11 +1,11 @@
 /**
  * @file  bms_core.h
- * @brief BMS timing without RTOS tasks: a ClockP timer interrupt every 10 ms
- *        posts one software interrupt (TI SwiP), which steps the BQ76952
- *        engine. Finished readings go to a snapshot the BLE task copies.
+ * @brief Real-time BMS acquisition, DIO23 cutoff protection, and balancing state machines.
  *
- * Only the BLE application task is an RTOS task. Nothing here blocks: the
- * software interrupt runs above every task, so each step must stay short.
+ * Driven by a 10 ms TI ClockP timer (backed by CC2340 RTC channel 0 in standby)
+ * posting a priority-0 SwiP. Only the BLE application task is an RTOS task;
+ * nothing here blocks, and completed readings are published via a seqlocked
+ * snapshot for task-level consumers.
  */
 #ifndef BMS_CORE_H
 #define BMS_CORE_H
@@ -21,53 +21,132 @@ extern "C"
 {
 #endif
 
+/** @brief Core SWI base tick period in milliseconds. */
 #define BMS_CORE_TICK_MS         (10u)
-#define BMS_CORE_PERIOD_TICKS    (10u)  /* AFE reading every 100 ms        */
-#define BMS_CORE_LP_PERIOD_TICKS (500u) /* every 5 s in low power (Sleep)  */
+
+/** @brief Awake AFE measurement period in 10 ms ticks (100 ms). */
+#define BMS_CORE_PERIOD_TICKS    (10u)
+
+/** @brief Low-power (Sleep) AFE measurement period in 10 ms ticks (2 s for responsive wakeup). */
+#define BMS_CORE_LP_PERIOD_TICKS (200u)
 
 /**
- * @brief BLE task, once: open the AFE driver, stage @p thresholds, start the
- *        10 ms timer. @return false if the timer would not start.
+ * @brief Initialize GPIOs, open the AFE driver, and start the 10 ms RTC-backed ClockP tick.
+ *
+ * @param[in] pstThresholds  Initial protection thresholds loaded from NVM or defaults.
+ *
+ * @return true if the timer and SWI started successfully; false otherwise.
  */
-bool BmsCore_Start(const BmsThresholds *thresholds);
+bool BmsCore_Start(const BmsThresholds *pstThresholds);
 
 /**
- * @brief Any task: copy of the latest finished reading.
- * @return false if none has completed yet.
+ * @brief Copy the latest completed AFE reading snapshot using a lock-free seqlock.
+ *
+ * @param[out] pstOut  Destination reading structure.
+ *
+ * @return true if a consistent reading was copied; false if none is ready or contended.
  */
-bool BmsCore_GetReading(BmsAfe_Reading *out);
+bool BmsCore_GetReading(BmsAfe_Reading *pstOut);
 
-/* Duration of the current debounced SW1 hold in whole seconds. */
+/**
+ * @brief Return the current debounced SW1 hold duration in whole seconds.
+ *
+ * @return Held seconds (0 when released or during a Sleep wake gesture).
+ */
 uint16_t BmsCore_ButtonSeconds(void);
-/** @brief Debounced display presses since start, excluding the gesture that wakes Sleep. */
-uint32_t BmsCore_ButtonPresses(uint32_t *lastPressMs);
 
-/** @brief Any task: true while in low power (chart Sleep, no central). */
+/**
+ * @brief Return total debounced display button presses since boot (excluding Sleep wakes).
+ *
+ * @param[out] pu32LastPressMs  Optional output receiving uptime ms of the latest display press.
+ *
+ * @return Cumulative display button press count.
+ */
+uint32_t BmsCore_ButtonPresses(uint32_t *pu32LastPressMs);
+
+/**
+ * @brief Check whether the acquisition engine is currently running in 2 s low-power mode.
+ *
+ * @return true if in low-power mode; false when awake.
+ */
 bool BmsCore_LowPower(void);
 
-/** @brief One-shot waits armed since start (diagnostics: the MCU really waits). */
+/**
+ * @brief Return diagnostic count of one-shot standby ClockP waits armed since boot.
+ *
+ * @return Cumulative wait count.
+ */
 uint32_t BmsCore_Waits(void);
-/* Saturating count of falling edges observed while ALERT is enabled. */
-uint32_t BmsCore_AlertEdges(void);
-/* Publish the GAP link state to the acquisition engine. Connecting requests a wake. */
-void BmsCore_SetConnected(bool connected);
-/* True after the sampling timer has been constructed. */
-bool BmsCore_IsRunning(void);
-
-/* DIO23 High allows charge. A manual allow remains subject to protection. */
-void BmsCore_SetStorage(uint32_t minutes, uint16_t targetMv, uint16_t floorMv);
-void BmsCore_RequestCharge(bool allow);
-bool BmsCore_ChargeHigh(void);
-
-/** @brief Milliseconds since BmsCore_Start (10 ms resolution). */
-uint32_t BmsCore_UptimeMs(void);
-uint32_t BmsCore_UptimeSeconds(void);
-/* Longest measured software-interrupt invocation, including preemption, in microseconds. */
-uint32_t BmsCore_PeakSwiUs(void);
 
 /**
- * @brief BLE task, periodically: work that must not run in an interrupt
- *        (reopening the I2C driver after a stuck transfer).
+ * @brief Return saturating count of falling ALERT edges observed while awake.
+ *
+ * @return Cumulative ALERT edge count.
+ */
+uint32_t BmsCore_AlertEdges(void);
+
+/**
+ * @brief Publish BLE connection state to the core acquisition engine.
+ *
+ * @param[in] bConnected  True when a BLE central is connected.
+ */
+void BmsCore_SetConnected(bool bConnected);
+
+/**
+ * @brief Query whether BmsCore_Start() has completed initialization.
+ *
+ * @return true if running; false otherwise.
+ */
+bool BmsCore_IsRunning(void);
+
+/**
+ * @brief Configure staged active/passive balancing delta thresholds in millivolts.
+ *
+ * @param[in] u8ActiveStartMv   Delta (mV) to enter active balancing stage.
+ * @param[in] u8ActiveStopMv    Delta (mV) to hand off from active to passive balancing.
+ * @param[in] u8PassiveStopMv   Delta (mV) to stop passive balancing.
+ */
+void BmsCore_SetBalanceThresholds(uint8_t u8ActiveStartMv, uint8_t u8ActiveStopMv, uint8_t u8PassiveStopMv);
+
+/**
+ * @brief Configure automatic Storage mode delay and passive bleed voltage limits.
+ *
+ * @param[in] u32Minutes   Minutes in Sleep before automatic Storage activates (0 = off).
+ * @param[in] u16TargetMv  Target per-cell storage voltage in mV.
+ * @param[in] u16FloorMv   Minimum per-cell floor voltage in mV below which bleeding stops.
+ */
+void BmsCore_SetStorage(uint32_t u32Minutes, uint16_t u16TargetMv, uint16_t u16FloorMv);
+
+/**
+ * @brief Set manual BLE charge-enable request (DIO23 remains gated by active faults).
+ *
+ * @param[in] bAllow  True to allow charging when safe; false for manual cutoff.
+ */
+void BmsCore_RequestCharge(bool bAllow);
+
+/**
+ * @brief Read current commanded DIO23 charge MOSFET level.
+ *
+ * @return true when DIO23 is High (charging allowed); false when Low (cutoff active).
+ */
+bool BmsCore_ChargeHigh(void);
+
+/**
+ * @brief Return MCU uptime in milliseconds (10 ms resolution, wraps at 49.7 days).
+ *
+ * @return Uptime in milliseconds.
+ */
+uint32_t BmsCore_UptimeMs(void);
+
+/**
+ * @brief Return saturating MCU uptime in whole seconds from the 64-bit ClockP tick.
+ *
+ * @return Uptime in seconds.
+ */
+uint32_t BmsCore_UptimeSeconds(void);
+
+/**
+ * @brief Service task-context AFE operations (reopening wedged I2C driver) safely.
  */
 void BmsCore_ServiceFromTask(void);
 

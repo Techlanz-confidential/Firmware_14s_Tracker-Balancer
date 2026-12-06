@@ -116,21 +116,19 @@ void Peripheral_GAPConnEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData)
     {
         case BLEAPPUTIL_LINK_ESTABLISHED_EVENT:
         {
-            /*
-             * A failed establishment (e.g. 0x3E) also arrives here, with no
-             * link behind it and no LINK_TERMINATED to follow. Counting it as
-             * connected would keep the board out of low power until some later
-             * link ended. Advertising is restarted below either way.
-             */
+            /* Verify link actually came up (failed establishments like 0x3E also arrive here). */
             if (((const gapEstLinkReqEvent_t *)pMsgData)->hdr.status != SUCCESS)
             {
+                /* Keep true active link count (usually false) so low-power Sleep is not blocked. */
                 BmsCore_SetConnected(linkDB_NumActive() != 0u);
+                /* Restart advertising immediately after a failed peer connection attempt. */
                 BleConfig_startAdvSets(peripheralAdvHandles, NULL, BLE_CONFIG_NUM_ADV_SETS);
                 break;
             }
 
+            /* Notify core AFE engine and state chart that a central is now connected (exits Sleep). */
             BmsCore_SetConnected(true);
-            /* Check if we reach the maximum allowed number of connections */
+            /* Re-advertise only if remaining connection slots exist (maxConnNum == 1 on this board). */
             if(linkDB_NumActive() < linkDB_NumConns())
             {
                 /* Start advertising since there is room for more connections */
@@ -146,9 +144,13 @@ void Peripheral_GAPConnEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData)
 
         case BLEAPPUTIL_LINK_TERMINATED_EVENT:
         {
+            /* Cast generic message header to gapTerminateLinkEvent_t holding handle & HCI reason. */
             const gapTerminateLinkEvent_t *terminated = (const gapTerminateLinkEvent_t *)pMsgData;
+            /* Sync connected state from linkDB so BMS can return to Sleep if idle. */
             BmsCore_SetConnected(linkDB_NumActive() != 0u);
+            /* Notify telemetry service to clear pending commands, CCCs, and increment disconnect count. */
             BmsTelemetry_LinkTerminated(terminated->connectionHandle, terminated->reason);
+            /* Resume discoverable advertising for future central connections. */
             BleConfig_startAdvSets(peripheralAdvHandles, NULL, BLE_CONFIG_NUM_ADV_SETS);
             break;
         }
@@ -174,32 +176,32 @@ bStatus_t Peripheral_start()
 {
     bStatus_t status = SUCCESS;
 
+    /* Register GAP establish/terminate callback handler with BLEAppUtil. */
     status = BLEAppUtil_registerEventHandler(&peripheralConnHandler);
     if(status != SUCCESS)
     {
-        // Return status value
+        /* Propagate registration failure to Stage 3 startup policy. */
         return(status);
     }
 
-    // Initiate the advertise sets
+    /* Initialize SysConfig advertising sets and inspect per-set creation status. */
     uint8_t peripheralAdvHandlesStatuses[BLE_CONFIG_NUM_ADV_SETS];
     BleConfig_initAdvSets(peripheralAdvHandles, peripheralAdvHandlesStatuses);
     for (int i = 0; i < BLE_CONFIG_NUM_ADV_SETS; i++)
     {
-        // Return the first FAILURE status value
+        /* Abort startup with first non-SUCCESS advertising init code. */
         if (peripheralAdvHandlesStatuses[i] != SUCCESS)
         {
             return(peripheralAdvHandlesStatuses[i]);
         }
     }
 
-    /* The set starts with SysConfig's data; the pack summary replaces it on
-     * the first BLE timer pass (bms_advertise.c, prepare/load). */
+    /* Attach primary advertising set handle to BmsAdv_Service() for live pack beacons. */
     BmsAdv_Attach(peripheralAdvHandles[0]);
 
+    /* Begin advertising SysConfig default payload until first BmsAdv_Service() update. */
     BleConfig_startAdvSets(peripheralAdvHandles, NULL, BLE_CONFIG_NUM_ADV_SETS);
 
-    // Return status value
     return(status);
 }
 

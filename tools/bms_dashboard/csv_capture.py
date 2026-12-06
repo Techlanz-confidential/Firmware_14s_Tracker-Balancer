@@ -9,13 +9,12 @@ from . import protocol as p
 
 LIVE_FIELDS = (
     "cell_set_seq stack_mv die_c battery_status alarm_status afe_sleep "
-    "mean_cell_v soc_input_v chart_input_v chart_slope_v_s model_interval_ms model_sample_valid "
-    "model_steps_24 model_steps matlab_cycle_count matlab_capacity_sum matlab_cycle_state matlab_cycle_valid "
-    "matlab_cycle_afe_cycle input_seq input_chart_state input_ready last_charge_exit "
+    "matlab_cycle_count matlab_capacity_sum matlab_cycle_state matlab_cycle_valid "
+    "matlab_cycle_afe_cycle "
     "afe_max_mv afe_min_mv afe_delta_mv afe_cell_sum_mv cell_stats_cycle cell_delta_valid "
-    "soc estimator battery_state chart_label model_ready model_cycle alert_edges button_seconds usage_seconds "
+    "soc battery_state chart_label model_ready model_cycle usage_seconds "
     "otp_mode otp_outcome otp_battery_status otp_reg0_before otp_reg12_before otp_reg0_after otp_reg12_after "
-    "otp_check otp_write otp_flags uptime_ms cycles peak_us partial_cycles cc2_ma dio23 notify_failures usage_status heap_free heap_min stack_min "
+    "otp_check otp_write otp_flags uptime_ms cycles partial_cycles cc2_ma dio23 notify_failures usage_status "
     "drops disconnect_reason reset_register epoch thermistors peripheral_faults ntc_mask ntc_cycle"
 ).split()
 NTC_PINS = ("TS1", "TS2", "TS3", "CFETOFF", "DFETOFF", "DCHG")

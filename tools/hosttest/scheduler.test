@@ -1,0 +1,115 @@
+/* Bare-metal RTC scheduler: 48-bit RTC rollover, 32-bit ms rollover, overrun snap, and ClockP wake. */
+#include <assert.h>
+#include <string.h>
+#include "1_Init/bms_scheduler.h"
+#include "ti/drivers/dpl/ClockP.h"
+#include "ti/ble/app_util/framework/bleapputil_api.h"
+
+static uint64_t mockRtc8Us;
+uint64_t RTCGet48BitTime8Us(void) { return mockRtc8Us; }
+
+static void (*clockIsr)(uintptr_t);
+static void (*taskPending)(char *);
+static uint32_t clockPeriodTicks, clockTimeoutTicks;
+static bool clockActive;
+static unsigned posts, timerStops, timerStarts;
+
+uint32_t ClockP_getSystemTickPeriod(void) { return 1u; }
+void ClockP_Params_init(ClockP_Params *p) { memset(p, 0, sizeof(*p)); }
+ClockP_Struct *ClockP_construct(ClockP_Struct *c, void (*cb)(uintptr_t), uint32_t t, ClockP_Params *p)
+{
+    assert(p->startFlag && t == p->period);
+    clockIsr = cb;
+    clockTimeoutTicks = t;
+    clockPeriodTicks = p->period;
+    clockActive = true;
+    timerStarts++;
+    return c;
+}
+void ClockP_stop(ClockP_Handle h) { (void)h; clockActive = false; timerStops++; }
+void ClockP_setPeriod(ClockP_Handle h, uint32_t p) { (void)h; assert(!clockActive); clockPeriodTicks = p; }
+void ClockP_setTimeout(ClockP_Handle h, uint32_t t) { (void)h; assert(!clockActive); clockTimeoutTicks = t; }
+void ClockP_start(ClockP_Handle h) { (void)h; clockActive = true; timerStarts++; }
+
+unsigned char BLEAppUtil_invokeFunctionNoData(void (*cb)(char *))
+{
+    posts++;
+    assert(taskPending == NULL);
+    taskPending = cb;
+    return SUCCESS;
+}
+
+static unsigned runsA, runsB, runsEvery;
+static uint32_t lastA, lastB;
+static void taskA(uint32_t nowMs) { runsA++; lastA = nowMs; }
+static void taskB(uint32_t nowMs) { runsB++; lastB = nowMs; }
+static void taskEvery(uint32_t nowMs) { (void)nowMs; runsEvery++; }
+
+int main(void)
+{
+    uint8_t idA = 0, idB = 0, idE = 0;
+    uint64_t base = BMS_SCHED_RTC_MASK_48 - (100ULL * 125ULL) + 1ULL; /* 100 ms before 48-bit RTC wrap */
+
+    mockRtc8Us = base;
+    BmsSched_Init(mockRtc8Us);
+    assert(BmsSched_GetState() == BMS_SCHED_STATE_READY);
+    assert(!BmsSched_RegisterTask(NULL, 100u, true, NULL));
+    assert(BmsSched_RegisterTask(taskA, 100u, true, &idA));
+    assert(BmsSched_RegisterTask(taskB, 333u, true, &idB));
+    assert(BmsSched_RegisterTask(taskEvery, 0u, false, &idE));
+    assert(BmsSched_NextWakeMs(false) == 100u);
+    assert(BmsSched_NextWakeMs(true) == BMS_SCHED_MAX_WAKE_MS);
+
+    /* Advance 99 ms (sub-ms remainder 60 ticks): nothing due yet. */
+    mockRtc8Us = (base + (99ULL * 125ULL) + 60ULL) & BMS_SCHED_RTC_MASK_48;
+    assert(BmsSched_RunDue(mockRtc8Us) == 0u && runsA == 0u && runsB == 0u);
+
+    /* Cross 48-bit RTC rollover by 1 ms total (65 more 8us ticks -> 100 ms exact). */
+    mockRtc8Us = (mockRtc8Us + 65ULL) & BMS_SCHED_RTC_MASK_48;
+    assert(BmsSched_RunDue(mockRtc8Us) == 1u && runsA == 1u && lastA == 100u && runsB == 0u);
+
+    /* Overrun >= 2 * period: taskA snaps forward instead of catch-up storming. */
+    mockRtc8Us = (mockRtc8Us + (350ULL * 125ULL)) & BMS_SCHED_RTC_MASK_48;
+    assert(BmsSched_RunDue(mockRtc8Us) == 2u && runsA == 2u && lastA == 450u && runsB == 1u && lastB == 450u);
+    assert(BmsSched_RunDue(mockRtc8Us) == 0u); /* No extra catch-up firing! */
+
+    /* Dynamic period & enable control. */
+    BmsSched_SetTaskPeriod(idB, 2000u);
+    BmsSched_EnableTask(idE, true);
+    assert(BmsSched_NextWakeMs(false) == BMS_SCHED_MIN_WAKE_MS);
+    BmsSched_EnableTask(idE, false);
+    assert(BmsSched_NextWakeMs(false) == 100u);
+
+    /* Start RTC-backed ClockP wake timer and dispatch via BLEAppUtil trampoline. */
+    assert(BmsSched_StartTimer() && BmsSched_GetState() == BMS_SCHED_STATE_RUNNING);
+    assert(clockPeriodTicks == 100000u);
+
+    /* Coalesced ISR posts only once while taskPending is queued. */
+    clockIsr(0);
+    clockIsr(0);
+    assert(posts == 1u && taskPending != NULL);
+    mockRtc8Us = (mockRtc8Us + (100ULL * 125ULL)) & BMS_SCHED_RTC_MASK_48;
+    taskPending(NULL);
+    taskPending = NULL;
+    assert(runsA == 3u && lastA == 550u);
+
+    /* Low-power switch extends wake timer to 2000 ms for standby. */
+    BmsSched_SetLowPower(true);
+    assert(clockPeriodTicks == 2000000u);
+
+    /* 32-bit millisecond rollover test: advance to ~4.29e9 ms, then wrap past UINT32_MAX. */
+    for (unsigned i = 0; i < 143u; i++) {
+        mockRtc8Us = (mockRtc8Us + (30000000ULL * 125ULL)) & BMS_SCHED_RTC_MASK_48;
+        BmsSched_UpdateTime(mockRtc8Us);
+    }
+    uint32_t beforeMs = BmsSched_GetNowMs();
+    assert(beforeMs > 4290000000u);
+    mockRtc8Us = (mockRtc8Us + (10000000ULL * 125ULL)) & BMS_SCHED_RTC_MASK_48;
+    BmsSched_UpdateTime(mockRtc8Us);
+    assert(BmsSched_GetNowMs() < beforeMs); /* Wrapped past UINT32_MAX */
+    mockRtc8Us = (mockRtc8Us + (100ULL * 125ULL)) & BMS_SCHED_RTC_MASK_48;
+    unsigned prevA = runsA;
+    BmsSched_RunDue(mockRtc8Us);
+    assert(runsA == prevA + 1u);
+    return 0;
+}

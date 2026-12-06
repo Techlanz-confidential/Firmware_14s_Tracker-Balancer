@@ -229,15 +229,11 @@ class Status:            # 0xA3
 class Health:            # 0xA7
     uptime_ms: int
     cycles: int
-    peak_swi_us: int
     notify_failures: int
 
 
 @dataclass
 class Memory:            # 0xA8
-    heap_free: int
-    heap_min: int
-    stack_min: int
     disconnects: int
     last_reason: int
     reset_reason: int
@@ -313,11 +309,11 @@ def decode(frame: bytes) -> Optional[Frame]:
         failed, lo, hi = struct.unpack_from("<HHH", frame, 14)
         body = Status((a, b, c), state, error, flags, applied, stored, frame[12], frame[13], failed, lo | (hi << 16))
     elif kind == 0xA7:
-        ms, cycles, peak, _sim, refused = struct.unpack_from("<IIIHI", frame, 2)
-        body = Health(ms, cycles, peak, refused)
+        ms, cycles, refused = struct.unpack_from("<II6xI", frame, 2)
+        body = Health(ms, cycles, refused)
     elif kind == 0xA8:
-        free, low, stack, drops, reason, _usage, reset = struct.unpack_from("<IIHHBBI", frame, 2)
-        body = Memory(free, low, stack, drops, reason, reset)
+        drops, reason, reset = struct.unpack_from("<HBxI", frame, 12)
+        body = Memory(drops, reason, reset)
     elif kind == 0xAA:
         body = Peripheral(frame[15] & 0x0F, frame[15] >> 4)
     elif kind == 0xAB:
@@ -520,6 +516,7 @@ CFG_FIELDS = [
     (18, "shuntUohmX10", "H", 1), (19, "currentCalClampMa", "i", 1), (20, "currentCalAfeMa", "i", 1),
     (21, "ntcNominalR", "H", 6), (22, "ntcOffsetC", "b", 6), (23, "ntcEnabledMask", "B", 1),
     (24, "cellIrMilliOhm", "H", 1),
+    (25, "activeStartMv", "B", 1), (26, "activeStopMv", "B", 1), (27, "passiveStopMv", "B", 1),
 ]
 CFG_FMT = "<IIIii8H14hhH6HH6bBB11s21s14s11s5s"
 CFG_NAMES = ["maxChargeCurrentMa", "maxDischargeCurrentMa", "autoStorageMinutes", "currentCalClampMa",
@@ -542,6 +539,7 @@ def config_record(raw: bytes) -> dict:
     out["ntcEnabledMask"], out["cellCount"] = v[42], v[43]
     for name, raw_text in zip(("chemistry", "deviceName", "batteryId", "password"), v[44:48]):
         out[name] = raw_text.split(b"\0", 1)[0].decode("ascii", "replace")
+    out["activeStartMv"], out["activeStopMv"], out["passiveStopMv"] = v[48][:3]
     return out
 
 

@@ -78,32 +78,32 @@ bStatus_t DevInfo_start(void)
   uint8_t  *devAddr = NULL;
   uint8_t systemId[DEVINFO_SYSTEM_ID_LEN] = {0};
 
-  // Device Information Service
+  /* Register standard GATT Device Information Service (0x180A) with GATTServApp. */
   status = DevInfo_addService();
   if ( status != SUCCESS )
   {
-    // Return status value
+    /* Propagate GATT registration error if service allocation failed. */
     return( status );
   }
 
+  /* Query controller's immutable public BD_ADDR (6 bytes) to derive an 8-byte IEEE EUI-64 System ID. */
   devAddr = GAP_GetDevAddress( TRUE );
 
+  /* Format Bluetooth SIG System ID: [OUI 3 bytes] + 0xFF 0xFE + [NIC 3 bytes]. */
   memcpy( &systemId[0], &devAddr[0], 3 );   // Use 6 bytes of device address for 8 bytes of system ID value
   systemId[3] = 0xFF; // Set middle bytes to 0xFFFE
   systemId[4] = 0xFE; // Set middle bytes to 0xFFFE
   memcpy( &systemId[5], &devAddr[3], 3 );   // Shift three bytes up
 
-  // Set Device Info Service System ID Parameter
+  /* Publish formatted System ID characteristic (0x2A23). */
   status = DevInfo_setParameter( DEVINFO_SYSTEM_ID, DEVINFO_SYSTEM_ID_LEN, systemId );
   if ( status != SUCCESS )
   {
-    // Return status value
     return ( status );
   }
 
-  // Set Device Info Service Manufacturer Name Parameter
+  /* Publish Manufacturer Name String characteristic (0x2A29). */
   status = DevInfo_setParameter( DEVINFO_MANUFACTURER_NAME, DEVINFO_STR_ATTR_LEN, "Texas Instruments" );
 
-  // Return status value
   return ( status );
 }

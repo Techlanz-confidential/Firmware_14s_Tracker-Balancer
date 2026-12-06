@@ -119,21 +119,26 @@ extern void AssertHandler(uint8 assertCause, uint8 assertSubcause);
  */
 int main()
 {
-  /* First: take the previous run's reset record before anything can reset again. */
+  /* Step 1 (before TI drivers/BLE init): capture .TI.noinit self-reset reason
+   * from BmsRecovery_Last() and clear the magic word so a later POR starts clean. */
   BmsRecovery_Boot();
 
-  /* Register Application callback to trap asserts raised in the Stack */
+  /* Step 2: hook TI BLE5-Stack HAL assert pointers into AssertHandler() so
+   * stack OOM / ICall / RF fatal faults log BmsRecovery_Record instead of spinning. */
   halAssertCback = AssertHandler;
   RegisterAssertCback(AssertHandler);
 
+  /* Step 3: initialize SysConfig GPIOs (including DIO23 High, DIO10 PullDown, I2C, UART2),
+   * Power driver, and RTC clock domain from Board_init(). */
   Board_init();
-  BmsSocDisplay_Start(); /* Park J12 TX immediately after GPIO initialization. */
+  /* Hold DIO20/UART2 SOC display TX parked in low state immediately after GPIO init. */
+  BmsSocDisplay_Start();
 
-  /* Update User Configuration of the stack */
+  /* Step 4: populate user0Cfg (icall_userCfg_t from ble_user_config.c) with DPL timer scale. */
   user0Cfg.appServiceInfo->timerTickPeriod = ICall_getTickPeriod();
   user0Cfg.appServiceInfo->timerMaxMillisecond  = ICall_getMaxMSecs();
 
-  /* Initialize all applications tasks */
+  /* Step 5: initialize BLEAppUtil task (and register App_StackInitDoneHandler). */
 #if defined(MS_OAD)
   if (MSOAD_InitIfRequired() == false)
   {
@@ -145,31 +150,29 @@ int main()
   appMain();
 #endif
 
-  /* Start the FreeRTOS scheduler */
+  /* Step 6: hand control to FreeRTOS scheduler (never returns). */
   vTaskStartScheduler();
 
   return 0;
 
 }
 
-//*****************************************************************************
-//
-//! \brief Application defined stack overflow hook
-//!
-//! \param  none
-//!
-//! \return none
-//!
-//*****************************************************************************
+/**
+ * @brief FreeRTOS stack overflow callback forwarding to AssertHandler().
+ *
+ * @param[in] pxTask      Task handle of the overflowing FreeRTOS task.
+ * @param[in] pcTaskName  Null-terminated task name string (first character logged as subcause).
+ */
 void vApplicationStackOverflowHook(TaskHandle_t pxTask, char *pcTaskName)
 {
     (void)pxTask;
 
-    /* Handle FreeRTOS stack overflow: the task's first letter as the subcause. */
+    /* Forward task overflow to AssertHandler with HAL_ASSERT_CAUSE_STACK_OVERFLOW_ERROR
+     * and the overflowing task name's first ASCII character as assertSubcause. */
     AssertHandler(HAL_ASSERT_CAUSE_STACK_OVERFLOW_ERROR, (pcTaskName != NULL) ? (uint8_t)pcTaskName[0] : 0u);
 }
 
-/*******************************************************************************
+/**
  * @fn          AssertHandler
  *
  * @brief       This is the Application's callback handler for asserts raised
@@ -178,32 +181,8 @@ void vApplicationStackOverflowHook(TaskHandle_t pxTask, char *pcTaskName)
  *              and can be used to observe or trap a violation from expected
  *              behavior.
  *
- *              As an example, for Heap allocation failures the Stack will raise
- *              HAL_ASSERT_CAUSE_OUT_OF_MEMORY as the assertCause and
- *              HAL_ASSERT_SUBCAUSE_NONE as the assertSubcause.  An application
- *              developer could trap any malloc failure on the stack by calling
- *              HAL_ASSERT_SPINLOCK under the matching case.
- *
- *              An application developer is encouraged to extend this function
- *              for use by their own application.  To do this, add assert.c
- *              to your project workspace, the path to assert.h (this can
- *              be found on the stack side). Asserts are raised by including
- *              assert.h and using macro HAL_ASSERT(cause) to raise an
- *              assert with argument assertCause.  the assertSubcause may be
- *              optionally set by macro HAL_ASSERT_SET_SUBCAUSE(subCause) prior
- *              to asserting the cause it describes. More information is
- *              available in assert.h.
- *
- * input parameters
- *
- * @param       assertCause    - Assert cause as defined in assert.h.
- * @param       assertSubcause - Optional assert subcause (see assert.h).
- *
- * output parameters
- *
- * @param       None.
- *
- * @return      None.
+ * @param[in]   assertCause     Assert cause as defined in hal_assert.h.
+ * @param[in]   assertSubcause  Optional assert subcause (or task initial letter on overflow).
  */
 void AssertHandler(uint8_t assertCause, uint8_t assertSubcause)
 {
@@ -225,10 +204,12 @@ void AssertHandler(uint8_t assertCause, uint8_t assertSubcause)
      * and inspect the call stack in the debugger.
      */
 #if (BMS_RECOVERY_SPIN_ON_ASSERT != 0)
+    /* Debug build: halt CPU inside spinlock so CCS debugger can inspect call stack. */
     (void)assertCause;
     (void)assertSubcause;
     HAL_ASSERT_SPINLOCK;
 #else
+    /* Production build: latch assert cause/subcause in retained RAM and reset MCU cleanly. */
     BmsRecovery_ResetNow(BMS_RECOVERY_STACK_ASSERT, assertCause, assertSubcause);
 #endif
 }

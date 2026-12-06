@@ -80,10 +80,10 @@ ble.advSet1.advData1.UUID016More = 65520;
 ble.advSet1.scanRes1.GAP_ADTYPE_LOCAL_NAME_COMPLETE = true;
 const connIntervalRange = system.getScript("/ti/ble/ble_common.js").getPeripheralConnIntervalRange();
 ble.advSet1.scanRes1[connIntervalRange] = true;
-// Min Connection Interval
-ble.advSet1.scanRes1.minConnInterval = 100;
-// Max Connection Interval
-ble.advSet1.scanRes1.maxConnInterval = 130;
+// Min Connection Interval (ms, multiple of 1.25 ms -> 40 * 1.25 ms = 50 ms)
+ble.advSet1.scanRes1.minConnInterval = 50;
+// Max Connection Interval (ms, multiple of 1.25 ms -> 64 * 1.25 ms = 80 ms)
+ble.advSet1.scanRes1.maxConnInterval = 80;
 // TX Power Level
 ble.advSet1.scanRes1.GAP_ADTYPE_POWER_LEVEL = true;
 

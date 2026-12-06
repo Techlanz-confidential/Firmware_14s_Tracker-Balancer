@@ -122,7 +122,15 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_DA_USER_AMPS_10MA (0x02u)  /* centiamp userA */
 #define AFE_CC_GAIN          (7.4768F * 1000.0F / (float)BMS_AFE_SHUNT_UOHM)
 #define AFE_CAP_GAIN         (AFE_CC_GAIN * 298261.6178F)
-#define AFE_DM_BALANCE_CONFIG (0x9335u) /* host-controlled balancing in sleep */
+#define AFE_DM_BALANCE_CONFIG   (0x9335u) /* TRM 10.1 / 13.3: Balancing Configuration (CB_SLEEP) */
+#define AFE_DM_BALANCE_INTERVAL (0x9339u) /* TRM 10.1: Cell Balance Interval watchdog (20 s)    */
+#define AFE_SUB_CB_ACTIVE_CELLS (0x0083u) /* TRM 10.1: Host-controlled passive balance mask     */
+#define AFE_BAL_SETTLE_CYCLES   (3u)      /* Cycles required after valid preconditions          */
+#define AFE_BAL_REFRESH_TICKS   (500u)    /* 5 s refresh inside 20 s Cell Balance Interval      */
+#define AFE_BAL_TS1_MIN_DC      (100)     /* 10.0 degC minimum TS1 temperature for balancing    */
+#define AFE_BAL_TS1_MAX_DC      (600)     /* 60.0 degC maximum TS1 temperature for balancing    */
+#define AFE_BAL_CHART_STANDBY   (0u)
+#define AFE_BAL_CHART_CHARGE    (3u)
 
 #define AFE_PROT_A_COV_CUV (0x0Cu) /* COV | CUV: alarms only, no FETs here */
 
@@ -135,8 +143,8 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
  * REG12_CONTROL ~450 us, SLEEP_* ~500 us; SLUC701 and the old firmware wait 2 ms. */
 #define AFE_TICKS_EXEC_WAIT    (2u)
 #define AFE_TICKS_CYCLE        (10u) /* measure every 100 ms */
-/* Low power: every 5 s, the AFE's own SLEEP measurement interval (Power:Sleep:Voltage Time). */
-#define AFE_TICKS_CYCLE_LP    (500u)
+/* Low power: poll every 2 s so load/charger wakeup from Sleep completes promptly. */
+#define AFE_TICKS_CYCLE_LP    (200u)
 #define AFE_TICKS_BACKOFF     (10u)  /* wait 100 ms after a failure */
 #define AFE_SLOW_EVERY        (10u)  /* safety and die temperature: every 1 s */
 #define AFE_ECHO_POLLS        (10u)  /* subcommand echo polls before giving up */
@@ -261,8 +269,8 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_SHUT_CELL_MV, 2u, 0u, AFE_FIXED},           /* no cell-voltage shutdown     */
     {AFE_DM_SHUT_STACK, 2u, 0u, AFE_FIXED},             /* no stack-voltage shutdown    */
     {AFE_DM_AUTO_SHUT_MIN, 1u, 0u, AFE_FIXED},          /* no automatic shutdown        */
-    {AFE_DM_BALANCE_CONFIG, 1u, 0x04u, AFE_FIXED}, /* CB_SLEEP; autonomous modes disabled */
-    {0x9339u, 1u, 20u, AFE_FIXED}, /* stop bleeding after 20 s without host refresh */
+    {AFE_DM_BALANCE_CONFIG, 1u, 0x04u, AFE_FIXED},   /* CB_SLEEP; autonomous modes disabled */
+    {AFE_DM_BALANCE_INTERVAL, 1u, 20u, AFE_FIXED},   /* stop bleeding after 20 s without host refresh */
     {0x92FCu, 1u, 0x82u, AFE_FIXED},                    /* ALERT open drain, active low */
     {0x92FDu, 1u, 0x07u, AFE_FIXED},                    /* TS1 */
     {0x92FEu, 1u, 0x00u, AFE_FIXED},                    /* TS2 disabled */
@@ -316,15 +324,22 @@ static BmsAfe_State afe_state;
 /* Low nibble active, high nibble seen this boot; byte reads are atomic on M0+. */
 static volatile uint8_t afe_faults;
 
-/* Peripheral fault bits for telemetry 0xAA[15]: bit 0 retry (BACKOFF), bit 1
- * I2C recovery (RECOVER); the same bits << 4 latch for the rest of the boot. */
+/**
+ * @brief Record AFE state fault bits for telemetry diagnostic frame 0xAA[15].
+ *
+ * @param[in] state  Current sequencer state (BACKOFF sets bit 0, RECOVER sets bit 1; high nibble latches per boot).
+ */
 static void Afe_RecordState(BmsAfe_State state)
 {
     uint8_t active = (state == BMS_AFE_ST_BACKOFF) ? 1u : (state == BMS_AFE_ST_RECOVER ? 2u : 0u);
     afe_faults = (uint8_t)((afe_faults & 0xf0u) | active | (active << 4)); /* keep latched, set active */
 }
 
-/* Any context: the byte above. */
+/**
+ * @brief Return the live and boot-latched AFE bus fault bitmask for telemetry 0xAA.
+ *
+ * @return Bit 0/1 = active BACKOFF/RECOVER; bits 4/5 = seen anytime since reset.
+ */
 uint8_t BmsAfe_FaultBits(void)
 {
     return afe_faults;
@@ -398,19 +413,40 @@ static uint8_t afe_stackUnitMv = 10u; /* DA Configuration default (centivolts) *
 /*                              SMALL HELPERS                                 */
 /*============================================================================*/
 
-/* Little-endian 16-bit value from two received bytes. */
+/**
+ * @brief Decode a 2-byte little-endian unsigned word from an I2C receive buffer.
+ *
+ * @param[in] bytes  Pointer to 2-byte little-endian buffer from BQ76952.
+ *
+ * @return 16-bit unsigned integer value.
+ */
 static uint16_t Afe_U16(const uint8_t *bytes)
 {
     return (uint16_t)((uint16_t)bytes[0] | ((uint16_t)bytes[1] << 8));
 }
 
-/* Wrap-safe: @p tick is at or after @p when. */
+/**
+ * @brief Wrap-safe signed comparison testing whether @p tick has reached @p when.
+ *
+ * @param[in] tick  Current engine tick count.
+ * @param[in] when  Target deadline tick.
+ *
+ * @return true if @p tick is at or past @p when.
+ */
 static bool Afe_Reached(uint32_t tick, uint32_t when)
 {
     return ((int32_t)(tick - when) >= 0);
 }
 
-/* Clamp to an AFE register's allowed range. */
+/**
+ * @brief Saturate a computed threshold register value into [@p low, @p high].
+ *
+ * @param[in] value  Computed 32-bit scaled setting.
+ * @param[in] low    Minimum allowed register byte.
+ * @param[in] high   Maximum allowed register byte.
+ *
+ * @return Clamped 8-bit register value.
+ */
 static uint8_t Afe_Clamp(uint32_t value, uint8_t low, uint8_t high)
 {
     if (value < low)
@@ -426,13 +462,21 @@ static uint8_t Afe_Clamp(uint32_t value, uint8_t low, uint8_t high)
     return (uint8_t)value;
 }
 
-/* SysTimer, 1 us, for the bus clear only (task context, MCU awake). */
+/**
+ * @brief Read CC2340 SysTimer 1 us free-running counter for I2C bus clear bit-banging.
+ *
+ * @return Current microsecond timestamp (task context only while MCU is awake).
+ */
 static uint32_t Afe_NowUs(void)
 {
     return HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U);
 }
 
-/* Microsecond busy wait: the bus clear's 5 us half clocks only (task context). */
+/**
+ * @brief Busy-wait @p us microseconds using SysTimer during blocking 9-clock I2C bus recovery.
+ *
+ * @param[in] us  Delay duration in microseconds (half-clock period for 100 kHz clear).
+ */
 static void Afe_DelayUs(uint32_t us)
 {
     uint32_t start = Afe_NowUs();
@@ -442,9 +486,12 @@ static void Afe_DelayUs(uint32_t us)
     }
 }
 
-/* A failed step inside the REG2 script: report, never retry. Once the data
- * bytes are written, the checksum write may have reached the AFE, so the
- * commanded state is no longer known. */
+/**
+ * @brief Mark a failed REG2_CONTROL (0x0099) step without blind retry.
+ *
+ * If the checksum write phase (>= 2) already went out on the wire, REG2 hardware
+ * state is reported as UNKNOWN because the AFE may have committed the change.
+ */
 static void Afe_Reg2Failed(void)
 {
     if (afe_state != BMS_AFE_ST_REG2) /* not a REG2 failure */
@@ -461,7 +508,11 @@ static void Afe_Reg2Failed(void)
     }
 }
 
-/* Every Battery Status read: an AFE reset returns REG2 to its power-up setting. */
+/**
+ * @brief Update Battery Status shadow and track AFE reset reversion of REG2.
+ *
+ * @param[in] status  Newly read 16-bit BQ76952 Battery Status (0x12).
+ */
 static void Afe_SetBatteryStatus(uint16_t status)
 {
     afe_work.batteryStatus = status;
@@ -485,7 +536,13 @@ static void Afe_SetBatteryStatus(uint16_t status)
 /*                          SETTINGS FROM THRESHOLDS                          */
 /*============================================================================*/
 
-/* The value one table row writes: fixed, or built from the thresholds. */
+/**
+ * @brief Return IEEE-754 little-endian bit pattern for a 32-bit float setting (CC/Capacity Gain).
+ *
+ * @param[in] value  Calibration float computed from BMS_AFE_SHUNT_UOHM.
+ *
+ * @return Unsigned 32-bit raw memory representation matching BQ76952 Data Memory order.
+ */
 static uint32_t Afe_FloatBits(float value)
 {
     uint32_t bits;
@@ -495,6 +552,13 @@ static uint32_t Afe_FloatBits(float value)
     return bits;
 }
 
+/**
+ * @brief Resolve the byte payload written for row @p write in afe_writes[].
+ *
+ * @param[in] write  Descriptor from afe_writes[] pointing to DM address and setting source.
+ *
+ * @return 32-bit little-endian encoded value for CONFIG write / VERIFY comparison.
+ */
 static uint32_t Afe_WriteValue(const Afe_Write *write)
 {
     if (write->addr == AFE_DM_CC_GAIN) /* the shunt, TRM 13.2.2.1 */
@@ -515,10 +579,10 @@ static uint32_t Afe_WriteValue(const Afe_Write *write)
     return write->setting == AFE_FIXED ? write->defaultValue : afe_values[write->setting - 1u];
 }
 
-/*
- * Codes per TRM: thresholds and hysteresis in 50.6 mV steps (nearest, as the
- * previous firmware), hysteresis 2..20 steps rounded up so recovery is never
- * earlier than asked; delays in 3.3 ms steps, 1..2047.
+/**
+ * @brief Convert BmsThresholds engineering limits (mV, ms) into BQ76952 data-memory codes.
+ *
+ * @param[in] t  Validated threshold struct from BmsAfe_Open() or BmsAfe_RequestConfig().
  */
 static void Afe_BuildWrites(const BmsThresholds *t)
 {
@@ -548,7 +612,13 @@ static void Afe_BuildWrites(const BmsThresholds *t)
 /*                              I2C TRANSPORT                                 */
 /*============================================================================*/
 
-/* TI I2C callback (the driver's software interrupt). */
+/**
+ * @brief Non-blocking I2C completion ISR callback: latches result and posts BMS SWI.
+ *
+ * @param[in] handle       TI I2C driver handle (single CONFIG_I2C_BMS instance).
+ * @param[in] transaction  Completed I2C_Transaction descriptor (always &afe_txn).
+ * @param[in] ok           True if ACKed without bus error; false on NACK/arb loss/cancel.
+ */
 static void Afe_I2cCallback(I2C_Handle handle, I2C_Transaction *transaction, bool ok)
 {
     (void)handle;      /* one driver instance */
@@ -563,7 +633,11 @@ static void Afe_I2cCallback(I2C_Handle handle, I2C_Transaction *transaction, boo
     }
 }
 
-/* Open the I2C driver: 100 kHz (10k pull-ups), callback mode (never blocks). */
+/**
+ * @brief Open TI I2C driver at 100 kHz in non-blocking callback mode for BQ76952 access.
+ *
+ * @return Opened I2C_Handle or NULL on driver open failure.
+ */
 static I2C_Handle Afe_OpenDriver(void)
 {
     I2C_Params params;
@@ -578,7 +652,11 @@ static I2C_Handle Afe_OpenDriver(void)
 
 static void Afe_BusClear(void); /* bus recovery, defined with BmsAfe_Recover */
 
-/* A START was seen on the bus and no STOP yet: another master owns it. */
+/**
+ * @brief Sample hardware I2C controller busy bit before issuing a transfer.
+ *
+ * @return true if bus is currently claimed (or driver handle is closed); false when idle.
+ */
 static bool Afe_BusBusy(void)
 {
 #if AFE_HW_BUS_PROBE
@@ -597,10 +675,15 @@ static bool Afe_BusBusy(void)
 #endif
 }
 
-/*
- * Start the transfer in afe_tx (or retry it: bus taken, arbitration lost).
- * @return AFE_RUN_BUSY while started or waiting for a free bus, AFE_RUN_FAILED
- *         with lastError set if it cannot start.
+/**
+ * @brief Start or retry an asynchronous I2C transfer in afe_tx[] once the bus is free.
+ *
+ * @param[in]  tick   Current SWI engine tick count (10 ms resolution).
+ * @param[in]  txLen  Number of transmit bytes staged in afe_tx[].
+ * @param[out] rxBuf  Destination buffer for read bytes (NULL for write-only).
+ * @param[in]  rxLen  Number of bytes to read back.
+ *
+ * @return AFE_RUN_BUSY while queued or waiting for bus free, AFE_RUN_FAILED on bus lock/error.
  */
 static Afe_RunResult Afe_Start(uint32_t tick, uint8_t txLen, uint8_t *rxBuf, uint8_t rxLen)
 {
@@ -665,10 +748,15 @@ static Afe_RunResult Afe_Start(uint32_t tick, uint8_t txLen, uint8_t *rxBuf, uin
     return AFE_RUN_FAILED;
 }
 
-/*
- * Pending transfer: AFE_RUN_DONE when it finished OK, AFE_RUN_FAILED with
- * lastError set, AFE_RUN_BUSY while waiting. A transfer past its deadline is
- * cancelled; a cancel that never calls back hands the driver to the BLE task.
+/**
+ * @brief Poll an in-flight asynchronous I2C transaction and handle timeouts/arbitration retries.
+ *
+ * Checks ISR completion flags, retries lost arbitration, maps NACK/bus errors to
+ * BmsAfe_Error, and issues I2C_cancel() after 50 ms (escalating to RECOVER if cancel hangs).
+ *
+ * @param[in] tick  Current SWI engine tick count.
+ *
+ * @return AFE_RUN_DONE on ACKed completion, AFE_RUN_FAILED on permanent error, else AFE_RUN_BUSY.
  */
 static Afe_RunResult Afe_Poll(uint32_t tick)
 {
@@ -745,7 +833,11 @@ static Afe_RunResult Afe_Poll(uint32_t tick)
 /*                              OPERATION RUNNER                              */
 /*============================================================================*/
 
-/* Start running @p op from its first sub-step. */
+/**
+ * @brief Initialize operation state to start running @p op from sub-step 0.
+ *
+ * @param[in] op  Script operation descriptor populated by Probe/Config/Cycle/Otp.
+ */
 static void Afe_Begin(const Afe_Op *op)
 {
     afe_op = *op;
@@ -763,13 +855,25 @@ static void Afe_Begin(const Afe_Op *op)
 #endif
 }
 
-/* Start a transfer; a refusal fails the operation as a bus error (lastError set by Afe_Start). */
+/**
+ * @brief Start an asynchronous AFE read into afe_rx[].
+ *
+ * @param[in] tick   Current 10 ms engine tick.
+ * @param[in] txLen  Transmit byte count already staged in afe_tx[].
+ * @param[in] rxLen  Receive byte count expected into afe_rx[].
+ *
+ * @return AFE_RUN_BUSY while in flight, or AFE_RUN_FAILED on bus refusal.
+ */
 static Afe_RunResult Afe_StartOrFail(uint32_t tick, uint8_t txLen, uint8_t rxLen)
 {
     return Afe_Start(tick, txLen, afe_rx, rxLen);
 }
 
-/* Subcommand / data-memory address to 0x3E (data for RAM writes goes to 0x40). */
+/**
+ * @brief Populate afe_tx[0..2] with 0x3E and little-endian 16-bit subcommand/DM address.
+ *
+ * @return Fixed TX header byte count (3).
+ */
 static uint8_t Afe_FillSubcommand(void)
 {
     afe_tx[0] = AFE_CMD_SUBCMD;              /* 0x3E: subcommand / data-memory address register */
@@ -779,7 +883,16 @@ static uint8_t Afe_FillSubcommand(void)
     return 3u;
 }
 
-/* One call per wake: starts at most one transaction. */
+/**
+ * @brief Execute one step of the non-blocking BQ76952 register/subcommand/RAM protocol.
+ *
+ * Drives direct reads/writes, subcommand waits/echo/checksum verification, and
+ * CFGUPDATE polling using at most one asynchronous I2C transfer per SWI wakeup.
+ *
+ * @param[in] tick  Current 10 ms BMS tick from BmsAfe_Step().
+ *
+ * @return AFE_RUN_BUSY while transfer/wait continues, AFE_RUN_DONE on success, or AFE_RUN_FAILED.
+ */
 static Afe_RunResult Afe_RunOp(uint32_t tick)
 {
     Afe_RunResult io; /* state of the transfer in flight */
@@ -1042,7 +1155,14 @@ static Afe_RunResult Afe_RunOp(uint32_t tick)
 /*                                 SCRIPTS                                    */
 /*============================================================================*/
 
-/* Fill an operation (data bytes zero unless set by the caller). */
+/**
+ * @brief Zero-initialize and populate one Afe_Op bus script step descriptor.
+ *
+ * @param[out] op    Target operation struct to initialize.
+ * @param[in]  kind  Transfer protocol kind (direct read, subcommand read/cmd, RAM write, wait).
+ * @param[in]  addr  BQ76952 direct register (8-bit) or subcommand/data-memory address (16-bit).
+ * @param[in]  len   Payload byte count to read or write.
+ */
 static void Afe_Set(Afe_Op *op, Afe_OpKind kind, uint16_t addr, uint8_t len)
 {
     (void)memset(op, 0, sizeof(*op)); /* data[] and counters start at zero         */
@@ -1051,7 +1171,14 @@ static void Afe_Set(Afe_Op *op, Afe_OpKind kind, uint16_t addr, uint8_t len)
     op->len = len;                    /* bytes read or written                      */
 }
 
-/* PROBE script: is a BQ76952 there, and in what state? @return false past the last operation. */
+/**
+ * @brief PROBE script step generator: verify BQ76952 presence, security state, and stack units.
+ *
+ * @param[in]  index  Step index (0 = Battery Status, 1 = Device Number, 2 = DA_CONFIG if unsealed).
+ * @param[out] op     Populated Afe_Op descriptor for this step.
+ *
+ * @return true if @p op is populated; false when PROBE sequence completes.
+ */
 static bool Afe_ProbeOp(uint8_t index, Afe_Op *op)
 {
     switch (index)
@@ -1080,11 +1207,16 @@ static bool Afe_ProbeOp(uint8_t index, Afe_Op *op)
     }
 }
 
-/*
- * CONFIG script: CONFIG_UPDATE enter, wait for CFGUPDATE = 1, every data
- * memory write, CONFIG_UPDATE exit, wait for CFGUPDATE = 0. With
- * afe_exitOnly (a previous pass failed inside config mode) only the exit
- * and its wait run, so the AFE is never left with protections paused.
+/**
+ * @brief CONFIG script step generator: enter CONFIG_UPDATE, write DM table, and exit cleanly.
+ *
+ * When @c afe_exitOnly is set after repeated verification failures, only EXIT_CFGUPDATE
+ * and its wait run so hardware protections are never left paused.
+ *
+ * @param[in]  index  Sequential operation index within the CONFIG script.
+ * @param[out] op     Populated Afe_Op descriptor for Afe_Begin().
+ *
+ * @return true if @p op is populated; false past the final wait-for-exit step.
  */
 static bool Afe_ConfigOp(uint8_t index, Afe_Op *op)
 {
@@ -1154,7 +1286,16 @@ static bool Afe_ConfigOp(uint8_t index, Afe_Op *op)
     return false; /* end of the script */
 }
 
-/* VERIFY script: read back every written setting (compared in Afe_VerifyMatches). */
+/**
+ * @brief VERIFY script step generator: read back each written Data Memory setting.
+ *
+ * Results are compared byte-for-byte against expected staged thresholds in Afe_VerifyMatches().
+ *
+ * @param[in]  index  Write-table index (0 .. AFE_WRITE_COUNT - 1).
+ * @param[out] op     Populated read-back operation.
+ *
+ * @return true while entries remain; false when all written DM locations are verified.
+ */
 static bool Afe_VerifyOp(uint8_t index, Afe_Op *op)
 {
     if (index >= AFE_WRITE_COUNT) /* all read back */
@@ -1167,39 +1308,159 @@ static bool Afe_VerifyOp(uint8_t index, Afe_Op *op)
     return true;
 }
 
-static uint16_t requestedBalance, issuedBalance;
-static uint8_t balanceSettle;
-
-void BmsAfe_RequestBalance(uint16_t mask)
+/** @brief Host-controlled BQ76952 passive balancing state machine (TRM 10.1). */
+typedef enum
 {
-    requestedBalance = mask;
+    AFE_BAL_SM_IDLE = 0u,
+    AFE_BAL_SM_WRITE_MASK,
+    AFE_BAL_SM_VERIFY_OFF
+} Afe_BalAction_t;
+
+static uint16_t Afe_u16RequestedBalance;
+static uint16_t Afe_u16IssuedBalance;
+static uint8_t  Afe_u8BalanceSettle;
+static bool     Afe_bPassiveOff;
+static bool     Afe_bCheckPassiveOff;
+static uint32_t Afe_u32BalanceTick;
+static uint32_t Afe_u32LastBalanceWriteTick;
+
+/**
+ * @brief Check whether BQ76952 CB_ACTIVE_CELLS (0x0083) is verified off.
+ *
+ * Schedules a subcommand read if the off-state has not yet been confirmed.
+ *
+ * @return true when passive balancing is confirmed off on the AFE.
+ */
+bool BmsAfe_PassiveOff(void)
+{
+    Afe_bCheckPassiveOff = (Afe_bPassiveOff == false);
+    return (Afe_bPassiveOff == true) && (Afe_u16IssuedBalance == 0u);
 }
 
-static bool Afe_BalanceOp(Afe_Op *op)
+/**
+ * @brief Request a populated VC channel balancing bitmask from the core SWI.
+ *
+ * @param[in] u16Mask  16-bit VC channel mask for CB_ACTIVE_CELLS (0 = stop).
+ */
+void BmsAfe_RequestBalance(uint16_t u16Mask)
 {
-    uint16_t mask = requestedBalance;
-    if (!afe_lowPower || !afe_work.model.sampleValid || !afe_work.ntcMeasured ||
-        !(afe_work.configFlags & BMS_AFE_CFG_VERIFIED) || afe_work.activeAfeFaults ||
-        afe_work.safety[1] || afe_work.safety[3] || afe_work.safety[5] ||
-        afe_work.ntcDc[0] <= 100 || afe_work.ntcDc[0] >= 600)
-        mask = 0u;
+    Afe_u16RequestedBalance = u16Mask;
+}
 
-    if (!mask) balanceSettle = 0u;
-    else if (balanceSettle < 3u)
+/**
+ * @brief Check TRM 10.1 / SLUAA81 safety preconditions for passive balancing.
+ *
+ * Ensures state allows balancing (Storage in low-power or Standby/Charge when awake),
+ * samples & NTCs are fresh, AFE configuration is verified, zero AFE faults/safety flags
+ * are active, and TS1 thermistor count falls within safe balancing temperature limits.
+ *
+ * @return true when all passive balancing safety preconditions pass.
+ */
+static bool Afe_IsBalanceEligible(void)
+{
+    /* Low-power mode only balances in Storage; normal mode balances in Standby or Charge. */
+    bool bModeEligible = (afe_lowPower == true)
+                             ? afe_work.storageActive
+                             : ((afe_work.model.batteryState == AFE_BAL_CHART_STANDBY) ||
+                                (afe_work.model.batteryState == AFE_BAL_CHART_CHARGE));
+
+    /* Require valid AFE data, verified DM config, zero faults, and TS1 inside thermal window. */
+    return (bModeEligible == true) &&
+           (afe_work.model.sampleValid == true) &&
+           (afe_work.ntcMeasured == true) &&
+           ((afe_work.configFlags & BMS_AFE_CFG_VERIFIED) != 0u) &&
+           (afe_work.activeAfeFaults == 0u) &&
+           (afe_work.safety[1] == 0u) &&
+           (afe_work.safety[3] == 0u) &&
+           (afe_work.safety[5] == 0u) &&
+           (afe_work.ntcDc[0] > AFE_BAL_TS1_MIN_DC) &&
+           (afe_work.ntcDc[0] < AFE_BAL_TS1_MAX_DC);
+}
+
+/**
+ * @brief Select the next CB_ACTIVE_CELLS (0x0083) subcommand operation for this cycle.
+ *
+ * Per TI SLUUBY2B Section 10.1 and SLUAA81, host-controlled balancing writes the
+ * target VC mask via 0x0083 after 300 ms settle and refreshes before the 20 s interval expires.
+ *
+ * @param[out] pstOp  Bus operation populated when an AFE transaction is needed.
+ *
+ * @return true if an I2C balancing operation was queued; false otherwise.
+ */
+static bool Afe_BalanceOp(Afe_Op *pstOp)
+{
+    uint16_t u16Mask = Afe_u16RequestedBalance;
+    Afe_BalAction_t eAction = AFE_BAL_SM_IDLE;
+
+    /* Force stop (0x0000) immediately whenever thermal, state, or fault guards fail. */
+    if (Afe_IsBalanceEligible() == false)
     {
-        ++balanceSettle;
-        mask = 0u;
+        u16Mask = 0u;
     }
-    if (!mask && !issuedBalance) return false;
-    Afe_Set(op, AFE_OP_RAM_WRITE, 0x0083u, 2u); /* CB_ACTIVE_CELLS, raw VC numbering */
-    op->data[0] = (uint8_t)mask;
-    op->data[1] = (uint8_t)(mask >> 8);
-    /* A transfer failure leaves any previous nonzero mask pending for a stop retry. */
-    issuedBalance |= mask;
-    return true;
+
+    /* Apply 300 ms (3 fast cycles) debounce before turning on nonzero balancing channels. */
+    if (u16Mask == 0u)
+    {
+        Afe_u8BalanceSettle = 0u;
+    }
+    else if (Afe_u8BalanceSettle < AFE_BAL_SETTLE_CYCLES)
+    {
+        Afe_u8BalanceSettle++;
+        u16Mask = 0u;
+    }
+
+    /* Choose between verifying off-state readback, refreshing active mask, or idling. */
+    if ((u16Mask == 0u) && (Afe_u16IssuedBalance == 0u))
+    {
+        eAction = (Afe_bCheckPassiveOff == true) ? AFE_BAL_SM_VERIFY_OFF : AFE_BAL_SM_IDLE;
+    }
+    else if ((u16Mask != 0u) && (u16Mask == Afe_u16IssuedBalance) &&
+             ((Afe_u32BalanceTick - Afe_u32LastBalanceWriteTick) < AFE_BAL_REFRESH_TICKS))
+    {
+        eAction = AFE_BAL_SM_IDLE;
+    }
+    else
+    {
+        eAction = AFE_BAL_SM_WRITE_MASK;
+    }
+
+    switch (eAction)
+    {
+        case AFE_BAL_SM_VERIFY_OFF:
+            /* Poll CB_ACTIVE_CELLS (0x0083) until hardware reports 0x0000 active. */
+            Afe_Set(pstOp, AFE_OP_SUB_READ, AFE_SUB_CB_ACTIVE_CELLS, 2u);
+            return true;
+
+        case AFE_BAL_SM_WRITE_MASK:
+            /* Issue little-endian VC channel mask write to 0x0083 and record write tick. */
+            Afe_bPassiveOff = false;
+            Afe_u32LastBalanceWriteTick = Afe_u32BalanceTick;
+            Afe_Set(pstOp, AFE_OP_RAM_WRITE, AFE_SUB_CB_ACTIVE_CELLS, 2u);
+            pstOp->data[0] = (uint8_t)u16Mask;
+            pstOp->data[1] = (uint8_t)(u16Mask >> 8);
+            /* Retain prior nonzero bits on failure so the next cycle retries stop (0x0000). */
+            Afe_u16IssuedBalance |= u16Mask;
+            return true;
+
+        case AFE_BAL_SM_IDLE:
+        default:
+            return false;
+    }
 }
 
 /* CYCLE script: one measurement cycle (every 100 ms awake, 5 s in low power). */
+/**
+ * @brief Sequence each I2C operation inside one measurement cycle (BMS_AFE_ST_RUN).
+ *
+ * Fast cycles (every 100 ms awake) read Battery Status, 16 cells, stack+CC2, Alarm Status,
+ * and refresh passive balancing. Slow cycles (every 1 s / low power) also fetch Safety A/B/C,
+ * die/NTC temperatures, PF Alert/Status, and DASTATUS5 max/min/sum statistics.
+ *
+ * @param[in]  index  Zero-based operation index in current RUN pass (afe_seq).
+ * @param[out] op     Populated Afe_Op descriptor for Afe_Begin() / Afe_RunOp().
+ *
+ * @return true if @p op was populated; false when the RUN cycle script has finished.
+ */
 static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
 {
     switch (index)
@@ -1272,10 +1533,15 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
     }
 }
 
-/*
- * REG2 request: Battery Status, REG12 Config, then REG12_CONTROL. Each check
- * that fails ends the script with nothing sent (outcome set here). See the
- * rules in bq76952_sm.h.
+/**
+ * @brief Sequence the live 5 V REG2 switch script (Battery Status -> REG12 Config -> REG12_CONTROL).
+ *
+ * Pre-flight checks refuse writes if sealed, CFGUPDATE open, REG1 off, or REG2 already in target state.
+ *
+ * @param[in]  index  Sequential step index within BMS_AFE_ST_REG2.
+ * @param[out] op     Populated I2C operation for this step.
+ *
+ * @return true while script steps remain; false on completion or early refusal.
  */
 static bool Afe_Reg2Op(uint8_t index, Afe_Op *op)
 {
@@ -1350,7 +1616,13 @@ static bool Afe_Reg2Op(uint8_t index, Afe_Op *op)
     return false; /* end of the script */
 }
 
-/* @return true when a REG2 request is taken; an expired one is reported and dropped. */
+/**
+ * @brief Consume a pending BLE REG2 (5 V rail) toggle request from BmsAfe_RequestReg2().
+ *
+ * @param[in] tick  Current SWI engine tick used to discard requests older than 5 seconds.
+ *
+ * @return true when a valid REG2 on/off request is ready to execute; false if none or expired.
+ */
 static bool Afe_TakeReg2(uint32_t tick)
 {
     uintptr_t key;   /* interrupt state                 */
@@ -1385,7 +1657,11 @@ static bool Afe_TakeReg2(uint32_t tick)
 /*                                SEQUENCER                                   */
 /*============================================================================*/
 
-/* Switch the engine to @p state and start its script from the first operation. */
+/**
+ * @brief Transition AFE sequencer to @p state and reset script index and wait flags.
+ *
+ * @param[in] state  Destination engine state (PROBE, CONFIG, VERIFY, RUN, REG2, RECOVER, BACKOFF).
+ */
 static void Afe_Enter(BmsAfe_State state)
 {
     if (state == BMS_AFE_ST_CONFIG || state == BMS_AFE_ST_PROBE) /* temperatures not trusted until re-read */
@@ -1416,7 +1692,9 @@ static void Afe_Enter(BmsAfe_State state)
  * it was burned.
  */
 
-/* Start the run (PROBE found the AFE): nothing is written by the first two steps. */
+/**
+ * @brief Initialize and enter the non-blocking OTP provisioning script for BMS_AFE_OTP_PROVISION builds.
+ */
 static void Afe_OtpStart(void)
 {
     (void)memset(&afe_otp, 0, sizeof(afe_otp));
@@ -1430,12 +1708,12 @@ static void Afe_OtpStart(void)
     Afe_Enter(BMS_AFE_ST_OTP);
 }
 
-/*
- * Run again? Only when the last run burned nothing and sent no OTP_WRITE
- * (refused, check failed, or an I2C error before OTP_WRITE), and the AFE has
- * since been power-cycled: POR was seen 0 after that run and reads 1 now. So
- * switching the bench supply off and on is enough; the MCU need not restart.
- * Never after BURNED, WRITE_FAILED, ALREADY_DONE, TRIAL_DONE or a held regulator.
+/**
+ * @brief Check whether a previously aborted OTP run can safely re-run after AFE power-cycle.
+ *
+ * Never re-runs if OTP_WRITE was already sent or regulators are held in an incompatible state.
+ *
+ * @return true if AFE was power-cycled cleanly and prior run made no irreversible write.
  */
 static bool Afe_OtpRetry(void)
 {
@@ -1450,7 +1728,13 @@ static bool Afe_OtpRetry(void)
            ((afe_work.batteryStatus & AFE_BATT_POR) != 0u) && ((afe_work.batteryStatus & AFE_BATT_CFGUPDATE) == 0u);
 }
 
-/* An enabled output the target would switch off or re-voltage: never touched. */
+/**
+ * @brief Guard against overwriting an active regulator configuration differing from OTP target.
+ *
+ * @param[in] reg12  Live REG12 Config byte read from BQ76952 DM 0x9236.
+ *
+ * @return true if REG1 (different voltage) or REG2 is currently enabled and must not be disturbed.
+ */
 static bool Afe_OtpHeld(uint8_t reg12)
 {
     bool reg1Other = ((reg12 & 0x01u) != 0u) && ((reg12 & AFE_REG1_MASK) != (AFE_OTP_REG12_TARGET & AFE_REG1_MASK));
@@ -1459,7 +1743,13 @@ static bool Afe_OtpHeld(uint8_t reg12)
     return reg1Other || reg2On;
 }
 
-/* Next operation of the run. @return false when it is over. */
+/**
+ * @brief Build the next I2C operation for the OTP provisioning step machine.
+ *
+ * @param[out] op  Populated Afe_Op descriptor for the current @c afe_otpStep.
+ *
+ * @return true if an operation is ready; false when provisioning reaches DONE.
+ */
 static bool Afe_OtpOp(Afe_Op *op)
 {
     switch (afe_otpStep)
@@ -1529,7 +1819,9 @@ static bool Afe_OtpOp(Afe_Op *op)
     }
 }
 
-/* A step succeeded: keep its result and choose the next step. */
+/**
+ * @brief Record OTP step results and advance or terminate the provisioning sequence.
+ */
 static void Afe_OtpAbsorb(void)
 {
     uint16_t security;
@@ -1660,9 +1952,14 @@ static void Afe_OtpAbsorb(void)
     }
 }
 
-/* A step failed. Never retried blindly: reads before any write are repeated a
- * few times, OTP_WRITE's answer is polled again, and anything that may have
- * entered CONFIG_UPDATE goes to the exit. */
+/**
+ * @brief Handle bus failure during OTP provisioning without blindly resending OTP_WRITE.
+ *
+ * Re-polls write status if OTP_WRITE already hit the wire, retries early reads, and
+ * always attempts EXIT_CFGUPDATE if the step had already entered CONFIG_UPDATE mode.
+ *
+ * @param[in] tick  Current SWI tick count (unused in current fault path).
+ */
 static void Afe_OtpFailed(uint32_t tick)
 {
     bool writeOut = ((afe_otpStep == AFE_OTP_STEP_WRITE) && (afe_phase >= 1u)) ||
@@ -1718,7 +2015,11 @@ static void Afe_OtpFailed(uint32_t tick)
     Afe_Enter(BMS_AFE_ST_BACKOFF);
 }
 
-/* Any task: copy of the report, consistent against the SWI. */
+/**
+ * @brief Copy latest OTP regulator provisioning diagnostic report under interrupt lock.
+ *
+ * @param[out] out  Caller report buffer (no-op if NULL).
+ */
 void BmsAfe_GetOtpReport(BmsAfe_OtpReport *out)
 {
     uintptr_t key;
@@ -1734,10 +2035,10 @@ void BmsAfe_GetOtpReport(BmsAfe_OtpReport *out)
 }
 #endif
 
-/*
- * An operation failed (afe_work.lastError says why). Bus-level failures in a
- * row lead to RECOVER (driver reopen in the BLE task); anything else backs
- * off and retries the state's script.
+/**
+ * @brief Handle any failed AFE operation: track bus streaks, escalate to RECOVER, or schedule BACKOFF.
+ *
+ * @param[in] tick  Current SWI engine tick used to compute BACKOFF retry deadline.
  */
 static void Afe_Fail(uint32_t tick)
 {
@@ -1746,6 +2047,8 @@ static void Afe_Fail(uint32_t tick)
         afe_work.readsFailed++;
     }
 
+    Afe_bPassiveOff = false;
+    Afe_u8BalanceSettle = 0u;
     Afe_Reg2Failed(); /* a REG2 request in flight is reported failed */
 
     if ((afe_work.lastError == (uint8_t)BMS_AFE_ERR_TIMEOUT) || (afe_work.lastError == (uint8_t)BMS_AFE_ERR_BUS))
@@ -1800,7 +2103,9 @@ static void Afe_Fail(uint32_t tick)
     Afe_Enter(BMS_AFE_ST_BACKOFF);
 }
 
-/* Take thresholds staged by the BLE task (BmsAfe_RequestConfig) into the write list. */
+/**
+ * @brief Move staged BmsThresholds into the active DM write table atomically.
+ */
 static void Afe_TakeStaged(void)
 {
     uintptr_t key;            /* interrupt state              */
@@ -1817,11 +2122,10 @@ static void Afe_TakeStaged(void)
     Afe_BuildWrites(&thresholds);
 }
 
-/*
- * Build the AFE fault map from Safety Status A/B/C and PF Status (same bit
- * positions as the production voltage-build fault catalogue). @p pf is the
- * 8-byte read of 0x0A..0x11: PF Alert A, PF Status A, ... PF Status D (odd
- * bytes are the status registers).
+/**
+ * @brief Build unified 32-bit AFE fault map and capture rising fault edges for NV logging.
+ *
+ * @param[in] pf  8-byte burst read from BQ76952 0x0A..0x11 (odd indices = PF Status A..D).
  */
 static void Afe_UpdateFaultMap(const uint8_t pf[8])
 {
@@ -1890,7 +2194,9 @@ static void Afe_UpdateFaultMap(const uint8_t pf[8])
     afe_work.faultSampleCycle = afe_work.cycles + 1u;       /* the cycle being built */
 }
 
-/* A finished operation's result, per state. */
+/**
+ * @brief Parse raw bytes in afe_rx[] from a completed I2C operation into afe_work.
+ */
 static void Afe_Absorb(void)
 {
     uint8_t channel; /* cell or NTC index */
@@ -1966,7 +2272,19 @@ static void Afe_Absorb(void)
                     break;
                 case 8u:
                 case 9u:
-                    if (afe_op.addr == 0x0083u) issuedBalance = Afe_U16(afe_op.data);
+                    if (afe_op.addr == AFE_SUB_CB_ACTIVE_CELLS)
+                    {
+                        if (afe_op.kind == AFE_OP_SUB_READ)
+                        {
+                            Afe_u16IssuedBalance = Afe_U16(afe_rx);
+                            Afe_bPassiveOff      = (Afe_u16IssuedBalance == 0u);
+                            Afe_bCheckPassiveOff = false;
+                        }
+                        else
+                        {
+                            Afe_u16IssuedBalance = Afe_U16(afe_op.data);
+                        }
+                    }
                     break;
                 default:
                     break;
@@ -2004,7 +2322,13 @@ static void Afe_Absorb(void)
     }
 }
 
-/* Next operation of the current state; false when the state's script is done. */
+/**
+ * @brief Dispatch next I2C script operation based on active AFE sequencer state.
+ *
+ * @param[out] op  Operation struct populated by the active state's script builder.
+ *
+ * @return true if another operation is queued; false when the current state's script completes.
+ */
 static bool Afe_NextOp(Afe_Op *op)
 {
     switch (afe_state)
@@ -2040,7 +2364,13 @@ static bool Afe_NextOp(Afe_Op *op)
     }
 }
 
-/* The state's script finished. @return true if a measurement cycle completed. */
+/**
+ * @brief Handle script completion and execute state transitions (PROBE -> CONFIG -> VERIFY -> WAKE -> RUN).
+ *
+ * @param[in] tick  Current 10 ms BMS tick used to timestamp next cycle start.
+ *
+ * @return true only when a full BMS_AFE_ST_RUN measurement cycle published to afe_reading.
+ */
 static bool Afe_ScriptDone(uint32_t tick)
 {
     switch (afe_state)
@@ -2198,7 +2528,13 @@ static bool Afe_ScriptDone(uint32_t tick)
     }
 }
 
-/* VERIFY: compare a read-back with what was written. */
+/**
+ * @brief Compare verified read-back DM bytes in afe_rx[] against staged target configuration.
+ *
+ * Also captures DA_CONFIG current scaling unit byte into @c afe_work.cc2Unit.
+ *
+ * @return true if all bytes match the expected written threshold value.
+ */
 static bool Afe_VerifyMatches(void)
 {
     const Afe_Write *write = &afe_writes[afe_seq]; /* afe_seq < AFE_WRITE_COUNT (Afe_VerifyOp) */
@@ -2216,31 +2552,45 @@ static bool Afe_VerifyMatches(void)
 /*                                   API                                      */
 /*============================================================================*/
 
-/* Set the function that posts the BMS SWI (requests wake a waiting core). */
+/**
+ * @brief Register the SWI wakeup callback used when BLE or I2C events need immediate engine service.
+ *
+ * @param[in] wakeFn  Function pointer that posts the core BMS SWI.
+ */
 void BmsAfe_SetWakeFn(void (*wakeFn)(void))
 {
     afe_wakeFn = wakeFn;
 }
 
-/* BLE task, once: open the I2C driver and start probing. @return false if the driver did not open. */
+/**
+ * @brief Initialize BQ76952 AFE state machine, clear any wedged SDA, open I2C, and begin PROBE.
+ *
+ * Called once from task context during startup before starting the core periodic clock.
+ *
+ * @param[in] i2cIndex    SysConfig I2C peripheral index (CONFIG_I2C_BMS).
+ * @param[in] thresholds  Initial validated protection and balancing thresholds for CONFIG.
+ *
+ * @return true if I2C driver opened and PROBE started; false if driver open failed (RECOVER).
+ */
 bool BmsAfe_Open(uint_least8_t i2cIndex, const BmsThresholds *thresholds)
 {
-    (void)memset(&afe_work, 0, sizeof(afe_work));       /* cycle being built */
-    (void)memset(&afe_reading, 0, sizeof(afe_reading)); /* published cycle   */
+    /* Reset both working cycle buffer and published reading snapshot. */
+    (void)memset(&afe_work, 0, sizeof(afe_work));
+    (void)memset(&afe_reading, 0, sizeof(afe_reading));
 
-    afe_i2cIndex = i2cIndex;     /* SysConfig I2C instance */
-    Afe_BuildWrites(thresholds); /* settings for CONFIG    */
+    /* Capture SysConfig I2C handle index and precompute BQ76952 DM register table. */
+    afe_i2cIndex = i2cIndex;
+    Afe_BuildWrites(thresholds);
 
-    /* Clock the bus free first, as the old firmware did. An MCU reset part-way
-     * through a read (flashing, the debugger, a fatal-error reset) leaves the
-     * AFE, still powered by the cells, holding SDA; the first transfer after
-     * boot would then fail. Only a held SDA is clocked (Afe_BusClear). */
+    /* Clock 9 SCL pulses if the AFE holds SDA low across an MCU-only reset. */
     Afe_BusClear();
 
+    /* Initialize TI I2C driver stack and open CONFIG_I2C_BMS in 100 kHz callback mode. */
     I2C_init();
     afe_i2c = Afe_OpenDriver();
 
-    if (afe_i2c == NULL) /* recovery in the BLE task retries the open */
+    /* Fall back to task-context RECOVER state if the driver failed to open. */
+    if (afe_i2c == NULL)
     {
         afe_work.lastError = (uint8_t)BMS_AFE_ERR_DRIVER;
         afe_recovered = false;
@@ -2249,26 +2599,37 @@ bool BmsAfe_Open(uint_least8_t i2cIndex, const BmsThresholds *thresholds)
         return false;
     }
 
+    /* Enter PROBE state to verify BQ76952 identity and security mode. */
     Afe_Enter(BMS_AFE_ST_PROBE);
 
     return true;
 }
 
-/* Last completed measurement cycle (copied under the core's seqlock). */
+/**
+ * @brief Return pointer to the latest completed BQ76952 measurement cycle snapshot.
+ *
+ * @return Read-only pointer to published BmsAfe_Reading structure.
+ */
 const BmsAfe_Reading *BmsAfe_Latest(void)
 {
     return &afe_reading;
 }
 
-/* Live state (the published reading's state changes only once per measuring
- * cycle). One aligned word written by the SWI: a plain read is consistent. */
+/**
+ * @brief Read current live AFE state machine enum value atomically.
+ *
+ * @return Current BmsAfe_State cast as uint8_t.
+ */
 uint8_t BmsAfe_EngineState(void)
 {
     return (uint8_t)afe_state;
 }
 
-/* BLE task: live engine fields from the cycle being built. Interrupts off for
- * the copy, so the SWI (and the I2C callback) cannot change them halfway. */
+/**
+ * @brief Copy live AFE diagnostics from in-progress cycle under brief interrupt lock.
+ *
+ * @param[out] out  Destination reading struct updated with live state, error, status, and counters.
+ */
 void BmsAfe_LiveStatus(BmsAfe_Reading *out)
 {
     uintptr_t key; /* interrupt state to restore */
@@ -2278,6 +2639,7 @@ void BmsAfe_LiveStatus(BmsAfe_Reading *out)
         return;
     }
 
+    /* Disable interrupts briefly so SWI/I2C ISR cannot tear fields during copy. */
     key = HwiP_disable();
     out->state = (uint8_t)afe_state;
     out->lastError = afe_work.lastError;
@@ -2290,13 +2652,21 @@ void BmsAfe_LiveStatus(BmsAfe_Reading *out)
     HwiP_restore(key);
 }
 
-/* True while the BLE task must run BmsAfe_Recover. */
+/**
+ * @brief Check whether the AFE engine is parked in ST_RECOVER waiting for task-context I2C reopen.
+ *
+ * @return true when BmsAfe_Recover() must be called by the BLE/service task.
+ */
 bool BmsAfe_NeedsRecovery(void)
 {
     return (afe_state == BMS_AFE_ST_RECOVER) && (afe_recovered == false);
 }
 
-/* BLE task: stage new thresholds; written at the next cycle boundary. */
+/**
+ * @brief Stage validated BmsThresholds from BLE task to apply at next cycle boundary.
+ *
+ * @param[in] thresholds  New thresholds snapshot to write into BQ76952 Data Memory.
+ */
 void BmsAfe_RequestConfig(const BmsThresholds *thresholds)
 {
     uintptr_t key;
@@ -2306,18 +2676,24 @@ void BmsAfe_RequestConfig(const BmsThresholds *thresholds)
         return;
     }
 
-    key = HwiP_disable(); /* the SWI may be taking the previous ones */
+    /* Atomically swap staged thresholds so SWI reads a consistent copy. */
+    key = HwiP_disable();
     afe_staged = *thresholds;
     afe_stagedPending = true;
     HwiP_restore(key);
 
+    /* Wake SWI immediately if core was idling in a low-power cycle wait. */
     if (afe_wakeFn != NULL)
     {
-        afe_wakeFn(); /* the core may be waiting out a low-power cycle */
+        afe_wakeFn();
     }
 }
 
-/* BLE task: fault bits that became active since the last call (and the I2C reopen bit). */
+/**
+ * @brief Consume and clear latched new-fault edge bits recorded since the last poll.
+ *
+ * @return Bitmask of newly raised AFE faults (plus I2C recovery bit for fault logging).
+ */
 uint32_t BmsAfe_TakeFaultEdges(void)
 {
     uintptr_t key;
@@ -2331,7 +2707,11 @@ uint32_t BmsAfe_TakeFaultEdges(void)
     return edges;
 }
 
-/* Read the engine directly: a completed measurement snapshot can predate a rail change. */
+/**
+ * @brief Return live 5 V REG2 rail state, returning UNKNOWN while a switch or CONFIG is in flight.
+ *
+ * @return Current BmsAfe_Reg2Live enumeration.
+ */
 BmsAfe_Reg2Live BmsAfe_Reg2State(void)
 {
     uintptr_t key = HwiP_disable();
@@ -2342,7 +2722,11 @@ BmsAfe_Reg2Live BmsAfe_Reg2State(void)
     return live;
 }
 
-/* BLE task: ask for REG2 on or off (command 0x15). The outcome appears in the reading. */
+/**
+ * @brief Request enabling or disabling the BQ76952 REG2 5 V external regulator from BLE cmd 0x15.
+ *
+ * @param[in] on  true to enable REG2 (3.3 V REG1 remains untouched); false to turn REG2 off.
+ */
 void BmsAfe_RequestReg2(bool on)
 {
     uintptr_t key;
@@ -2358,7 +2742,11 @@ void BmsAfe_RequestReg2(bool on)
     }
 }
 
-/* Core SWI: allow (true) or forbid AFE SLEEP and the 5 s cycle. */
+/**
+ * @brief Inform the AFE engine whether low-power 2 s / AFE SLEEP polling is permitted.
+ *
+ * @param[in] lowPower  true to allow AFE SLEEP and slow cadence; false for continuous 100 ms polling.
+ */
 void BmsAfe_SetLowPower(bool lowPower)
 {
     afe_lowPowerReq = lowPower; /* one byte; taken at the next cycle boundary */
@@ -2369,7 +2757,13 @@ void BmsAfe_SetLowPower(bool lowPower)
     }
 }
 
-/* Ticks until the next measurement cycle, 0 if the engine has work now. */
+/**
+ * @brief Query SWI engine ticks remaining before next scheduled measurement cycle.
+ *
+ * @param[in] tick  Current SWI engine tick count.
+ *
+ * @return Ticks to wait until next cycle, or 0 if work/staged updates are pending immediately.
+ */
 uint32_t BmsAfe_IdleTicks(uint32_t tick)
 {
     int32_t left; /* signed: a past deadline gives a negative value */
@@ -2386,16 +2780,21 @@ uint32_t BmsAfe_IdleTicks(uint32_t tick)
     return (left > 0) ? (uint32_t)left : 0u;
 }
 
-/* True while the engine runs the low-power cycle (AFE SLEEP allowed, 5 s). */
+/**
+ * @brief Report whether the AFE engine is currently operating in low-power SLEEP cadence.
+ *
+ * @return true when low-power cadence is active; false when polling at 100 ms.
+ */
 bool BmsAfe_LowPower(void)
 {
     return afe_lowPower;
 }
 
-/*
- * Free the bus only if a target holds SDA low: both lines as inputs (external
- * pull-ups), SDA low and SCL high with no clock for 1 ms. Otherwise the lines
- * are left alone. Then nine clocks and a STOP.
+/**
+ * @brief Release a stuck I2C bus by clocking up to 9 SCL pulses followed by a STOP condition.
+ *
+ * Only drives the bus if SDA stays continuously low with SCL high for 1 ms (held by BQ76952);
+ * leaves pins untouched when the bus is already idle.
  */
 static void Afe_BusClear(void)
 {
@@ -2450,7 +2849,9 @@ static void Afe_BusClear(void)
     GPIO_setConfig(CONFIG_GPIO_I2C_BMS_SCL, GPIO_CFG_INPUT_INTERNAL | GPIO_CFG_IN_NOPULL);
 }
 
-/* BLE task: free the bus and reopen the I2C driver after a RECOVER. Retried each pass until it works. */
+/**
+ * @brief Task-context I2C recovery: clock out stuck SDA/SCL and reopen CONFIG_I2C_BMS cleanly.
+ */
 void BmsAfe_Recover(void)
 {
     I2C_Handle handle; /* newly opened driver */
@@ -2550,6 +2951,14 @@ void BmsAfe_Recover(void)
     afe_recovered = true; /* the SWI re-probes on its next step */
 }
 
+/**
+ * @brief Non-blocking top-level BQ76952 state machine stepped from BmsCore_SwiHandler().
+ *
+ * @param[in] tick        Current 10 ms BMS core tick count.
+ * @param[in] cellsReady  Callback invoked right after VC1..VC16 burst completes (runs models).
+ *
+ * @return true when a complete cycle finished and published a fresh afe_reading snapshot.
+ */
 bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
 {
     Afe_Op op;              /* next operation of the script   */
@@ -2631,9 +3040,11 @@ bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
 
                         afe_nextCycle = (Afe_Reached(tick, afe_nextCycle + period) == true) ? (tick + period)
                                                                                             : (afe_nextCycle + period);
+                        Afe_u32BalanceTick = tick;
                         afe_slowCount++;
                         /* Every low-power cycle reads everything (safety, temperatures). */
-                        afe_slowCycle = (afe_slowCount >= AFE_SLOW_EVERY) || afe_lowPower || issuedBalance;
+                        afe_slowCycle = (afe_slowCount >= AFE_SLOW_EVERY) || afe_lowPower ||
+                                        ((Afe_u16RequestedBalance == 0u) && (Afe_u16IssuedBalance != 0u));
 
                         if (afe_slowCycle == true) /* restart the count to the next slow cycle */
                         {

@@ -85,33 +85,38 @@ static BLEAppUtil_EventHandler_t connectionHciHandler =
 //! Functions
 //*****************************************************************************
 
-/*
- * The central asks for new connection parameters (DEFAULT_PARAM_UPDATE_REQ_
- * DECISION passes the request here). Accept any request with peripheral
- * latency 0, as TI's example does; refuse the rest, so the board answers
- * every poll and its notifications are never held back by skipped events.
+/**
+ * @brief Answer GAP link-parameter update requests sent by the connected BLE central.
+ *
+ * @param[in] event     BLEAppUtil event ID dispatched from bleapputil_process.c.
+ * @param[in] pMsgData  Pointer to GAP message header (cast to gapUpdateLinkParamReqEvent_t).
  */
 static void Connection_ConnEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData)
 {
     gapUpdateLinkParamReqEvent_t *pReq;
 
+    /* Check that this callback was triggered by a central connection-parameter update request. */
     if (event == BLEAPPUTIL_LINK_PARAM_UPDATE_REQ_EVENT)
     {
+        /* Cast generic BLEAppUtil message header into TI GAP link-parameter request struct. */
         pReq = (gapUpdateLinkParamReqEvent_t *)pMsgData;
+        /* Accept zero peripheral latency so notifications ship on every event; reject non-zero latency. */
         BLEAppUtil_paramUpdateRsp(pReq, (pReq->req.connLatency == 0u) ? TRUE : FALSE);
     }
 }
 
-/*
- * TI BLE5-Stack guide, "HCI Hardware Errors": the stack signals an
- * unrecoverable or unexpected controller state this way, and the sample
- * applications treat it as an assert. AssertHandler records the hardware code
- * and resets (bms_recovery.h); nothing else in this firmware resets on it.
+/**
+ * @brief Trap fatal HCI controller hardware errors and trigger a recorded safe MCU reset.
+ *
+ * @param[in] event     HCI GAP event ID from the BLE controller via BLEAppUtil.
+ * @param[in] pMsgData  Pointer to hciEvt_HardwareError_t containing hardwareCode.
  */
 static void Connection_HciEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData)
 {
+    /* Intercept unrecoverable LL/controller hardware errors before the link hangs silently. */
     if (event == BLEAPPUTIL_HCI_BLE_HARDWARE_ERROR_EVENT_CODE)
     {
+        /* Pass HAL_ASSERT_CAUSE_HARDWARE_ERROR + controller hardwareCode to AssertHandler (main_freertos.c). */
         AssertHandler(HAL_ASSERT_CAUSE_HARDWARE_ERROR, ((hciEvt_HardwareError_t *)pMsgData)->hardwareCode);
     }
 }
@@ -119,19 +124,22 @@ static void Connection_HciEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgDa
 /*********************************************************************
  * @fn      Connection_start
  *
- * @brief   Register the connection event handler.
+ * @brief   Register the GAP connection and HCI error event handlers during Stage 3 BLE init.
  *
- * @return  SUCCESS, errorInfo
+ * @return  SUCCESS if both handlers registered cleanly; otherwise TI bStatus_t error code.
  */
 bStatus_t Connection_start(void)
 {
+    /* Register GAP link-parameter update handler with BLEAppUtil dispatcher. */
     bStatus_t status = BLEAppUtil_registerEventHandler(&connectionConnHandler);
 
+    /* Abort early and propagate stack error if first registration failed. */
     if (status != SUCCESS)
     {
         return status;
     }
 
+    /* Register HCI hardware error handler to catch fatal RF/controller faults. */
     return BLEAppUtil_registerEventHandler(&connectionHciHandler);
 }
 

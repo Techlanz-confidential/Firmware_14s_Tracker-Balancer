@@ -27,7 +27,7 @@ from bleak.exc import BleakError
 
 from . import protocol as p
 
-ACK_TIMEOUT_S = 5.0       # the board answers on its next 333 ms tick
+ACK_TIMEOUT_S = 5.0       # the board answers on its next 100 ms tick
 LOG_PART_TIMEOUT_S = 4.0  # three frames after the ACK
 CONNECT_TIMEOUT_S = 20.0
 

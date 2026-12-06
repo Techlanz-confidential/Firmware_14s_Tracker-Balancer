@@ -16,8 +16,8 @@ from .csv_capture import CsvCapture
 from .config_panel import ConfigPanel
 from .protection import ProtectionPanel
 
-STALE_FRAME_S = 3.0
-STALE_CYCLES_S = 5.0  # Normally 2 s between HEALTH pages, 3.67 s across the slow pages.
+STALE_FRAME_S = 5.0
+STALE_CYCLES_S = 8.0  # Normally ~1.7 s between HEALTH pages, ~3.7 s across slow pages + retries.
 MAX_EVENTS = 300
 
 COLORS = {
@@ -59,6 +59,7 @@ class KeyValues:
     def __init__(self, parent, keys: list[str]):
         self.values: dict[str, tk.Label] = {}
         self.keys: list[tk.Label] = []
+        self._cache: dict[str, tuple[str, str]] = {}
         for row, key in enumerate(keys):
             label = tk.Label(parent, text=key, bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL, anchor="w")
             label.grid(row=row, column=0, sticky="nw", padx=(0, 14), pady=1)
@@ -77,6 +78,9 @@ class KeyValues:
             value.configure(wraplength=max(120, event.width - key_width))
 
     def set(self, key: str, text: str, tone: str = "text") -> None:
+        if self._cache.get(key) == (text, tone):
+            return
+        self._cache[key] = (text, tone)
         self.values[key].configure(text=text, fg=COLORS[tone])
 
     def get(self, key: str) -> str:
@@ -88,6 +92,7 @@ class Chips:
 
     def __init__(self, parent, bits: dict[int, str], columns: int = 3):
         self.chips: dict[int, tk.Label] = {}
+        self._cache: dict[int, tuple[int, int]] = {}
         for index, (bit, name) in enumerate(sorted(bits.items())):
             chip = tk.Label(parent, text=name, bg=COLORS["chip_off"], fg=COLORS["muted"], font=FONT_SMALL,
                             padx=8, pady=4, anchor="w")
@@ -98,9 +103,13 @@ class Chips:
 
     def show(self, active: int, latched: int) -> None:
         for bit, chip in self.chips.items():
-            if active & (1 << bit):
+            state = (1 if (active & (1 << bit)) else 0, 1 if (latched & (1 << bit)) else 0)
+            if self._cache.get(bit) == state:
+                continue
+            self._cache[bit] = state
+            if state[0]:
                 chip.configure(bg=COLORS["chip_active"], fg=COLORS["bad"])
-            elif latched & (1 << bit):
+            elif state[1]:
                 chip.configure(bg=COLORS["chip_latched"], fg=COLORS["warn"])
             else:
                 chip.configure(bg=COLORS["chip_off"], fg=COLORS["muted"])
@@ -124,6 +133,8 @@ class Dashboard:
         self.device_info = None
         self.needs_history = False
         self.scan_rows: dict[str, str] = {}
+        self._last_scan_ui = 0.0
+        self._last_refresh_at = 0.0
         self.last_frame = 0.0
         self.cycles: Optional[int] = None
         self.cycles_changed = 0.0
@@ -189,6 +200,8 @@ class Dashboard:
             button = self._button(self.live.actions, label, lambda value=level: self.set_mos(value))
             button.pack(side="left")
             self.mos_buttons.append(button)
+        self.reset_cycles = self._button(self.live.actions, "Reset cycle count", self.arm_cycle_reset)
+        self.reset_cycles.pack(side="left", padx=4)
         self.csv_button = self._button(self.live.actions, "Start CSV", self.toggle_csv)
         self.csv_button.pack(side="left", padx=6)
         grid = tk.Frame(self.tabs, bg=COLORS["bg"])
@@ -282,7 +295,7 @@ class Dashboard:
 
     def _set_controls(self) -> None:
         state = "normal" if self.connected else "disabled"
-        for button in (self.reg2_on, self.reg2_off, *self.mos_buttons):
+        for button in (self.reg2_on, self.reg2_off, self.reset_cycles, *self.mos_buttons):
             button.configure(state=state)
         self.connect_button.configure(text="Disconnect" if self.connected else "Connect")
 
@@ -294,21 +307,27 @@ class Dashboard:
         future.add_done_callback(lambda done: self.callbacks.put((session, handler, done)))
 
     def pump(self) -> None:
-        """Drain link events and finished commands; call from Tk every 50 ms."""
-        while True:
+        """Drain queued link events and finished commands; call from Tk every 25 ms."""
+        dirty = False
+        for _ in range(64):
             try:
                 event = self.link.events.get_nowait()
             except queue.Empty:
                 break
             self.handle(event)
-        while True:
+            dirty = True
+        for _ in range(64):
             try:
                 session, handler, done = self.callbacks.get_nowait()
             except queue.Empty:
                 break
             if session == self.session:
                 handler(done)
-        self.refresh()
+                dirty = True
+        now = time.monotonic()
+        if dirty or (now - self._last_refresh_at) >= 0.25:
+            self._last_refresh_at = now
+            self.refresh()
 
     def note(self, text: str) -> None:
         self.events.configure(state="normal")
@@ -339,11 +358,16 @@ class Dashboard:
             flag = "  FAULT" if summary.fault else ""
             text += f"  ·  {soc}  {summary.stack_v:.2f} V{flag}"
         selected = self.scan_rows.get(self.device.get())
+        known = address in self.scan_rows.values()
         self.scan_rows = {k: v for k, v in self.scan_rows.items() if v != address}
         self.scan_rows[text] = address
-        self.device.configure(values=sorted(self.scan_rows))
-        if not self.device.get() or selected == address:
-            self.device.set(text)  # keep the choice when its line is refreshed
+        now = time.monotonic()
+        # Avoid reconfiguring the Combobox on every advertisement burst for an already-listed board.
+        if (not known) or (not self.device.get()) or ((now - self._last_scan_ui) >= 0.5):
+            self._last_scan_ui = now
+            self.device.configure(values=sorted(self.scan_rows))
+            if not self.device.get() or selected == address:
+                self.device.set(text)  # keep the choice when its line is refreshed
 
     def link_changed(self, text: str, connected: bool) -> None:
         was = self.connected
@@ -582,6 +606,29 @@ class Dashboard:
                 self.note(f"DIO23 command failed: {exc}")
         self.later(self.link.send(p.command(0x1B, level)), completed)
 
+    def arm_cycle_reset(self):
+        def armed(done):
+            try:
+                if not done.result().ok:
+                    self.note("Cycle reset unavailable")
+                    return
+                if self.confirm("Reset whole cycle count",
+                                "Press and hold SW1 now for 3 seconds. While holding it, confirm within "
+                                "12 seconds to reset the stored whole cycle count to zero."):
+                    self.later(self.link.send(bytes((0x1C,)) + b"RST"), committed)
+            except Exception as exc:
+                self.note(f"Cycle reset failed: {exc}")
+
+        def committed(done):
+            try:
+                ack = done.result()
+                self.note("Cycle count reset to zero" if ack.ok else
+                          f"Cycle reset refused: {p.ACK_RESULTS.get(ack.result, ack.result)}")
+            except Exception as exc:
+                self.note(f"Cycle reset failed: {exc}")
+
+        self.later(self.link.send(bytes((0x1C,)) + b"ARM"), armed)
+
     def request_reg2(self, on: bool) -> None:
         verb = "on" if on else "off"
         question = (f"Switch REG2 {verb}?\n\nThe board sends REG12_CONTROL only after checking the AFE: "
@@ -720,7 +767,7 @@ def main() -> None:
 
     def tick() -> None:
         dashboard.pump()
-        root.after(50, tick)
+        root.after(25, tick)
 
     def close() -> None:
         dashboard.stop_csv()
@@ -728,6 +775,6 @@ def main() -> None:
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", close)
-    root.after(50, tick)
+    root.after(25, tick)
     link.start_scan()
     root.mainloop()

@@ -48,6 +48,13 @@ typedef struct
 /*                                 HELPERS                                    */
 /*============================================================================*/
 
+/**
+ * @brief Count set cell channels inside a 16-bit VCell Mode bitmask.
+ *
+ * @param[in] bms_value  16-bit channel mask passed from BmsThresholds_Valid().
+ *
+ * @return Number of enabled series cells (0..16).
+ */
 static uint8_t Bms_Thr_BitCount(uint16_t bms_value)
 {
     uint8_t bms_count = 0u;
@@ -66,8 +73,14 @@ static uint8_t Bms_Thr_BitCount(uint16_t bms_value)
 /*                                   API                                      */
 /*============================================================================*/
 
+/**
+ * @brief Populate caller BmsThresholds structure with factory-safe 14S lithium limits.
+ *
+ * @param[out] out  Caller threshold buffer (from BmsThresholds_Load or BLE 0x12).
+ */
 void BmsThresholds_Defaults(BmsThresholds *out)
 {
+    /* Reject NULL pointer cleanly without touching memory. */
     if (out == NULL)
     {
         return;
@@ -75,7 +88,7 @@ void BmsThresholds_Defaults(BmsThresholds *out)
 
     (void)memset(out, 0, sizeof(*out));
 
-    /* The earlier firmware's values (bms_config.c, proven on this pack). */
+    /* Apply proven production pack limits (mV, ms, 0.1 degC, 14S VC mask 0xCFFF). */
     out->covTripMv = 4250u;
     out->covClearMv = 4210u;
     out->cuvTripMv = 2800u;
@@ -90,6 +103,13 @@ void BmsThresholds_Defaults(BmsThresholds *out)
     out->cellMap = BMS_THRESHOLDS_CELL_MAP_14S;
 }
 
+/**
+ * @brief Validate every field range, trip/clear ordering, and AFE hardware constraints.
+ *
+ * @param[in] t  Candidate threshold structure (from NVM, defaults, or BLE 0x11 write).
+ *
+ * @return true if every threshold and hysteresis is safe for BQ76952 programming.
+ */
 bool BmsThresholds_Valid(const BmsThresholds *t)
 {
     if (t == NULL)
@@ -142,6 +162,9 @@ bool BmsThresholds_Valid(const BmsThresholds *t)
     return true;
 }
 
+/**
+ * @brief Compute 16-bit CCITT CRC over all 24 bytes of @p t for NV checks & 0xA3 telemetry.
+ */
 uint16_t BmsThresholds_Crc(const BmsThresholds *t)
 {
     return BmsCrc16(t, sizeof(*t));
@@ -175,6 +198,11 @@ typedef struct
     uint8_t damaged;
 } SlotSelection;
 
+/**
+ * @brief Scan both redundant NVOCMP threshold slots (A/B) and pick newest valid copy + next write slot.
+ *
+ * @param[out] selection  Destination summary holding latest copy, next slot index, and error flags.
+ */
 static void SelectSlots(SlotSelection *selection)
 {
     ThresholdSlot record;
@@ -236,14 +264,23 @@ static void SelectSlots(SlotSelection *selection)
     }
 }
 
+/**
+ * @brief Read legacy V1 single-slot thresholds (ID +0) for seamless firmware upgrades.
+ *
+ * @param[out] out  Caller threshold structure populated when legacy record validates.
+ *
+ * @return SUCCESS if valid V1 record loaded; NVINTF_NOTFOUND, SNV error, or -1 if invalid.
+ */
 static int ReadLegacy(BmsThresholds *out)
 {
     Bms_ThrRecord record;
+    /* Read original single-slot customer ID +0 written by older firmware releases. */
     int rc = osal_snv_read(BMS_THR_NV_ID, sizeof(record), &record);
     if (rc != SUCCESS)
     {
         return rc;
     }
+    /* Accept only if version, payload length, CRC16, and value range checks all pass. */
     if (record.version != BMS_THRESHOLDS_VERSION || record.length != sizeof(*out) ||
         record.crc != BmsThresholds_Crc(&record.values) || !BmsThresholds_Valid(&record.values))
     {
@@ -253,14 +290,23 @@ static int ReadLegacy(BmsThresholds *out)
     return SUCCESS;
 }
 
+/**
+ * @brief Validate and write thresholds into the alternate NVOCMP slot with read-back verification.
+ *
+ * @param[in] t  Validated threshold structure passed from BLE command 0x11/0x12.
+ *
+ * @return true if stored and verified (or already equal on flash); false on invalid input or flash error.
+ */
 bool BmsThresholds_Save(const BmsThresholds *t)
 {
     SlotSelection selection;
     ThresholdSlot next, verified;
+    /* Refuse out-of-range parameters before touching flash. */
     if (!BmsThresholds_Valid(t))
     {
         return false;
     }
+    /* Locate newest active generation and alternate inactive slot index. */
     SelectSlots(&selection);
     /* Preserve the existing evidence when neither slot gives a safe write destination. */
     if (selection.readError || selection.damaged == SLOT_COUNT)
@@ -277,6 +323,7 @@ bool BmsThresholds_Save(const BmsThresholds *t)
     }
     else
     {
+        /* Check legacy slot before writing if dual slots are empty; avoid redundant write. */
         BmsThresholds legacy;
         int rc = ReadLegacy(&legacy);
         if (rc == SUCCESS && memcmp(t, &legacy, sizeof(*t)) == 0)
@@ -288,6 +335,7 @@ bool BmsThresholds_Save(const BmsThresholds *t)
             return false;
         }
     }
+    /* Bump sequence generation and wrap ThresholdSlot with CRC16 before writing inactive slot. */
     next.version = SLOT_VERSION;
     next.sequence = selection.valid ? (uint16_t)(selection.latest.sequence + 1u) : 0u;
     next.values = *t;
@@ -301,6 +349,13 @@ bool BmsThresholds_Save(const BmsThresholds *t)
            memcmp(&next, &verified, sizeof(next)) == 0;
 }
 
+/**
+ * @brief Load active protection thresholds at boot from dual NV slots, legacy slot, or RAM defaults.
+ *
+ * @param[out] out  Caller BmsThresholds buffer (from app_main.c App_InitPersistentStorage).
+ *
+ * @return BMS_THRESHOLDS_FROM_NVM, BMS_THRESHOLDS_FROM_DEFAULTS, or BMS_THRESHOLDS_FROM_NONE.
+ */
 BmsThresholds_Source BmsThresholds_Load(BmsThresholds *out)
 {
     SlotSelection selection;
@@ -308,16 +363,19 @@ BmsThresholds_Source BmsThresholds_Load(BmsThresholds *out)
     {
         return BMS_THRESHOLDS_FROM_NONE;
     }
+    /* Try newest valid alternating V2 slot first, falling back to legacy V1, then compile defaults. */
     SelectSlots(&selection);
     if (selection.valid)
     {
         *out = selection.latest.values;
         return BMS_THRESHOLDS_FROM_NVM;
     }
+    /* Migrate legacy single-slot NV record if V2 slots are empty or corrupt. */
     if (ReadLegacy(out) == SUCCESS)
     {
         return BMS_THRESHOLDS_FROM_NVM;
     }
+    /* Fall back cleanly to factory defaults so BMS protection always has valid thresholds. */
     BmsThresholds_Defaults(out);
     return BMS_THRESHOLDS_FROM_DEFAULTS;
 }

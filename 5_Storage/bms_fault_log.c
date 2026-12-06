@@ -1,29 +1,32 @@
 /**
  * @file  bms_fault_log.c
- * @brief Fault log in NV (see bms_fault_log.h). BLE task only.
+ * @brief Persistent fault log in NVOCMP with 60 s startup suppression (BLE task only).
  *
- * Application subitems hold the latest 100 records. Older BLE records age out by sequence.
+ * Stores up to BMS_FAULT_LOG_DEPTH (100) CRC-protected 48-byte records in NVOCMP
+ * application subitems while keeping legacy 32- and 44-slot BLE customer records
+ * readable across upgrades. Startup fault edges during the first 60 s are discarded
+ * so bench/debugger attachment transients do not pollute persistent history.
  */
 #include "bms_fault_log.h"
 
-#include <string.h> /* memset */
+#include <string.h>
 
-#include "ti/common/nv/nvintf.h"                       /* NVINTF_NOTFOUND          */
-#include "ti/ble/stack_util/icall/app/icall_ble_api.h" /* osal_snv_read / _write   */
+#include "ti/common/nv/nvintf.h"
+#include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 
 #include <ti/common/nv/nvocmp.h>
-#include "bms_crc.h"       /* CRC16-CCITT                     */
-#include "bms_nv_layout.h" /* BMS_NV_FAULT_LOG_FIRST/_LAST    */
+#include "bms_crc.h"
+#include "bms_nv_layout.h"
 
 /*============================================================================*/
 /*                                 LAYOUT                                     */
 /*============================================================================*/
 
-/* The CRC covers bytes 0..45: everything before the crc field itself. */
-#define LOG_CRC_BYTES (offsetof(BmsFaultLog_Record, crc))
+#define BMS_FAULTLOG_CRC_BYTES      (offsetof(BmsFaultLog_Record, crc))
+#define BMS_FAULTLOG_FLAG_MEASURED  (1u << 0)
+#define BMS_FAULTLOG_FLAG_REG2_SHFT (1u)
+#define BMS_FAULTLOG_LEGACY_44      (44u)
 
-/* The record is sent over BLE as three 16-byte frame payloads (0xAC), so its
- * size and field offsets are part of the protocol: checked at compile time. */
 _Static_assert(sizeof(BmsFaultLog_Record) == 48u, "fault record is 48 bytes on the wire");
 _Static_assert(offsetof(BmsFaultLog_Record, batteryStatus) == 20u, "record layout");
 _Static_assert(offsetof(BmsFaultLog_Record, safety) == 36u, "record layout");
@@ -31,344 +34,549 @@ _Static_assert(offsetof(BmsFaultLog_Record, version) == 44u, "record layout");
 _Static_assert(offsetof(BmsFaultLog_Record, crc) == 46u, "record layout");
 _Static_assert((BMS_NV_FAULT_LOG_LAST - BMS_NV_FAULT_LOG_FIRST + 1) == BMS_FAULT_LOG_LEGACY_DEPTH, "slots 0..31");
 _Static_assert((BMS_NV_FAULT_LOG_LAST - BMS_NV_FAULT_LOG_FIRST + 1) +
-                       (BMS_NV_FAULT_LOG_EXT_LAST - BMS_NV_FAULT_LOG_EXT_FIRST + 1) ==
-                   44u,
+                   (BMS_NV_FAULT_LOG_EXT_LAST - BMS_NV_FAULT_LOG_EXT_FIRST + 1) ==
+               44u,
                "one NV item per slot");
 _Static_assert(BMS_FAULT_LOG_DEPTH <= 255u, "slot and age are uint8_t");
 _Static_assert(BMS_FAULT_LOG_BOOT_TOKENS <= BMS_FAULT_LOG_BURST, "token bucket");
-
-#define LOG_FLAG_MEASURED   (1u << 0) /* flags bit 0: the measurement fields are valid */
-#define LOG_FLAG_REG2_SHIFT (1u)      /* flags bits 2..1: REG2 commanded state           */
 
 /*============================================================================*/
 /*                                  STATE                                     */
 /*============================================================================*/
 
-static BmsFaultLog_Record log_buf; /* the one record buffer: write or read-out */
-static bool log_held;              /* read-out in progress: writes wait         */
-static uint32_t log_lastSeq;       /* newest valid sequence (0 = log empty)     */
-static uint32_t log_pending;       /* fault bits waiting to be written          */
-static uint8_t log_pendingBatches; /* Note() calls with new bits since the last record */
-static uint8_t log_stored;         /* valid records (at most the depth)         */
-static uint8_t log_tokens;         /* writes allowed now (token bucket)         */
-static uint8_t log_status;         /* BMS_FAULT_LOG_ST_* bits                   */
-static uint16_t log_writeFailures; /* failed writes since start (saturating)    */
-static uint16_t log_mergedTotal;   /* batches merged since start (saturating)   */
-static uint32_t log_refillAt;      /* uptime s of the next token */
-static uint32_t log_nextWriteAt;   /* uptime s of the earliest write */
+static BmsFaultLog_Record BmsFaultLog_stBuf;
+static NVINTF_nvFuncts_t  BmsFaultLog_stNv;
+static bool               BmsFaultLog_bHeld;
+static bool               BmsFaultLog_bStartupElapsed;
+static uint32_t           BmsFaultLog_u32StartupEndS;
+static uint32_t           BmsFaultLog_u32LastSeq;
+static uint32_t           BmsFaultLog_u32PendingFaults;
+static uint8_t            BmsFaultLog_u8PendingBatches;
+static uint8_t            BmsFaultLog_u8Stored;
+static uint8_t            BmsFaultLog_u8Tokens;
+static uint8_t            BmsFaultLog_u8Status;
+static uint16_t           BmsFaultLog_u16WriteFailures;
+static uint16_t           BmsFaultLog_u16MergedTotal;
+static uint32_t           BmsFaultLog_u32RefillAtS;
+static uint32_t           BmsFaultLog_u32NextWriteAtS;
 
 /*============================================================================*/
-/*                                 HELPERS                                    */
+/*                             INTERNAL HELPERS                               */
 /*============================================================================*/
 
-/* Wrap-safe "now is at or after when" for 32-bit seconds. */
-static bool Log_Reached(uint32_t now, uint32_t when)
+/**
+ * @brief Wrap-safe check whether @p u32NowS has reached or passed @p u32WhenS.
+ *
+ * @param[in] u32NowS   Current uptime in seconds.
+ * @param[in] u32WhenS  Target deadline in seconds.
+ *
+ * @return true if @p u32NowS is at or past @p u32WhenS.
+ */
+static bool BmsFaultLog_TimeReached(uint32_t u32NowS, uint32_t u32WhenS)
 {
-    return ((int32_t)(now - when) >= 0);
+    return ((int32_t)(u32NowS - u32WhenS) >= 0);
 }
 
-/* CRC16 of the record's first 46 bytes. */
-static uint16_t Log_Crc(const BmsFaultLog_Record *record)
+/**
+ * @brief Check and latch completion of the 60 s startup suppression window.
+ *
+ * @param[in] u32NowS  Current uptime in seconds.
+ *
+ * @return true while still within the startup suppression window.
+ */
+static bool BmsFaultLog_IsStartupSuppressed(uint32_t u32NowS)
 {
-    return BmsCrc16(record, LOG_CRC_BYTES);
-}
-
-/* NV item of a slot: 0..31 the original IDs, 32..43 the IDs after the configuration. */
-static osalSnvId_t Log_Id(uint8_t slot)
-{
-    return (osalSnvId_t)((slot < BMS_FAULT_LOG_LEGACY_DEPTH)
-                             ? ((uint32_t)BMS_NV_FAULT_LOG_FIRST + slot)
-                             : ((uint32_t)BMS_NV_FAULT_LOG_EXT_FIRST + (slot - BMS_FAULT_LOG_LEGACY_DEPTH)));
-}
-
-/* NVOCMP application item with one independently atomic subitem per slot.
- * Older firmware used BLE customer IDs; keep reading those during migration. */
-static NVINTF_nvFuncts_t log_nv;
-static NVINTF_itemID_t Log_AppId(uint8_t slot)
-{
-    NVINTF_itemID_t id = { .systemID = NVINTF_SYSID_APP, .itemID = 1u, .subID = slot };
-    return id;
-}
-
-static bool Log_Valid(void)
-{
-    return log_buf.seq && log_buf.version == BMS_FAULT_LOG_VERSION && Log_Crc(&log_buf) == log_buf.crc;
-}
-
-static bool Log_ReadSeq(uint8_t slot, uint32_t seq)
-{
-    return log_nv.readItem(Log_AppId(slot), 0, sizeof(log_buf), &log_buf) == SUCCESS &&
-           Log_Valid() && log_buf.seq == seq;
-}
-
-static bool Log_Find(uint32_t seq)
-{
-    if (Log_ReadSeq(seq % BMS_FAULT_LOG_DEPTH, seq)) return true;
-    const uint8_t depths[] = {44u, 32u};
-    for (unsigned i = 0; i < sizeof(depths); ++i)
+    /* Fast path: startup suppression permanently clears once 60 s has elapsed. */
+    if (BmsFaultLog_bStartupElapsed == true)
     {
-        if (osal_snv_read(Log_Id(seq % depths[i]), sizeof(log_buf), &log_buf) == SUCCESS &&
-            Log_Valid() && log_buf.seq == seq) return true;
+        return false;
     }
+
+    /* Latch end of 60 s bench/debugger connection window using wrap-safe check. */
+    if (BmsFaultLog_TimeReached(u32NowS, BmsFaultLog_u32StartupEndS) == true)
+    {
+        BmsFaultLog_bStartupElapsed = true;
+        return false;
+    }
+
+    return true;
+}
+
+/**
+ * @brief Compute CRC16-CCITT over the payload portion of @p pstRecord.
+ *
+ * @param[in] pstRecord  Fault-log record to checksum.
+ *
+ * @return 16-bit CRC value.
+ */
+static uint16_t BmsFaultLog_CalcCrc(const BmsFaultLog_Record *pstRecord)
+{
+    return BmsCrc16(pstRecord, BMS_FAULTLOG_CRC_BYTES);
+}
+
+/**
+ * @brief Map a legacy slot index (0..43) to its BLE customer NV item ID.
+ *
+ * @param[in] u8Slot  Legacy slot index.
+ *
+ * @return Corresponding osalSnvId_t value.
+ */
+static osalSnvId_t BmsFaultLog_LegacySnvId(uint8_t u8Slot)
+{
+    if (u8Slot < BMS_FAULT_LOG_LEGACY_DEPTH)
+    {
+        return (osalSnvId_t)((uint32_t)BMS_NV_FAULT_LOG_FIRST + u8Slot);
+    }
+
+    return (osalSnvId_t)((uint32_t)BMS_NV_FAULT_LOG_EXT_FIRST + (u8Slot - BMS_FAULT_LOG_LEGACY_DEPTH));
+}
+
+/**
+ * @brief Build the NVOCMP application item descriptor for slot @p u8Slot.
+ *
+ * @param[in] u8Slot  Ring slot index (0 .. BMS_FAULT_LOG_DEPTH - 1).
+ *
+ * @return NVOCMP item identifier.
+ */
+static NVINTF_itemID_t BmsFaultLog_AppItemId(uint8_t u8Slot)
+{
+    NVINTF_itemID_t stId = { .systemID = NVINTF_SYSID_APP, .itemID = 1u, .subID = u8Slot };
+    return stId;
+}
+
+/**
+ * @brief Validate sequence, version, and CRC of the record in BmsFaultLog_stBuf.
+ *
+ * @return true if the buffered record is structurally valid.
+ */
+static bool BmsFaultLog_IsBufValid(void)
+{
+    return (BmsFaultLog_stBuf.seq != 0u) &&
+           (BmsFaultLog_stBuf.version == BMS_FAULT_LOG_VERSION) &&
+           (BmsFaultLog_CalcCrc(&BmsFaultLog_stBuf) == BmsFaultLog_stBuf.crc);
+}
+
+/**
+ * @brief Read a specific application NV slot and verify it holds sequence @p u32Seq.
+ *
+ * @param[in] u8Slot  Ring slot index.
+ * @param[in] u32Seq  Expected record sequence number.
+ *
+ * @return true if read succeeded, record is valid, and sequence matches.
+ */
+static bool BmsFaultLog_ReadAppSlotSeq(uint8_t u8Slot, uint32_t u32Seq)
+{
+    uint8_t u8Rc;
+
+    if (BmsFaultLog_stNv.readItem == NULL)
+    {
+        return false;
+    }
+
+    u8Rc = BmsFaultLog_stNv.readItem(BmsFaultLog_AppItemId(u8Slot), 0u, sizeof(BmsFaultLog_stBuf), &BmsFaultLog_stBuf);
+    return (u8Rc == SUCCESS) && (BmsFaultLog_IsBufValid() == true) && (BmsFaultLog_stBuf.seq == u32Seq);
+}
+
+/**
+ * @brief Locate record @p u32Seq in the 100-slot ring or legacy 44/32-slot rings.
+ *
+ * @param[in] u32Seq  Target sequence number.
+ *
+ * @return true if found valid in BmsFaultLog_stBuf.
+ */
+static bool BmsFaultLog_FindSeq(uint32_t u32Seq)
+{
+    static const uint8_t au8LegacyDepths[2] = { BMS_FAULTLOG_LEGACY_44, BMS_FAULT_LOG_LEGACY_DEPTH };
+    uint8_t u8Idx;
+
+    /* Probe primary 100-slot NVOCMP ring first (seq % 100). */
+    if (BmsFaultLog_ReadAppSlotSeq((uint8_t)(u32Seq % BMS_FAULT_LOG_DEPTH), u32Seq) == true)
+    {
+        return true;
+    }
+
+    /* Fall back to legacy 44-slot and 32-slot BLE customer items for pre-upgrade history. */
+    for (u8Idx = 0u; u8Idx < (uint8_t)(sizeof(au8LegacyDepths) / sizeof(au8LegacyDepths[0])); u8Idx++)
+    {
+        uint8_t u8Slot = (uint8_t)(u32Seq % au8LegacyDepths[u8Idx]);
+        if ((osal_snv_read(BmsFaultLog_LegacySnvId(u8Slot), sizeof(BmsFaultLog_stBuf), &BmsFaultLog_stBuf) == SUCCESS) &&
+            (BmsFaultLog_IsBufValid() == true) &&
+            (BmsFaultLog_stBuf.seq == u32Seq))
+        {
+            return true;
+        }
+    }
+
     return false;
 }
 
-/* Build the next record in log_buf from the pending faults and the reading. */
-static void Log_Fill(const BmsAfe_Reading *reading, uint64_t epoch, uint32_t nowS, uint8_t periphFaults)
+/**
+ * @brief Populate cell and NTC min/max telemetry inside BmsFaultLog_stBuf.
+ *
+ * @param[in] pstReading  Latest AFE reading snapshot (non-NULL).
+ */
+static void BmsFaultLog_FillMeasurements(const BmsAfe_Reading *pstReading)
 {
-    uint8_t channel;           /* AFE channel / NTC pin index        */
-    uint16_t minMv = 0xFFFFu;  /* lowest used cell (0xFFFF = none)   */
-    uint16_t maxMv = 0u;       /* highest used cell                  */
-    int16_t minDc = INT16_MAX; /* coldest measured NTC, 0.1 degC     */
-    int16_t maxDc = INT16_MIN; /* hottest measured NTC, 0.1 degC     */
+    uint8_t  u8Ch;
+    uint16_t u16MinMv = 0xFFFFu;
+    uint16_t u16MaxMv = 0u;
+    int16_t  s16MinDc = INT16_MAX;
+    int16_t  s16MaxDc = INT16_MIN;
+    uint32_t u32Stack10mV = pstReading->stackMv / 10u;
 
-    (void)memset(&log_buf, 0, sizeof(log_buf));                                           /* unused fields read 0     */
-    log_buf.seq = log_lastSeq + 1u;                                                       /* bytes 0..3               */
-   
-    log_buf.epoch = (epoch > 0xFFFFFFFFull) ? 0xFFFFFFFFu : (uint32_t)epoch;              /* 4..7, 32-bit until 2106  */
-   
-    log_buf.uptimeS = nowS;                                                               /* 8..11                    */
-   
-    log_buf.newFaults = log_pending;                                                      /* 12..15, the trigger      */
-   
-    log_buf.periphFaults = periphFaults;                                                  /* 41                       */
-   
-    log_buf.merged = (log_pendingBatches > 0u) ? (uint8_t)(log_pendingBatches - 1u) : 0u; /* 43: extra batches */
-    log_buf.version = BMS_FAULT_LOG_VERSION;                                              /* 44                       */
+    /* Copy live AFE fault mask, hardware status registers, stack voltage, and engine state. */
+    BmsFaultLog_stBuf.activeFaults  = pstReading->activeAfeFaults;
+    BmsFaultLog_stBuf.batteryStatus = pstReading->batteryStatus;
+    BmsFaultLog_stBuf.alarmStatus   = pstReading->alarmStatus;
+    BmsFaultLog_stBuf.stack10mV     = (uint16_t)((u32Stack10mV > 0xFFFFu) ? 0xFFFFu : u32Stack10mV);
+    BmsFaultLog_stBuf.dieTempDc     = pstReading->dieTempDc;
+    BmsFaultLog_stBuf.safety[0]     = pstReading->safety[1];
+    BmsFaultLog_stBuf.safety[1]     = pstReading->safety[3];
+    BmsFaultLog_stBuf.safety[2]     = pstReading->safety[5];
+    BmsFaultLog_stBuf.afeState      = pstReading->state;
+    BmsFaultLog_stBuf.lastError     = pstReading->lastError;
+    BmsFaultLog_stBuf.busRecoveries = pstReading->busRecoveries;
+    BmsFaultLog_stBuf.flags         = (uint8_t)(BMS_FAULTLOG_FLAG_MEASURED |
+                                                ((pstReading->reg2Live & 3u) << BMS_FAULTLOG_FLAG_REG2_SHFT));
 
-    if (reading != NULL) /* a reading exists: fill the measurement fields */
+    /* Find min/max voltages across only populated VC channels (negative clamped to 0). */
+    for (u8Ch = 0u; u8Ch < BMS_AFE_CHANNELS; u8Ch++)
     {
-        log_buf.activeFaults = reading->activeAfeFaults; /* 16..19 */
-        log_buf.batteryStatus = reading->batteryStatus;  /* 20..21 */
-        log_buf.alarmStatus = reading->alarmStatus;      /* 22..23 */
-        /* 28..29: stack in 10 mV fits 16 bits up to 655 V */
-        log_buf.stack10mV = (uint16_t)(((reading->stackMv / 10u) > 0xFFFFu) ? 0xFFFFu : (reading->stackMv / 10u));
-        
-        log_buf.dieTempDc = reading->dieTempDc;         /* 30..31            */
-        log_buf.safety[0] = reading->safety[1];         /* 36: Safety Status A */
-        log_buf.safety[1] = reading->safety[3];         /* 37: Safety Status B */
-       
-        log_buf.safety[2] = reading->safety[5];         /* 38: Safety Status C */
-        log_buf.afeState = reading->state;              /* 39                */
-        
-        log_buf.lastError = reading->lastError;         /* 40                */
-        log_buf.busRecoveries = reading->busRecoveries; /* 42                */
-        /* 45: bit 0 measured, bits 2..1 REG2 commanded state (BmsAfe_Reg2Live, 0..3) */
-        log_buf.flags = (uint8_t)(LOG_FLAG_MEASURED | ((reading->reg2Live & 3u) << LOG_FLAG_REG2_SHIFT));
+        uint16_t u16Mv;
 
-        for (channel = 0u; channel < BMS_AFE_CHANNELS; channel++) /* lowest/highest of the used cells */
+        if ((pstReading->cellMap & (1u << u8Ch)) == 0u)
         {
-            if ((reading->cellMap & (1u << channel)) != 0u) /* used on this pack */
-            {
-                uint16_t mv = (reading->channelMv[channel] > 0) ? (uint16_t)reading->channelMv[channel] : 0u;
-                minMv = (mv < minMv) ? mv : minMv;
-                maxMv = (mv > maxMv) ? mv : maxMv;
-            }
+            continue;
         }
 
-        log_buf.minCellMv = (minMv == 0xFFFFu) ? 0u : minMv; /* 24..25 (0 = no cell) */
-        log_buf.maxCellMv = maxMv;                           /* 26..27               */
-
-        if (reading->ntcMeasured == true) /* NTC values valid (settings verified on the AFE) */
-        {
-            /* Same pins as the 0xAA mask 0x3D: TS2 (index 1) is disabled. */
-            for (channel = 0u; channel < (uint8_t)(sizeof(reading->ntcDc) / sizeof(reading->ntcDc[0])); channel++)
-            {
-                if (channel != 1u) /* skip TS2 */
-                {
-                    minDc = (reading->ntcDc[channel] < minDc) ? reading->ntcDc[channel] : minDc;
-                    maxDc = (reading->ntcDc[channel] > maxDc) ? reading->ntcDc[channel] : maxDc;
-                }
-            }
-
-            log_buf.minNtcDc = minDc; /* 32..33 */
-            log_buf.maxNtcDc = maxDc; /* 34..35 */
-        }
+        u16Mv = (pstReading->channelMv[u8Ch] > 0) ? (uint16_t)pstReading->channelMv[u8Ch] : 0u;
+        u16MinMv = (u16Mv < u16MinMv) ? u16Mv : u16MinMv;
+        u16MaxMv = (u16Mv > u16MaxMv) ? u16Mv : u16MaxMv;
     }
 
-    log_buf.crc = Log_Crc(&log_buf); /* 46..47, last */
+    BmsFaultLog_stBuf.minCellMv = (u16MinMv == 0xFFFFu) ? 0u : u16MinMv;
+    BmsFaultLog_stBuf.maxCellMv = u16MaxMv;
+
+    /* Leave NTC min/max at zero if thermistor channels have not completed initial config/read. */
+    if (pstReading->ntcMeasured == false)
+    {
+        return;
+    }
+
+    /* Extract coldest and hottest thermistor readings across enabled pins (skip disabled TS2). */
+    for (u8Ch = 0u; u8Ch < (uint8_t)(sizeof(pstReading->ntcDc) / sizeof(pstReading->ntcDc[0])); u8Ch++)
+    {
+        if (u8Ch == 1u)
+        {
+            continue; /* TS2 is disabled in hardware mask 0x3D. */
+        }
+
+        s16MinDc = (pstReading->ntcDc[u8Ch] < s16MinDc) ? pstReading->ntcDc[u8Ch] : s16MinDc;
+        s16MaxDc = (pstReading->ntcDc[u8Ch] > s16MaxDc) ? pstReading->ntcDc[u8Ch] : s16MaxDc;
+    }
+
+    BmsFaultLog_stBuf.minNtcDc = s16MinDc;
+    BmsFaultLog_stBuf.maxNtcDc = s16MaxDc;
+}
+
+/**
+ * @brief Build the next 48-byte record in BmsFaultLog_stBuf and compute its CRC.
+ *
+ * @param[in] pstReading      Latest AFE snapshot (or NULL).
+ * @param[in] u64Epoch        Current Unix epoch seconds.
+ * @param[in] u32NowS         Current uptime in seconds.
+ * @param[in] u8PeriphFaults  Peripheral fault byte.
+ */
+static void BmsFaultLog_BuildRecord(const BmsAfe_Reading *pstReading, uint64_t u64Epoch, uint32_t u32NowS,
+                                    uint8_t u8PeriphFaults)
+{
+    /* Clear fixed 48-byte record frame and assign monotonic seq, clamped epoch, and merged count. */
+    (void)memset(&BmsFaultLog_stBuf, 0, sizeof(BmsFaultLog_stBuf));
+    BmsFaultLog_stBuf.seq          = BmsFaultLog_u32LastSeq + 1u;
+    BmsFaultLog_stBuf.epoch        = (u64Epoch > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (uint32_t)u64Epoch;
+    BmsFaultLog_stBuf.uptimeS      = u32NowS;
+    BmsFaultLog_stBuf.newFaults    = BmsFaultLog_u32PendingFaults;
+    BmsFaultLog_stBuf.periphFaults = u8PeriphFaults;
+    BmsFaultLog_stBuf.merged       = (BmsFaultLog_u8PendingBatches > 0u) ? (uint8_t)(BmsFaultLog_u8PendingBatches - 1u) : 0u;
+    BmsFaultLog_stBuf.version      = BMS_FAULT_LOG_VERSION;
+
+    /* Snapshot live cell min/max, current, temp, state, and AFE register fields if available. */
+    if (pstReading != NULL)
+    {
+        BmsFaultLog_FillMeasurements(pstReading);
+    }
+
+    /* Append CRC-16 over record bytes preceding the CRC field. */
+    BmsFaultLog_stBuf.crc = BmsFaultLog_CalcCrc(&BmsFaultLog_stBuf);
+}
+
+/**
+ * @brief Refill wear-limiting tokens based on elapsed time since last refill.
+ *
+ * @param[in] u32NowS  Current uptime in seconds.
+ */
+static void BmsFaultLog_RefillTokens(uint32_t u32NowS)
+{
+    /* Replenish one flash-write permit per refill interval up to burst capacity. */
+    while ((BmsFaultLog_u8Tokens < BMS_FAULT_LOG_BURST) &&
+           (BmsFaultLog_TimeReached(u32NowS, BmsFaultLog_u32RefillAtS) == true))
+    {
+        BmsFaultLog_u8Tokens++;
+        BmsFaultLog_u32RefillAtS += BMS_FAULT_LOG_REFILL_S;
+    }
+
+    /* Push next refill deadline forward whenever the token bucket is already full. */
+    if (BmsFaultLog_u8Tokens >= BMS_FAULT_LOG_BURST)
+    {
+        BmsFaultLog_u32RefillAtS = u32NowS + BMS_FAULT_LOG_REFILL_S;
+    }
 }
 
 /*============================================================================*/
 /*                                   API                                      */
 /*============================================================================*/
 
-/* BLE task, once: scan current and legacy slots for the newest valid record. */
-void BmsFaultLog_Init(uint32_t nowS)
+/**
+ * @brief Initialize the fault log at boot and arm the 60 s startup suppression window.
+ */
+void BmsFaultLog_Init(uint32_t u32NowS)
 {
-    uint8_t slot;
-    int rc;       /* NV read status */
+    uint8_t u8Slot;
+    int     sRc;
 
-    log_lastSeq = 0u;
-   
-    log_stored = 0u;
-    log_status = 0u;
-    log_held = false;
-   
-    log_pending = 0u;
-    log_pendingBatches = 0u;
-   
-    log_writeFailures = 0u;
-    log_mergedTotal = 0u;
-   
-    log_tokens = BMS_FAULT_LOG_BOOT_TOKENS;           /* 2: a reset loop cannot spend the burst */
-    log_refillAt = nowS + BMS_FAULT_LOG_REFILL_S;     /* first refill in 10 minutes             */
-    log_nextWriteAt = nowS + BMS_FAULT_LOG_SPACING_S; /* first write 10 s after start           */
+    /* Reset RAM ring state, token bucket, and set 60 s startup suppression deadline. */
+    BmsFaultLog_u32LastSeq       = 0u;
+    BmsFaultLog_u8Stored         = 0u;
+    BmsFaultLog_u8Status         = 0u;
+    BmsFaultLog_bHeld            = false;
+    BmsFaultLog_bStartupElapsed  = false;
+    BmsFaultLog_u32PendingFaults = 0u;
+    BmsFaultLog_u8PendingBatches = 0u;
+    BmsFaultLog_u16WriteFailures = 0u;
+    BmsFaultLog_u16MergedTotal   = 0u;
+    BmsFaultLog_u8Tokens         = BMS_FAULT_LOG_BOOT_TOKENS;
+    BmsFaultLog_u32RefillAtS     = u32NowS + BMS_FAULT_LOG_REFILL_S;
+    BmsFaultLog_u32StartupEndS   = u32NowS + BMS_FAULT_LOG_STARTUP_DELAY_S;
+    BmsFaultLog_u32NextWriteAtS  = BmsFaultLog_u32StartupEndS;
 
-    NVOCMP_loadApiPtrsMin(&log_nv);
-    for (slot = 0u; slot < BMS_FAULT_LOG_DEPTH; ++slot)
+    /* Load NVOCMP low-level API table for NVINTF_SYSID_APP item storage. */
+    NVOCMP_loadApiPtrsMin(&BmsFaultLog_stNv);
+
+    /* Scan all 100 app slots (and 44 legacy customer slots) to find the newest valid sequence. */
+    for (u8Slot = 0u; u8Slot < BMS_FAULT_LOG_DEPTH; u8Slot++)
     {
-        rc = log_nv.readItem(Log_AppId(slot), 0, sizeof(log_buf), &log_buf);
-        if (rc == SUCCESS && Log_Valid() && log_buf.seq % BMS_FAULT_LOG_DEPTH == slot &&
-            log_buf.seq > log_lastSeq) log_lastSeq = log_buf.seq;
-        if (rc != SUCCESS && rc != NVINTF_NOTFOUND) log_status |= BMS_FAULT_LOG_ST_READ_ERROR;
-        if (slot >= 44u) continue;
-        rc = osal_snv_read(Log_Id(slot), sizeof(log_buf), &log_buf);
-        if (rc == SUCCESS && Log_Valid() && (log_buf.seq % 44u == slot || log_buf.seq % 32u == slot) &&
-            log_buf.seq > log_lastSeq) log_lastSeq = log_buf.seq;
-        if (rc != SUCCESS && rc != NVINTF_NOTFOUND) log_status |= BMS_FAULT_LOG_ST_READ_ERROR;
+        sRc = BmsFaultLog_stNv.readItem(BmsFaultLog_AppItemId(u8Slot), 0u, sizeof(BmsFaultLog_stBuf),
+                                        &BmsFaultLog_stBuf);
+        if ((sRc == SUCCESS) && (BmsFaultLog_IsBufValid() == true) &&
+            ((BmsFaultLog_stBuf.seq % BMS_FAULT_LOG_DEPTH) == u8Slot) &&
+            (BmsFaultLog_stBuf.seq > BmsFaultLog_u32LastSeq))
+        {
+            BmsFaultLog_u32LastSeq = BmsFaultLog_stBuf.seq;
+        }
+        else if ((sRc != SUCCESS) && (sRc != NVINTF_NOTFOUND))
+        {
+            BmsFaultLog_u8Status |= BMS_FAULT_LOG_ST_READ_ERROR;
+        }
+
+        if (u8Slot >= BMS_FAULTLOG_LEGACY_44)
+        {
+            continue;
+        }
+
+        sRc = osal_snv_read(BmsFaultLog_LegacySnvId(u8Slot), sizeof(BmsFaultLog_stBuf), &BmsFaultLog_stBuf);
+        if ((sRc == SUCCESS) && (BmsFaultLog_IsBufValid() == true) &&
+            (((BmsFaultLog_stBuf.seq % BMS_FAULTLOG_LEGACY_44) == u8Slot) ||
+             ((BmsFaultLog_stBuf.seq % BMS_FAULT_LOG_LEGACY_DEPTH) == u8Slot)) &&
+            (BmsFaultLog_stBuf.seq > BmsFaultLog_u32LastSeq))
+        {
+            BmsFaultLog_u32LastSeq = BmsFaultLog_stBuf.seq;
+        }
+        else if ((sRc != SUCCESS) && (sRc != NVINTF_NOTFOUND))
+        {
+            BmsFaultLog_u8Status |= BMS_FAULT_LOG_ST_READ_ERROR;
+        }
     }
-    for (slot = 0; slot < BMS_FAULT_LOG_DEPTH && slot < log_lastSeq; ++slot)
-        if (Log_Find(log_lastSeq - slot)) ++log_stored;
+
+    /* Count how many valid trailing history records remain readable from newest backwards. */
+    for (u8Slot = 0u; (u8Slot < BMS_FAULT_LOG_DEPTH) && (u8Slot < BmsFaultLog_u32LastSeq); u8Slot++)
+    {
+        if (BmsFaultLog_FindSeq(BmsFaultLog_u32LastSeq - u8Slot) == true)
+        {
+            BmsFaultLog_u8Stored++;
+        }
+    }
 }
 
-/* BLE task: fault bits that rose (from BmsAfe_TakeFaultEdges); 0 = none. */
-void BmsFaultLog_Note(uint32_t risen)
+/**
+ * @brief Record newly risen fault edges unless still inside the 60 s startup window.
+ */
+void BmsFaultLog_Note(uint32_t u32RisenFaults, uint32_t u32NowS)
 {
-    if (risen == 0u) /* nothing new */
+    /* Nothing to latch when no new fault bits rose since the last poll. */
+    if (u32RisenFaults == 0u)
     {
         return;
     }
 
-    if ((log_pending != 0u) && (log_mergedTotal < 0xFFFFu)) /* folded into a record already waiting */
+    /* Discard startup/bench attachment transients during the first 60 s. */
+    if (BmsFaultLog_IsStartupSuppressed(u32NowS) == true)
     {
-        log_mergedTotal++;
+        return;
     }
 
-    log_pending |= risen; /* never dropped: merged into the next record */
-
-    if (log_pendingBatches < 0xFFu)
+    /* Track how many extra fault batches merged while waiting for rate-limit spacing. */
+    if ((BmsFaultLog_u32PendingFaults != 0u) && (BmsFaultLog_u16MergedTotal < UINT16_MAX))
     {
-        log_pendingBatches++;
+        BmsFaultLog_u16MergedTotal++;
+    }
+
+    BmsFaultLog_u32PendingFaults |= u32RisenFaults;
+
+    if (BmsFaultLog_u8PendingBatches < UINT8_MAX)
+    {
+        BmsFaultLog_u8PendingBatches++;
     }
 }
 
-/* BLE task: refill tokens; true when a record is waiting and may be written now. */
-bool BmsFaultLog_Due(uint32_t nowS)
+/**
+ * @brief Check whether a pending fault record may be written to NVM at @p u32NowS.
+ */
+bool BmsFaultLog_Due(uint32_t u32NowS)
 {
-    /* Refill: one token per period, catching up after a long gap, up to the burst. */
-    while ((log_tokens < BMS_FAULT_LOG_BURST) && (Log_Reached(nowS, log_refillAt) == true))
-    {
-        log_tokens++;
-        log_refillAt += BMS_FAULT_LOG_REFILL_S;
-    }
+    /* Refill wear-limiting token bucket before testing write eligibility. */
+    BmsFaultLog_RefillTokens(u32NowS);
 
-    if (log_tokens >= BMS_FAULT_LOG_BURST) /* full: the next token is a whole period from now */
-    {
-        log_refillAt = nowS + BMS_FAULT_LOG_REFILL_S;
-    }
-
-    /* Pending faults, no read-out holding the buffer, a token, and 10 s since the last write. */
-    return (log_pending != 0u) && (log_held == false) && (log_tokens > 0u) &&
-           (Log_Reached(nowS, log_nextWriteAt) == true);
-}
-
-/* BLE task: write the waiting record, then read it back. */
-bool BmsFaultLog_Write(const BmsAfe_Reading *reading, uint64_t epoch, uint32_t nowS, uint8_t periphFaults)
-{
-    uint8_t slot; /* NV slot of this sequence    */
-    uint16_t crc; /* CRC as written              */
-    uint32_t seq; /* sequence as written         */
-    bool ok;      /* written and read back intact */
-
-    if (BmsFaultLog_Due(nowS) == false) /* not allowed now */
+    /* Never write fault records to flash before the 60 s startup window expires. */
+    if (BmsFaultLog_IsStartupSuppressed(u32NowS) == true)
     {
         return false;
     }
 
-    bool replaces = log_lastSeq >= BMS_FAULT_LOG_DEPTH &&
-                    Log_Find(log_lastSeq + 1u - BMS_FAULT_LOG_DEPTH);
-    Log_Fill(reading, epoch, nowS, periphFaults);
-    seq = log_buf.seq; /* kept: log_buf is reused for the read-back */
-    crc = log_buf.crc;
-    slot = (uint8_t)(seq % BMS_FAULT_LOG_DEPTH); /* the ring position */
+    /* Permit flush only when pending faults exist, BLE readout is idle, tokens > 0, and spacing elapsed. */
+    return (BmsFaultLog_u32PendingFaults != 0u) &&
+           (BmsFaultLog_bHeld == false) &&
+           (BmsFaultLog_u8Tokens > 0u) &&
+           (BmsFaultLog_TimeReached(u32NowS, BmsFaultLog_u32NextWriteAtS) == true);
+}
 
-    /* Each attempt costs a token, success or not: a failing flash cannot be hammered. */
-    log_tokens--;
-    log_nextWriteAt = nowS + BMS_FAULT_LOG_SPACING_S;
+/**
+ * @brief Write the pending fault-log record to NVM and verify by read-back.
+ */
+bool BmsFaultLog_Write(const BmsAfe_Reading *pstReading, uint64_t u64Epoch, uint32_t u32NowS, uint8_t u8PeriphFaults)
+{
+    uint8_t  u8Slot;
+    uint16_t u16Crc;
+    uint32_t u32Seq;
+    bool     bReplaces;
+    bool     bOk;
 
-    ok = (log_nv.writeItem(Log_AppId(slot), sizeof(log_buf), &log_buf) == SUCCESS);
-
-    /* Read back: the stored copy must be intact and be this record. */
-    ok = ok && (Log_ReadSeq(slot, seq) == true) && (log_buf.crc == crc);
-
-    if (ok == false) /* faults stay pending; the next attempt needs another token */
+    /* Enforce startup window, spacing, and token availability before touching NV. */
+    if (BmsFaultLog_Due(u32NowS) == false)
     {
-        log_status |= BMS_FAULT_LOG_ST_WRITE_ERROR;
+        return false;
+    }
 
-        if (log_writeFailures < 0xFFFFu)
+    /* Guard sequence counter against uint32 wrap. */
+    if (BmsFaultLog_u32LastSeq == UINT32_MAX)
+    {
+        return false;
+    }
+
+    /* Detect whether this write overwrites an existing slot in the 100-entry ring. */
+    bReplaces = (BmsFaultLog_u32LastSeq >= BMS_FAULT_LOG_DEPTH) &&
+                (BmsFaultLog_FindSeq((BmsFaultLog_u32LastSeq + 1u) - BMS_FAULT_LOG_DEPTH) == true);
+
+    /* Snapshot live fault flags + cell/NTC extrema and sign with CRC16. */
+    BmsFaultLog_BuildRecord(pstReading, u64Epoch, u32NowS, u8PeriphFaults);
+    u32Seq = BmsFaultLog_stBuf.seq;
+    u16Crc = BmsFaultLog_stBuf.crc;
+    u8Slot = (uint8_t)(u32Seq % BMS_FAULT_LOG_DEPTH);
+
+    /* Each NV attempt consumes one token to bound flash wear on repeated failures. */
+    BmsFaultLog_u8Tokens--;
+    BmsFaultLog_u32NextWriteAtS = u32NowS + BMS_FAULT_LOG_SPACING_S;
+
+    /* Persist record to NVOCMP and read back immediately to confirm integrity. */
+    bOk = (BmsFaultLog_stNv.writeItem != NULL) &&
+          (BmsFaultLog_stNv.writeItem(BmsFaultLog_AppItemId(u8Slot), sizeof(BmsFaultLog_stBuf),
+                                      &BmsFaultLog_stBuf) == SUCCESS);
+    bOk = bOk && (BmsFaultLog_ReadAppSlotSeq(u8Slot, u32Seq) == true) && (BmsFaultLog_stBuf.crc == u16Crc);
+
+    if (bOk == false)
+    {
+        BmsFaultLog_u8Status |= BMS_FAULT_LOG_ST_WRITE_ERROR;
+        if (BmsFaultLog_u16WriteFailures < UINT16_MAX)
         {
-            log_writeFailures++;
+            BmsFaultLog_u16WriteFailures++;
         }
-
         return false;
     }
 
-    log_status &= (uint8_t)~BMS_FAULT_LOG_ST_WRITE_ERROR; /* the last write is good */
-    log_lastSeq = seq;
-    
-    log_stored = (!replaces && log_stored < BMS_FAULT_LOG_DEPTH) ? (uint8_t)(log_stored + 1u) : log_stored;
-    
-    log_pending = 0u; /* all waiting faults are in this record */
-    log_pendingBatches = 0u;
+    /* Commit sequence advance and clear pending fault edge mask only after verified write. */
+    BmsFaultLog_u8Status &= (uint8_t)~BMS_FAULT_LOG_ST_WRITE_ERROR;
+    BmsFaultLog_u32LastSeq = u32Seq;
 
+    if ((bReplaces == false) && (BmsFaultLog_u8Stored < BMS_FAULT_LOG_DEPTH))
+    {
+        BmsFaultLog_u8Stored++;
+    }
+
+    BmsFaultLog_u32PendingFaults = 0u;
+    BmsFaultLog_u8PendingBatches = 0u;
     return true;
 }
 
-/* BLE task: record @p age places back from the newest; holds the buffer. */
-const BmsFaultLog_Record *BmsFaultLog_Read(uint8_t age)
+/**
+ * @brief Read a persisted fault record by age from newest (0 = newest).
+ */
+const BmsFaultLog_Record *BmsFaultLog_Read(uint8_t u8Age)
 {
-    uint32_t seq; /* sequence asked for */
+    uint32_t u32Seq;
 
-
-    if ((age >= BMS_FAULT_LOG_DEPTH) || ((uint32_t)age >= log_lastSeq)) /* beyond the ring or the log */
+    /* Reject out-of-range age or index beyond total recorded fault sequence count. */
+    if ((u8Age >= BMS_FAULT_LOG_DEPTH) || ((uint32_t)u8Age >= BmsFaultLog_u32LastSeq))
     {
         return NULL;
     }
 
-    seq = log_lastSeq - age;
-    log_held = true; /* writes wait until BmsFaultLog_Release */
+    /* Hold shared read buffer lock while locating target monotonic sequence in NV ring. */
+    u32Seq = BmsFaultLog_u32LastSeq - u8Age;
+    BmsFaultLog_bHeld = true;
 
-    /* Its slot now, else where firmware up to 0.6.1 put it (exact sequence either way). */
-    if (!Log_Find(seq))
+    if (BmsFaultLog_FindSeq(u32Seq) == false)
     {
-        log_held = false; /* missing, damaged or overwritten: nothing to hold */
-
+        BmsFaultLog_bHeld = false;
         return NULL;
     }
 
-    return &log_buf;
+    return &BmsFaultLog_stBuf;
 }
 
-/* BLE task: read-out finished (all three 0xAC frames sent). */
+/**
+ * @brief Release the shared read buffer after BLE readout completes or disconnects.
+ */
 void BmsFaultLog_Release(void)
 {
-    log_held = false;
+    BmsFaultLog_bHeld = false;
 }
 
-/* Summary for the 0x16 ACK. */
-void BmsFaultLog_GetSummary(BmsFaultLog_Summary *out)
+/**
+ * @brief Copy current fault-log counters and token state without reading flash.
+ */
+void BmsFaultLog_GetSummary(BmsFaultLog_Summary *pstOut)
 {
-    if (out == NULL)
+    /* Guard null caller pointer before populating diagnostic counters. */
+    if (pstOut == NULL)
     {
         return;
     }
 
-    out->lastSeq = log_lastSeq;
-    out->pendingFaults = log_pending;
-    out->writeFailures = log_writeFailures;
-    out->mergedTotal = log_mergedTotal;
-    out->stored = log_stored;
-    out->tokens = log_tokens;
-    out->status = log_status;
+    /* Copy sequence, pending mask, flash failure/merge counters, tokens, and error status. */
+    pstOut->lastSeq       = BmsFaultLog_u32LastSeq;
+    pstOut->pendingFaults = BmsFaultLog_u32PendingFaults;
+    pstOut->writeFailures = BmsFaultLog_u16WriteFailures;
+    pstOut->mergedTotal   = BmsFaultLog_u16MergedTotal;
+    pstOut->stored        = BmsFaultLog_u8Stored;
+    pstOut->tokens        = BmsFaultLog_u8Tokens;
+    pstOut->status        = BmsFaultLog_u8Status;
 }

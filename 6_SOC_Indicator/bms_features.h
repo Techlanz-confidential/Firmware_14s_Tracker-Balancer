@@ -15,4 +15,10 @@
 #define BMS_SOC_DISPLAY_UART (1)
 #endif
 
+/* DIO10 is EN on the pack harness but BTN-1 on the LaunchPad.
+ * Enable only for a qualified pack/active-balancer assembly with active-high EN. */
+#ifndef BMS_ACTIVE_BALANCER_FITTED
+#define BMS_ACTIVE_BALANCER_FITTED (0)
+#endif
+
 #endif /* BMS_FEATURES_H */

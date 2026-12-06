@@ -1,624 +1,1223 @@
 /**
  * @file  bms_core.c
- * @brief 10 ms tick, one software interrupt, reading snapshot.
+ * @brief Real-time BMS core: 10 ms RTC-backed ClockP tick, SW1/ALERT handling,
+ *        DIO23 charge protection state machine, and Storage/Passive balancing.
  *
- * The tick is a TI ClockP periodic timer, so the MCU can enter standby
- * between ticks: ClockP runs on the SysTimer while awake, and before standby
- * the Power driver arms RTC channel 0 (low-frequency clock, kept running in
- * standby) for the soonest SysTimer deadline (PowerCC23X0.c, PowerLPF3_sleep).
- * The RTC itself is not used here: its interrupt is shared with the Power
- * driver, whose ISR clears every RTC event.
- *
- * Low power (state chart in Sleep, no central connected): between the AFE's
- * 5 s readings the engine has nothing to do, so the 10 ms ClockP is turned
- * into a one-shot timeout at the next reading and the MCU stays in standby
- * until then. Any engine work, a BLE task request (it posts the SWI) or a SW1
- * edge (GPIO standby wake-up, TI default for inputs) brings the 10 ms tick
- * back. The tick count comes from ClockP's 64-bit system time, so it stays
- * exact however long the MCU slept. Clock changes are made in the SWI only.
- * @see   bms_core.h
+ * Non-blocking state machines run in a priority-0 SwiP. DIO23 (CONFIG_GPIO_MOS_SW)
+ * starts High to allow charging and is driven Low on cell overvoltage (>= 4250 mV,
+ * recovers <= 4210 mV), TS1 overtemperature (>= 60.0 C, recovers <= 50.0 C), TS1
+ * undertemperature (<= 10.0 C, recovers >= 20.0 C), or AFE charge overcurrent.
+ * Passive cell balancing follows BQ76952 TRM Section 10.1 and TI SLUAA81: at most
+ * two non-adjacent populated cells bleed simultaneously and stop immediately on
+ * faults, temperature violations, or overvoltage.
  */
 #include "bms_core.h"
 
 #include <stddef.h>
 #include <string.h>
 
-#include <ti/devices/DeviceFamily.h>
-/* TI include path macro: the argument is a path, not a division. */
-/* clang-format off */
-#include DeviceFamily_constructPath(inc/hw_types.h)
-#include DeviceFamily_constructPath(inc/hw_memmap.h)
-#include DeviceFamily_constructPath(inc/hw_systim.h)
-/* clang-format on */
 #include <ti/drivers/GPIO.h>
 #include <ti/drivers/dpl/ClockP.h>
 #include <ti/drivers/dpl/HwiP.h>
 #include <ti/drivers/dpl/SwiP.h>
 #include "ti_drivers_config.h"
+#include "6_SOC_Indicator/bms_features.h"
 
 /*============================================================================*/
 /*                                CONSTANTS                                   */
 /*============================================================================*/
 
-#define BMS_CORE_TICK_US (BMS_CORE_TICK_MS * 1000u) /* 10 000 us per BMS tick */
+#define BMS_CORE_TICK_US          (BMS_CORE_TICK_MS * 1000u)
+#define BMS_CORE_TICKS_PER_SEC    (1000u / BMS_CORE_TICK_MS)
+#define BMS_CORE_TICKS_PER_MIN    (60u * BMS_CORE_TICKS_PER_SEC)
+#define BMS_CORE_SWI_PRIORITY     (0u)
+#define BMS_CORE_READ_TRIES       (8u)
+#define BMS_CORE_MIN_WAIT         (3u)
+#define BMS_CORE_BTN_DEBOUNCE_TK  (3u)
+#define BMS_CORE_WAKE_FAST_TICKS  (100u)
 
-/* Lowest software-interrupt priority, the same as TI's I2C driver: the I2C
- * driver finishes its own bookkeeping before the engine starts a transfer. */
-#define BMS_CORE_SWI_PRIORITY (0u)
+#define BMS_CORE_OV_TRIP_MV       (4250)
+#define BMS_CORE_OV_RECOVER_MV    (4210)
+#define BMS_CORE_TS1_MIN_VALID_DC (-450)
+#define BMS_CORE_TS1_MAX_VALID_DC (1400)
+#define BMS_CORE_OTC_TRIP_DC      (600)
+#define BMS_CORE_OTC_RECOVER_DC   (500)
+#define BMS_CORE_UTC_TRIP_DC      (100)
+#define BMS_CORE_UTC_RECOVER_DC   (200)
+#define BMS_CORE_AFE_SSA_OCC_BIT  (0x10u)
 
-#define BMS_CORE_READ_TRIES (8u) /* seqlock retries before a reader gives up for this pass */
-#define BMS_CORE_MIN_WAIT   (3u) /* only wait out gaps of 30 ms or more */
+#define BMS_CORE_BAL_MIN_TEMP_DC  (100)
+#define BMS_CORE_BAL_MAX_TEMP_DC  (600)
+#define BMS_CORE_BAL_MAX_CELL_MV  (4250)
+#define BMS_CORE_MAX_PASSIVE_CELLS (2u)
+
+#define BMS_CORE_CHART_STANDBY    (0u)
+#define BMS_CORE_CHART_CHARGE     (3u)
+#define BMS_CORE_CHART_SLEEP      (11u)
+#define BMS_CORE_CHART_STORAGE    (12u)
+
+/*============================================================================*/
+/*                                  TYPES                                     */
+/*============================================================================*/
+
+/** @brief Debounce and wake-isolation state machine for push button SW1. */
+typedef enum
+{
+    BMSCORE_BTN_IDLE = 0u,
+    BMSCORE_BTN_DEBOUNCE,
+    BMSCORE_BTN_WAKE_HOLD,
+    BMSCORE_BTN_DISPLAY_HOLD
+} BmsCore_BtnState_t;
+
+/** @brief Staged cell-balancing state machine states. */
+typedef enum
+{
+    BMSCORE_BAL_IDLE = 0u,
+    BMSCORE_BAL_ACTIVE,
+    BMSCORE_BAL_PASSIVE
+} BmsCore_BalStage_t;
 
 /*============================================================================*/
 /*                                  STATE                                     */
 /*============================================================================*/
 
-static ClockP_Struct core_clock;                         /* the 10 ms tick, or a one-shot to the next reading */
-static bool core_running;                                /* BmsCore_Start succeeded                         */
-static uint32_t core_clockPeriod;                        /* ClockP ticks per 10 ms */
-static uint64_t core_startTicks;                         /* ClockP system ticks at start */
-static bool core_waiting;                                /* one-shot to the next reading armed */
-static bool core_lowPowerWanted;                         /* last request given to the engine */
-static volatile uint32_t core_waits;                     /* one-shot waits armed (diagnostics) */
-static GPIO_PinConfig core_alertConfig;                  /* ALERT's SysConfig setting, restored on waking */
-static bool core_alertParked;                            /* ALERT pin off while in low power */
-static SwiP_Struct core_swi;                             /* the BMS software interrupt                      */
-static volatile bool core_connected;                     /* a central is connected (BLE task writes)        */
-static volatile uint32_t core_tick;                      /* 10 ms ticks since start (low 32 bits)           */
-static volatile uint8_t core_tickWraps;                  /* high bits of the tick count (saturates at 100)  */
-static volatile uint32_t core_alertEdges;                /* ALERT falling edges while awake (diagnostics) */
-static volatile uint16_t core_buttonSeconds;             /* SW1 held, whole seconds (0 when released)     */
-static volatile uint32_t core_displayPressMs; /* first stable low edge of the latest display press */
-static volatile uint32_t core_buttonPresses;             /* debounced presses since start */
-static uint32_t core_wakeTick; /* bound fast acquisition if the AFE cannot supply valid cells */
-static bool core_sleepPress, core_wakePending; /* wake gesture belongs to Sleep until release */
-static uint32_t core_buttonChangeTick, core_pressedTick; /* tick of the last raw change / of the press */
-static bool core_rawPressed, core_pressed;               /* raw pin level / debounced state           */
+static ClockP_Struct          BmsCore_stClock;
+static SwiP_Struct            BmsCore_stSwi;
+static bool                   BmsCore_bRunning;
+static uint32_t               BmsCore_u32ClockPeriod;
+static uint64_t               BmsCore_u64StartTicks;
+static bool                   BmsCore_bWaiting;
+static bool                   BmsCore_bLowPowerWanted;
+static volatile uint32_t      BmsCore_u32Waits;
+static GPIO_PinConfig         BmsCore_u32AlertConfig;
+static bool                   BmsCore_bAlertParked;
+static volatile bool          BmsCore_bConnected;
+static volatile uint32_t      BmsCore_u32Tick;
+static volatile uint8_t       BmsCore_u8TickWraps;
+static volatile uint32_t      BmsCore_u32AlertEdges;
 
-/* ALERT falling edge (AFE alarm: a new safety or permanent-fail flag), awake only. */
-static void Core_AlertEdge(uint_least8_t index)
-{
-    (void)index; /* one ALERT pin: the index is not needed */
+/* SW1 button state machine variables. */
+static BmsCore_BtnState_t     BmsCore_eBtnState = BMSCORE_BTN_IDLE;
+static volatile uint16_t      BmsCore_u16ButtonSeconds;
+static volatile uint32_t      BmsCore_u32DisplayPressMs;
+static volatile uint32_t      BmsCore_u32ButtonPresses;
+static uint32_t               BmsCore_u32BtnChangeTick;
+static uint32_t               BmsCore_u32BtnPressedTick;
+static uint32_t               BmsCore_u32WakeTick;
+static bool                   BmsCore_bRawPressed;
+static bool                   BmsCore_bWakePending;
 
-    if (core_alertEdges < UINT32_MAX) /* saturating count */
-    {
-        core_alertEdges++;
-    }
-}
+/* Seqlock snapshot protection. */
+static volatile uint32_t      BmsCore_u32Seq;
+static volatile bool          BmsCore_bHaveReading;
 
-/* SW1, sampled every 10 ms tick in the SWI: 30 ms debounce, press count, held seconds. */
-static void Core_SampleButton(uint32_t tick)
-{
-    bool pressed = GPIO_read(CONFIG_GPIO_PUSH_IN) == 0u; /* active low, pull-up */
+/* DIO23 charge cutoff state (starts High at boot per SysConfig). */
+static bool                   BmsCore_bChargeBlocked;
+static bool                   BmsCore_bChargeRequested = true;
+static volatile bool          BmsCore_bChargeHigh      = true;
+static bool                   BmsCore_bFaultOv;
+static bool                   BmsCore_bFaultHot;
+static bool                   BmsCore_bFaultCold;
 
-    if (pressed != core_rawPressed) /* the pin changed: restart the debounce */
-    {
-        if (pressed && !core_pressed && tick - core_buttonChangeTick >= 3u)
-        {
-            core_sleepPress = false; /* previous raw pulse bounced without a debounced press */
-        }
-        if (pressed && BmsChart_InSleep())
-        {
-            core_sleepPress = true;
-        }
-        core_rawPressed = pressed;
-        core_buttonChangeTick = tick;
-    }
+/* Storage and cell-balancing state machine variables. */
+static uint32_t               BmsCore_u32StorageDelayTicks;
+static uint32_t               BmsCore_u32SleepStartedTick;
+static uint16_t               BmsCore_u16StorageTargetMv;
+static uint16_t               BmsCore_u16BalanceFloorMv;
+static bool                   BmsCore_bTimingStorage;
+static bool                   BmsCore_bStorageDue;
 
-    if (pressed != core_pressed && tick - core_buttonChangeTick >= 3u) /* stable for 3 ticks (30 ms) */
-    {
-        core_pressed = pressed;
-        core_pressedTick = core_buttonChangeTick; /* the hold counts from the first edge */
-
-        if (pressed && (core_sleepPress || BmsChart_InSleep()))
-        {
-            core_sleepPress = true;
-            core_wakePending = BmsChart_InSleep();
-            core_wakeTick = tick;
-        }
-        else if (pressed) /* debounced display gesture, tally wraps with the consumer */
-        {
-            core_displayPressMs = core_pressedTick * BMS_CORE_TICK_MS;
-            core_buttonPresses++;
-        }
-    }
-
-    if (!pressed && !core_pressed && tick - core_buttonChangeTick >= 3u)
-    {
-        core_sleepPress = false;
-    }
-
-    if (!core_pressed || core_sleepPress) /* wake holds cannot confirm configuration */
-    {
-        core_buttonSeconds = 0;
-    }
-    else if (core_buttonSeconds < UINT16_MAX) /* held: whole seconds, saturating at 16 bits */
-    {
-        uint32_t seconds = (tick - core_pressedTick) / 100u; /* 100 ticks per second */
-        core_buttonSeconds = seconds > UINT16_MAX ? UINT16_MAX : (uint16_t)seconds;
-    }
-}
-
-static volatile uint32_t core_peakSwiUs; /* longest SWI pass since start, us (telemetry 0xA7) */
-
-/* Seqlock: odd while the interrupt writes; a reader retries if it changed. */
-static volatile uint32_t core_seq;
-static volatile bool core_haveReading; /* at least one reading completed                  */
+static BmsCore_BalStage_t     BmsCore_eBalStage = BMSCORE_BAL_IDLE;
+static uint8_t                BmsCore_u8ActiveStartMv;
+static uint8_t                BmsCore_u8ActiveStopMv;
+static uint8_t                BmsCore_u8PassiveStopMv;
+static bool                   BmsCore_bActiveEnabled;
+static uint32_t               BmsCore_u32BalCheckedTick;
 
 /*============================================================================*/
-/*                                 CONTEXTS                                   */
+/*                             BUTTON & ALERT                                 */
 /*============================================================================*/
 
-/* Given to the engine: its I2C callback and BLE task requests post the SWI. */
-static void Core_Wake(void)
-{
-    SwiP_post(&core_swi);
-}
-
-/* SW1 falling edge: wake the SWI (it samples the button on the 10 ms tick). */
-static void Core_ButtonEdge(uint_least8_t index)
-{
-    (void)index;          /* one button */
-    SwiP_post(&core_swi); /* the SWI samples it and keeps the 10 ms tick while it is down */
-}
-
-/* 10 ms ticks from the 64-bit ClockP system time (exact across standby). */
-static void Core_Advance(void)
-{
-    uint64_t elapsed = (ClockP_getSystemTicks64() - core_startTicks) / core_clockPeriod; /* whole 10 ms ticks */
-    uintptr_t key = HwiP_disable(); /* the pair is written together (ClockP interrupt and SWI) */
-
-    core_tick = (uint32_t)elapsed;                                                 /* low 32 bits  */
-    core_tickWraps = (uint8_t)(((elapsed >> 32) > 100u) ? 100u : (elapsed >> 32)); /* high bits     */
-    HwiP_restore(key);
-}
-
-/* ClockP callback (the ClockP interrupt): update the tick and wake the SWI.
- * The clock itself is only reprogrammed in the SWI, never in here. */
-static void Core_Tick(uintptr_t arg)
-{
-    (void)arg; /* no argument */
-
-    Core_Advance();
-    SwiP_post(&core_swi);
-}
-
-/* The 10 ms periodic tick (awake, or while the engine is busy). */
-static void Core_Periodic(void)
-{
-    ClockP_Handle clock = ClockP_handle(&core_clock);
-
-    if ((core_waiting == false) && (ClockP_isActive(clock) == true)) /* already ticking: nothing to change */
-    {
-        return;
-    }
-
-    ClockP_stop(clock); /* TI: change period/timeout only while stopped */
-    ClockP_setPeriod(clock, core_clockPeriod);
-    ClockP_setTimeout(clock, core_clockPeriod);
-    ClockP_start(clock);
-    core_waiting = false;
-}
-
-/* Low power: one timeout @p ticks (10 ms each) ahead, the MCU in standby until then. */
-static void Core_WaitTicks(uint32_t ticks)
-{
-    ClockP_Handle clock = ClockP_handle(&core_clock);
-
-    ClockP_stop(clock);
-    ClockP_setPeriod(clock, 0u);                        /* one-shot */
-    ClockP_setTimeout(clock, ticks * core_clockPeriod); /* 500 ticks = 5 s = 5 000 000 ClockP ticks */
-    ClockP_start(clock);
-    core_waiting = true;
-    core_waits++;
-}
-
-/*
- * ALERT is not used in low power: the 5 s readings see any fault, and the AFE
- * protects by itself. Parked (interrupt off, input buffer off, no pull) it
- * cannot wake the MCU (TI enables standby wake-up on input pins) and its
- * pull-up draws nothing while the AFE holds ALERT low. Restored on waking.
+/**
+ * @brief GPIO callback on falling ALERT edge while awake.
+ *
+ * @param[in] uIndex  GPIO pin index (unused).
  */
-static void Core_ParkAlert(bool park)
+static void BmsCore_AlertEdgeIsr(uint_least8_t uIndex)
 {
-    if (park == core_alertParked) /* already as asked */
+    (void)uIndex;
+
+    if (BmsCore_u32AlertEdges < UINT32_MAX)
+    {
+        BmsCore_u32AlertEdges++;
+    }
+}
+
+/**
+ * @brief GPIO callback on falling SW1 edge to wake the BMS SWI from standby.
+ *
+ * @param[in] uIndex  GPIO pin index (unused).
+ */
+static void BmsCore_ButtonEdgeIsr(uint_least8_t uIndex)
+{
+    (void)uIndex;
+    SwiP_post(&BmsCore_stSwi);
+}
+
+/**
+ * @brief Handle a debounced SW1 press: classify as Sleep wake or display gesture.
+ *
+ * @param[in] u32Tick  Current 10 ms tick count.
+ */
+static void BmsCore_OnButtonPressed(uint32_t u32Tick)
+{
+    /* Anchor hold timer at the first bounce-free low edge. */
+    BmsCore_u32BtnPressedTick = BmsCore_u32BtnChangeTick;
+
+    /* While in chart Sleep, isolate SW1 as a pure wakeup/telemetry burst gesture. */
+    if (BmsChart_InSleep() == true)
+    {
+        BmsCore_bWakePending = true;
+        BmsCore_u32WakeTick  = u32Tick;
+        BmsCore_eBtnState    = BMSCORE_BTN_WAKE_HOLD;
+        return;
+    }
+
+    /* Otherwise record an interactive press for the UART2 SOC display. */
+    BmsCore_u32DisplayPressMs = BmsCore_u32BtnPressedTick * BMS_CORE_TICK_MS;
+    if (BmsCore_u32ButtonPresses < UINT32_MAX)
+    {
+        BmsCore_u32ButtonPresses++;
+    }
+    BmsCore_eBtnState = BMSCORE_BTN_DISPLAY_HOLD;
+}
+
+/**
+ * @brief Advance the SW1 debounce and wake/display state machine each 10 ms tick.
+ *
+ * @param[in] u32Tick  Current 10 ms tick count.
+ */
+static void BmsCore_StepButtonSm(uint32_t u32Tick)
+{
+    /* Sample active-low SW1 GPIO and restart debounce timer whenever pin state toggles. */
+    bool bPressed = (GPIO_read(CONFIG_GPIO_PUSH_IN) == 0u);
+    bool bStable;
+
+    if (bPressed != BmsCore_bRawPressed)
+    {
+        BmsCore_bRawPressed      = bPressed;
+        BmsCore_u32BtnChangeTick = u32Tick;
+    }
+
+    /* Require >= 30 ms (3 ticks) of unchanged level before acting on an edge. */
+    bStable = ((u32Tick - BmsCore_u32BtnChangeTick) >= BMS_CORE_BTN_DEBOUNCE_TK);
+
+    switch (BmsCore_eBtnState)
+    {
+        case BMSCORE_BTN_IDLE:
+            /* Wait in IDLE with hold timer zeroed until a press is seen (debounced or starting). */
+            BmsCore_u16ButtonSeconds = 0u;
+            if ((bPressed == true) && (bStable == true))
+            {
+                BmsCore_OnButtonPressed(u32Tick);
+            }
+            else if (bPressed == true)
+            {
+                BmsCore_eBtnState = BMSCORE_BTN_DEBOUNCE;
+            }
+            break;
+
+        case BMSCORE_BTN_DEBOUNCE:
+            /* Reject transient glitches on release; promote stable low holds to active press. */
+            if (bStable == false)
+            {
+                break;
+            }
+            if (bPressed == false)
+            {
+                BmsCore_eBtnState = BMSCORE_BTN_IDLE;
+                break;
+            }
+            BmsCore_OnButtonPressed(u32Tick);
+            break;
+
+        case BMSCORE_BTN_WAKE_HOLD:
+            /* Wake holds never count toward configuration confirmation or display presses. */
+            BmsCore_u16ButtonSeconds = 0u;
+            if ((bPressed == false) && (bStable == true))
+            {
+                BmsCore_eBtnState = BMSCORE_BTN_IDLE;
+            }
+            break;
+
+        case BMSCORE_BTN_DISPLAY_HOLD:
+        default:
+            /* Clear hold counter on release; otherwise expose elapsed whole seconds for config/cycle reset. */
+            if ((bPressed == false) && (bStable == true))
+            {
+                BmsCore_u16ButtonSeconds = 0u;
+                BmsCore_eBtnState = BMSCORE_BTN_IDLE;
+                break;
+            }
+            {
+                uint32_t u32HeldS = (u32Tick - BmsCore_u32BtnPressedTick) / BMS_CORE_TICKS_PER_SEC;
+                BmsCore_u16ButtonSeconds = (u32HeldS > UINT16_MAX) ? UINT16_MAX : (uint16_t)u32HeldS;
+            }
+            break;
+    }
+}
+
+/*============================================================================*/
+/*                              CLOCK & STANDBY                               */
+/*============================================================================*/
+
+/**
+ * @brief SWI wake callback passed to the BQ76952 driver and I2C completions.
+ */
+static void BmsCore_WakeSwi(void)
+{
+    SwiP_post(&BmsCore_stSwi);
+}
+
+/**
+ * @brief Update the wrap-safe 10 ms tick counter from the 64-bit RTC-backed ClockP time.
+ */
+static void BmsCore_AdvanceTick(void)
+{
+    /* Compute exact 10 ms ticks elapsed from 64-bit RTC-backed ClockP monotonic time. */
+    uint64_t u64Elapsed = (ClockP_getSystemTicks64() - BmsCore_u64StartTicks) / BmsCore_u32ClockPeriod;
+    uint32_t u32Wraps   = (uint32_t)(u64Elapsed >> 32);
+    /* Atomically update split wrap + low-32-bit tick words for task-context readers. */
+    uintptr_t uKey      = HwiP_disable();
+
+    BmsCore_u32Tick     = (uint32_t)u64Elapsed;
+    BmsCore_u8TickWraps = (u32Wraps > 100u) ? 100u : (uint8_t)u32Wraps;
+    HwiP_restore(uKey);
+}
+
+/**
+ * @brief ClockP timer interrupt: advances tick count and schedules the BMS SWI.
+ *
+ * @param[in] uArg  Unused ClockP argument.
+ */
+static void BmsCore_ClockIsr(uintptr_t uArg)
+{
+    (void)uArg;
+    BmsCore_AdvanceTick();
+    SwiP_post(&BmsCore_stSwi);
+}
+
+/**
+ * @brief Arm the periodic 10 ms ClockP tick for awake operation.
+ */
+static void BmsCore_StartPeriodicClock(void)
+{
+    ClockP_Handle hClock = ClockP_handle(&BmsCore_stClock);
+
+    /* Avoid stopping/restarting when 10 ms periodic mode is already running. */
+    if ((BmsCore_bWaiting == false) && (ClockP_isActive(hClock) == true))
     {
         return;
     }
 
-    if (park == true) /* entering low power */
-    {
-        GPIO_disableInt(CONFIG_GPIO_ALERT_IN);                 /* no callback            */
-        GPIO_setConfig(CONFIG_GPIO_ALERT_IN, GPIO_CFG_NO_DIR); /* buffer off, no pull    */
-    }
-    else /* awake again */
-    {
-        GPIO_setConfig(CONFIG_GPIO_ALERT_IN, core_alertConfig); /* SysConfig: pull-up, falling edge */
-        GPIO_clearInt(CONFIG_GPIO_ALERT_IN);                    /* drop a stale edge                 */
-        GPIO_enableInt(CONFIG_GPIO_ALERT_IN);
-    }
-
-    core_alertParked = park;
+    /* Reprogram ClockP for continuous 10 ms ticks during active BMS/I2C/SW1 phases. */
+    ClockP_stop(hClock);
+    ClockP_setPeriod(hClock, BmsCore_u32ClockPeriod);
+    ClockP_setTimeout(hClock, BmsCore_u32ClockPeriod);
+    ClockP_start(hClock);
+    BmsCore_bWaiting = false;
 }
 
-/* After each engine step: keep the 10 ms tick, or sleep to the next reading. */
-static void Core_PlanClock(void)
+/**
+ * @brief Arm a one-shot ClockP timeout for @p u32Ticks (10 ms each) so MCU enters standby.
+ *
+ * @param[in] u32Ticks  Number of 10 ms ticks until next AFE cycle.
+ */
+static void BmsCore_WaitTicks(uint32_t u32Ticks)
 {
-    uint32_t idle = BmsAfe_IdleTicks(core_tick);                           /* 0 = engine busy now   */
-    bool buttonUp = (core_rawPressed == false) && (core_pressed == false); /* SW1 needs 10 ms sampling */
+    ClockP_Handle hClock = ClockP_handle(&BmsCore_stClock);
+    /* Prevent 32-bit ClockP tick multiplication overflow on very long idle waits. */
+    uint32_t u32MaxTicks = UINT32_MAX / BmsCore_u32ClockPeriod;
+    uint32_t u32Capped   = (u32Ticks > u32MaxTicks) ? u32MaxTicks : u32Ticks;
 
-    Core_ParkAlert(BmsAfe_LowPower()); /* ALERT only while awake */
+    /* Switch ClockP to single one-shot alarm (period = 0) so CC2340 sleeps between AFE scans. */
+    ClockP_stop(hClock);
+    ClockP_setPeriod(hClock, 0u);
+    ClockP_setTimeout(hClock, u32Capped * BmsCore_u32ClockPeriod);
+    ClockP_start(hClock);
+    BmsCore_bWaiting = true;
 
-    if ((BmsAfe_LowPower() == true) && (idle >= BMS_CORE_MIN_WAIT) && (buttonUp == true))
+    if (BmsCore_u32Waits < UINT32_MAX)
     {
-        Core_WaitTicks(idle); /* sleep to the next reading */
+        BmsCore_u32Waits++;
+    }
+}
+
+/**
+ * @brief Park or restore the ALERT input pin for low-power standby operation.
+ *
+ * @param[in] bPark  True to disable buffer/pull during Sleep; false to restore interrupt.
+ */
+static void BmsCore_ParkAlert(bool bPark)
+{
+    /* Skip reconfiguration when pin state already matches target mode. */
+    if (bPark == BmsCore_bAlertParked)
+    {
+        return;
+    }
+
+    /* Park high-Z in low power so ALERT edges cannot wake standby; restore SysConfig pull/IRQ when awake. */
+    if (bPark == true)
+    {
+        GPIO_disableInt(CONFIG_GPIO_ALERT_IN);
+        GPIO_setConfig(CONFIG_GPIO_ALERT_IN, GPIO_CFG_NO_DIR);
     }
     else
     {
-        Core_Periodic(); /* awake, engine busy, or SW1 down */
+        GPIO_setConfig(CONFIG_GPIO_ALERT_IN, BmsCore_u32AlertConfig);
+        GPIO_clearInt(CONFIG_GPIO_ALERT_IN);
+        GPIO_enableInt(CONFIG_GPIO_ALERT_IN);
     }
+
+    BmsCore_bAlertParked = bPark;
 }
 
-static bool chargeBlocked;
-static uint32_t storageDelayTicks, sleepStarted;
-static uint16_t storageTarget, balanceFloor;
-static bool timingStorage, storageDue;
-
-void BmsCore_SetStorage(uint32_t minutes, uint16_t target, uint16_t floor)
+/**
+ * @brief Plan the next ClockP wakeup interval (10 ms awake or one-shot standby wait).
+ */
+static void BmsCore_PlanClock(void)
 {
-    uintptr_t key = HwiP_disable();
-    storageDelayTicks = minutes * 6000u; /* 10 ms ticks; validated maximum is one year */
-    storageTarget = target;
-    balanceFloor = floor;
-    timingStorage = storageDue = false;
-    HwiP_restore(key);
+    uint32_t u32IdleTicks = BmsAfe_IdleTicks(BmsCore_u32Tick);
+    bool     bButtonUp    = (BmsCore_bRawPressed == false) && (BmsCore_eBtnState == BMSCORE_BTN_IDLE);
+    bool     bLowPower    = BmsAfe_LowPower();
+
+    /* Park/restore ALERT pin so autonomous interrupts cannot drain current or wake standby. */
+    BmsCore_ParkAlert(bLowPower);
+
+    /* Only switch to a long one-shot standby wait when idle, in 5 s low power, and SW1 is idle. */
+    if ((bLowPower == true) && (u32IdleTicks >= BMS_CORE_MIN_WAIT) && (bButtonUp == true))
+    {
+        BmsCore_WaitTicks(u32IdleTicks);
+        return;
+    }
+
+    /* Keep 10 ms periodic polling active for responsive AFE I2C steps and SW1 debounce. */
+    BmsCore_StartPeriodicClock();
 }
 
-static void Core_Storage(BmsAfe_Reading *sample, uint32_t tick)
+/*============================================================================*/
+/*                        STORAGE & BALANCING STATE MACHINE                   */
+/*============================================================================*/
+
+/**
+ * @brief Evaluate automatic Storage mode entry and set @p pstSample->storageActive.
+ *
+ * @param[in,out] pstSample  Current reading snapshot.
+ * @param[in]     u32Tick    Current 10 ms tick.
+ */
+static void BmsCore_EvalStorage(BmsAfe_Reading *pstSample, uint32_t u32Tick)
 {
-    bool eligible = storageDelayTicks && sample->model.sampleValid &&
-                    sample->model.batteryState == 11u && !core_connected && !core_wakePending;
-    if (!eligible)
+    /* Automatic Storage requires delay > 0, valid model, chart in SLEEP (11), disconnected, no SW1 wake. */
+    bool bEligible = (BmsCore_u32StorageDelayTicks != 0u) &&
+                     (pstSample->model.sampleValid == true) &&
+                     (pstSample->model.batteryState == BMS_CORE_CHART_SLEEP) &&
+                     (BmsCore_bConnected == false) &&
+                     (BmsCore_bWakePending == false);
+    uint8_t u8Ch;
+
+    pstSample->storageActive = false;
+
+    /* Reset storage timer cleanly whenever any precondition drops out. */
+    if (bEligible == false)
     {
-        timingStorage = storageDue = false;
-    }
-    else if (!timingStorage)
-    {
-        sleepStarted = tick;
-        timingStorage = true;
-    }
-    else if (tick - sleepStarted >= storageDelayTicks)
-    {
-        storageDue = true;
+        BmsCore_bTimingStorage = false;
+        BmsCore_bStorageDue    = false;
+        return;
     }
 
-    int16_t threshold = storageTarget > balanceFloor ? storageTarget : balanceFloor;
-    uint16_t mask = 0u;
-    uint16_t excluded = 0u;
-    if (storageDue)
+    /* Latch Sleep start timestamp, then arm bStorageDue once autoStorageMinutes elapses. */
+    if (BmsCore_bTimingStorage == false)
     {
-        /* Falcon storage policy: pick the highest two non-neighbouring cells above target.
-         * Exclude adjacent pack cells too when unused VC inputs separate their taps. */
-        for (unsigned pass = 0; pass < 2u; ++pass)
+        BmsCore_u32SleepStartedTick = u32Tick;
+        BmsCore_bTimingStorage      = true;
+    }
+    else if ((u32Tick - BmsCore_u32SleepStartedTick) >= BmsCore_u32StorageDelayTicks)
+    {
+        BmsCore_bStorageDue = true;
+    }
+
+    if (BmsCore_bStorageDue == false)
+    {
+        return;
+    }
+
+    /* Assert storageActive if any populated cell exceeds both storageMv and balance floor. */
+    for (u8Ch = 0u; u8Ch < BMS_AFE_CHANNELS; u8Ch++)
+    {
+        bool bUsed = (pstSample->cellMap & (1u << u8Ch)) != 0u;
+        if ((bUsed == true) &&
+            (pstSample->channelMv[u8Ch] > (int16_t)BmsCore_u16StorageTargetMv) &&
+            (pstSample->channelMv[u8Ch] > (int16_t)BmsCore_u16BalanceFloorMv))
         {
-            int best = -1;
-            int16_t highest = threshold;
-            for (unsigned i = 0; i < BMS_AFE_CHANNELS; ++i)
+            pstSample->storageActive = true;
+            return;
+        }
+    }
+}
+
+/**
+ * @brief Exclude adjacent populated cell channels around @p u8BestCh per TRM 10.1 / SLUAA81.
+ *
+ * @param[in]     u16CellMap    Populated VC channel bitmask.
+ * @param[in]     u8BestCh      Selected channel index.
+ * @param[in,out] pu16Excluded  Exclusion bitmask updated with @p u8BestCh and its neighbors.
+ */
+static void BmsCore_ExcludeNeighbors(uint16_t u16CellMap, uint8_t u8BestCh, uint16_t *pu16Excluded)
+{
+    int16_t s16Idx;
+    uint16_t u16Bit = (uint16_t)(1u << u8BestCh);
+
+    /* Exclude selected cell itself so it is not picked twice. */
+    *pu16Excluded |= u16Bit;
+
+    /* Walk down to find and exclude immediate populated lower neighbor (skips shorted VC13/14). */
+    for (s16Idx = (int16_t)u8BestCh - 1; s16Idx >= 0; s16Idx--)
+    {
+        if ((u16CellMap & (uint16_t)(1u << (uint8_t)s16Idx)) != 0u)
+        {
+            *pu16Excluded |= (uint16_t)(1u << (uint8_t)s16Idx);
+            break;
+        }
+    }
+
+    /* Walk up to find and exclude immediate populated upper neighbor. */
+    for (s16Idx = (int16_t)u8BestCh + 1; s16Idx < (int16_t)BMS_AFE_CHANNELS; s16Idx++)
+    {
+        if ((u16CellMap & (uint16_t)(1u << (uint8_t)s16Idx)) != 0u)
+        {
+            *pu16Excluded |= (uint16_t)(1u << (uint8_t)s16Idx);
+            break;
+        }
+    }
+}
+
+/**
+ * @brief Select up to two highest non-adjacent populated cells above @p s16ThresholdMv.
+ *
+ * Follows BQ76952 TRM Section 10.1 and TI SLUAA81 non-adjacent channel dissipation limits.
+ *
+ * @param[in] pstSample       Current AFE reading snapshot.
+ * @param[in] s16ThresholdMv  Minimum cell voltage (mV) required to balance.
+ *
+ * @return 16-bit VC channel bitmask for CB_ACTIVE_CELLS (0x0083).
+ */
+static uint16_t BmsCore_SelectPassiveMask(const BmsAfe_Reading *pstSample, int16_t s16ThresholdMv)
+{
+    uint16_t u16Mask     = 0u;
+    uint16_t u16Excluded = 0u;
+    uint8_t  u8Pass;
+
+    /* Pick up to two highest cells per TRM 10.1 / SLUAA81 thermal dissipation rules. */
+    for (u8Pass = 0u; u8Pass < BMS_CORE_MAX_PASSIVE_CELLS; u8Pass++)
+    {
+        int8_t  s8BestCh     = -1;
+        int16_t s16HighestMv = s16ThresholdMv;
+        uint8_t u8Ch;
+
+        /* Scan only populated, unexcluded VC channels strictly above threshold. */
+        for (u8Ch = 0u; u8Ch < BMS_AFE_CHANNELS; u8Ch++)
+        {
+            uint16_t u16Bit = (uint16_t)(1u << u8Ch);
+            bool bCandidate = ((pstSample->cellMap & (uint16_t)(~u16Excluded) & u16Bit) != 0u);
+
+            if ((bCandidate == true) && (pstSample->channelMv[u8Ch] > s16HighestMv))
             {
-                if ((sample->cellMap & ~excluded & (1u << i)) && sample->channelMv[i] > highest)
+                s16HighestMv = pstSample->channelMv[u8Ch];
+                s8BestCh     = (int8_t)u8Ch;
+            }
+        }
+
+        if (s8BestCh < 0)
+        {
+            break;
+        }
+
+        /* Add chosen channel and mask out adjacent populated channels on the next pass. */
+        u16Mask |= (uint16_t)(1u << (uint8_t)s8BestCh);
+        BmsCore_ExcludeNeighbors(pstSample->cellMap, (uint8_t)s8BestCh, &u16Excluded);
+    }
+
+    return u16Mask;
+}
+
+/**
+ * @brief Drive or inhibit the external active-balancer enable GPIO (DIO10).
+ *
+ * @param[in] bEnable  True to assert active balancer enable (only if fitted).
+ */
+static void BmsCore_SetActiveEnable(bool bEnable)
+{
+    /* Avoid redundant GPIO writes when enable state has not transitioned. */
+    if (bEnable == BmsCore_bActiveEnabled)
+    {
+        return;
+    }
+
+    /* Drive external active-balancer enable only on fitted hardware variants. */
+#if BMS_ACTIVE_BALANCER_FITTED
+    GPIO_write(CONFIG_GPIO_CELL_EN, bEnable ? 1u : 0u);
+#endif
+    BmsCore_bActiveEnabled = bEnable;
+}
+
+/**
+ * @brief Immediately stop all active and passive cell balancing.
+ */
+static void BmsCore_StopBalance(void)
+{
+    BmsCore_SetActiveEnable(false);
+    BmsCore_eBalStage = BMSCORE_BAL_IDLE;
+    BmsAfe_RequestBalance(0u);
+}
+
+/**
+ * @brief Validate pack safety and cell extrema prior to cell balancing.
+ *
+ * @param[in]  pstSample  Current AFE reading snapshot.
+ * @param[out] ps16MinMv  Minimum populated cell voltage (mV).
+ * @param[out] ps16MaxMv  Maximum populated cell voltage (mV).
+ *
+ * @return true if balancing conditions are safe and cell bounds are valid.
+ */
+static bool BmsCore_IsBalanceSafe(const BmsAfe_Reading *pstSample, int16_t *ps16MinMv, int16_t *ps16MaxMv)
+{
+    bool    bAwake;
+    int16_t s16Min = INT16_MAX;
+    int16_t s16Max = 0;
+    uint8_t u8Ch;
+
+    /* Only run balancing when awake in Standby/Charge (or active Storage), with verified AFE
+     * configuration, valid TS1 temperature within 10..60 C, and zero active safety faults. */
+    bAwake = (BmsAfe_LowPower() == false) &&
+             ((pstSample->model.batteryState == BMS_CORE_CHART_STANDBY) ||
+              (pstSample->model.batteryState == BMS_CORE_CHART_CHARGE));
+
+    if (((bAwake == false) && (pstSample->storageActive == false)) ||
+        (pstSample->model.sampleValid == false) ||
+        (pstSample->cellMap == 0u) ||
+        ((pstSample->configFlags & BMS_AFE_CFG_VERIFIED) == 0u) ||
+        (pstSample->ntcMeasured == false) ||
+        (pstSample->ntcDc[0] <= BMS_CORE_BAL_MIN_TEMP_DC) ||
+        (pstSample->ntcDc[0] >= BMS_CORE_BAL_MAX_TEMP_DC) ||
+        (BmsCore_bChargeBlocked == true) ||
+        (pstSample->activeAfeFaults != 0u) ||
+        (pstSample->safety[1] != 0u) ||
+        (pstSample->safety[3] != 0u) ||
+        (pstSample->safety[5] != 0u))
+    {
+        return false;
+    }
+
+    /* Compute min/max across populated channels and abort on open wire or >= 4250 mV OV. */
+    for (u8Ch = 0u; u8Ch < BMS_AFE_CHANNELS; u8Ch++)
+    {
+        int16_t s16Mv;
+
+        if ((pstSample->cellMap & (1u << u8Ch)) == 0u)
+        {
+            continue;
+        }
+
+        s16Mv = pstSample->channelMv[u8Ch];
+        if ((s16Mv <= 0) || (s16Mv >= BMS_CORE_BAL_MAX_CELL_MV))
+        {
+            return false;
+        }
+
+        s16Min = (s16Mv < s16Min) ? s16Mv : s16Min;
+        s16Max = (s16Mv > s16Max) ? s16Mv : s16Max;
+    }
+
+    /* Guard against empty/corrupt bounds before publishing min/max out parameters. */
+    if (s16Max < s16Min)
+    {
+        return false;
+    }
+
+    *ps16MinMv = s16Min;
+    *ps16MaxMv = s16Max;
+    return true;
+}
+
+/**
+ * @brief Step the Storage passive and staged Active/Passive balancing state machine.
+ *
+ * @param[in] pstSample  Current AFE reading snapshot.
+ * @param[in] u32Tick    Current 10 ms tick.
+ */
+static void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstSample, uint32_t u32Tick)
+{
+    int16_t  s16MinMv = 0;
+    int16_t  s16MaxMv = 0;
+    uint16_t u16DeltaMv;
+
+    BmsCore_u32BalCheckedTick = u32Tick;
+
+    /* Immediately halt both active and passive balancers if any safety gate fails. */
+    if (BmsCore_IsBalanceSafe(pstSample, &s16MinMv, &s16MaxMv) == false)
+    {
+        BmsCore_StopBalance();
+        return;
+    }
+
+    /* Storage mode overrides normal balancing using the slow sleep target voltage. */
+    if (pstSample->storageActive == true)
+    {
+        int16_t s16Target = (BmsCore_u16StorageTargetMv > BmsCore_u16BalanceFloorMv)
+                                ? (int16_t)BmsCore_u16StorageTargetMv
+                                : (int16_t)BmsCore_u16BalanceFloorMv;
+        BmsCore_SetActiveEnable(false);
+        BmsCore_eBalStage = BMSCORE_BAL_IDLE;
+        BmsAfe_RequestBalance(BmsCore_SelectPassiveMask(pstSample, s16Target));
+        return;
+    }
+
+    /* Require valid monotonic thresholds and floor voltage above minimum threshold. */
+    if (!BMS_ACTIVE_BALANCER_FITTED ||
+        (s16MinMv <= (int16_t)BmsCore_u16BalanceFloorMv) ||
+        (BmsCore_u8PassiveStopMv == 0u) ||
+        (BmsCore_u8ActiveStartMv <= BmsCore_u8ActiveStopMv) ||
+        (BmsCore_u8ActiveStopMv <= BmsCore_u8PassiveStopMv))
+    {
+        BmsCore_StopBalance();
+        return;
+    }
+
+    u16DeltaMv = (uint16_t)((int32_t)s16MaxMv - (int32_t)s16MinMv);
+
+    /* Step Active (high delta) -> Passive (medium delta) -> Idle (converged) state machine. */
+    switch (BmsCore_eBalStage)
+    {
+        case BMSCORE_BAL_ACTIVE:
+            /* Drop from Active to Passive trickle once cell spread converges to activeStopMv. */
+            if (u16DeltaMv <= BmsCore_u8ActiveStopMv)
+            {
+                BmsCore_SetActiveEnable(false);
+                BmsCore_eBalStage = BMSCORE_BAL_PASSIVE;
+            }
+            break;
+
+        case BMSCORE_BAL_PASSIVE:
+            /* Return to Active only after confirming the passive FETs are completely off. */
+            if (u16DeltaMv >= BmsCore_u8ActiveStartMv)
+            {
+                BmsAfe_RequestBalance(0u);
+                BmsCore_eBalStage = BMSCORE_BAL_IDLE;
+                if (BmsAfe_PassiveOff() == true)
                 {
-                    highest = sample->channelMv[i];
-                    best = (int)i;
+                    BmsCore_eBalStage = BMSCORE_BAL_ACTIVE;
                 }
             }
-            if (best < 0) break;
-            uint16_t bit = (uint16_t)(1u << best);
-            mask |= bit;
-            excluded |= bit;
-            for (int i = best - 1; i >= 0; --i)
-                if (sample->cellMap & (1u << i)) { excluded |= 1u << i; break; }
-            for (unsigned i = best + 1; i < BMS_AFE_CHANNELS; ++i)
-                if (sample->cellMap & (1u << i)) { excluded |= 1u << i; break; }
-        }
+            else if (u16DeltaMv <= BmsCore_u8PassiveStopMv)
+            {
+                BmsCore_eBalStage = BMSCORE_BAL_IDLE;
+            }
+            break;
+
+        case BMSCORE_BAL_IDLE:
+        default:
+            /* Enter Active stage when spread reaches activeStartMv and passive is off. */
+            if (u16DeltaMv >= BmsCore_u8ActiveStartMv)
+            {
+                BmsAfe_RequestBalance(0u);
+                if (BmsAfe_PassiveOff() == true)
+                {
+                    BmsCore_eBalStage = BMSCORE_BAL_ACTIVE;
+                }
+            }
+            break;
     }
-    if (mask) sample->model.batteryState = 12u;
-    BmsAfe_RequestBalance(chargeBlocked ? 0u : mask);
+
+    /* Drive GPIO active enable or update BQ76952 CB_ACTIVE_CELLS bitmask cleanly. */
+    BmsCore_SetActiveEnable(BmsCore_eBalStage == BMSCORE_BAL_ACTIVE);
+    BmsAfe_RequestBalance((BmsCore_eBalStage == BMSCORE_BAL_PASSIVE)
+                              ? BmsCore_SelectPassiveMask(pstSample, (int16_t)(s16MinMv + (int16_t)BmsCore_u8PassiveStopMv))
+                              : 0u);
 }
 
-/* Run at cell-burst completion, before the slower temperature and status reads. */
-static void Core_CellsReady(BmsAfe_Reading *sample, uint32_t tick)
+/*============================================================================*/
+/*                        DIO23 CHARGE PROTECTION                             */
+/*============================================================================*/
+
+/**
+ * @brief Apply combined manual request and protection block to DIO23 (CONFIG_GPIO_MOS_SW).
+ */
+static void BmsCore_ApplyCharge(void)
 {
-    uint32_t period = BmsAfe_LowPower() ? BMS_CORE_LP_PERIOD_TICKS : BMS_CORE_PERIOD_TICKS;
-    BmsModels_Step(sample->channelMv, sample->cellMap, tick, period, core_connected,
-                   core_wakePending ? 1u : core_buttonSeconds, &sample->model);
-    Core_Storage(sample, tick);
-    core_wakePending = core_wakePending && BmsChart_InSleep();
+    BmsCore_bChargeHigh = (BmsCore_bChargeRequested == true) && (BmsCore_bChargeBlocked == false);
+    GPIO_write(CONFIG_GPIO_MOS_SW, BmsCore_bChargeHigh ? 1u : 0u);
 }
 
-static bool chargeRequested = true;
-static volatile bool chargeHigh = true; /* Matches the SysConfig startup level. */
-
-static void Core_ApplyCharge(void)
+/**
+ * @brief Evaluate cell overvoltage hysteresis (>= 4250 mV trip, <= 4210 mV recover).
+ *
+ * @param[in] pstReading  Latest AFE snapshot.
+ * @param[in] bCellsValid True if all mapped cells returned positive voltages.
+ * @param[in] s16HighestMv Highest mapped cell voltage in mV.
+ */
+static void BmsCore_EvalOvFault(bool bCellsValid, int16_t s16HighestMv)
 {
-    chargeHigh = chargeRequested && !chargeBlocked;
-    GPIO_write(CONFIG_GPIO_MOS_SW, chargeHigh);
-}
-
-void BmsCore_RequestCharge(bool allow)
-{
-    uintptr_t key = HwiP_disable();
-    chargeRequested = allow;
-    Core_ApplyCharge();
-    HwiP_restore(key);
-}
-
-bool BmsCore_ChargeHigh(void)
-{
-    return chargeHigh;
-}
-
-static void Core_CheckCharge(const BmsAfe_Reading *r)
-{
-    static bool overVoltage;
-    static bool hot, cold;
-    int16_t highest = 0;
-    bool valid = r->cellMap != 0u && r->ntcMeasured;
-
-    for (unsigned i = 0; i < BMS_AFE_CHANNELS; ++i)
+    if (s16HighestMv >= BMS_CORE_OV_TRIP_MV)
     {
-        if (r->cellMap & (1u << i))
+        BmsCore_bFaultOv = true;
+        return;
+    }
+
+    if ((bCellsValid == true) && (s16HighestMv <= BMS_CORE_OV_RECOVER_MV))
+    {
+        BmsCore_bFaultOv = false;
+    }
+}
+
+/**
+ * @brief Evaluate TS1 hot/cold charge cutoff hysteresis; open/short holds state.
+ *
+ * @param[in] pstReading  Latest AFE snapshot.
+ */
+static void BmsCore_EvalTs1Faults(const BmsAfe_Reading *pstReading)
+{
+    int16_t s16Ts1Dc = pstReading->ntcDc[0];
+
+    /* Hold previous hot/cold fault states when TS1 is unmeasured or open/shorted. */
+    if ((pstReading->ntcMeasured == false) ||
+        (s16Ts1Dc <= BMS_CORE_TS1_MIN_VALID_DC) ||
+        (s16Ts1Dc >= BMS_CORE_TS1_MAX_VALID_DC))
+    {
+        return;
+    }
+
+    /* Hysteresis loop for overtemperature: trip >= 60.0 C, clear <= 50.0 C. */
+    if (s16Ts1Dc >= BMS_CORE_OTC_TRIP_DC)
+    {
+        BmsCore_bFaultHot = true;
+    }
+    else if (s16Ts1Dc <= BMS_CORE_OTC_RECOVER_DC)
+    {
+        BmsCore_bFaultHot = false;
+    }
+
+    /* Hysteresis loop for undertemperature: trip <= 10.0 C, clear >= 20.0 C. */
+    if (s16Ts1Dc <= BMS_CORE_UTC_TRIP_DC)
+    {
+        BmsCore_bFaultCold = true;
+    }
+    else if (s16Ts1Dc >= BMS_CORE_UTC_RECOVER_DC)
+    {
+        BmsCore_bFaultCold = false;
+    }
+}
+
+/**
+ * @brief Update DIO23 charge cutoff state from the latest completed AFE reading.
+ *
+ * DIO23 remains High from boot until an OV, TS1 hot/cold, or AFE OCC fault occurs.
+ *
+ * @param[in] pstReading  Latest completed AFE reading snapshot.
+ */
+static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading)
+{
+    int16_t s16HighestMv = 0;
+    bool    bValid       = (pstReading->cellMap != 0u) && (pstReading->ntcMeasured == true);
+    uint8_t u8Ch;
+
+    /* Find highest populated cell voltage and verify all active channels returned > 0 mV. */
+    for (u8Ch = 0u; u8Ch < BMS_AFE_CHANNELS; u8Ch++)
+    {
+        if ((pstReading->cellMap & (1u << u8Ch)) == 0u)
         {
-            if (r->channelMv[i] <= 0) valid = false;
-            if (r->channelMv[i] > highest) highest = r->channelMv[i];
+            continue;
+        }
+
+        if (pstReading->channelMv[u8Ch] <= 0)
+        {
+            bValid = false;
+        }
+
+        if (pstReading->channelMv[u8Ch] > s16HighestMv)
+        {
+            s16HighestMv = pstReading->channelMv[u8Ch];
         }
     }
-    if (highest >= 4250) overVoltage = true;
-    else if (valid && highest <= 4210) overVoltage = false;
-    /* TS1 is the only fitted charge thermistor. Open/short readings hold its state. */
-    int16_t ts1Dc = r->ntcDc[0];
-    if (r->ntcMeasured && ts1Dc > -450 && ts1Dc < 1400)
-    {
-        if (ts1Dc >= 600) hot = true;
-        else if (ts1Dc <= 500) hot = false;
-        if (ts1Dc <= 100) cold = true;
-        else if (ts1Dc >= 200) cold = false;
-    }
 
-    /* Safety Status A bit 4 is the AFE charge-overcurrent fault. */
-    chargeBlocked = (!valid && chargeBlocked) || overVoltage || hot || cold || (r->safety[1] & 0x10u);
-    Core_ApplyCharge();
+    /* Update latched overvoltage and TS1 hot/cold fault flags with hysteresis. */
+    BmsCore_EvalOvFault(bValid, s16HighestMv);
+    BmsCore_EvalTs1Faults(pstReading);
+
+    /* Keep charge path allowed (DIO23 High) unless OV, TS1 OT/UT, or AFE OCC triggers. */
+    BmsCore_bChargeBlocked = ((bValid == false) && (BmsCore_bChargeBlocked == true)) ||
+                             (BmsCore_bFaultOv == true) ||
+                             (BmsCore_bFaultHot == true) ||
+                             (BmsCore_bFaultCold == true) ||
+                             ((pstReading->safety[1] & BMS_CORE_AFE_SSA_OCC_BIT) != 0u);
+
+    BmsCore_ApplyCharge();
 }
 
-static void Core_Swi(uintptr_t arg0, uintptr_t arg1)
+/*============================================================================*/
+/*                              SWI EXECUTION                                 */
+/*============================================================================*/
+
+/**
+ * @brief Callback invoked by the AFE engine when the 32-byte cell burst completes.
+ *
+ * @param[in,out] pstSample  Reading being populated for this cycle.
+ * @param[in]     u32Tick    Current 10 ms tick.
+ */
+static void BmsCore_OnCellsReady(BmsAfe_Reading *pstSample, uint32_t u32Tick)
 {
-    uint32_t start = HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U); /* SysTimer, 1 us: duration of this pass */
-    uint32_t elapsed;                                      /* us spent in this pass                  */
-    bool wanted;                                           /* low power wanted after this reading   */
+    uint32_t u32Period = BmsAfe_LowPower() ? BMS_CORE_LP_PERIOD_TICKS : BMS_CORE_PERIOD_TICKS;
 
-    (void)arg0; /* SwiP arguments unused */
-    (void)arg1;
+    BmsModels_Step(pstSample->channelMv, pstSample->cellMap, u32Tick, u32Period, BmsCore_bConnected,
+                   BmsCore_bWakePending ? 1u : BmsCore_u16ButtonSeconds, &pstSample->model);
+    BmsCore_EvalStorage(pstSample, u32Tick);
+    BmsCore_bWakePending = (BmsCore_bWakePending == true) && (BmsChart_InSleep() == true);
+}
 
-    Core_Advance();               /* tick from the system time */
-   
-    Core_SampleButton(core_tick); /* SW1 every tick */
-    bool fastWake = core_wakePending && core_tick - core_wakeTick < 100u;
-   
-    core_seq++;                   /* odd: readers retry while the reading may change */
+/**
+ * @brief Priority-0 SWI handler: advances ticks, debounces SW1, steps AFE, and updates DIO23.
+ *
+ * @param[in] uArg0  Unused SwiP argument.
+ * @param[in] uArg1  Unused SwiP argument.
+ */
+static void BmsCore_SwiHandler(uintptr_t uArg0, uintptr_t uArg1)
+{
+    bool bFastWake;
+    bool bLowPowerWanted;
+
+    (void)uArg0;
+    (void)uArg1;
+
+    /* Advance 10 ms tick from RTC and evaluate SW1 debounce/wake state machine. */
+    BmsCore_AdvanceTick();
+    BmsCore_StepButtonSm(BmsCore_u32Tick);
+    bFastWake = (BmsCore_bWakePending == true) && ((BmsCore_u32Tick - BmsCore_u32WakeTick) < BMS_CORE_WAKE_FAST_TICKS);
+
+    /* Open seqlock odd guard before publishing any new AFE measurement snapshot. */
+    BmsCore_u32Seq++;
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
 
-    if (BmsAfe_Step(core_tick, Core_CellsReady) == true)
+    /* Advance non-blocking BQ76952 state machine; when a full cycle finishes, update charge & balance. */
+    if (BmsAfe_Step(BmsCore_u32Tick, BmsCore_OnCellsReady) == true)
     {
-        Core_CheckCharge(BmsAfe_Latest());
-        core_haveReading = true; /* GetReading may now copy */
+        const BmsAfe_Reading *pstLatest = BmsAfe_Latest();
 
-        /* Chart in Sleep (wrapper reads its output) and no central: low power,
-         * faults or not (user, 2026-12-03). Staying awake would drain a pack that
-         * may already be undervoltage; the AFE's own protections work in SLEEP,
-         * and the 5 s readings still log faults and flag them in advertising. */
-        wanted = BmsChart_InSleep() && !core_connected && !fastWake;
+        BmsCore_CheckCharge(pstLatest);
+        BmsCore_UpdateBalanceSm(pstLatest, BmsCore_u32Tick);
+        BmsCore_bHaveReading = true;
 
-        if (wanted != core_lowPowerWanted) /* changed: tell the engine (taken at its next cycle) */
+        /* Enter 5 s low-power polling only in chart Sleep with BLE disconnected and no recent wake. */
+        bLowPowerWanted = (BmsChart_InSleep() == true) && (BmsCore_bConnected == false) && (bFastWake == false);
+        if (bLowPowerWanted != BmsCore_bLowPowerWanted)
         {
-            core_lowPowerWanted = wanted;
-            BmsAfe_SetLowPower(wanted);
+            BmsCore_bLowPowerWanted = bLowPowerWanted;
+            BmsAfe_SetLowPower(bLowPowerWanted);
         }
     }
 
-    /* A connection or wake gesture requests an immediate measurement. */
-    if ((core_connected || fastWake) && core_lowPowerWanted)
+    /* Immediately exit 5 s low power if BLE connected or SW1 triggered a wake burst. */
+    if (((BmsCore_bConnected == true) || (bFastWake == true)) && (BmsCore_bLowPowerWanted == true))
     {
-        core_lowPowerWanted = false;
+        BmsCore_bLowPowerWanted = false;
         BmsAfe_SetLowPower(false);
     }
 
-    Core_PlanClock(); /* 10 ms tick or a one-shot to the next reading */
+    /* Failsafe: turn off active balancer if AFE readings stop arriving for > 3 cycles. */
+    if ((BmsCore_bActiveEnabled == true) &&
+        ((BmsCore_u32Tick - BmsCore_u32BalCheckedTick) > (3u * BMS_CORE_PERIOD_TICKS)))
+    {
+        BmsCore_StopBalance();
+    }
+
+    /* Reprogram ClockP for next 10 ms tick or deep one-shot standby wait. */
+    BmsCore_PlanClock();
 
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
-   
-    core_seq++; /* even: the reading is stable again */
-    elapsed = HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U) - start;
-
-    if (elapsed > core_peakSwiUs) /* keep the worst case (budget: 1 ms, docs/TIMING.md) */
-    {
-        core_peakSwiUs = elapsed;
-    }
+    BmsCore_u32Seq++;
 }
 
 /*============================================================================*/
 /*                                   API                                      */
 /*============================================================================*/
 
-bool BmsCore_Start(const BmsThresholds *thresholds)
+/**
+ * @brief Initialize GPIOs, open the AFE driver, and start the 10 ms RTC-backed ClockP tick.
+ */
+bool BmsCore_Start(const BmsThresholds *pstThresholds)
 {
-    SwiP_Params swiParams;     /* BMS software interrupt parameters   */
-    ClockP_Params clockParams; /* tick clock parameters               */
-    uint32_t tickUs;           /* us per ClockP tick (1 on CC23xx)    */
-    uint32_t period;           /* ClockP ticks per 10 ms              */
+    SwiP_Params   stSwiParams;
+    ClockP_Params stClockParams;
+    uint32_t      u32TickUs;
+    uint32_t      u32Period;
 
-    if (core_running == true) /* started already (BLE task retries) */
+    /* Guard against repeated initialization after startup. */
+    if (BmsCore_bRunning == true)
     {
         return true;
     }
 
-    /* ClockP ticks of TickPeriod us; 10 ms must be a whole number of them. */
-    tickUs = ClockP_getSystemTickPeriod();
-
-    if ((tickUs == 0u) || ((BMS_CORE_TICK_US % tickUs) != 0u)) /* 10 ms not representable */
+    /* Derive integer ClockP ticks per 10 ms core tick from DPL timer resolution. */
+    u32TickUs = ClockP_getSystemTickPeriod();
+    if ((u32TickUs == 0u) || ((BMS_CORE_TICK_US % u32TickUs) != 0u))
     {
         return false;
     }
 
-    period = BMS_CORE_TICK_US / tickUs;
-    core_clockPeriod = period;
-    core_startTicks = ClockP_getSystemTicks64(); /* tick 0 = now */
+    u32Period = BMS_CORE_TICK_US / u32TickUs;
+    BmsCore_u32ClockPeriod = u32Period;
+    BmsCore_u64StartTicks  = ClockP_getSystemTicks64();
 
-    SwiP_Params_init(&swiParams);
-    swiParams.priority = BMS_CORE_SWI_PRIORITY;
+    /* Construct priority-0 BMS SWI where AFE, DIO23 protection, models, and balancing execute. */
+    SwiP_Params_init(&stSwiParams);
+    stSwiParams.priority = BMS_CORE_SWI_PRIORITY;
 
-    if (SwiP_construct(&core_swi, Core_Swi, &swiParams) == NULL) /* static object: fails only on bad params */
+    if (SwiP_construct(&BmsCore_stSwi, BmsCore_SwiHandler, &stSwiParams) == NULL)
     {
         return false;
     }
 
-    ClockP_Params_init(&clockParams);
-    clockParams.period = period;   /* periodic 10 ms */
-    clockParams.startFlag = false; /* started below, once everything is set up */
+    /* Construct RTC-backed ClockP timer (initially stopped until GPIOs/AFE open). */
+    ClockP_Params_init(&stClockParams);
+    stClockParams.period    = u32Period;
+    stClockParams.startFlag = false;
 
-    if (ClockP_construct(&core_clock, Core_Tick, period, &clockParams) == NULL)
+    if (ClockP_construct(&BmsCore_stClock, BmsCore_ClockIsr, u32Period, &stClockParams) == NULL)
     {
-        SwiP_destruct(&core_swi);
-
+        SwiP_destruct(&BmsCore_stSwi);
         return false;
     }
 
-    GPIO_getConfig(CONFIG_GPIO_ALERT_IN, &core_alertConfig); /* kept to restore after low power */
-    GPIO_setCallback(CONFIG_GPIO_ALERT_IN, Core_AlertEdge);  /* ALERT: count falling edges       */
-  
+    /* Configure active balancer pin (if fitted) and preserve SysConfig ALERT settings for parking. */
+#if BMS_ACTIVE_BALANCER_FITTED
+    GPIO_setConfig(CONFIG_GPIO_CELL_EN, GPIO_CFG_OUTPUT | GPIO_CFG_OUT_LOW);
+#endif
+    GPIO_getConfig(CONFIG_GPIO_ALERT_IN, &BmsCore_u32AlertConfig);
+    GPIO_setCallback(CONFIG_GPIO_ALERT_IN, BmsCore_AlertEdgeIsr);
     GPIO_clearInt(CONFIG_GPIO_ALERT_IN);
     GPIO_enableInt(CONFIG_GPIO_ALERT_IN);
-  
-    GPIO_setCallback(CONFIG_GPIO_PUSH_IN, Core_ButtonEdge); /* SW1: wake the SWI */
+
+    /* Enable falling-edge SW1 interrupt to wake MCU from standby immediately on button press. */
+    GPIO_setCallback(CONFIG_GPIO_PUSH_IN, BmsCore_ButtonEdgeIsr);
     GPIO_clearInt(CONFIG_GPIO_PUSH_IN);
-  
     GPIO_enableInt(CONFIG_GPIO_PUSH_IN);
-    BmsAfe_SetWakeFn(Core_Wake);                   /* I2C completions post this SWI */
-    (void)BmsAfe_Open(CONFIG_I2C_BMS, thresholds); /* a failed open is retried via recovery */
 
-    ClockP_start(ClockP_handle(&core_clock)); /* first tick in 10 ms */
-    core_running = true;
+    /* Register SWI wake callback, open BQ76952 engine with thresholds, and start 10 ms tick. */
+    BmsAfe_SetWakeFn(BmsCore_WakeSwi);
+    (void)BmsAfe_Open(CONFIG_I2C_BMS, pstThresholds);
 
+    ClockP_start(ClockP_handle(&BmsCore_stClock));
+    BmsCore_bRunning = true;
     return true;
 }
 
-bool BmsCore_GetReading(BmsAfe_Reading *out)
+/**
+ * @brief Configure staged active/passive balancing delta thresholds in millivolts.
+ */
+void BmsCore_SetBalanceThresholds(uint8_t u8ActiveStartMv, uint8_t u8ActiveStopMv, uint8_t u8PassiveStopMv)
 {
-    uint32_t before; /* sequence before the copy */
-    uint8_t tries;   /* bounded retries          */
+    /* Stop ongoing balancing atomically with IRQs off before replacing staged delta limits. */
+    uintptr_t uKey = HwiP_disable();
 
-    if ((out == NULL) || (core_haveReading == false)) /* nothing to copy yet */
+    BmsCore_StopBalance();
+    BmsCore_u8ActiveStartMv = u8ActiveStartMv;
+    BmsCore_u8ActiveStopMv  = u8ActiveStopMv;
+    BmsCore_u8PassiveStopMv = u8PassiveStopMv;
+    HwiP_restore(uKey);
+}
+
+/**
+ * @brief Configure automatic Storage mode delay and passive bleed voltage limits.
+ */
+void BmsCore_SetStorage(uint32_t u32Minutes, uint16_t u16TargetMv, uint16_t u16FloorMv)
+{
+    /* Clamp delay minutes so conversion to 10 ms ticks cannot overflow uint32_t. */
+    uint32_t  u32MaxMin = UINT32_MAX / BMS_CORE_TICKS_PER_MIN;
+    uint32_t  u32SafeMin = (u32Minutes > u32MaxMin) ? u32MaxMin : u32Minutes;
+    uintptr_t uKey = HwiP_disable();
+
+    /* Reset pending storage timer whenever user commits new delay or target voltages. */
+    BmsCore_u32StorageDelayTicks = u32SafeMin * BMS_CORE_TICKS_PER_MIN;
+    BmsCore_u16StorageTargetMv   = u16TargetMv;
+    BmsCore_u16BalanceFloorMv    = u16FloorMv;
+    BmsCore_bTimingStorage       = false;
+    BmsCore_bStorageDue          = false;
+    HwiP_restore(uKey);
+}
+
+/**
+ * @brief Set manual BLE charge-enable request (DIO23 remains gated by active faults).
+ */
+void BmsCore_RequestCharge(bool bAllow)
+{
+    uintptr_t uKey = HwiP_disable();
+
+    BmsCore_bChargeRequested = bAllow;
+    
+    BmsCore_ApplyCharge();
+    HwiP_restore(uKey);
+}
+
+/**
+ * @brief Read current commanded DIO23 charge MOSFET level.
+ */
+bool BmsCore_ChargeHigh(void)
+{
+    return BmsCore_bChargeHigh;
+}
+
+/**
+ * @brief Copy the latest completed AFE reading snapshot using a lock-free seqlock.
+ */
+bool BmsCore_GetReading(BmsAfe_Reading *pstOut)
+{
+    uint32_t u32Before;
+    uint8_t  u8Try;
+
+    /* Reject null buffer or requests before the first AFE cycle publishes. */
+    if ((pstOut == NULL) || (BmsCore_bHaveReading == false))
     {
         return false;
     }
 
-    for (tries = 0u; tries < BMS_CORE_READ_TRIES; tries++)
+    /* Lock-free seqlock retry: copy snapshot only while SWI is not mutating it (even seq). */
+    for (u8Try = 0u; u8Try < BMS_CORE_READ_TRIES; u8Try++)
     {
-        before = core_seq;
-
-        if ((before & 1u) == 0u) /* even: the SWI is not writing right now */
+        u32Before = BmsCore_u32Seq;
+        if ((u32Before & 1u) != 0u)
         {
-            __atomic_signal_fence(__ATOMIC_SEQ_CST);
-            *out = *BmsAfe_Latest(); /* whole reading */
-            __atomic_signal_fence(__ATOMIC_SEQ_CST);
+            continue;
+        }
 
-            if (core_seq == before) /* unchanged during the copy: consistent */
-            {
-                return true;
-            }
+        __atomic_signal_fence(__ATOMIC_SEQ_CST);
+        *pstOut = *BmsAfe_Latest();
+        __atomic_signal_fence(__ATOMIC_SEQ_CST);
+
+        /* Succeed only if SWI did not start another write mid-copy. */
+        if (BmsCore_u32Seq == u32Before)
+        {
+            return true;
         }
     }
 
-    return false; /* the interrupt kept writing; the caller tries next time */
+    return false;
 }
 
+/**
+ * @brief Query whether BmsCore_Start() has completed initialization.
+ */
 bool BmsCore_IsRunning(void)
 {
-    return core_running;
+    return BmsCore_bRunning;
 }
 
+/**
+ * @brief Return saturating MCU uptime in whole seconds from the 64-bit ClockP tick.
+ */
 uint32_t BmsCore_UptimeSeconds(void)
 {
-    /* Only the timer interrupt writes this pair. Retry if it crossed a wrap. */
-    uint8_t wraps;
-    uint32_t ticks;
+    uint8_t  u8Wraps;
+    uint32_t u32Ticks;
 
+    /* Sample wrap byte + 32-bit tick coherently across potential SWI updates. */
     do
     {
-        wraps = core_tickWraps;
-        ticks = core_tick;
-    } while (wraps != core_tickWraps); /* the pair changed under us: read again */
+        u8Wraps  = BmsCore_u8TickWraps;
+        u32Ticks = BmsCore_u32Tick;
+    } while (u8Wraps != BmsCore_u8TickWraps);
 
-    if (wraps >= 100u) /* saturated (over 13 years) */
+    /* Saturate cleanly at UINT32_MAX after ~136 years instead of wrapping seconds. */
+    if (u8Wraps >= 100u)
     {
         return UINT32_MAX;
     }
 
-    return (uint32_t)((((uint64_t)wraps << 32) | ticks) / (1000u / BMS_CORE_TICK_MS)); /* 100 ticks per s */
+    return (uint32_t)((((uint64_t)u8Wraps << 32) | u32Ticks) / BMS_CORE_TICKS_PER_SEC);
 }
 
-/* Milliseconds since start, wraps after 49.7 days (callers use differences). */
+/**
+ * @brief Return MCU uptime in milliseconds (10 ms resolution, wraps at 49.7 days).
+ */
 uint32_t BmsCore_UptimeMs(void)
 {
-    return core_tick * BMS_CORE_TICK_MS;
+    return BmsCore_u32Tick * BMS_CORE_TICK_MS;
 }
 
-uint32_t BmsCore_PeakSwiUs(void)
-{
-    return core_peakSwiUs;
-}
-
+/**
+ * @brief Service task-context AFE operations (reopening wedged I2C driver) safely.
+ */
 void BmsCore_ServiceFromTask(void)
 {
-    if (BmsAfe_NeedsRecovery() == true) /* engine waits for the I2C driver to be reopened */
+    if (BmsAfe_NeedsRecovery() == true)
     {
         BmsAfe_Recover();
-        SwiP_post(&core_swi); /* let the engine continue at once */
+        SwiP_post(&BmsCore_stSwi);
     }
 }
 
-void BmsCore_SetConnected(bool connected)
+/**
+ * @brief Publish BLE connection state to the core acquisition engine.
+ */
+void BmsCore_SetConnected(bool bConnected)
 {
-    core_connected = connected; /* one byte, read by the SWI */
-    SwiP_post(&core_swi);       /* leave low power at once on a connection */
+    BmsCore_bConnected = bConnected;
+    SwiP_post(&BmsCore_stSwi);
 }
 
+/**
+ * @brief Check whether the acquisition engine is currently running in 5 s low-power mode.
+ */
 bool BmsCore_LowPower(void)
 {
     return BmsAfe_LowPower();
 }
 
+/**
+ * @brief Return diagnostic count of one-shot standby ClockP waits armed since boot.
+ */
 uint32_t BmsCore_Waits(void)
 {
-    return core_waits;
+    return BmsCore_u32Waits;
 }
 
+/**
+ * @brief Return saturating count of falling ALERT edges observed while awake.
+ */
 uint32_t BmsCore_AlertEdges(void)
 {
-    return core_alertEdges;
+    return BmsCore_u32AlertEdges;
 }
 
+/**
+ * @brief Return the current debounced SW1 hold duration in whole seconds.
+ */
 uint16_t BmsCore_ButtonSeconds(void)
 {
-    return core_buttonSeconds;
+    return BmsCore_u16ButtonSeconds;
 }
 
-uint32_t BmsCore_ButtonPresses(uint32_t *lastPressMs)
+/**
+ * @brief Return total debounced display button presses since boot (excluding Sleep wakes).
+ */
+uint32_t BmsCore_ButtonPresses(uint32_t *pu32LastPressMs)
 {
-    uintptr_t key = HwiP_disable();
-    uint32_t presses = core_buttonPresses;
-    if (lastPressMs != NULL)
+    /* Disable IRQs briefly so press count and timestamp match atomically against SWI. */
+    uintptr_t uKey      = HwiP_disable();
+    uint32_t  u32Presses = BmsCore_u32ButtonPresses;
+
+    if (pu32LastPressMs != NULL)
     {
-        *lastPressMs = core_displayPressMs;
+        *pu32LastPressMs = BmsCore_u32DisplayPressMs;
     }
-    HwiP_restore(key);
-    return presses;
+
+    HwiP_restore(uKey);
+    return u32Presses;
 }

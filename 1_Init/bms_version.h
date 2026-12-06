@@ -11,6 +11,6 @@
 #define BMS_FW_VERSION_PATCH (11u) /* 0.6.11: current sense 0.12 mOhm to 327 A, DIO23 boots Low, regulator OTP images */
 
 /* Bumped whenever a frame or command layout in bms_telemetry.h changes. */
-#define BMS_TLM_PROTOCOL (5u)
+#define BMS_TLM_PROTOCOL (6u)
 
 #endif /* BMS_VERSION_H */

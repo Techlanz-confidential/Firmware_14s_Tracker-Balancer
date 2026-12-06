@@ -39,40 +39,52 @@ real32_T rtVxx_bsw_min_cell_volt;        /* lowest used cell, volts             
 real32_T rtVxx_bsw_storage_mode_volt;    /* storage target, volts (5.0 = storage off)      */
 boolean_T rtasw_batt_stt_machine_enable; /* run the chart this step                        */
 
-/*
- * True while the chart is in Sleep. Reads the generated chart's output only:
- * battery state 11 = NORMAL_SLEEP and 12 = STORAGE are both inside its SLEEP
- * superstate (see the IN_SLEEP case in the generated .c).
+/**
+ * @brief Return true when the V002 state chart is inside its Sleep or Storage superstate.
+ *
+ * @return true if rtVnx_asw_batt_stt is 11 (NORMAL_SLEEP) or 12 (STORAGE).
  */
 bool BmsChart_InSleep(void)
 {
+    /* Read single-byte atomic output published by asw_batt_stt_machine_V002_step(). */
     uint8_T state = rtVnx_asw_batt_stt; /* one-byte read of the chart output */
 
+    /* Both states allow MCU 5 s low-power standby pacing while BLE is disconnected. */
     return (state == 11u) || (state == 12u); /* NORMAL_SLEEP or STORAGE */
 }
 
-/*
- * Chart input "app configuration request": true while a submitted
- * configuration waits for its SW1 hold (bms_config.c). Written by the BLE task,
- * read by the chart step in the BMS software interrupt; a single byte, so the
- * write is atomic.
+/**
+ * @brief Forward pending SW1 configuration confirmation state into the V002 state chart.
+ *
+ * @param[in] request  True while BmsConfig_Awaiting() waits for a 3 s SW1 hold (from bms_telemetry.c).
  */
 void BmsChart_SetConfigRequest(bool request)
 {
+    /* Atomic 1-byte write consumed on the next BmsChart_Step() in SWI context. */
     rtVbx_bsw_app_config_request = request; /* latched by the chart, cleared on disconnect */
 }
 
-/*
- * One chart step, called once per valid cell burst (100 ms awake, 5 s in
- * low power) from BmsModels_Step. Sets the inputs, then runs the generated step.
+/**
+ * @brief Feed cell min/max voltages, BLE link, and button hold into generated chart V002.
+ *
+ * @param[in] minMv          Lowest populated cell voltage in mV (computed by BmsModels_Step).
+ * @param[in] maxMv          Highest populated cell voltage in mV (computed by BmsModels_Step).
+ * @param[in] connected      True if BLE central is active (from bms_core.c).
+ * @param[in] buttonSeconds  Debounced SW1 hold duration in seconds (from bms_core.c).
  */
 void BmsChart_Step(uint16_t minMv, uint16_t maxMv, bool connected, uint16_t buttonSeconds)
 {
+    /* Supply debounced SW1 seconds; >0 wakes chart from Sleep, >=3 confirms staged config. */
     rtVnx_bsw_button_time = buttonSeconds;     /* chart leaves Sleep when > 0, confirms config at >= 3 */
+    /* Inform chart of active BLE link so connected sessions never enter Sleep. */
     rtVbx_asw_ble_conn = connected;            /* chart leaves Sleep on a connection                   */
+    /* Convert millivolts to Volts for Simulink real32_T inputs. */
     rtVxx_bsw_min_cell_volt = minMv / 1000.0F; /* mV -> V, the chart's unit                            */
     rtVxx_bsw_max_cell_volt = maxMv / 1000.0F; /* mV -> V                                              */
+    /* Park chart storage target at 5.0 V so external bms_core.c Storage SM owns bleed control. */
     rtVxx_bsw_storage_mode_volt = 5.0F;        /* storage off: no cell ever exceeds 5.0 V + 0.5 V      */
+    /* Keep enabled subsystem active on every valid AFE cell burst. */
     rtasw_batt_stt_machine_enable = true;      /* enabled every step                                   */
+    /* Step unmodified MATLAB Stateflow state machine V002. */
     asw_batt_stt_machine_V002_step();          /* the generated chart step                             */
 }
