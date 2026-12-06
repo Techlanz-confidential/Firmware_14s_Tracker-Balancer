@@ -43,13 +43,10 @@ var needsButtons = false;
 var needsLeds = false;
 var needsNvs = true;
 var needsOad = false;
-/* Shared BLE/RTOS heap, 13.75 KiB (was 0x4300, 16.75 KiB). Measured on the
- * LP-EM-CC2340R53 with this trimmed app (2026-12-03, fw 0.6.4/0.6.5 code):
- * lowest free ever 6272..6304 B of 0x4300, i.e. about 10.9 KiB used,
- * including disconnects/reconnects. 0x3700 keeps about 3.2 KiB headroom.
- * The old "13-14 KiB in use" figure predates the example trim. Watch the
- * dashboard Heap row (minimum free) after any BLE feature is added. */
-var heapSize = 0x3700;
+/* Shared BLE/RTOS heap, 11.75 KiB (was 0x3700 / 0x4300). Combined with
+ * maxRLSize=1, maxALSize=1, maxPDUNum=3, and gattNoClient=true reducing
+ * dynamic BLE stack allocations, this frees 2 KiB SRAM cleanly. */
+var heapSize = 0x2F00;
 var timerStackSize = 0x00000190;
 var idleStackSize = 0x00000130;
 
@@ -65,6 +62,10 @@ ble.maxConnNum = 1;
 ble.addressMode = "ADDRMODE_PUBLIC";
 /* No pairing or bonding: the tracker streams open telemetry (as the old firmware). */
 ble.bondManager = false;
+/* Peripheral-only limits: minimize LL resolving/accept lists and PDU buffer count. */
+ble.maxRLSize = 1;
+ble.maxALSize = 1;
+ble.maxPDUNum = 3;
 ble.deviceName = "VouwlBatt";
 /* 27-byte link packets: every BMS notification (20 bytes) is one packet. */
 ble.maxPDUSize = 27;

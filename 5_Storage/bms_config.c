@@ -403,9 +403,6 @@ static uint16_t Cfg_SlotCrc(const Cfg_Slot *slot)
     return BmsCrc16(slot, offsetof(Cfg_Slot, crc));
 }
 
-/* One NV buffer for selecting, loading and saving (kept off the 1 KB BLE stack). */
-static Cfg_Slot cfg_scratch;
-
 typedef struct
 {
     uint32_t sequence; /* of the newest valid slot */
@@ -416,28 +413,37 @@ typedef struct
 } Cfg_Selection;
 
 /**
- * @brief Verify length, CRC16, version migration (V1->V2), and all value ranges inside cfg_scratch.
+ * @brief Verify length, CRC16, version migration (V1->V2), and all value ranges inside @p slot.
  */
-static bool Cfg_SlotOk(void)
+static bool Cfg_SlotOk(Cfg_Slot *slot)
 {
-    if (cfg_scratch.length != sizeof(BmsConfig) || cfg_scratch.crc != Cfg_SlotCrc(&cfg_scratch))
+    if (slot->length != sizeof(BmsConfig) || slot->crc != Cfg_SlotCrc(slot))
+    {
         return false;
+    }
 
     /* Migrate V1 NV records cleanly by seeding default balancing deltas when reserved bytes are zero. */
-    if (cfg_scratch.version == 1u)
+    if (slot->version == 1u)
     {
-        BmsConfig *v = &cfg_scratch.values;
-        if (v->activeStartMv || v->activeStopMv || v->passiveStopMv) return false;
+        BmsConfig *v = &slot->values;
+        if (v->activeStartMv || v->activeStopMv || v->passiveStopMv)
+        {
+            return false;
+        }
         Cfg_BalanceDefaults(v); /* Convert the validated V1 copy in RAM. */
     }
-    else if (cfg_scratch.version != BMS_CFG_VERSION) return false;
-    return BmsConfig_Valid(&cfg_scratch.values, NULL);
+    else if (slot->version != BMS_CFG_VERSION)
+    {
+        return false;
+    }
+
+    return BmsConfig_Valid(&slot->values, NULL);
 }
 
 /**
  * @brief Read both alternating config NV slots (A/B) and pick newest valid copy + next write slot.
  */
-static void Cfg_Select(Cfg_Selection *sel)
+static void Cfg_Select(Cfg_Selection *sel, Cfg_Slot *scratch)
 {
     uint8_t i; /* slot 0 or 1          */
     int rc;    /* NV read status       */
@@ -446,7 +452,7 @@ static void Cfg_Select(Cfg_Selection *sel)
 
     for (i = 0u; i < CFG_SLOTS; i++)
     {
-        rc = (int)osal_snv_read((osalSnvId_t)(CFG_SLOT_FIRST + i), (osalSnvLen_t)sizeof(cfg_scratch), &cfg_scratch);
+        rc = (int)osal_snv_read((osalSnvId_t)(CFG_SLOT_FIRST + i), (osalSnvLen_t)sizeof(*scratch), scratch);
 
         if (rc == NVINTF_NOTFOUND) /* never written */
         {
@@ -459,14 +465,14 @@ static void Cfg_Select(Cfg_Selection *sel)
             continue;
         }
 
-        if (Cfg_SlotOk() == false)
+        if (Cfg_SlotOk(scratch) == false)
         {
             continue; /* damaged or old format: may be overwritten */
         }
 
-        if ((sel->found == false) || ((int32_t)(cfg_scratch.sequence - sel->sequence) > 0)) /* newer (wrap-safe) */
+        if ((sel->found == false) || ((int32_t)(scratch->sequence - sel->sequence) > 0)) /* newer (wrap-safe) */
         {
-            sel->sequence = cfg_scratch.sequence;
+            sel->sequence = scratch->sequence;
             sel->newest = i;
             sel->found = true;
         }
@@ -484,12 +490,13 @@ static void Cfg_Select(Cfg_Selection *sel)
  */
 static bool Cfg_Save(const BmsConfig *c)
 {
-    Cfg_Selection sel; /* where to write        */
-    uint32_t sequence; /* generation written    */
-    uint16_t crc;      /* CRC written           */
+    Cfg_Selection sel;     /* where to write                              */
+    Cfg_Slot      scratch; /* transient NV record buffer (kept off .bss)  */
+    uint32_t      sequence; /* generation written                          */
+    uint16_t      crc;      /* CRC written                                 */
 
     /* Scan slots A/B to locate newest generation and safe inactive alternate destination. */
-    Cfg_Select(&sel);
+    Cfg_Select(&sel, &scratch);
 
     if (sel.readError == true)
     {
@@ -498,28 +505,28 @@ static bool Cfg_Save(const BmsConfig *c)
 
     /* Increment generation sequence, populate version/length header, and append CRC16. */
     sequence = (sel.found == true) ? (sel.sequence + 1u) : 1u; /* one newer than the newest valid */
-    (void)memset(&cfg_scratch, 0, sizeof(cfg_scratch));        /* reserved = 0                    */
-    cfg_scratch.version = BMS_CFG_VERSION;
-    cfg_scratch.length = (uint16_t)sizeof(BmsConfig); /* 152                             */
-    cfg_scratch.sequence = sequence;
-    cfg_scratch.values = *c;
-    cfg_scratch.crc = Cfg_SlotCrc(&cfg_scratch); /* last */
-    crc = cfg_scratch.crc;                       /* kept for the read-back check */
+    (void)memset(&scratch, 0, sizeof(scratch));                /* reserved = 0                    */
+    scratch.version = BMS_CFG_VERSION;
+    scratch.length = (uint16_t)sizeof(BmsConfig); /* 152                             */
+    scratch.sequence = sequence;
+    scratch.values = *c;
+    scratch.crc = Cfg_SlotCrc(&scratch); /* last */
+    crc = scratch.crc;                   /* kept for the read-back check */
 
     /* Write inactive alternate slot so power loss during programming preserves existing live slot. */
-    if (osal_snv_write((osalSnvId_t)(CFG_SLOT_FIRST + sel.next), (osalSnvLen_t)sizeof(cfg_scratch), &cfg_scratch) !=
+    if (osal_snv_write((osalSnvId_t)(CFG_SLOT_FIRST + sel.next), (osalSnvLen_t)sizeof(scratch), &scratch) !=
         SUCCESS) /* never over the newest valid slot: it survives a failed write */
     {
         return false;
     }
 
     /* Read back: intact, this sequence, these values. */
-    (void)memset(&cfg_scratch, 0, sizeof(cfg_scratch));
+    (void)memset(&scratch, 0, sizeof(scratch));
 
-    if ((osal_snv_read((osalSnvId_t)(CFG_SLOT_FIRST + sel.next), (osalSnvLen_t)sizeof(cfg_scratch), &cfg_scratch) !=
+    if ((osal_snv_read((osalSnvId_t)(CFG_SLOT_FIRST + sel.next), (osalSnvLen_t)sizeof(scratch), &scratch) !=
          SUCCESS) ||
-        (Cfg_SlotOk() == false) || (cfg_scratch.sequence != sequence) || (cfg_scratch.crc != crc) ||
-        (memcmp(&cfg_scratch.values, c, sizeof(*c)) != 0))
+        (Cfg_SlotOk(&scratch) == false) || (scratch.sequence != sequence) || (scratch.crc != crc) ||
+        (memcmp(&scratch.values, c, sizeof(*c)) != 0))
     {
         return false;
     }
@@ -540,19 +547,20 @@ static bool Cfg_Save(const BmsConfig *c)
  */
 BmsThresholds_Source BmsConfig_Load(void)
 {
-    Cfg_Selection sel; /* newest valid slot */
+    Cfg_Selection sel;     /* newest valid slot                  */
+    Cfg_Slot      scratch; /* transient NV buffer (off .bss)     */
 
     cfg_state = BMS_CFG_IDLE; /* nothing staged after a restart */
     cfg_result = BMS_CFG_R_NONE;
-    Cfg_Select(&sel);
+    Cfg_Select(&sel, &scratch);
 
     if ((sel.found == true) &&
-        (osal_snv_read((osalSnvId_t)(CFG_SLOT_FIRST + sel.newest), (osalSnvLen_t)sizeof(cfg_scratch), &cfg_scratch) ==
+        (osal_snv_read((osalSnvId_t)(CFG_SLOT_FIRST + sel.newest), (osalSnvLen_t)sizeof(scratch), &scratch) ==
          SUCCESS) &&
-        (Cfg_SlotOk() == true)) /* re-read the newest slot into the scratch buffer and use it */
+        (Cfg_SlotOk(&scratch) == true)) /* re-read the newest slot and apply it */
     {
-        cfg_live = cfg_scratch.values;
-        cfg_sequence = cfg_scratch.sequence;
+        cfg_live = scratch.values;
+        cfg_sequence = scratch.sequence;
         cfg_source = (uint8_t)BMS_THRESHOLDS_FROM_NVM;
     }
     else /* blank or damaged store: defaults (nothing written until a confirmed change) */
