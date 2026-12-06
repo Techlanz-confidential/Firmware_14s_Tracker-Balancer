@@ -148,8 +148,8 @@ static void Peripheral_GAPAdvEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMs
     }
 
     if ((event == BLEAPPUTIL_ADV_END_AFTER_DISABLE) &&
-        (linkDB_NumActive() < linkDB_NumConns()) &&
-        (BmsAdv_Reconfiguring() == false))
+        (BmsAdv_ConsumeExpectedDisable() == false) &&
+        (linkDB_NumActive() < linkDB_NumConns()))
     {
         /* Restart advertising immediately if radio advertising stopped unexpectedly while idle. */
         (void)Peripheral_StartAdvChecked();

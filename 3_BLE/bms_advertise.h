@@ -89,8 +89,8 @@ void BmsAdv_GetStats(BmsAdv_Stats *out);
  */
 void BmsAdv_SetName(const char *name);
 
-/** @brief True synchronously while Adv_Publish/Adv_ApplyInterval temporarily disables adv. */
-bool BmsAdv_Reconfiguring(void);
+/** @brief Consume one expected disable event posted by Adv_Publish/Adv_ApplyInterval. */
+bool BmsAdv_ConsumeExpectedDisable(void);
 
 /** @brief True when advertising has not hit sustained consecutive radio/stack failures. */
 bool BmsAdv_Healthy(uint8_t *lastStatus);
