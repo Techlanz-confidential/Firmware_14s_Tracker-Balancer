@@ -127,34 +127,35 @@ int main(void)
     reading.ntcDc[0] = 1400; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     reading.ntcDc[0] = 501; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     reading.ntcDc[0] = 500; cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    reading.ntcDc[0] = 100; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-    reading.ntcDc[0] = -450; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-    reading.ntcDc[0] = 199; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-    reading.ntcDc[0] = 200; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    /* Cold ambient (UTC <= 10.0 C) never drops DIO23 so cold drone flights stay powered. */
+    reading.ntcDc[0] = 100; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.ntcDc[0] = 250;
+    /* Hardware AFE Safety Status A OCC (0x10) drops DIO23 Low and recovers cleanly. */
     reading.safety[1] = 0x10; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     reading.safety[1] = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
-    /* Open wire (<= 0 mV): 3 consecutive cycles trip DIO23 Low; recovers on valid voltage. */
+    /* Open wire (<= 0 mV / bit 13) keeps DIO23 High (drone flight safety) while holding OV hysteresis. */
     reading.channelMv[0] = 0;
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    cycleDone = true; swiFn(0, 0); assert(mosHigh);
     reading.channelMv[0] = 3600;
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
-    /* CUV (bit 1) and ALL discharge faults (OCD1/OCD2, OCDL/SCDL/OCD3, OTD/UTD) allow charge (DIO23 stays High);
-     * AFE Die OT (bit 8) / PF (bit 28) / WDT / VREF drop DIO23 Low. */
+    /* Discharge faults (CUV, OCD1/2, OCDL/SCDL/OCD3, OTD/UTD) and AFE peripheral/chip faults
+     * (PF, VREF/VSS, WDT, Die OT, HWDF, PTOS) keep DIO23 High; HW OTC/COVL/COV drop DIO23 Low. */
     reading.activeAfeFaults = (1u << 1); cycleDone = true; swiFn(0, 0); assert(mosHigh);
     reading.safety[1] = 0x64; cycleDone = true; swiFn(0, 0); assert(mosHigh); /* CUV | OCD1 | OCD2 */
     reading.safety[1] = 0;
-    reading.safety[3] = 0x22; cycleDone = true; swiFn(0, 0); assert(mosHigh); /* OTD | UTD */
-    reading.safety[3] = 0;
-    reading.safety[5] = 0xE0; cycleDone = true; swiFn(0, 0); assert(mosHigh); /* OCDL | SCDL | OCD3 */
-    reading.safety[5] = 0;
-    reading.activeAfeFaults = (1u << 28); cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-    reading.activeAfeFaults = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    reading.safety[3] = 0x40; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    reading.safety[3] = 0xE7; cycleDone = true; swiFn(0, 0); assert(mosHigh); /* OTD | UTD | OTINT | OTF | UTC | UTINT */
+    reading.safety[3] = 0x10; cycleDone = true; swiFn(0, 0); assert(!mosHigh); /* HW OTC */
     reading.safety[3] = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.safety[5] = 0xEE; cycleDone = true; swiFn(0, 0); assert(mosHigh); /* OCDL | SCDL | OCD3 | HWDF | PTOS */
+    reading.safety[5] = 0x10; cycleDone = true; swiFn(0, 0); assert(!mosHigh); /* HW COVL */
+    reading.safety[5] = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.activeAfeFaults = (1u << 8) | (1u << 9) | (1u << 10) | (1u << 11) | (1u << 13) | (1u << 28);
+    cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.activeAfeFaults = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
     /* Software CC2 current protections: OCC (> 20 A) debounces 10 cycles -> blocks DIO23 and sets fault bit 2;
      * OCD (< -80 A) debounces 10 cycles -> sets fault bit 3 without blocking DIO23. */
@@ -181,9 +182,9 @@ int main(void)
         for (unsigned k = 0; k < 20u; k++) { cycleDone = true; swiFn(0, 0); }
     }
 
-    /* Lost AFE communication (RECOVER) drops DIO23 Low; fresh cycle restores it. */
+    /* Lost AFE communication (RECOVER) keeps DIO23 High so tracker bus faults never drop flight power. */
     afeState = BMS_AFE_ST_RECOVER;
-    swiFn(0, 0); assert(!mosHigh);
+    swiFn(0, 0); assert(mosHigh);
     afeState = BMS_AFE_ST_RUN;
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
     reading.activeAfeFaults = 0;
