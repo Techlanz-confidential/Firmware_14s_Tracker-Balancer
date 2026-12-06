@@ -27,7 +27,7 @@ CMD_CFG_WRITE = 0x19
 CMD_CFG_COMMIT = 0x1A
 CFG_SUMMARY_ONLY = 0xFF
 LOG_SUMMARY_ONLY = 0xFF
-LOG_DEPTH = 44  # bms_fault_log.h; firmware up to 0.6.1 had 32 (the board reports its own in the summary)
+LOG_DEPTH = 100  # bms_fault_log.h; firmware up to 0.6.1 had 32 (the board reports its own in the summary)
 
 ACK_RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range",
                4: "NVM write failed", 5: "unknown command", 6: "disabled in this build",

@@ -55,6 +55,7 @@ void BmsCore_SetConnected(bool connected);
 bool BmsCore_IsRunning(void);
 
 /* DIO23 High allows charge. A manual allow remains subject to protection. */
+void BmsCore_SetStorage(uint32_t minutes, uint16_t targetMv, uint16_t floorMv);
 void BmsCore_RequestCharge(bool allow);
 bool BmsCore_ChargeHigh(void);
 

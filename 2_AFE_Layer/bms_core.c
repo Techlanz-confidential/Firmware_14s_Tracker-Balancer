@@ -259,17 +259,83 @@ static void Core_PlanClock(void)
     }
 }
 
+static bool chargeBlocked;
+static uint32_t storageDelayTicks, sleepStarted;
+static uint16_t storageTarget, balanceFloor;
+static bool timingStorage, storageDue;
+
+void BmsCore_SetStorage(uint32_t minutes, uint16_t target, uint16_t floor)
+{
+    uintptr_t key = HwiP_disable();
+    storageDelayTicks = minutes * 6000u; /* 10 ms ticks; validated maximum is one year */
+    storageTarget = target;
+    balanceFloor = floor;
+    timingStorage = storageDue = false;
+    HwiP_restore(key);
+}
+
+static void Core_Storage(BmsAfe_Reading *sample, uint32_t tick)
+{
+    bool eligible = storageDelayTicks && sample->model.sampleValid &&
+                    sample->model.batteryState == 11u && !core_connected && !core_wakePending;
+    if (!eligible)
+    {
+        timingStorage = storageDue = false;
+    }
+    else if (!timingStorage)
+    {
+        sleepStarted = tick;
+        timingStorage = true;
+    }
+    else if (tick - sleepStarted >= storageDelayTicks)
+    {
+        storageDue = true;
+    }
+
+    int16_t threshold = storageTarget > balanceFloor ? storageTarget : balanceFloor;
+    uint16_t mask = 0u;
+    uint16_t excluded = 0u;
+    if (storageDue)
+    {
+        /* Falcon storage policy: pick the highest two non-neighbouring cells above target.
+         * Exclude adjacent pack cells too when unused VC inputs separate their taps. */
+        for (unsigned pass = 0; pass < 2u; ++pass)
+        {
+            int best = -1;
+            int16_t highest = threshold;
+            for (unsigned i = 0; i < BMS_AFE_CHANNELS; ++i)
+            {
+                if ((sample->cellMap & ~excluded & (1u << i)) && sample->channelMv[i] > highest)
+                {
+                    highest = sample->channelMv[i];
+                    best = (int)i;
+                }
+            }
+            if (best < 0) break;
+            uint16_t bit = (uint16_t)(1u << best);
+            mask |= bit;
+            excluded |= bit;
+            for (int i = best - 1; i >= 0; --i)
+                if (sample->cellMap & (1u << i)) { excluded |= 1u << i; break; }
+            for (unsigned i = best + 1; i < BMS_AFE_CHANNELS; ++i)
+                if (sample->cellMap & (1u << i)) { excluded |= 1u << i; break; }
+        }
+    }
+    if (mask) sample->model.batteryState = 12u;
+    BmsAfe_RequestBalance(chargeBlocked ? 0u : mask);
+}
+
 /* Run at cell-burst completion, before the slower temperature and status reads. */
 static void Core_CellsReady(BmsAfe_Reading *sample, uint32_t tick)
 {
     uint32_t period = BmsAfe_LowPower() ? BMS_CORE_LP_PERIOD_TICKS : BMS_CORE_PERIOD_TICKS;
     BmsModels_Step(sample->channelMv, sample->cellMap, tick, period, core_connected,
                    core_wakePending ? 1u : core_buttonSeconds, &sample->model);
+    Core_Storage(sample, tick);
     core_wakePending = core_wakePending && BmsChart_InSleep();
 }
 
 static bool chargeRequested = true;
-static bool chargeBlocked;
 static volatile bool chargeHigh = true; /* Matches the SysConfig startup level. */
 
 static void Core_ApplyCharge(void)

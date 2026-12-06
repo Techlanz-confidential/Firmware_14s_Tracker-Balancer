@@ -4,18 +4,18 @@
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 #include "ti/common/nv/nvintf.h"
 
-static uint8_t storage[8];
+static uint8_t storage[16];
 static unsigned writes;
 static int readStatus = NVINTF_NOTFOUND, writeStatus;
 int osal_snv_read(unsigned id, osalSnvLen_t length, void *data)
 {
-    assert(id == BLE_NVID_CUST_START + 1 && length == sizeof(storage));
+    assert(id == BLE_NVID_CUST_START + 1 && (length == 8 || length == sizeof(storage)));
     if (!readStatus) memcpy(data, storage, length);
     return readStatus;
 }
 int osal_snv_write(unsigned id, osalSnvLen_t length, void *data)
 {
-    assert(id == BLE_NVID_CUST_START + 1 && length == sizeof(storage));
+    assert(id == BLE_NVID_CUST_START + 1 && (length == 8 || length == sizeof(storage)));
     writes++;
     if (!writeStatus) {
         memcpy(storage, data, length);
@@ -30,27 +30,43 @@ int main(void)
     BmsUsage_Start(start);
     assert(!BmsUsage_Epoch() && !BmsUsage_SetEpoch(UINT64_MAX));
     assert(BmsUsage_SetEpoch(UINT32_MAX));
-    BmsUsage_Update(hour - 125001);
+    BmsUsage_Update(hour - 125001, 1);
     assert(BmsUsage_Epoch() == (uint64_t)UINT32_MAX + 3599u);
     assert(!writes && BmsUsage_Seconds() == 3599);
-    BmsUsage_Update(hour - 125000);
+    BmsUsage_Update(hour - 125000, 1);
     assert(writes == 1 && BmsUsage_Seconds() == 3600);
     BmsUsage_Start(0);
     assert(BmsUsage_Seconds() == 3600);
     writeStatus = 1;
-    BmsUsage_Update(hour);
-    BmsUsage_Update(hour + 125000);
+    BmsUsage_Update(hour, 1);
+    BmsUsage_Update(hour + 125000, 1);
     assert(writes == 2 && BmsUsage_StorageStatus() == 2);
     storage[0] ^= 1;
     BmsUsage_Start(0);
-    BmsUsage_Update(hour);
+    BmsUsage_Update(hour, 1);
     assert(writes == 2 && BmsUsage_StorageStatus() == 1);
     readStatus = 1;
     BmsUsage_Start(0);
-    BmsUsage_Update(hour);
+    BmsUsage_Update(hour, 1);
     assert(writes == 2 && BmsUsage_StorageStatus() == 1);
     assert(BmsUsage_SetEpoch(253402300799ULL));
-    BmsUsage_Update(hour + 125000);
+    BmsUsage_Update(hour + 125000, 1);
     assert(BmsUsage_Epoch() == 253402300799ULL && writes == 2);
+    readStatus = NVINTF_NOTFOUND;
+    writeStatus = 0;
+    BmsUsage_Start(0);
+    assert(BmsUsage_SavedCycles() == 1);
+    BmsUsage_Update(0, 2);
+    BmsUsage_Update(0, 2);
+    assert(writes == 3);
+    BmsUsage_Start(0);
+    assert(BmsUsage_SavedCycles() == 2);
+    writeStatus = 1;
+    BmsUsage_Update(0, 3);
+    assert(BmsUsage_SavedCycles() == 2);
+    writeStatus = 0;
+    BmsUsage_Update(125000, 3);
+    BmsUsage_Start(0);
+    assert(BmsUsage_SavedCycles() == 3);
     return 0;
 }

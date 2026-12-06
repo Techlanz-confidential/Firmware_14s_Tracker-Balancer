@@ -31,6 +31,12 @@ DUMP_C = r"""
 static unsigned char slot[48]; static int have;
 int osal_snv_read(unsigned id, osalSnvLen_t n, void *o) { (void)id; if (!have) return 10; memcpy(o, slot, n); return 0; }
 int osal_snv_write(unsigned id, osalSnvLen_t n, void *d) { (void)id; memcpy(slot, d, n); have = 1; return 0; }
+#include <ti/common/nv/nvocmp.h>
+static uint8_t appRead(NVINTF_itemID_t id, uint16_t off, uint16_t len, void *out)
+{ return osal_snv_read(id.subID, len, out); }
+static uint8_t appWrite(NVINTF_itemID_t id, uint16_t len, void *data)
+{ return osal_snv_write(id.subID, len, data); }
+void NVOCMP_loadApiPtrsMin(NVINTF_nvFuncts_t *f) { f->readItem = appRead; f->writeItem = appWrite; }
 bStatus_t GapAdv_prepareLoadByHandle(uint8_t h, int f) { (void)h; (void)f; return 0; }
 bStatus_t GapAdv_loadByHandle(uint8_t h, int t, uint16_t l, uint8_t *b) { (void)h; (void)t; (void)l; (void)b; return 0; }
 bStatus_t GapAdv_abortLoad(void) { return 0; }
@@ -122,7 +128,7 @@ def test_commands_and_frames():
         else:
             raise AssertionError("clock range")
     assert p.log_command(43) == bytes((0x16, 43, 0, 0)) and p.log_command(0xFF) == bytes((0x16, 0xFF, 0, 0))
-    for bad in (44, -1, 0x100):
+    for bad in (100, -1, 0x100):
         try:
             p.log_command(bad)
         except ValueError:

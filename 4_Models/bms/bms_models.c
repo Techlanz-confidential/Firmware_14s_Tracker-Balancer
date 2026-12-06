@@ -25,6 +25,19 @@ static uint32_t lastTick;   /* 10 ms tick of the previous reading               
 static uint32_t lastPeriod; /* reading period (ticks) of the previous reading     */
 static uint16_t lastMap;    /* cell map of the previous reading                   */
 static uint32_t socGained;
+static uint32_t cycleBase = 1u;
+static volatile uint32_t totalCycles = 1u;
+
+void BmsModels_RestoreCycles(uint32_t count)
+{
+    cycleBase = count;
+    totalCycles = count;
+}
+
+uint32_t BmsModels_TotalCycles(void)
+{
+    return totalCycles;
+}
 static uint8_t previousSoc;
 static bool socBaseline;
 static uint8_t warmup;      /* readings since the last re-seed, saturates at 20   */
@@ -67,6 +80,7 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     }
 
     result->socGained = socGained;
+    result->cycleCount = (float)totalCycles;
     result->ready = 0; /* not ready until this reading proves valid */
     result->sampleValid = false;
     result->steps = validSteps;
@@ -186,7 +200,9 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     }
     result->estimatorState = rtVnx_asw_soc_est_state; /* generated estimator state      */
     result->batteryState = rtVnx_asw_batt_stt;        /* generated chart state (0..12)  */
-    result->cycleCount = rtVxx_asw_cycle_count;       /* generated cycle count output   */
+    uint32_t completed = rtVxx_asw_cycle_count >= 1.0F ? (uint32_t)rtVxx_asw_cycle_count - 1u : 0u;
+    totalCycles = completed > UINT32_MAX - cycleBase ? UINT32_MAX : cycleBase + completed;
+    result->cycleCount = (float)totalCycles;
     result->capacitySum = rtDW_l.Vxx_asw_capacity_sum; /* progress toward the next one  */
     result->cycleChartState = rtDW_l.is_c1_asw_batt_soc_vol_based_es;
 }

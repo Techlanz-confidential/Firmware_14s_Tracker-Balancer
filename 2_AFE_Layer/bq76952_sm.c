@@ -122,7 +122,7 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_DA_USER_AMPS_10MA (0x02u)  /* centiamp userA */
 #define AFE_CC_GAIN          (7.4768F * 1000.0F / (float)BMS_AFE_SHUNT_UOHM)
 #define AFE_CAP_GAIN         (AFE_CC_GAIN * 298261.6178F)
-#define AFE_DM_BALANCE_CONFIG (0x9335u) /* 1 byte; 0 = balancing off (always) */
+#define AFE_DM_BALANCE_CONFIG (0x9335u) /* host-controlled balancing in sleep */
 
 #define AFE_PROT_A_COV_CUV (0x0Cu) /* COV | CUV: alarms only, no FETs here */
 
@@ -261,7 +261,8 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_SHUT_CELL_MV, 2u, 0u, AFE_FIXED},           /* no cell-voltage shutdown     */
     {AFE_DM_SHUT_STACK, 2u, 0u, AFE_FIXED},             /* no stack-voltage shutdown    */
     {AFE_DM_AUTO_SHUT_MIN, 1u, 0u, AFE_FIXED},          /* no automatic shutdown        */
-    {AFE_DM_BALANCE_CONFIG, 1u, 0u, AFE_FIXED},         /* balancing off                */
+    {AFE_DM_BALANCE_CONFIG, 1u, 0x04u, AFE_FIXED}, /* CB_SLEEP; autonomous modes disabled */
+    {0x9339u, 1u, 20u, AFE_FIXED}, /* stop bleeding after 20 s without host refresh */
     {0x92FCu, 1u, 0x82u, AFE_FIXED},                    /* ALERT open drain, active low */
     {0x92FDu, 1u, 0x07u, AFE_FIXED},                    /* TS1 */
     {0x92FEu, 1u, 0x00u, AFE_FIXED},                    /* TS2 disabled */
@@ -1166,6 +1167,38 @@ static bool Afe_VerifyOp(uint8_t index, Afe_Op *op)
     return true;
 }
 
+static uint16_t requestedBalance, issuedBalance;
+static uint8_t balanceSettle;
+
+void BmsAfe_RequestBalance(uint16_t mask)
+{
+    requestedBalance = mask;
+}
+
+static bool Afe_BalanceOp(Afe_Op *op)
+{
+    uint16_t mask = requestedBalance;
+    if (!afe_lowPower || !afe_work.model.sampleValid || !afe_work.ntcMeasured ||
+        !(afe_work.configFlags & BMS_AFE_CFG_VERIFIED) || afe_work.activeAfeFaults ||
+        afe_work.safety[1] || afe_work.safety[3] || afe_work.safety[5] ||
+        afe_work.ntcDc[0] <= 100 || afe_work.ntcDc[0] >= 600)
+        mask = 0u;
+
+    if (!mask) balanceSettle = 0u;
+    else if (balanceSettle < 3u)
+    {
+        ++balanceSettle;
+        mask = 0u;
+    }
+    if (!mask && !issuedBalance) return false;
+    Afe_Set(op, AFE_OP_RAM_WRITE, 0x0083u, 2u); /* CB_ACTIVE_CELLS, raw VC numbering */
+    op->data[0] = (uint8_t)mask;
+    op->data[1] = (uint8_t)(mask >> 8);
+    /* A transfer failure leaves any previous nonzero mask pending for a stop retry. */
+    issuedBalance |= mask;
+    return true;
+}
+
 /* CYCLE script: one measurement cycle (every 100 ms awake, 5 s in low power). */
 static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
 {
@@ -1230,7 +1263,10 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
                 return true;
             }
 
-            return false; /* nothing latched: cycle done */
+            /* No alarm acknowledgement needed; issue the balance command here. */
+            return Afe_BalanceOp(op);
+        case 9u:
+            return afe_work.alarmStatus && Afe_BalanceOp(op);
         default:          /* end of the script */
             return false;
     }
@@ -1928,7 +1964,11 @@ static void Afe_Absorb(void)
                     afe_work.afeCellSumMv = (uint32_t)Afe_U16(&afe_rx[8]) * afe_stackUnitMv;
                     afe_work.cellStatsCycle = afe_work.cycles + 1u; /* the cycle being completed */
                     break;
-                default: /* op 8 (Alarm Status clear) returns nothing */
+                case 8u:
+                case 9u:
+                    if (afe_op.addr == 0x0083u) issuedBalance = Afe_U16(afe_op.data);
+                    break;
+                default:
                     break;
             }
 
@@ -2593,7 +2633,7 @@ bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
                                                                                             : (afe_nextCycle + period);
                         afe_slowCount++;
                         /* Every low-power cycle reads everything (safety, temperatures). */
-                        afe_slowCycle = (afe_slowCount >= AFE_SLOW_EVERY) || (afe_lowPower == true);
+                        afe_slowCycle = (afe_slowCount >= AFE_SLOW_EVERY) || afe_lowPower || issuedBalance;
 
                         if (afe_slowCycle == true) /* restart the count to the next slow cycle */
                         {

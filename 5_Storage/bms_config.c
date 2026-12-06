@@ -246,7 +246,7 @@ void BmsConfig_Defaults(BmsConfig *out)
     out->maxChargeCurrentMa = 35000u;                                  /* informational (no shunt)    */
     
     out->maxDischargeCurrentMa = 110000u;
-    out->balStartMv = 50u; /* balancing values kept for the app; balancing stays disabled */
+    out->balStartMv = 50u; /* spread-based levelling is disabled */
     out->balStopMv = 20u;
    
     out->balMarginMv = 8u;

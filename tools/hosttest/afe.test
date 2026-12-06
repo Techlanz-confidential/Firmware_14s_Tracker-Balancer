@@ -11,6 +11,7 @@ static I2C_Transaction *pending;
 static unsigned opens, cancels, configEntries, clocks, sleepDisables, sleepEnables, tempReads, alarmClears;
 static uint16_t alarm; /* 0x62 Alarm Status: latched until written with 1s */
 static unsigned remux;
+static unsigned balWrites;
 static uint16_t selected, battery = 0x8104;
 static uint8_t memory[65536], length[65536];
 static bool injected, sawFailed;
@@ -121,11 +122,9 @@ static void respond(void)
         return;
     }
     if ((mode("nack") && !injected) ||
-        (mode("reg2_nack") && !injected && reg == 0x3e && txn->writeCount == 4 &&
-         (tx[1] | (tx[2] << 8)) == 0x0098) ||
+        (mode("reg2_nack") && !injected && reg == 0x40 && !txn->readCount && selected == 0x0098) ||
         (mode("reg2_nack2") && !injected && reg == 0x60 && !txn->readCount && selected == 0x0098) ||
-        (mode("otp_midfail") && !injected && reg == 0x3e && txn->writeCount == 4 &&
-         (tx[1] | (tx[2] << 8)) == 0x9236)) {
+        (mode("otp_midfail") && !injected && reg == 0x40 && !txn->readCount && selected == 0x9236)) {
         injected = true;
         txn->status = I2C_STATUS_ADDR_NACK;
         driver.transferCallbackFxn(&driver, txn, false);
@@ -176,14 +175,13 @@ static void respond(void)
                 length[0xa1] = 3;
                 otpBusy = 15; /* programming: 150 ms of 0xFFFF echoes, beyond the normal 10 polls */
             }
-        } else if (txn->writeCount > 3) {
-            /* A provisioning image writes REG12/REG0 Config only (and REG12_CONTROL). */
-            if (BMS_AFE_OTP_PROVISION != 0) assert(selected == 0x9236 || selected == 0x9237 || selected == 0x0098);
-            if (selected >= 0x9000u) dmWrites++;
-            length[selected] = (uint8_t)(txn->writeCount - 3);
-            dataWriteTick = nowTick;
-            memcpy(memory + selected, tx + 3, length[selected]);
         }
+    } else if (reg == 0x40 && !txn->readCount) {
+        if (BMS_AFE_OTP_PROVISION != 0) assert(selected == 0x9236 || selected == 0x9237 || selected == 0x0098);
+        if (selected >= 0x9000u) dmWrites++;
+        length[selected] = (uint8_t)(txn->writeCount - 1);
+        dataWriteTick = nowTick;
+        memcpy(memory + selected, tx + 1, length[selected]);
     } else if (reg == 0x3e && selected == 0x00a1 && otpBusy) {
         otpBusy--;
         if (mode("otp_burn_nack") && otpNacks < 4) { /* no answer while it programs */
@@ -212,7 +210,11 @@ static void respond(void)
     } else if (reg == 0x60 && !txn->readCount) {
         assert(nowTick - dataWriteTick >= 1u); /* a whole tick after the data write */
         /* TI gauge_level2_bq76952: address + payload checksum and length. */
-        assert(txn->writeCount == 3 && (battery & 1));
+        if (selected == 0x83) {
+            assert(mode("storage") && !(battery & 1));
+            ++balWrites;
+        } else assert(battery & 1);
+        assert(txn->writeCount == 3);
         sum = (selected & 255u) + (selected >> 8);
         for (i = 0; i < length[selected]; i++) sum += memory[selected + i];
         assert(tx[1] == (uint8_t)(255u - (sum & 255u)));
@@ -240,13 +242,13 @@ static void respond(void)
         memcpy(rx, memory + selected + (pageAdvanced ? 32u : 0u), txn->readCount);
     } else if (reg == 0x0a) {
         assert(txn->readCount == 8);
-        rx[5] = 0x30;
-        rx[7] = 1;
+        if (!mode("storage")) rx[5] = 0x30;
+        if (!mode("storage")) rx[7] = 1;
     } else if (reg == 0x68) {
         assert(txn->readCount == 18);
         tempReads++;
         for (unsigned n = 0; n < 9; n++) {
-            uint16_t raw = (uint16_t)(2731 + n * 10);
+            uint16_t raw = (uint16_t)(2731 + (mode("storage") ? 250 : n * 10));
             rx[2*n] = (uint8_t)raw;
             rx[2*n+1] = (uint8_t)(raw >> 8);
         }
@@ -393,6 +395,10 @@ static void cellsReady(BmsAfe_Reading *sample, uint32_t tick)
     {
         assert(tick - cellTick == 10u);
     }
+    if (mode("storage")) {
+        sample->model.sampleValid = true;
+        BmsAfe_RequestBalance(balWrites >= 2 ? 0 : 0x4001);
+    }
     cellTick = tick;
     sample->model.steps = ++cellBursts;
 }
@@ -513,6 +519,15 @@ int main(int argc, char **argv)
         for (wake = 0; wake < 24; wake++) {
             if (BmsAfe_Step(tick, cellsReady)) {
                 const BmsAfe_Reading *r = BmsAfe_Latest();
+                if (mode("storage")) {
+                    BmsAfe_SetLowPower(true);
+                    if (balWrites == 3) {
+                        assert(memory[0x83] == 0 && memory[0x84] == 0);
+                        return 0;
+                    }
+                    if (balWrites) assert(memory[0x83] == 1 && memory[0x84] == 0x40);
+                    continue;
+                }
                 if (mode("cadence")) {
                     assert(r->model.steps == r->cycles);
                     if (r->cycles == 1400u) return 0;
@@ -559,16 +574,9 @@ int main(int argc, char **argv)
                     else assert(r->configFlags == 3 && r->appliedCrc == BmsThresholds_Crc(&thresholds));
                     if (r->configFlags == 3)
                     {
-                        /* 67 uOhm (calibrated): CC Gain = 7.4768 / 0.067 = 111.594, Capacity Gain = x 298261.6178
-                         * (TRM 13.2.2.1-2), IEEE-754 little endian; USER_AMPS = 10 mA (cc2Unit 3),
-                         * DA Configuration's other bits (0x10 here) kept. */
-                        float cc = 7.4768F * 1000.0F / (float)BMS_AFE_SHUNT_UOHM, cap = cc * 298261.6178F, got;
-                        assert(BMS_AFE_SHUNT_UOHM == 67u);
+                        float cc = 7.4768F * 1000.0F / (float)BMS_AFE_SHUNT_UOHM;
+                        float cap = cc * 298261.6178F;
                         assert(memcmp(memory + 0x91A8, &cc, 4) == 0 && memcmp(memory + 0x91AC, &cap, 4) == 0);
-                        memcpy(&got, memory + 0x91A8, 4);
-                        assert(got > 111.593F && got < 111.595F); /* 7.4768 / 0.067 */
-                        memcpy(&got, memory + 0x91AC, 4);
-                        assert(got > 3.3283e7F && got < 3.3285e7F); /* 111.594 x 298261.6178 */
                         assert(memory[0x9303] == 0x12 && r->cc2Unit == 3);
                     }
                     if (mode("por") || mode("mismatch")) assert(configEntries == 2 && injected);

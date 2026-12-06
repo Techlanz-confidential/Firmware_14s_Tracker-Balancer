@@ -808,6 +808,12 @@ static const gattServiceCBs_t bmsTlm_cbs = {BmsTlm_ReadAttr, BmsTlm_WriteAttr, N
 /*============================================================================*/
 
 /* Every 333 ms, BLE task: task-only BMS work, then one frame. */
+static void BmsTlm_ApplyStorage(void)
+{
+    const BmsConfig *cfg = BmsConfig_Live();
+    BmsCore_SetStorage(cfg->autoStorageMinutes, cfg->storageMv, cfg->balMinCellMv);
+}
+
 static void BmsTlm_Service(void)
 {
     static BmsAfe_Reading reading; /* one shared copy (static: kept off the 1 KB BLE stack) */
@@ -825,7 +831,8 @@ static void BmsTlm_Service(void)
     }
 
     BmsCore_ServiceFromTask();             /* reopen the I2C driver if the engine asks */
-    BmsUsage_Update(RTCGet48BitTime8Us()); /* usage seconds, Unix clock, hourly checkpoint */
+    BmsUsage_Update(RTCGet48BitTime8Us(), 
+    BmsModels_TotalCycles()); /* usage seconds, Unix clock, hourly checkpoint */
 
     /* Low power (chart Sleep, no central): slow advertising and this service. */
     if (BmsCore_LowPower() != bmsTlm_lowPower) /* changed since the last pass */
@@ -849,6 +856,7 @@ static void BmsTlm_Service(void)
     /* Configuration: SW1 confirmation and expiry; the chart shows the request. */
     if (BmsConfig_Step(BmsCore_UptimeMs(), BmsCore_ButtonSeconds(), linkDB_NumActive() != 0u) == true)
     {
+        BmsTlm_ApplyStorage();
         BmsTlm_ApplyName(); /* a confirmed change: the name may be new */
     }
 
@@ -945,7 +953,7 @@ static void BmsTlm_Service(void)
             BmsFaultLog_GetSummary(&summary);
             BmsTlm_Put32(&bmsTlm_dataValue[4], summary.lastSeq);        /* [4..7] newest sequence      */
             bmsTlm_dataValue[8] = summary.stored;                       /* [8] valid records           */
-            bmsTlm_dataValue[9] = (uint8_t)BMS_FAULT_LOG_DEPTH;         /* [9] slots (44)              */
+            bmsTlm_dataValue[9] = (uint8_t)BMS_FAULT_LOG_DEPTH;         /* [9] slots (100)              */
             BmsTlm_Put16(&bmsTlm_dataValue[10], summary.writeFailures); /* [10..11] failed writes      */
             BmsTlm_Put16(&bmsTlm_dataValue[12], summary.mergedTotal);   /* [12..13] merged batches     */
             bmsTlm_dataValue[14] = summary.tokens;                      /* [14] writes allowed now     */
@@ -1041,7 +1049,7 @@ static void BmsTlm_Service(void)
         
         bmsTlm_dataValue[10] = (uint8_t)BMS_ADV_FORMAT_VERSION;     /* [10] advertising format (2)       */
         
-        bmsTlm_dataValue[11] = (uint8_t)BMS_FAULT_LOG_DEPTH;        /* [11] fault log slots (44)         */
+        bmsTlm_dataValue[11] = (uint8_t)BMS_FAULT_LOG_DEPTH;        /* [11] fault log slots (100)         */
         
         BmsTlm_Put16(&bmsTlm_dataValue[12], bmsTlm_guard.requests); /* [12..13] stalled-link drops       */
         bmsTlm_dataValue[14] = bmsTlm_guard.lastStatus;             /* [14] last drop status, 0xFF none  */
@@ -1295,8 +1303,10 @@ uint8_t BmsTelemetry_Start(const BmsThresholds *thresholds, BmsThresholds_Source
     }
 
     BmsUsage_Start(RTCGet48BitTime8Us());      /* usage counter from NV               */
+    BmsModels_RestoreCycles(BmsUsage_SavedCycles());
     BmsFaultLog_Init(BmsCore_UptimeSeconds()); /* find the newest fault record        */
-    (void)BmsConfig_Load();                    /* configuration record (or defaults)  */
+    (void)BmsConfig_Load();
+    BmsTlm_ApplyStorage();                    /* configuration record (or defaults)  */
     
     BmsTlm_ApplyName();                        /* its name: GAP + scan response       */
     
