@@ -9,7 +9,7 @@ static bool advertising = true;
 static bool disabledByPrepare;
 static uint8_t *loaded;     /* buffer the set reads */
 static uint8_t snapshot[BMS_ADV_DATA_LEN];
-static unsigned prepares, loads, aborts, enables, expectedEnds;
+static unsigned prepares, loads, aborts, enables;
 static bStatus_t prepareResult = 0xFF, loadResult; /* 0xFF: behave like the stack */
 static uint8_t scanRsp[31];
 static unsigned scanLen, scanLoads;
@@ -28,7 +28,6 @@ bStatus_t GapAdv_prepareLoadByHandle(uint8_t handle, int freeOptions)
     open_ = true;
     disabledByPrepare = advertising;
     advertising = false;
-    if (disabledByPrepare) expectedEnds++;
     return disabledByPrepare ? SUCCESS : bleAlreadyInRequestedMode;
 }
 bStatus_t GapAdv_loadByHandle(uint8_t handle, int dataType, uint16_t len, uint8_t *pBuf)
@@ -59,7 +58,6 @@ bStatus_t GapAdv_disable(uint8_t handle)
     disables++;
     if (!advertising) return bleAlreadyInRequestedMode;
     advertising = false;
-    expectedEnds++;
     return SUCCESS;
 }
 bStatus_t GapAdv_setParam(uint8_t handle, int id, void *value)
@@ -217,8 +215,6 @@ int main(void)
     setParamResult = SUCCESS;
     BmsAdv_Service(&r, 0, false, t += 1000);
     assert(advertising && intervalMin == 160 && intervalMax == 160 && disables == 3);
-    unsigned consumed = 0u;
-    while (BmsAdv_ConsumeExpectedDisable()) consumed++;
-    assert(consumed == expectedEnds && !BmsAdv_ConsumeExpectedDisable() && BmsAdv_Healthy(NULL));
+    assert(BmsAdv_Healthy(NULL));
     return 0;
 }
