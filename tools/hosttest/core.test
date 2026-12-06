@@ -44,8 +44,13 @@ static GPIO_PinConfig alertConfig = 0x1234;   /* "SysConfig" setting */
 static bool alertIntOn = true;
 static bool mosHigh = true; /* SysConfig startup level */
 void GPIO_write(unsigned pin, unsigned level) { assert(pin == CONFIG_GPIO_MOS_SW); mosHigh = level; }
-static unsigned buttonLevel = 1;
-unsigned GPIO_read(unsigned pin) { return pin == CONFIG_GPIO_PUSH_IN ? buttonLevel : 1; }
+static unsigned buttonLevel = 1, alertLevel = 1;
+unsigned GPIO_read(unsigned pin)
+{
+    if (pin == CONFIG_GPIO_PUSH_IN) return buttonLevel;
+    if (pin == CONFIG_GPIO_ALERT_IN) return alertLevel;
+    return 1;
+}
 void GPIO_setCallback(unsigned pin, GPIO_CallbackFxn f)
 {
     if (pin == CONFIG_GPIO_PUSH_IN) buttonFn = f;
@@ -59,29 +64,33 @@ void GPIO_setConfig(unsigned pin, unsigned c) { assert(pin == CONFIG_GPIO_ALERT_
 
 /* --- engine and models --- */
 static BmsAfe_Reading reading;
-static bool lowPower, lowPowerReq, chartSleep, cycleDone;
+static bool lowPower, lowPowerReq, chartSleep, cycleDone, wakePending;
 static uint8_t afeState = BMS_AFE_ST_RUN;
-static uint32_t nextWork, lpRequests, modelPeriod;
+static uint32_t nextWork, lpRequests, modelPeriod, wakeNows, swFaultEdges;
+static int32_t  modelCurrentMa;
 static uint16_t balanceMask;
 void BmsAfe_RequestBalance(uint16_t mask) { balanceMask = mask; }
 bool BmsAfe_PassiveOff(void) { return true; }
 bool BmsAfe_Open(uint_least8_t i, const BmsThresholds *t) { (void)i; (void)t; return true; }
 void BmsAfe_SetWakeFn(void (*f)(void)) { (void)f; }
+void BmsAfe_WakeNow(void) { wakeNows++; wakePending = true; }
+void BmsAfe_NoteFaultEdges(uint32_t e) { swFaultEdges |= e; }
 const BmsAfe_Reading *BmsAfe_Latest(void) { return &reading; }
 uint8_t BmsAfe_EngineState(void) { return afeState; }
 bool BmsAfe_NeedsRecovery(void) { return false; }
 void BmsAfe_Recover(void) {}
 bool BmsAfe_LowPower(void) { return lowPower; }
 void BmsAfe_SetLowPower(bool on) { lowPowerReq = on; lpRequests++; }
-uint32_t BmsAfe_IdleTicks(uint32_t tick) { return (nextWork > tick) ? nextWork - tick : 0u; }
+uint32_t BmsAfe_IdleTicks(uint32_t tick) { return wakePending ? 0u : ((nextWork > tick) ? nextWork - tick : 0u); }
 bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
 {
-    if (cycleDone) { cycleDone = false; cellsReady(&reading, tick); return true; }
+    if (cycleDone) { wakePending = false; cycleDone = false; cellsReady(&reading, tick); return true; }
     return false;
 }
 bool BmsChart_InSleep(void) { return chartSleep; }
-void BmsModels_Step(const int16_t c[16], uint16_t m, uint32_t t, uint32_t p, bool conn, uint16_t b, BmsModel_Result *r)
-{ (void)c; (void)m; (void)t; (void)conn; (void)r; modelPeriod = p; if (b > 0) chartSleep = false; }
+void BmsModels_SetCapacity(uint16_t cap) { (void)cap; }
+void BmsModels_Step(const int16_t c[16], uint16_t m, uint32_t t, uint32_t p, int32_t curMa, bool conn, uint16_t b, BmsModel_Result *r)
+{ (void)c; (void)m; (void)t; (void)conn; (void)r; modelPeriod = p; modelCurrentMa = curMa; if (b > 0) chartSleep = false; }
 
 /* Advance time to @p us, firing the clock whenever its deadline passes. */
 static void runTo(uint64_t us)
@@ -133,12 +142,44 @@ int main(void)
     reading.channelMv[0] = 3600;
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
-    /* CUV (bit 1) allows charge; AFE Die OT (bit 8) / PF (bit 28) / WDT / VREF drop DIO23 Low. */
+    /* CUV (bit 1) and ALL discharge faults (OCD1/OCD2, OCDL/SCDL/OCD3, OTD/UTD) allow charge (DIO23 stays High);
+     * AFE Die OT (bit 8) / PF (bit 28) / WDT / VREF drop DIO23 Low. */
     reading.activeAfeFaults = (1u << 1); cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.safety[1] = 0x64; cycleDone = true; swiFn(0, 0); assert(mosHigh); /* CUV | OCD1 | OCD2 */
+    reading.safety[1] = 0;
+    reading.safety[3] = 0x22; cycleDone = true; swiFn(0, 0); assert(mosHigh); /* OTD | UTD */
+    reading.safety[3] = 0;
+    reading.safety[5] = 0xE0; cycleDone = true; swiFn(0, 0); assert(mosHigh); /* OCDL | SCDL | OCD3 */
+    reading.safety[5] = 0;
     reading.activeAfeFaults = (1u << 28); cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     reading.activeAfeFaults = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
     reading.safety[3] = 0x40; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     reading.safety[3] = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+
+    /* Software CC2 current protections: OCC (> 20 A) debounces 10 cycles -> blocks DIO23 and sets fault bit 2;
+     * OCD (< -80 A) debounces 10 cycles -> sets fault bit 3 without blocking DIO23. */
+    {
+        BmsAfe_Reading out;
+        BmsCore_SetCurrentLimits(20000u, 80000u, 30000u);
+        reading.cc2Unit = 3;
+        reading.cc2Raw  = 2500; /* +25.0 A */
+        for (unsigned k = 0; k < 9u; k++) { cycleDone = true; swiFn(0, 0); assert(mosHigh); }
+        cycleDone = true; swiFn(0, 0);
+        assert(!mosHigh && modelCurrentMa == 25000);
+        assert((swFaultEdges & (1u << BMS_AFE_FAULT_OCC_BIT)) != 0u);
+        assert(BmsCore_GetReading(&out) && (out.activeAfeFaults & (1u << BMS_AFE_FAULT_OCC_BIT)) != 0u);
+        reading.cc2Raw = 1700; /* +17.0 A <= 90% recovery */
+        for (unsigned k = 0; k < 20u; k++) { cycleDone = true; swiFn(0, 0); }
+        assert(mosHigh);
+
+        reading.cc2Raw = -9000; /* -90.0 A */
+        for (unsigned k = 0; k < 10u; k++) { cycleDone = true; swiFn(0, 0); assert(mosHigh); }
+        assert((swFaultEdges & (1u << BMS_AFE_FAULT_OCD_BIT)) != 0u);
+        assert(BmsCore_GetReading(&out) && (out.activeAfeFaults & (1u << BMS_AFE_FAULT_OCD_BIT)) != 0u);
+        assert(mosHigh); /* Discharge fault NEVER drops DIO23 */
+        reading.cc2Raw = 0;
+        for (unsigned k = 0; k < 20u; k++) { cycleDone = true; swiFn(0, 0); }
+    }
 
     /* Lost AFE communication (RECOVER) drops DIO23 Low; fresh cycle restores it. */
     afeState = BMS_AFE_ST_RECOVER;
@@ -160,12 +201,12 @@ int main(void)
     assert(lowPowerReq && lpRequests == 1 && modelPeriod == BMS_CORE_PERIOD_TICKS);
     assert(alertConfig == 0x1234 && alertIntOn);        /* engine not switched yet */
 
-    /* Engine switched; idle 490 ticks: one-shot to the next reading. */
+    /* Engine switched; idle 490 ticks: one-shot to the next reading, ALERT stays armed for current wake. */
     lowPower = true;
     nextWork = 580u;                         /* armed at tick 102: 478 ticks */
     runTo(1020000u);
     assert(active && period == 0u && timeout == 4780000u && BmsCore_Waits() == 1);
-    assert(alertConfig == GPIO_CFG_NO_DIR && !alertIntOn); /* ALERT parked */
+    assert(alertConfig == 0x1234 && alertIntOn); /* ALERT unparked & armed for SRP/SRN wake */
 
     /* It wakes once at the reading, tick exact, then 10 ms ticks for the I2C work. */
     runTo(5800000u);
@@ -183,7 +224,28 @@ int main(void)
     assert(lowPowerReq && lpRequests == 1);
     nextWork = 700u + 500u;
     runTo(6530000u);
-    assert(period == 0u && alertConfig == GPIO_CFG_NO_DIR);
+    assert(period == 0u && alertConfig == 0x1234 && alertIntOn);
+
+    /* Complete any prior pending cycle, then fire ALERT falling edge while idle in Sleep. */
+    cycleDone = false;
+    runTo(6600000u);
+    alertLevel = 0; /* BQ76952 pulls ALERT low until 0x62 Alarm Status clear */
+    alertFn(CONFIG_GPIO_ALERT_IN);
+    assert(wakeNows == 1u && !lowPowerReq && !alertIntOn && period == 10000u);
+    lowPower = false;
+    nextWork = 0;
+    alertLevel = 1; /* cleared by op 8 in the woken cycle */
+    cycleDone = true;
+    runTo(6610000u);
+    assert(!chartSleep && BmsCore_AlertEdges() == 1u);
+    /* Return to low power for SW1 test (advance past wakeup tick window cleanly). */
+    chartSleep = true;
+    cycleDone = true;
+    runTo(6620000u);
+    lowPower = true;
+    nextWork = 700u + 500u;
+    runTo(6630000u);
+    assert(period == 0u && alertIntOn);
 
     /* SW1 while waiting: the edge brings the 10 ms tick back while it is down. */
     runTo(7000000u);
@@ -229,7 +291,7 @@ int main(void)
     assert(period == 10000u && BmsCore_UptimeSeconds() == 20u);
     assert(alertConfig == 0x1234 && alertIntOn);
     alertFn(CONFIG_GPIO_ALERT_IN);
-    assert(BmsCore_AlertEdges() == 1);
+    assert(BmsCore_AlertEdges() == 2);
 
     /* A long sleep keeps the uptime exact. */
     BmsCore_SetConnected(false);

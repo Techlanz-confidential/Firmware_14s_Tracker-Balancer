@@ -909,6 +909,7 @@ static void BmsTlm_ApplyStorage(void)
     const BmsConfig *pstCfg = BmsConfig_Live();
     BmsCore_SetBalanceThresholds(pstCfg->activeStartMv, pstCfg->activeStopMv, pstCfg->passiveStopMv);
     BmsCore_SetStorage(pstCfg->autoStorageMinutes, pstCfg->storageMv, pstCfg->balMinCellMv);
+    BmsCore_SetCurrentLimits(pstCfg->maxChargeCurrentMa, pstCfg->maxDischargeCurrentMa, pstCfg->capacityMah);
 }
 
 /**

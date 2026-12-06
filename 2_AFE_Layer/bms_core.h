@@ -108,14 +108,22 @@ bool BmsCore_IsRunning(void);
  */
 void BmsCore_SetBalanceThresholds(uint8_t u8ActiveStartMv, uint8_t u8ActiveStopMv, uint8_t u8PassiveStopMv);
 
-/**
- * @brief Configure automatic Storage mode delay and passive bleed voltage limits.
+/** @brief Configure automatic Storage mode delay and passive bleed voltage limits.
  *
  * @param[in] u32Minutes   Minutes in Sleep before automatic Storage activates (0 = off).
  * @param[in] u16TargetMv  Target per-cell storage voltage in mV.
  * @param[in] u16FloorMv   Minimum per-cell floor voltage in mV below which bleeding stops.
  */
 void BmsCore_SetStorage(uint32_t u32Minutes, uint16_t u16TargetMv, uint16_t u16FloorMv);
+
+/**
+ * @brief Apply runtime current protection limits and nominal pack capacity from BmsConfig.
+ *
+ * @param[in] u32MaxChargeMa     Maximum allowed charge current (mA); trip blocks DIO23.
+ * @param[in] u32MaxDischargeMa  Maximum allowed discharge current (mA); fault only (never cuts DIO23).
+ * @param[in] u16CapacityMah     Nominal pack capacity (mAh) forwarded to Adaptive SOC estimator.
+ */
+void BmsCore_SetCurrentLimits(uint32_t u32MaxChargeMa, uint32_t u32MaxDischargeMa, uint16_t u16CapacityMah);
 
 /**
  * @brief Set manual BLE charge-enable request (DIO23 remains gated by active faults).

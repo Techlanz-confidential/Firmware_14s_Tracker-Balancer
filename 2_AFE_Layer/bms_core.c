@@ -44,12 +44,19 @@
 #define BMS_CORE_OTC_RECOVER_DC   (500)
 #define BMS_CORE_UTC_TRIP_DC      (100)
 #define BMS_CORE_UTC_RECOVER_DC   (200)
-#define BMS_CORE_AFE_SSA_COV_BIT  (0x08u)
-#define BMS_CORE_AFE_SSA_OCC_BIT  (0x10u)
+#define BMS_CORE_AFE_SSA_COV_BIT     (0x08u)
+#define BMS_CORE_AFE_SSA_OCC_BIT     (0x10u)
+#define BMS_CORE_AFE_SSB_CHARGE_MASK (0xD5u) /* UTC | UTINT | OTC | OTINT | OTF (exclude OTD/UTD) */
+#define BMS_CORE_AFE_SSC_CHARGE_MASK (0x16u) /* HWDF | PTOS | COVL (exclude OCDL/SCDL/OCD3)    */
 #define BMS_CORE_AFE_FAULT_BLOCK_MASK \
-    ((1u << 0) | (1u << 8) | (1u << 9) | (1u << 10) | (1u << 11) | (1u << 12) | (1u << 13) | (1u << 28))
-#define BMS_CORE_OPEN_WIRE_CYCLES (3u)
-#define BMS_CORE_STALE_TICKS      (300u)
+    ((1u << 0) | (1u << BMS_AFE_FAULT_OCC_BIT) | (1u << 8) | (1u << 9) | (1u << 10) | (1u << 11) | (1u << 12) | \
+     (1u << 13) | (1u << 28))
+#define BMS_CORE_OPEN_WIRE_CYCLES    (3u)
+#define BMS_CORE_OC_TRIP_CYCLES      (10u)   /* 1.0 s awake debounce for SW OCC/OCD                */
+#define BMS_CORE_OC_CLEAR_CYCLES     (20u)   /* 2.0 s awake hysteresis recovery at <= 90% limit    */
+#define BMS_CORE_DEFAULT_CHG_MAX_MA  (35000u)
+#define BMS_CORE_DEFAULT_DIS_MAX_MA  (110000u)
+#define BMS_CORE_STALE_TICKS         (300u)
 
 #define BMS_CORE_BAL_MIN_TEMP_DC  (100)
 #define BMS_CORE_BAL_MAX_TEMP_DC  (600)
@@ -110,6 +117,7 @@ static uint32_t               BmsCore_u32BtnPressedTick;
 static uint32_t               BmsCore_u32WakeTick;
 static bool                   BmsCore_bRawPressed;
 static bool                   BmsCore_bWakePending;
+static volatile bool          BmsCore_bAlertWakeIrq;
 
 /* Seqlock snapshot protection. */
 static volatile uint32_t      BmsCore_u32Seq;
@@ -125,6 +133,16 @@ static bool                   BmsCore_bFaultHot;
 static bool                   BmsCore_bFaultCold;
 static bool                   BmsCore_bFaultOpenWire;
 static uint8_t                BmsCore_u8OpenWireStreak;
+static bool                   BmsCore_bFaultOcc;
+static bool                   BmsCore_bFaultOcd;
+static uint8_t                BmsCore_u8OccTripStreak;
+static uint8_t                BmsCore_u8OccClearStreak;
+static uint8_t                BmsCore_u8OcdTripStreak;
+static uint8_t                BmsCore_u8OcdClearStreak;
+static uint32_t               BmsCore_u32MaxChargeMa     = BMS_CORE_DEFAULT_CHG_MAX_MA;
+static uint32_t               BmsCore_u32MaxDischargeMa  = BMS_CORE_DEFAULT_DIS_MAX_MA;
+static uint32_t               BmsCore_u32SwFaults;
+static uint32_t               BmsCore_u32SwLatchedFaults;
 static bool                   BmsCore_bFaultAfeHw;
 static bool                   BmsCore_bFaultAfeComm;
 
@@ -159,6 +177,15 @@ static void BmsCore_AlertEdgeIsr(uint_least8_t uIndex)
     if (BmsCore_u32AlertEdges < UINT32_MAX)
     {
         BmsCore_u32AlertEdges++;
+    }
+
+    /* Wake immediately from 2 s low-power standby on BQ76952 SRP/SRN Wake Comparator or fault ALERT. */
+    if (BmsAfe_LowPower() == true)
+    {
+        GPIO_disableInt(CONFIG_GPIO_ALERT_IN);
+        BmsCore_bAlertWakeIrq = true;
+        BmsAfe_WakeNow();
+        SwiP_post(&BmsCore_stSwi);
     }
 }
 
@@ -363,32 +390,28 @@ static void BmsCore_WaitTicks(uint32_t u32Ticks)
 }
 
 /**
- * @brief Park or restore the ALERT input pin for low-power standby operation.
+ * @brief Ensure ALERT input remains armed on falling edge (avoiding storms if held Low by a fault).
  *
- * @param[in] bPark  True to disable buffer/pull during Sleep; false to restore interrupt.
+ * During low-power Sleep, BQ76952 Wake Comparator / Safety faults assert ALERT Low to wake CC2340
+ * immediately instead of parking ALERT high-Z. Re-enables the edge interrupt only while ALERT reads High.
+ *
+ * @param[in] bLowPower  True when operating in low-power Sleep polling; false when awake.
  */
-static void BmsCore_ParkAlert(bool bPark)
+static void BmsCore_ParkAlert(bool bLowPower)
 {
-    /* Skip reconfiguration when pin state already matches target mode. */
-    if (bPark == BmsCore_bAlertParked)
-    {
-        return;
-    }
+    (void)bLowPower;
 
-    /* Park high-Z in low power so ALERT edges cannot wake standby; restore SysConfig pull/IRQ when awake. */
-    if (bPark == true)
-    {
-        GPIO_disableInt(CONFIG_GPIO_ALERT_IN);
-        GPIO_setConfig(CONFIG_GPIO_ALERT_IN, GPIO_CFG_NO_DIR);
-    }
-    else
+    if (BmsCore_bAlertParked == true)
     {
         GPIO_setConfig(CONFIG_GPIO_ALERT_IN, BmsCore_u32AlertConfig);
+        BmsCore_bAlertParked = false;
+    }
+
+    if (GPIO_read(CONFIG_GPIO_ALERT_IN) != 0u)
+    {
         GPIO_clearInt(CONFIG_GPIO_ALERT_IN);
         GPIO_enableInt(CONFIG_GPIO_ALERT_IN);
     }
-
-    BmsCore_bAlertParked = bPark;
 }
 
 /**
@@ -400,10 +423,10 @@ static void BmsCore_PlanClock(void)
     bool     bButtonUp    = (BmsCore_bRawPressed == false) && (BmsCore_eBtnState == BMSCORE_BTN_IDLE);
     bool     bLowPower    = BmsAfe_LowPower();
 
-    /* Park/restore ALERT pin so autonomous interrupts cannot drain current or wake standby. */
+    /* Keep ALERT armed when High so SRP/SRN current wake or safety faults wake standby immediately. */
     BmsCore_ParkAlert(bLowPower);
 
-    /* Only switch to a long one-shot standby wait when idle, in 5 s low power, and SW1 is idle. */
+    /* Only switch to a long one-shot standby wait when idle, in 2 s low power, and SW1 is idle. */
     if ((bLowPower == true) && (u32IdleTicks >= BMS_CORE_MIN_WAIT) && (bButtonUp == true))
     {
         BmsCore_WaitTicks(u32IdleTicks);
@@ -758,7 +781,9 @@ static void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstSample, uint32_t u3
 /*============================================================================*/
 
 /**
- * @brief Refresh DIO23 charge blocking mask from all active OV/thermal/open-wire/AFE faults.
+ * @brief Refresh DIO23 charge blocking mask from all active OV/thermal/open-wire/OCC/AFE charge faults.
+ *
+ * Discharge-side faults (CUV, OCD1, OCD2, OCDL, OCD3, SW OCD, OTD, UTD) never cut off DIO23.
  */
 static void BmsCore_ApplyCharge(void)
 {
@@ -766,10 +791,134 @@ static void BmsCore_ApplyCharge(void)
                              BmsCore_bFaultHot ||
                              BmsCore_bFaultCold ||
                              BmsCore_bFaultOpenWire ||
+                             BmsCore_bFaultOcc ||
                              BmsCore_bFaultAfeHw ||
                              BmsCore_bFaultAfeComm;
     BmsCore_bChargeHigh = (BmsCore_bChargeRequested == true) && (BmsCore_bChargeBlocked == false);
     GPIO_write(CONFIG_GPIO_MOS_SW, BmsCore_bChargeHigh ? 1u : 0u);
+}
+
+/**
+ * @brief Convert BQ76952 CC2 reading and DA Configuration userA scale into signed milliamps.
+ *
+ * @param[in] pstReading  Latest AFE reading snapshot.
+ *
+ * @return Signed pack current in mA (+ charging, - discharging), or 0 if scale is invalid.
+ */
+static int32_t BmsCore_ReadingCurrentMa(const BmsAfe_Reading *pstReading)
+{
+    static const int32_t s_i32UnitTenthMa[4] = { 1, 10, 100, 1000 };
+
+    if ((pstReading == NULL) || (pstReading->cc2Unit == 0u) || (pstReading->cc2Unit > 4u))
+    {
+        return 0;
+    }
+
+    return ((int32_t)pstReading->cc2Raw * s_i32UnitTenthMa[pstReading->cc2Unit - 1u]) / 10;
+}
+
+/**
+ * @brief Debounce software CC2 charge (OCC) and discharge (OCD) overcurrent thresholds.
+ *
+ * Only OCC cuts off DIO23; OCD is tracked in active/latched faults and NV fault log only.
+ *
+ * @param[in] pstReading  Latest completed AFE reading snapshot.
+ */
+static void BmsCore_EvalCurrentFaults(const BmsAfe_Reading *pstReading)
+{
+    int32_t  s32CurrentMa;
+    uint32_t u32ChgClr;
+    int32_t  s32DisTrip;
+    int32_t  s32DisClr;
+    uint32_t u32NewSwFaults;
+    uint32_t u32Rising;
+
+    if ((pstReading == NULL) || (pstReading->cc2Unit == 0u) || (pstReading->cc2Unit > 4u))
+    {
+        return;
+    }
+
+    s32CurrentMa = BmsCore_ReadingCurrentMa(pstReading);
+    u32ChgClr    = (BmsCore_u32MaxChargeMa * 9u) / 10u;
+    s32DisTrip   = -(int32_t)BmsCore_u32MaxDischargeMa;
+    s32DisClr    = -(int32_t)((BmsCore_u32MaxDischargeMa * 9u) / 10u);
+
+    /* Charge overcurrent (OCC): blocks DIO23 once tripped, clears with 90% hysteresis. */
+    if (s32CurrentMa > (int32_t)BmsCore_u32MaxChargeMa)
+    {
+        BmsCore_u8OccClearStreak = 0u;
+        if (BmsCore_u8OccTripStreak < BMS_CORE_OC_TRIP_CYCLES)
+        {
+            BmsCore_u8OccTripStreak++;
+        }
+        if (BmsCore_u8OccTripStreak >= BMS_CORE_OC_TRIP_CYCLES)
+        {
+            BmsCore_bFaultOcc = true;
+        }
+    }
+    else
+    {
+        BmsCore_u8OccTripStreak = 0u;
+        if ((BmsCore_bFaultOcc == true) && (s32CurrentMa <= (int32_t)u32ChgClr))
+        {
+            if (BmsCore_u8OccClearStreak < BMS_CORE_OC_CLEAR_CYCLES)
+            {
+                BmsCore_u8OccClearStreak++;
+            }
+            if (BmsCore_u8OccClearStreak >= BMS_CORE_OC_CLEAR_CYCLES)
+            {
+                BmsCore_bFaultOcc = false;
+            }
+        }
+        else
+        {
+            BmsCore_u8OccClearStreak = 0u;
+        }
+    }
+
+    /* Discharge overcurrent (OCD): updates fault map/logs only (NEVER cuts off DIO23). */
+    if (s32CurrentMa < s32DisTrip)
+    {
+        BmsCore_u8OcdClearStreak = 0u;
+        if (BmsCore_u8OcdTripStreak < BMS_CORE_OC_TRIP_CYCLES)
+        {
+            BmsCore_u8OcdTripStreak++;
+        }
+        if (BmsCore_u8OcdTripStreak >= BMS_CORE_OC_TRIP_CYCLES)
+        {
+            BmsCore_bFaultOcd = true;
+        }
+    }
+    else
+    {
+        BmsCore_u8OcdTripStreak = 0u;
+        if ((BmsCore_bFaultOcd == true) && (s32CurrentMa >= s32DisClr))
+        {
+            if (BmsCore_u8OcdClearStreak < BMS_CORE_OC_CLEAR_CYCLES)
+            {
+                BmsCore_u8OcdClearStreak++;
+            }
+            if (BmsCore_u8OcdClearStreak >= BMS_CORE_OC_CLEAR_CYCLES)
+            {
+                BmsCore_bFaultOcd = false;
+            }
+        }
+        else
+        {
+            BmsCore_u8OcdClearStreak = 0u;
+        }
+    }
+
+    /* Record rising software overcurrent edges for telemetry and NV fault log. */
+    u32NewSwFaults = (BmsCore_bFaultOcc ? (1u << BMS_AFE_FAULT_OCC_BIT) : 0u) |
+                     (BmsCore_bFaultOcd ? (1u << BMS_AFE_FAULT_OCD_BIT) : 0u);
+    u32Rising = u32NewSwFaults & ~BmsCore_u32SwFaults;
+    if (u32Rising != 0u)
+    {
+        BmsAfe_NoteFaultEdges(u32Rising);
+    }
+    BmsCore_u32SwFaults         = u32NewSwFaults;
+    BmsCore_u32SwLatchedFaults |= u32NewSwFaults;
 }
 
 /**
@@ -873,9 +1022,10 @@ static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading)
         }
     }
 
-    /* Update latched overvoltage and TS1 hot/cold fault flags with hysteresis. */
+    /* Update latched overvoltage, TS1 hot/cold, and CC2 charge/discharge overcurrent flags. */
     BmsCore_EvalOvFault(pstReading, bCellsValid, s16HighestMv);
     BmsCore_EvalTs1Faults(pstReading);
+    BmsCore_EvalCurrentFaults(pstReading);
 
     /* Debounce open-wire / broken cell tap condition once cell channels are populated. */
     bOpenWireNow = ((bHasCells == true) && (bCellsValid == false)) ||
@@ -897,10 +1047,11 @@ static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading)
         BmsCore_bFaultOpenWire   = false;
     }
 
-    /* Block charging on OCC, AFE Safety B/C latches, Die/Pin Temp, WDT, VREF/VSS, or PF. */
+    /* Block charging on OCC, charge Safety B/C latches, Die/Pin Temp, WDT, VREF/VSS, or PF.
+     * Discharge faults (CUV, OCD1, OCD2, OCDL, OCD3, OTD, UTD) are excluded intentionally. */
     BmsCore_bFaultAfeHw = ((pstReading->safety[1] & BMS_CORE_AFE_SSA_OCC_BIT) != 0u) ||
-                          (pstReading->safety[3] != 0u) ||
-                          (pstReading->safety[5] != 0u) ||
+                          ((pstReading->safety[3] & BMS_CORE_AFE_SSB_CHARGE_MASK) != 0u) ||
+                          ((pstReading->safety[5] & BMS_CORE_AFE_SSC_CHARGE_MASK) != 0u) ||
                           ((pstReading->activeAfeFaults & BMS_CORE_AFE_FAULT_BLOCK_MASK) != 0u);
 
     /* A fresh completed measurement cycle clears any prior AFE communication stale fault. */
@@ -921,9 +1072,10 @@ static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading)
  */
 static void BmsCore_OnCellsReady(BmsAfe_Reading *pstSample, uint32_t u32Tick)
 {
-    uint32_t u32Period = BmsAfe_LowPower() ? BMS_CORE_LP_PERIOD_TICKS : BMS_CORE_PERIOD_TICKS;
+    uint32_t u32Period  = BmsAfe_LowPower() ? BMS_CORE_LP_PERIOD_TICKS : BMS_CORE_PERIOD_TICKS;
+    int32_t  s32CurrMa  = BmsCore_ReadingCurrentMa(pstSample);
 
-    BmsModels_Step(pstSample->channelMv, pstSample->cellMap, u32Tick, u32Period, BmsCore_bConnected,
+    BmsModels_Step(pstSample->channelMv, pstSample->cellMap, u32Tick, u32Period, s32CurrMa, BmsCore_bConnected,
                    BmsCore_bWakePending ? 1u : BmsCore_u16ButtonSeconds, &pstSample->model);
     BmsCore_EvalStorage(pstSample, u32Tick);
     BmsCore_bWakePending = (BmsCore_bWakePending == true) && (BmsChart_InSleep() == true);
@@ -945,6 +1097,12 @@ static void BmsCore_SwiHandler(uintptr_t uArg0, uintptr_t uArg1)
 
     /* Advance 10 ms tick from RTC and evaluate SW1 debounce/wake state machine. */
     BmsCore_AdvanceTick();
+    if (BmsCore_bAlertWakeIrq == true)
+    {
+        BmsCore_bAlertWakeIrq = false;
+        BmsCore_bWakePending  = true;
+        BmsCore_u32WakeTick   = BmsCore_u32Tick;
+    }
     BmsCore_StepButtonSm(BmsCore_u32Tick);
     bFastWake = (BmsCore_bWakePending == true) && ((BmsCore_u32Tick - BmsCore_u32WakeTick) < BMS_CORE_WAKE_FAST_TICKS);
 
@@ -1112,6 +1270,19 @@ void BmsCore_SetStorage(uint32_t u32Minutes, uint16_t u16TargetMv, uint16_t u16F
 }
 
 /**
+ * @brief Apply runtime current protection limits and nominal pack capacity from BmsConfig.
+ */
+void BmsCore_SetCurrentLimits(uint32_t u32MaxChargeMa, uint32_t u32MaxDischargeMa, uint16_t u16CapacityMah)
+{
+    uintptr_t uKey = HwiP_disable();
+
+    BmsCore_u32MaxChargeMa    = (u32MaxChargeMa > 0u) ? u32MaxChargeMa : BMS_CORE_DEFAULT_CHG_MAX_MA;
+    BmsCore_u32MaxDischargeMa = (u32MaxDischargeMa > 0u) ? u32MaxDischargeMa : BMS_CORE_DEFAULT_DIS_MAX_MA;
+    BmsModels_SetCapacity(u16CapacityMah);
+    HwiP_restore(uKey);
+}
+
+/**
  * @brief Set manual BLE charge-enable request (DIO23 remains gated by active faults).
  */
 void BmsCore_RequestCharge(bool bAllow)
@@ -1157,6 +1328,8 @@ bool BmsCore_GetReading(BmsAfe_Reading *pstOut)
 
         __atomic_signal_fence(__ATOMIC_SEQ_CST);
         *pstOut = *BmsAfe_Latest();
+        pstOut->activeAfeFaults  |= BmsCore_u32SwFaults;
+        pstOut->latchedAfeFaults |= BmsCore_u32SwLatchedFaults;
         __atomic_signal_fence(__ATOMIC_SEQ_CST);
 
         /* Succeed only if SWI did not start another write mid-copy. */

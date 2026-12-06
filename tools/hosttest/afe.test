@@ -579,6 +579,9 @@ int main(int argc, char **argv)
                         float cap = cc * 298261.6178F;
                         assert(memcmp(memory + 0x91A8, &cc, 4) == 0 && memcmp(memory + 0x91AC, &cap, 4) == 0);
                         assert(memory[0x9303] == 0x12 && r->cc2Unit == 3);
+                        assert(memory[0x9261] == 0x7Cu); /* CUV|COV|OCC|OCD1|OCD2 (no SCD) */
+                        assert((memory[0x926Du] | (memory[0x926Eu] << 8)) == 0xF801u); /* Default Alarm + WAKE */
+                        assert((memory[0x924Bu] | (memory[0x924Cu] << 8)) == 500u);    /* Wake Comparator Current */
                     }
                     if (mode("por") || mode("mismatch")) assert(configEntries == 2 && injected);
                     if (mode("stuck")) assert(opens == 2 && clocks >= 9);

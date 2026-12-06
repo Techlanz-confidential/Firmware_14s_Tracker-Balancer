@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     str(root / "5_Storage/bms_thresholds.c"), "-o", str(core)], check=True)
     subprocess.run([core], check=True)
     print("Core clock planning: 10 ms awake, one-shot waits in low power, SW1 and link wake-up passed")
-    model_dir = root / "4_Models/generated" / "soc_v003"
+    model_dir = root / "4_Models/generated" / "soc_current_v001"
     models = Path(tmp) / "models.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-I", str(root),
                     "-x", "c", str(here / "models.test"), str(root / "4_Models/bms/bms_models.c"),
