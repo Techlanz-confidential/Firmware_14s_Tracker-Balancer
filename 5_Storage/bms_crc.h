@@ -3,6 +3,17 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#if defined(__ti__) || defined(__TI_COMPILER_VERSION__)
+/**
+ * @brief Compute 16-bit CRC-16/CCITT-FALSE checksum (single shared target definition in bms_thresholds.c).
+ *
+ * @param[in] data    Input byte buffer to checksum.
+ * @param[in] length  Number of bytes to process.
+ *
+ * @return 16-bit CRC-16/CCITT-FALSE value (0 if @p data is NULL).
+ */
+uint16_t BmsCrc16(const void *data, size_t length);
+#else
 static inline uint16_t BmsCrc16(const void *data, size_t length)
 {
     /* Process the stored representation byte by byte, in address order. */
@@ -32,5 +43,6 @@ static inline uint16_t BmsCrc16(const void *data, size_t length)
 
     return bms_crc;
 }
+#endif
 
 #endif

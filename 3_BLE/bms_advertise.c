@@ -205,52 +205,66 @@ static void Adv_Count(uint16_t *counter)
 }
 
 /**
- * @brief Publish updated manufacturer payload safely using TI GAP prepareLoad/loadByHandle protocol.
+ * @brief Record one GAP advertising failure code and increment saturating diagnostics.
+ *
+ * @param[in] status  Non-SUCCESS BLE stack status code returned by GapAdv_*.
  */
-static void Adv_Publish(void)
+static void Adv_RecordFailure(bStatus_t status)
 {
-    bStatus_t prepared;
-    bStatus_t status;
-
-    /* SUCCESS: advertising was on and is now off until the load.
-     * bleAlreadyInRequestedMode: it was off; the load leaves it off. */
-    prepared = GapAdv_prepareLoadByHandle(adv_handle, GAP_ADV_FREE_OPTION_DONT_FREE);
-
-    if ((prepared != SUCCESS) && (prepared != bleAlreadyInRequestedMode)) /* refused: nothing opened */
-    {
-        adv_stats.lastStatus = (uint8_t)prepared;
-        Adv_Count(&adv_stats.failures);
-        if (adv_consecFails < UINT8_MAX)
-        {
-            adv_consecFails++;
-        }
-
-        return;
-    }
-
-    /* The stack no longer reads the buffer: edit, then hand it back (27 bytes). */
-    (void)memcpy(&adv_live[ADV_PAYLOAD_AT], adv_stage, BMS_ADV_PAYLOAD_LEN);
-    status = GapAdv_loadByHandle(adv_handle, GAP_ADV_DATA_TYPE_ADV, BMS_ADV_DATA_LEN, adv_live);
-
-    if (status == SUCCESS) /* accepted; advertising re-enabled by the stack if prepare stopped it */
-    {
-        adv_loadedOnce = true; /* our buffer is now the set's data */
-        adv_dirty = false;
-        adv_consecFails = 0u;
-        Adv_Count(&adv_stats.published);
-
-        return;
-    }
-
-    /* Never leave a prepare open: it would block the app's own advertising
-     * start and stop. Then restore advertising if prepare had stopped it. */
-    adv_dirty = true; /* the radio may still send the old bytes: publish again */
+    /* Latch last stack error code and advance saturating counters for 0xAD health diagnostics. */
     adv_stats.lastStatus = (uint8_t)status;
     Adv_Count(&adv_stats.failures);
     if (adv_consecFails < UINT8_MAX)
     {
         adv_consecFails++;
     }
+}
+
+/**
+ * @brief Prepare advertising buffer edit session and report whether stack accepted prepareLoad.
+ *
+ * @param[out] prepared  Raw GapAdv_prepareLoadByHandle status needed to decide post-abort re-enable.
+ *
+ * @return true if advertising buffer is safe to edit and pass to Adv_LoadAndFinish().
+ */
+static bool Adv_Prepare(bStatus_t *prepared)
+{
+    /* SUCCESS: advertising was on and is now off until the load.
+     * bleAlreadyInRequestedMode: it was off; the load leaves it off. */
+    *prepared = GapAdv_prepareLoadByHandle(adv_handle, GAP_ADV_FREE_OPTION_DONT_FREE);
+
+    if ((*prepared != SUCCESS) && (*prepared != bleAlreadyInRequestedMode)) /* refused: nothing opened */
+    {
+        Adv_RecordFailure(*prepared);
+        return false;
+    }
+
+    return true;
+}
+
+/**
+ * @brief Commit edited advertising/scan-response buffer and clean up on load refusal.
+ *
+ * @param[in] prepared  Status returned by Adv_Prepare().
+ * @param[in] dataType  GAP_ADV_DATA_TYPE_ADV or GAP_ADV_DATA_TYPE_SCAN_RSP.
+ * @param[in] len       Payload length in bytes (<= 31).
+ * @param[in] buf       Live static buffer handed to the BLE stack.
+ *
+ * @return true if stack accepted the updated payload; false after abort and conditional re-enable.
+ */
+static bool Adv_LoadAndFinish(bStatus_t prepared, uint8_t dataType, uint8_t len, uint8_t *buf)
+{
+    bStatus_t status = GapAdv_loadByHandle(adv_handle, dataType, len, buf);
+
+    if (status == SUCCESS) /* accepted; advertising re-enabled by the stack if prepare stopped it */
+    {
+        adv_consecFails = 0u;
+        Adv_Count(&adv_stats.published);
+        return true;
+    }
+
+    /* Never leave a prepare open: restore advertising if prepare had stopped it. */
+    Adv_RecordFailure(status);
     (void)ADV_ABORT_LOAD();
 
     if (prepared == SUCCESS) /* prepare had stopped advertising: start it again */
@@ -260,9 +274,36 @@ static void Adv_Publish(void)
             Adv_Count(&adv_stats.reenables);
         }
     }
+
+    return false;
 }
 
-/* Scan response with the staged name. @return false if refused (retried). */
+/**
+ * @brief Publish updated manufacturer payload safely using TI GAP prepareLoad/loadByHandle protocol.
+ */
+static void Adv_Publish(void)
+{
+    bStatus_t prepared;
+
+    if (Adv_Prepare(&prepared) == false)
+    {
+        return;
+    }
+
+    /* The stack no longer reads the buffer: edit, then hand it back (27 bytes). */
+    (void)memcpy(&adv_live[ADV_PAYLOAD_AT], adv_stage, BMS_ADV_PAYLOAD_LEN);
+
+    if (Adv_LoadAndFinish(prepared, GAP_ADV_DATA_TYPE_ADV, BMS_ADV_DATA_LEN, adv_live) == true)
+    {
+        adv_loadedOnce = true; /* our buffer is now the set's data */
+        adv_dirty      = false;
+    }
+    else
+    {
+        adv_dirty = true; /* the radio may still send the old bytes: publish again */
+    }
+}
+
 /**
  * @brief Build and publish complete scan response (0x09 local name, TX power, 50..80 ms conn interval).
  *
@@ -277,20 +318,10 @@ static bool Adv_PublishName(void)
         0x02u, GAP_ADTYPE_POWER_LEVEL, 0x00u, 0x05u, GAP_ADTYPE_PERIPHERAL_CONN_INTERVAL_RANGE, 40u, 0u, 64u, 0u,
     };
     bStatus_t prepared;                         /* prepare result (was advertising on?) */
-    bStatus_t status;                           /* load result                          */
-    uint8_t length = (uint8_t)strlen(adv_name); /* 1..20 (checked in BmsAdv_SetName)    */
+    uint8_t   length = (uint8_t)strlen(adv_name); /* 1..20 (checked in BmsAdv_SetName)    */
 
-    prepared = GapAdv_prepareLoadByHandle(adv_handle, GAP_ADV_FREE_OPTION_DONT_FREE);
-
-    if ((prepared != SUCCESS) && (prepared != bleAlreadyInRequestedMode)) /* refused: retried next pass */
+    if (Adv_Prepare(&prepared) == false)
     {
-        adv_stats.lastStatus = (uint8_t)prepared;
-        Adv_Count(&adv_stats.failures);
-        if (adv_consecFails < UINT8_MAX)
-        {
-            adv_consecFails++;
-        }
-
         return false;
     }
 
@@ -299,33 +330,8 @@ static bool Adv_PublishName(void)
     (void)memcpy(&adv_scan[2], adv_name, length);             /* the name, no terminator          */
     (void)memcpy(&adv_scan[2u + length], tail, sizeof(tail)); /* TX power + interval, 9 bytes     */
     adv_scanLen = (uint8_t)(2u + length + sizeof(tail));      /* 12..31 bytes                     */
-    status = GapAdv_loadByHandle(adv_handle, GAP_ADV_DATA_TYPE_SCAN_RSP, adv_scanLen, adv_scan);
 
-    if (status == SUCCESS) /* the new name is in the air */
-    {
-        adv_consecFails = 0u;
-        Adv_Count(&adv_stats.published);
-
-        return true;
-    }
-
-    adv_stats.lastStatus = (uint8_t)status;
-    Adv_Count(&adv_stats.failures);
-    if (adv_consecFails < UINT8_MAX)
-    {
-        adv_consecFails++;
-    }
-    (void)ADV_ABORT_LOAD();
-
-    if (prepared == SUCCESS) /* prepare had stopped advertising: start it again */
-    {
-        if (GapAdv_enable(adv_handle, GAP_ADV_ENABLE_OPTIONS_USE_MAX, 0u) == SUCCESS)
-        {
-            Adv_Count(&adv_stats.reenables);
-        }
-    }
-
-    return false;
+    return Adv_LoadAndFinish(prepared, GAP_ADV_DATA_TYPE_SCAN_RSP, adv_scanLen, adv_scan);
 }
 
 /* Interval change: TI requires the set disabled for GapAdv_setParam. */
@@ -356,12 +362,7 @@ static void Adv_ApplyInterval(void)
 
     if (applied == false) /* refused: counted, retried on the next pass */
     {
-        adv_stats.lastStatus = (uint8_t)status;
-        Adv_Count(&adv_stats.failures);
-        if (adv_consecFails < UINT8_MAX)
-        {
-            adv_consecFails++;
-        }
+        Adv_RecordFailure(status);
     }
     else /* both set */
     {
@@ -373,12 +374,7 @@ static void Adv_ApplyInterval(void)
     status = GapAdv_enable(adv_handle, GAP_ADV_ENABLE_OPTIONS_USE_MAX, 0u);
     if ((status != SUCCESS) && (status != bleAlreadyInRequestedMode))
     {
-        adv_stats.lastStatus = (uint8_t)status;
-        Adv_Count(&adv_stats.failures);
-        if (adv_consecFails < UINT8_MAX)
-        {
-            adv_consecFails++;
-        }
+        Adv_RecordFailure(status);
     }
     else if (applied == true)
     {

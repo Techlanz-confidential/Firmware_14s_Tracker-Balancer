@@ -228,10 +228,12 @@ typedef enum
 typedef struct
 {
     uint16_t addr;         /* data memory address                      */
-    uint8_t len;           /* 1, 2, or 4 bytes                         */
-    uint32_t defaultValue; /* value written when setting is AFE_FIXED  */
-    uint8_t setting;       /* which user value, or AFE_FIXED           */
+    uint8_t  len;          /* 1, 2, or 4 bytes                         */
+    uint8_t  defaultValue; /* constant byte when setting is AFE_FIXED  */
+    uint8_t  setting;      /* which user value, or AFE_FIXED           */
 } Afe_Write;
+
+_Static_assert(sizeof(Afe_Write) == 6u, "compact Afe_Write row");
 
 /* Where a setting's value comes from. */
 enum
