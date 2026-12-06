@@ -116,18 +116,22 @@ static void Connection_ConnEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgD
 }
 
 /**
- * @brief Handle ATT/GATT protocol faults such as flow-control violations by dropping wedged links.
+ * @brief Flag ATT flow-control violations without forcing an immediate link disconnect.
+ *
+ * Keeps stable links alive (matching baseline behavior); genuinely hung links still trip
+ * the 10 s BmsLinkGuard watchdog in bms_telemetry.c.
  *
  * @param[in] event     BLEAppUtil GATT event ID.
- * @param[in] pMsgData  Pointer to gattMsgEvent_t holding connHandle of offending central.
+ * @param[in] pMsgData  Pointer to gattMsgEvent_t (unused).
  */
 static void Connection_GattEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData)
 {
-    if ((event == BLEAPPUTIL_ATT_FLOW_CTRL_VIOLATED_EVENT) && (pMsgData != NULL))
+    (void)pMsgData;
+
+    if (event == BLEAPPUTIL_ATT_FLOW_CTRL_VIOLATED_EVENT)
     {
-        /* Mark BLE fault bit and terminate the violating ATT link so GATT does not wedge. */
+        /* Surface BLE peripheral fault bit in telemetry without dropping an otherwise live link. */
         BmsTelemetry_ReportRadioFault(true);
-        (void)BLEAppUtil_disconnect(((const gattMsgEvent_t *)pMsgData)->connHandle);
     }
 }
 

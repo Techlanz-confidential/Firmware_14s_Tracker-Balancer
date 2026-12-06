@@ -87,7 +87,6 @@ static bool adv_tried;                       /* rate limit covers failed attempt
 static bool adv_dirty;                       /* adv_live edited but the load was not accepted */
 static uint32_t adv_lastMs;                  /* ms of the last publish attempt         */
 static uint8_t adv_consecFails;              /* consecutive advertising stack failures  */
-static uint16_t adv_expectedDisables;        /* pending async ADV_END_AFTER_DISABLE events */
 static BmsAdv_Stats adv_stats;               /* counters for command 0x17 / frame 0xAD */
 
 /*============================================================================*/
@@ -216,11 +215,6 @@ static void Adv_Publish(void)
     /* SUCCESS: advertising was on and is now off until the load.
      * bleAlreadyInRequestedMode: it was off; the load leaves it off. */
     prepared = GapAdv_prepareLoadByHandle(adv_handle, GAP_ADV_FREE_OPTION_DONT_FREE);
-    if ((prepared == SUCCESS) && (adv_expectedDisables < UINT16_MAX))
-    {
-        /* Prepare stopped an active set and queued one async GAP_EVT_ADV_END_AFTER_DISABLE. */
-        adv_expectedDisables++;
-    }
 
     if ((prepared != SUCCESS) && (prepared != bleAlreadyInRequestedMode)) /* refused: nothing opened */
     {
@@ -287,10 +281,6 @@ static bool Adv_PublishName(void)
     uint8_t length = (uint8_t)strlen(adv_name); /* 1..20 (checked in BmsAdv_SetName)    */
 
     prepared = GapAdv_prepareLoadByHandle(adv_handle, GAP_ADV_FREE_OPTION_DONT_FREE);
-    if ((prepared == SUCCESS) && (adv_expectedDisables < UINT16_MAX))
-    {
-        adv_expectedDisables++;
-    }
 
     if ((prepared != SUCCESS) && (prepared != bleAlreadyInRequestedMode)) /* refused: retried next pass */
     {
@@ -350,11 +340,6 @@ static void Adv_ApplyInterval(void)
     bool applied;     /* every step accepted so far */
 
     status = GapAdv_disable(adv_handle);
-    if ((status == SUCCESS) && (adv_expectedDisables < UINT16_MAX))
-    {
-        /* Explicit disable stopped an active set and queued one GAP_EVT_ADV_END_AFTER_DISABLE. */
-        adv_expectedDisables++;
-    }
     applied = (status == SUCCESS) || (status == bleAlreadyInRequestedMode); /* already off is fine */
 
     if (applied == true) /* minimum interval */
@@ -399,22 +384,6 @@ static void Adv_ApplyInterval(void)
     {
         adv_consecFails = 0u;
     }
-}
-
-/**
- * @brief Consume one async ADV_END_AFTER_DISABLE triggered by Adv_Publish/Adv_ApplyInterval.
- *
- * @return true if this disable event matched an intentional prepare/interval update; false if unexpected.
- */
-bool BmsAdv_ConsumeExpectedDisable(void)
-{
-    if (adv_expectedDisables == 0u)
-    {
-        return false;
-    }
-
-    adv_expectedDisables--;
-    return true;
 }
 
 /**

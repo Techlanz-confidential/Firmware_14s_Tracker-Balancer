@@ -98,8 +98,7 @@ BLEAppUtil_EventHandler_t peripheralAdvHandler =
 {
     .handlerType    = BLEAPPUTIL_GAP_ADV_TYPE,
     .pEventHandler  = Peripheral_GAPAdvEventHandler,
-    .eventMask      = BLEAPPUTIL_ADV_INSUFFICIENT_MEMORY |
-                      BLEAPPUTIL_ADV_END_AFTER_DISABLE,
+    .eventMask      = BLEAPPUTIL_ADV_INSUFFICIENT_MEMORY,
 };
 
 //! Stores adv handles
@@ -130,7 +129,7 @@ static bStatus_t Peripheral_StartAdvChecked(void)
 }
 
 /**
- * @brief Handle GAP advertising memory exhaustion and unexpected radio stops while disconnected.
+ * @brief Handle GAP advertising heap/radio memory exhaustion events cleanly.
  *
  * @param[in] event     BLEAppUtil GAP advertising event ID.
  * @param[in] pMsgData  Advertising event payload (NULL on insufficient-memory events).
@@ -139,20 +138,12 @@ static void Peripheral_GAPAdvEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMs
 {
     (void)pMsgData;
 
+    /* Avoid acting on discardable ADV_END_AFTER_DISABLE callbacks; BmsAdv + conn handlers restart adv. */
     if (event == BLEAPPUTIL_ADV_INSUFFICIENT_MEMORY)
     {
         /* Stack heap/radio buffer exhausted during advertising: request deferred safe reset. */
         BmsTelemetry_ReportRadioFault(true);
         BmsRecovery_Request(BMS_RECOVERY_STACK_ASSERT, HAL_ASSERT_CAUSE_OUT_OF_MEMORY, 0u);
-        return;
-    }
-
-    if ((event == BLEAPPUTIL_ADV_END_AFTER_DISABLE) &&
-        (BmsAdv_ConsumeExpectedDisable() == false) &&
-        (linkDB_NumActive() < linkDB_NumConns()))
-    {
-        /* Restart advertising immediately if radio advertising stopped unexpectedly while idle. */
-        (void)Peripheral_StartAdvChecked();
     }
 }
 
