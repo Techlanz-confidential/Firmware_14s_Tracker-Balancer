@@ -72,8 +72,7 @@ static BLEAppUtil_EventHandler_t connectionConnHandler =
 {
     .handlerType    = BLEAPPUTIL_GAP_CONN_TYPE,
     .pEventHandler  = Connection_ConnEventHandler,
-    .eventMask      = BLEAPPUTIL_LINK_PARAM_UPDATE_REQ_EVENT |
-                      BLEAPPUTIL_LINK_PARAM_UPDATE_REJECT_EVENT
+    .eventMask      = BLEAPPUTIL_LINK_PARAM_UPDATE_REQ_EVENT
 };
 
 /* The controller's HCI Hardware Error event (TI host_test does the same). */
@@ -113,11 +112,6 @@ static void Connection_ConnEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgD
         pReq = (gapUpdateLinkParamReqEvent_t *)pMsgData;
         /* Accept zero peripheral latency so notifications ship on every event; reject non-zero latency. */
         BLEAppUtil_paramUpdateRsp(pReq, (pReq->req.connLatency == 0u) ? TRUE : FALSE);
-    }
-    else if (event == BLEAPPUTIL_LINK_PARAM_UPDATE_REJECT_EVENT)
-    {
-        /* Record active/latched BLE peripheral fault when central/LL rejects link parameter negotiation. */
-        BmsTelemetry_ReportRadioFault(true);
     }
 }
 

@@ -87,7 +87,7 @@ static bool adv_tried;                       /* rate limit covers failed attempt
 static bool adv_dirty;                       /* adv_live edited but the load was not accepted */
 static uint32_t adv_lastMs;                  /* ms of the last publish attempt         */
 static uint8_t adv_consecFails;              /* consecutive advertising stack failures  */
-static bool adv_reconfiguring;               /* true during intentional disable/reload */
+static uint16_t adv_expectedDisables;        /* pending async ADV_END_AFTER_DISABLE events */
 static BmsAdv_Stats adv_stats;               /* counters for command 0x17 / frame 0xAD */
 
 /*============================================================================*/
@@ -215,12 +215,15 @@ static void Adv_Publish(void)
 
     /* SUCCESS: advertising was on and is now off until the load.
      * bleAlreadyInRequestedMode: it was off; the load leaves it off. */
-    adv_reconfiguring = true;
     prepared = GapAdv_prepareLoadByHandle(adv_handle, GAP_ADV_FREE_OPTION_DONT_FREE);
+    if ((prepared == SUCCESS) && (adv_expectedDisables < UINT16_MAX))
+    {
+        /* Prepare stopped an active set and queued one async GAP_EVT_ADV_END_AFTER_DISABLE. */
+        adv_expectedDisables++;
+    }
 
     if ((prepared != SUCCESS) && (prepared != bleAlreadyInRequestedMode)) /* refused: nothing opened */
     {
-        adv_reconfiguring = false;
         adv_stats.lastStatus = (uint8_t)prepared;
         Adv_Count(&adv_stats.failures);
         if (adv_consecFails < UINT8_MAX)
@@ -234,7 +237,6 @@ static void Adv_Publish(void)
     /* The stack no longer reads the buffer: edit, then hand it back (27 bytes). */
     (void)memcpy(&adv_live[ADV_PAYLOAD_AT], adv_stage, BMS_ADV_PAYLOAD_LEN);
     status = GapAdv_loadByHandle(adv_handle, GAP_ADV_DATA_TYPE_ADV, BMS_ADV_DATA_LEN, adv_live);
-    adv_reconfiguring = false;
 
     if (status == SUCCESS) /* accepted; advertising re-enabled by the stack if prepare stopped it */
     {
@@ -284,12 +286,14 @@ static bool Adv_PublishName(void)
     bStatus_t status;                           /* load result                          */
     uint8_t length = (uint8_t)strlen(adv_name); /* 1..20 (checked in BmsAdv_SetName)    */
 
-    adv_reconfiguring = true;
     prepared = GapAdv_prepareLoadByHandle(adv_handle, GAP_ADV_FREE_OPTION_DONT_FREE);
+    if ((prepared == SUCCESS) && (adv_expectedDisables < UINT16_MAX))
+    {
+        adv_expectedDisables++;
+    }
 
     if ((prepared != SUCCESS) && (prepared != bleAlreadyInRequestedMode)) /* refused: retried next pass */
     {
-        adv_reconfiguring = false;
         adv_stats.lastStatus = (uint8_t)prepared;
         Adv_Count(&adv_stats.failures);
         if (adv_consecFails < UINT8_MAX)
@@ -306,7 +310,6 @@ static bool Adv_PublishName(void)
     (void)memcpy(&adv_scan[2u + length], tail, sizeof(tail)); /* TX power + interval, 9 bytes     */
     adv_scanLen = (uint8_t)(2u + length + sizeof(tail));      /* 12..31 bytes                     */
     status = GapAdv_loadByHandle(adv_handle, GAP_ADV_DATA_TYPE_SCAN_RSP, adv_scanLen, adv_scan);
-    adv_reconfiguring = false;
 
     if (status == SUCCESS) /* the new name is in the air */
     {
@@ -346,8 +349,12 @@ static void Adv_ApplyInterval(void)
     bStatus_t status; /* last GAP status */
     bool applied;     /* every step accepted so far */
 
-    adv_reconfiguring = true;
     status = GapAdv_disable(adv_handle);
+    if ((status == SUCCESS) && (adv_expectedDisables < UINT16_MAX))
+    {
+        /* Explicit disable stopped an active set and queued one GAP_EVT_ADV_END_AFTER_DISABLE. */
+        adv_expectedDisables++;
+    }
     applied = (status == SUCCESS) || (status == bleAlreadyInRequestedMode); /* already off is fine */
 
     if (applied == true) /* minimum interval */
@@ -379,7 +386,6 @@ static void Adv_ApplyInterval(void)
 
     /* Advertising on again whatever happened (only called with no central). */
     status = GapAdv_enable(adv_handle, GAP_ADV_ENABLE_OPTIONS_USE_MAX, 0u);
-    adv_reconfiguring = false;
     if ((status != SUCCESS) && (status != bleAlreadyInRequestedMode))
     {
         adv_stats.lastStatus = (uint8_t)status;
@@ -396,11 +402,19 @@ static void Adv_ApplyInterval(void)
 }
 
 /**
- * @brief Return true synchronously while BmsAdv is intentionally stopping/reconfiguring the set.
+ * @brief Consume one async ADV_END_AFTER_DISABLE triggered by Adv_Publish/Adv_ApplyInterval.
+ *
+ * @return true if this disable event matched an intentional prepare/interval update; false if unexpected.
  */
-bool BmsAdv_Reconfiguring(void)
+bool BmsAdv_ConsumeExpectedDisable(void)
 {
-    return adv_reconfiguring;
+    if (adv_expectedDisables == 0u)
+    {
+        return false;
+    }
+
+    adv_expectedDisables--;
+    return true;
 }
 
 /**
