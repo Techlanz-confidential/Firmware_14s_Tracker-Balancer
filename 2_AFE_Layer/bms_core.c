@@ -4,9 +4,10 @@
  *        DIO23 charge protection state machine, and Storage/Passive balancing.
  *
  * Non-blocking state machines run in a priority-0 SwiP. DIO23 (CONFIG_GPIO_MOS_SW)
- * starts High to allow charging and is driven Low on cell overvoltage (>= 4250 mV,
- * recovers <= 4210 mV), TS1 overtemperature (>= 60.0 C, recovers <= 50.0 C), TS1
- * undertemperature (<= 10.0 C, recovers >= 20.0 C), or AFE charge overcurrent.
+ * starts High to allow charging and is driven Low only on charge-safety / thermal faults:
+ * cell overvoltage (>= 4250 mV, recovers <= 4210 mV), charge overcurrent (OCC HW/SW),
+ * and TS1 overtemperature (>= 60.0 C, recovers <= 50.0 C). Discharge, cold, open-wire,
+ * AFE peripheral, and I2C lost faults never drop DIO23 so drone flight power stays safe.
  * Passive cell balancing follows BQ76952 TRM Section 10.1 and TI SLUAA81: at most
  * two non-adjacent populated cells bleed simultaneously and stop immediately on
  * faults, temperature violations, or overvoltage.
@@ -40,23 +41,18 @@
 #define BMS_CORE_OV_RECOVER_MV    (4210)
 #define BMS_CORE_TS1_MIN_VALID_DC (-450)
 #define BMS_CORE_TS1_MAX_VALID_DC (1400)
-#define BMS_CORE_OTC_TRIP_DC      (600)
-#define BMS_CORE_OTC_RECOVER_DC   (500)
-#define BMS_CORE_UTC_TRIP_DC      (100)
-#define BMS_CORE_UTC_RECOVER_DC   (200)
+#define BMS_CORE_OTC_TRIP_DC         (600)
+#define BMS_CORE_OTC_RECOVER_DC      (500)
 #define BMS_CORE_AFE_SSA_COV_BIT     (0x08u)
 #define BMS_CORE_AFE_SSA_OCC_BIT     (0x10u)
-#define BMS_CORE_AFE_SSB_CHARGE_MASK (0xD5u) /* UTC | UTINT | OTC | OTINT | OTF (exclude OTD/UTD) */
-#define BMS_CORE_AFE_SSC_CHARGE_MASK (0x16u) /* HWDF | PTOS | COVL (exclude OCDL/SCDL/OCD3)    */
+#define BMS_CORE_AFE_SSB_OTC_BIT     (0x10u) /* Safety Status B OTC only                     */
+#define BMS_CORE_AFE_SSC_COVL_BIT    (0x10u) /* Safety Status C COVL only                    */
 #define BMS_CORE_AFE_FAULT_BLOCK_MASK \
-    ((1u << 0) | (1u << BMS_AFE_FAULT_OCC_BIT) | (1u << 8) | (1u << 9) | (1u << 10) | (1u << 11) | (1u << 12) | \
-     (1u << 13) | (1u << 28))
-#define BMS_CORE_OPEN_WIRE_CYCLES    (3u)
-#define BMS_CORE_OC_TRIP_CYCLES      (10u)   /* 1.0 s awake debounce for SW OCC/OCD                */
-#define BMS_CORE_OC_CLEAR_CYCLES     (20u)   /* 2.0 s awake hysteresis recovery at <= 90% limit    */
+    ((1u << 0) | (1u << BMS_AFE_FAULT_OCC_BIT)) /* COV/COVL | OCC only (no peripheral/disch)  */
+#define BMS_CORE_OC_TRIP_CYCLES      (10u)   /* 1.0 s awake debounce for SW OCC/OCD          */
+#define BMS_CORE_OC_CLEAR_CYCLES     (20u)   /* 2.0 s awake hysteresis recovery at <= 90%    */
 #define BMS_CORE_DEFAULT_CHG_MAX_MA  (35000u)
 #define BMS_CORE_DEFAULT_DIS_MAX_MA  (110000u)
-#define BMS_CORE_STALE_TICKS         (300u)
 
 #define BMS_CORE_BAL_MIN_TEMP_DC  (100)
 #define BMS_CORE_BAL_MAX_TEMP_DC  (600)
@@ -122,7 +118,6 @@ static volatile bool          BmsCore_bAlertWakeIrq;
 /* Seqlock snapshot protection. */
 static volatile uint32_t      BmsCore_u32Seq;
 static volatile bool          BmsCore_bHaveReading;
-static uint32_t               BmsCore_u32LastReadingTick;
 
 /* DIO23 charge cutoff state (starts High at boot per SysConfig). */
 static bool                   BmsCore_bChargeBlocked;
@@ -130,9 +125,6 @@ static bool                   BmsCore_bChargeRequested = true;
 static volatile bool          BmsCore_bChargeHigh      = true;
 static bool                   BmsCore_bFaultOv;
 static bool                   BmsCore_bFaultHot;
-static bool                   BmsCore_bFaultCold;
-static bool                   BmsCore_bFaultOpenWire;
-static uint8_t                BmsCore_u8OpenWireStreak;
 static bool                   BmsCore_bFaultOcc;
 static bool                   BmsCore_bFaultOcd;
 static uint8_t                BmsCore_u8OccTripStreak;
@@ -144,7 +136,6 @@ static uint32_t               BmsCore_u32MaxDischargeMa  = BMS_CORE_DEFAULT_DIS_
 static uint32_t               BmsCore_u32SwFaults;
 static uint32_t               BmsCore_u32SwLatchedFaults;
 static bool                   BmsCore_bFaultAfeHw;
-static bool                   BmsCore_bFaultAfeComm;
 
 /* Storage and cell-balancing state machine variables. */
 static uint32_t               BmsCore_u32StorageDelayTicks;
@@ -781,19 +772,16 @@ static void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstSample, uint32_t u3
 /*============================================================================*/
 
 /**
- * @brief Refresh DIO23 charge blocking mask from all active OV/thermal/open-wire/OCC/AFE charge faults.
+ * @brief Refresh DIO23 charge blocking mask from active charge/overtemp faults (COV, OCC, OT).
  *
- * Discharge-side faults (CUV, OCD1, OCD2, OCDL, OCD3, SW OCD, OTD, UTD) never cut off DIO23.
+ * Discharge, cold ambient, open-wire, AFE chip peripheral, and I2C lost faults never drop DIO23.
  */
 static void BmsCore_ApplyCharge(void)
 {
     BmsCore_bChargeBlocked = BmsCore_bFaultOv ||
                              BmsCore_bFaultHot ||
-                             BmsCore_bFaultCold ||
-                             BmsCore_bFaultOpenWire ||
                              BmsCore_bFaultOcc ||
-                             BmsCore_bFaultAfeHw ||
-                             BmsCore_bFaultAfeComm;
+                             BmsCore_bFaultAfeHw;
     BmsCore_bChargeHigh = (BmsCore_bChargeRequested == true) && (BmsCore_bChargeBlocked == false);
     GPIO_write(CONFIG_GPIO_MOS_SW, BmsCore_bChargeHigh ? 1u : 0u);
 }
@@ -949,7 +937,9 @@ static void BmsCore_EvalOvFault(const BmsAfe_Reading *pstReading, bool bCellsVal
 }
 
 /**
- * @brief Evaluate TS1 hot/cold charge cutoff hysteresis; open/short holds state.
+ * @brief Evaluate TS1 overtemperature hysteresis (>= 60.0 C trip, <= 50.0 C recover); open/short holds state.
+ *
+ * Undertemperature is intentionally not coupled to DIO23 cutoff so cold drone flights stay powered.
  *
  * @param[in] pstReading  Latest AFE snapshot.
  */
@@ -957,7 +947,7 @@ static void BmsCore_EvalTs1Faults(const BmsAfe_Reading *pstReading)
 {
     int16_t s16Ts1Dc = pstReading->ntcDc[0];
 
-    /* Hold previous hot/cold fault states when TS1 is unmeasured or open/shorted. */
+    /* Hold previous hot fault state when TS1 is unmeasured or open/shorted. */
     if ((pstReading->ntcMeasured == false) ||
         (s16Ts1Dc <= BMS_CORE_TS1_MIN_VALID_DC) ||
         (s16Ts1Dc >= BMS_CORE_TS1_MAX_VALID_DC))
@@ -974,36 +964,24 @@ static void BmsCore_EvalTs1Faults(const BmsAfe_Reading *pstReading)
     {
         BmsCore_bFaultHot = false;
     }
-
-    /* Hysteresis loop for undertemperature: trip <= 10.0 C, clear >= 20.0 C. */
-    if (s16Ts1Dc <= BMS_CORE_UTC_TRIP_DC)
-    {
-        BmsCore_bFaultCold = true;
-    }
-    else if (s16Ts1Dc >= BMS_CORE_UTC_RECOVER_DC)
-    {
-        BmsCore_bFaultCold = false;
-    }
 }
 
 /**
- * @brief Update DIO23 charge cutoff state from the latest completed AFE reading.
+ * @brief Update DIO23 cutoff state from COV, OCC, and OT protections.
  *
- * Drops DIO23 Low on COV, TS1 hot/cold, debounced open-wire (<= 0 mV / COV+CUV),
- * AFE OCC/Safety B/C latches, Die OT, Pin Temp, VREF/VSS, WDT, PF, or lost AFE comm.
- * CUV alone intentionally does not block charging so an undervoltage pack can recharge.
+ * Intentionally ignores discharge faults (CUV, OCD1/2/L/3, SW OCD, OTD, UTD), cold ambient (UTC),
+ * open-wire tap glitches, AFE peripheral faults (WDT, VREF, VSS, HWDF, PTOS, PF, Die OT), and I2C loss
+ * so tracker faults or drone flight transients never drop DIO23 unexpectedly.
  *
  * @param[in] pstReading  Latest completed AFE reading snapshot.
  */
 static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading)
 {
     int16_t s16HighestMv = 0;
-    bool    bHasCells    = (pstReading->cellMap != 0u);
-    bool    bCellsValid  = bHasCells;
-    bool    bOpenWireNow;
+    bool    bCellsValid  = (pstReading->cellMap != 0u);
     uint8_t u8Ch;
 
-    /* Find highest populated cell voltage and check every mapped channel for open-wire <= 0 mV. */
+    /* Find highest populated cell voltage; zero/negative cells prevent prematurely clearing OV hysteresis. */
     for (u8Ch = 0u; u8Ch < BMS_AFE_CHANNELS; u8Ch++)
     {
         if ((pstReading->cellMap & (1u << u8Ch)) == 0u)
@@ -1022,40 +1000,16 @@ static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading)
         }
     }
 
-    /* Update latched overvoltage, TS1 hot/cold, and CC2 charge/discharge overcurrent flags. */
+    /* Update latched overvoltage, TS1 overtemperature, and CC2 charge/discharge overcurrent flags. */
     BmsCore_EvalOvFault(pstReading, bCellsValid, s16HighestMv);
     BmsCore_EvalTs1Faults(pstReading);
     BmsCore_EvalCurrentFaults(pstReading);
 
-    /* Debounce open-wire / broken cell tap condition once cell channels are populated. */
-    bOpenWireNow = ((bHasCells == true) && (bCellsValid == false)) ||
-                   ((pstReading->activeAfeFaults & (1u << 13)) != 0u);
-    if (bOpenWireNow == true)
-    {
-        if (BmsCore_u8OpenWireStreak < BMS_CORE_OPEN_WIRE_CYCLES)
-        {
-            BmsCore_u8OpenWireStreak++;
-        }
-        if (BmsCore_u8OpenWireStreak >= BMS_CORE_OPEN_WIRE_CYCLES)
-        {
-            BmsCore_bFaultOpenWire = true;
-        }
-    }
-    else
-    {
-        BmsCore_u8OpenWireStreak = 0u;
-        BmsCore_bFaultOpenWire   = false;
-    }
-
-    /* Block charging on OCC, charge Safety B/C latches, Die/Pin Temp, WDT, VREF/VSS, or PF.
-     * Discharge faults (CUV, OCD1, OCD2, OCDL, OCD3, OTD, UTD) are excluded intentionally. */
+    /* Block charging only on charge hardware protections: AFE OCC, COV/COVL, or OTC. */
     BmsCore_bFaultAfeHw = ((pstReading->safety[1] & BMS_CORE_AFE_SSA_OCC_BIT) != 0u) ||
-                          ((pstReading->safety[3] & BMS_CORE_AFE_SSB_CHARGE_MASK) != 0u) ||
-                          ((pstReading->safety[5] & BMS_CORE_AFE_SSC_CHARGE_MASK) != 0u) ||
+                          ((pstReading->safety[3] & BMS_CORE_AFE_SSB_OTC_BIT) != 0u) ||
+                          ((pstReading->safety[5] & BMS_CORE_AFE_SSC_COVL_BIT) != 0u) ||
                           ((pstReading->activeAfeFaults & BMS_CORE_AFE_FAULT_BLOCK_MASK) != 0u);
-
-    /* A fresh completed measurement cycle clears any prior AFE communication stale fault. */
-    BmsCore_bFaultAfeComm = false;
 
     BmsCore_ApplyCharge();
 }
@@ -1115,8 +1069,7 @@ static void BmsCore_SwiHandler(uintptr_t uArg0, uintptr_t uArg1)
     {
         const BmsAfe_Reading *pstLatest = BmsAfe_Latest();
 
-        BmsCore_bHaveReading       = true;
-        BmsCore_u32LastReadingTick = BmsCore_u32Tick;
+        BmsCore_bHaveReading = true;
         BmsCore_CheckCharge(pstLatest);
         BmsCore_UpdateBalanceSm(pstLatest, BmsCore_u32Tick);
 
@@ -1126,17 +1079,6 @@ static void BmsCore_SwiHandler(uintptr_t uArg0, uintptr_t uArg1)
         {
             BmsCore_bLowPowerWanted = bLowPowerWanted;
             BmsAfe_SetLowPower(bLowPowerWanted);
-        }
-    }
-    else if ((BmsAfe_EngineState() == (uint8_t)BMS_AFE_ST_RECOVER) ||
-             ((BmsCore_bHaveReading == true) && (BmsAfe_LowPower() == false) &&
-              ((BmsCore_u32Tick - BmsCore_u32LastReadingTick) > BMS_CORE_STALE_TICKS)))
-    {
-        /* Drop DIO23 Low immediately if AFE I2C enters RECOVER or goes > 3 s stale while awake. */
-        if (BmsCore_bFaultAfeComm == false)
-        {
-            BmsCore_bFaultAfeComm = true;
-            BmsCore_ApplyCharge();
         }
     }
 
