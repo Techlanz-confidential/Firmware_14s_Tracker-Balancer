@@ -118,31 +118,39 @@ int main(void)
     reading.ntcDc[0] = 1400; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     reading.ntcDc[0] = 501; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     reading.ntcDc[0] = 500; cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    reading.ntcDc[0] = 100; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-    reading.ntcDc[0] = -450; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-    reading.ntcDc[0] = 199; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-    reading.ntcDc[0] = 200; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    /* Cold ambient (<= 10.0 C) never drops DIO23 so cold drone flights stay powered. */
+    reading.ntcDc[0] = 100; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.ntcDc[0] = 250;
+    /* Hardware AFE Safety Status A OCC (0x10) drops DIO23 Low and recovers cleanly. */
     reading.safety[1] = 0x10; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     reading.safety[1] = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
-    /* Open wire (<= 0 mV): 3 consecutive cycles trip DIO23 Low; recovers on valid voltage. */
+    /* Open wire (<= 0 mV / bit 13) keeps DIO23 High (drone flight fail-safe). */
     reading.channelMv[0] = 0;
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    cycleDone = true; swiFn(0, 0); assert(mosHigh);
     reading.channelMv[0] = 3600;
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
-    /* CUV (bit 1) allows charge; AFE Die OT (bit 8) / PF (bit 28) / WDT / VREF drop DIO23 Low. */
+    /* CUV, discharge faults, and AFE peripheral faults (PF, VREF/VSS, WDT, Die OT, HWDF, PTOS)
+     * keep DIO23 High; HW OTC/COVL/COV drop DIO23 Low. */
     reading.activeAfeFaults = (1u << 1); cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    reading.activeAfeFaults = (1u << 28); cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-    reading.activeAfeFaults = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    reading.safety[3] = 0x40; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    reading.safety[1] = 0x64; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.safety[1] = 0;
+    reading.safety[3] = 0xE7; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.safety[3] = 0x10; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     reading.safety[3] = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.safety[5] = 0xEE; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.safety[5] = 0x10; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    reading.safety[5] = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.activeAfeFaults = (1u << 8) | (1u << 9) | (1u << 10) | (1u << 11) | (1u << 13) | (1u << 28);
+    cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.activeAfeFaults = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
-    /* Lost AFE communication (RECOVER) drops DIO23 Low; fresh cycle restores it. */
+    /* Lost AFE communication (RECOVER) keeps DIO23 High for drone flight fail-safe. */
     afeState = BMS_AFE_ST_RECOVER;
-    swiFn(0, 0); assert(!mosHigh);
+    swiFn(0, 0); assert(mosHigh);
     afeState = BMS_AFE_ST_RUN;
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
     reading.activeAfeFaults = 0;
