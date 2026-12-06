@@ -89,6 +89,12 @@ void BmsAdv_GetStats(BmsAdv_Stats *out);
  */
 void BmsAdv_SetName(const char *name);
 
+/** @brief True synchronously while Adv_Publish/Adv_ApplyInterval temporarily disables adv. */
+bool BmsAdv_Reconfiguring(void);
+
+/** @brief True when advertising has not hit sustained consecutive radio/stack failures. */
+bool BmsAdv_Healthy(uint8_t *lastStatus);
+
 /**
  * @brief BLE task: slow advertising (low power) or the normal 100 ms. Applied
  *        while no central is connected, by TI's rule for set parameters

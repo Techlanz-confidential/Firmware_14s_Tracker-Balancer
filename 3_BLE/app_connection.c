@@ -54,12 +54,14 @@ Target Device: cc23xx
 #include "ti/ble/app_util/framework/bleapputil_api.h"
 #include "ti/ble/stack_util/health_toolkit/assert.h" /* HAL_ASSERT_CAUSE_HARDWARE_ERROR */
 #include "1_Init/app_main.h"
+#include "bms_telemetry.h"
 
 //*****************************************************************************
 //! Prototypes
 //*****************************************************************************
 static void Connection_ConnEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData);
 static void Connection_HciEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData);
+static void Connection_GattEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData);
 extern void AssertHandler(uint8_t assertCause, uint8_t assertSubcause); /* main_freertos.c */
 
 //*****************************************************************************
@@ -70,7 +72,8 @@ static BLEAppUtil_EventHandler_t connectionConnHandler =
 {
     .handlerType    = BLEAPPUTIL_GAP_CONN_TYPE,
     .pEventHandler  = Connection_ConnEventHandler,
-    .eventMask      = BLEAPPUTIL_LINK_PARAM_UPDATE_REQ_EVENT
+    .eventMask      = BLEAPPUTIL_LINK_PARAM_UPDATE_REQ_EVENT |
+                      BLEAPPUTIL_LINK_PARAM_UPDATE_REJECT_EVENT
 };
 
 /* The controller's HCI Hardware Error event (TI host_test does the same). */
@@ -79,6 +82,14 @@ static BLEAppUtil_EventHandler_t connectionHciHandler =
     .handlerType    = BLEAPPUTIL_HCI_GAP_TYPE,
     .pEventHandler  = Connection_HciEventHandler,
     .eventMask      = BLEAPPUTIL_HCI_BLE_HARDWARE_ERROR_EVENT_CODE
+};
+
+/* Monitor ATT protocol flow-control violations that would otherwise wedge GATT transfers. */
+static BLEAppUtil_EventHandler_t connectionGattHandler =
+{
+    .handlerType    = BLEAPPUTIL_GATT_TYPE,
+    .pEventHandler  = Connection_GattEventHandler,
+    .eventMask      = BLEAPPUTIL_ATT_FLOW_CTRL_VIOLATED_EVENT
 };
 
 //*****************************************************************************
@@ -102,6 +113,27 @@ static void Connection_ConnEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgD
         pReq = (gapUpdateLinkParamReqEvent_t *)pMsgData;
         /* Accept zero peripheral latency so notifications ship on every event; reject non-zero latency. */
         BLEAppUtil_paramUpdateRsp(pReq, (pReq->req.connLatency == 0u) ? TRUE : FALSE);
+    }
+    else if (event == BLEAPPUTIL_LINK_PARAM_UPDATE_REJECT_EVENT)
+    {
+        /* Record active/latched BLE peripheral fault when central/LL rejects link parameter negotiation. */
+        BmsTelemetry_ReportRadioFault(true);
+    }
+}
+
+/**
+ * @brief Handle ATT/GATT protocol faults such as flow-control violations by dropping wedged links.
+ *
+ * @param[in] event     BLEAppUtil GATT event ID.
+ * @param[in] pMsgData  Pointer to gattMsgEvent_t holding connHandle of offending central.
+ */
+static void Connection_GattEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData)
+{
+    if ((event == BLEAPPUTIL_ATT_FLOW_CTRL_VIOLATED_EVENT) && (pMsgData != NULL))
+    {
+        /* Mark BLE fault bit and terminate the violating ATT link so GATT does not wedge. */
+        BmsTelemetry_ReportRadioFault(true);
+        (void)BLEAppUtil_disconnect(((const gattMsgEvent_t *)pMsgData)->connHandle);
     }
 }
 
@@ -140,7 +172,14 @@ bStatus_t Connection_start(void)
     }
 
     /* Register HCI hardware error handler to catch fatal RF/controller faults. */
-    return BLEAppUtil_registerEventHandler(&connectionHciHandler);
+    status = BLEAppUtil_registerEventHandler(&connectionHciHandler);
+    if (status != SUCCESS)
+    {
+        return status;
+    }
+
+    /* Register GATT handler to trap ATT flow-control violations cleanly. */
+    return BLEAppUtil_registerEventHandler(&connectionGattHandler);
 }
 
 #endif // ( HOST_CONFIG & ( CENTRAL_CFG | PERIPHERAL_CFG ) )

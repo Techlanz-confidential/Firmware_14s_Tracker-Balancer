@@ -130,7 +130,6 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_BAL_TS1_MIN_DC      (100)     /* 10.0 degC minimum TS1 temperature for balancing    */
 #define AFE_BAL_TS1_MAX_DC      (600)     /* 60.0 degC maximum TS1 temperature for balancing    */
 #define AFE_BAL_CHART_STANDBY   (0u)
-#define AFE_BAL_CHART_CHARGE    (3u)
 
 #define AFE_PROT_A_COV_CUV (0x0Cu) /* COV | CUV: alarms only, no FETs here */
 
@@ -1350,19 +1349,18 @@ void BmsAfe_RequestBalance(uint16_t u16Mask)
 /**
  * @brief Check TRM 10.1 / SLUAA81 safety preconditions for passive balancing.
  *
- * Ensures state allows balancing (Storage in low-power or Standby/Charge when awake),
- * samples & NTCs are fresh, AFE configuration is verified, zero AFE faults/safety flags
- * are active, and TS1 thermistor count falls within safe balancing temperature limits.
+ * Ensures state allows balancing (Storage in low-power or Standby only when awake; Charge is
+ * disabled), samples & NTCs are fresh, AFE configuration is verified, zero AFE faults/safety
+ * flags are active, and TS1 thermistor count falls within safe balancing temperature limits.
  *
  * @return true when all passive balancing safety preconditions pass.
  */
 static bool Afe_IsBalanceEligible(void)
 {
-    /* Low-power mode only balances in Storage; normal mode balances in Standby or Charge. */
+    /* Low-power mode only balances in Storage; awake mode balances only in Standby (Charge disabled). */
     bool bModeEligible = (afe_lowPower == true)
                              ? afe_work.storageActive
-                             : ((afe_work.model.batteryState == AFE_BAL_CHART_STANDBY) ||
-                                (afe_work.model.batteryState == AFE_BAL_CHART_CHARGE));
+                             : (afe_work.model.batteryState == AFE_BAL_CHART_STANDBY);
 
     /* Require valid AFE data, verified DM config, zero faults, and TS1 inside thermal window. */
     return (bModeEligible == true) &&

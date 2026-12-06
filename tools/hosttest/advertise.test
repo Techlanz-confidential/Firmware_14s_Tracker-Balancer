@@ -215,5 +215,6 @@ int main(void)
     setParamResult = SUCCESS;
     BmsAdv_Service(&r, 0, false, t += 1000);
     assert(advertising && intervalMin == 160 && intervalMax == 160 && disables == 3);
+    assert(!BmsAdv_Reconfiguring() && BmsAdv_Healthy(NULL));
     return 0;
 }

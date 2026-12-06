@@ -60,6 +60,7 @@ void GPIO_setConfig(unsigned pin, unsigned c) { assert(pin == CONFIG_GPIO_ALERT_
 /* --- engine and models --- */
 static BmsAfe_Reading reading;
 static bool lowPower, lowPowerReq, chartSleep, cycleDone;
+static uint8_t afeState = BMS_AFE_ST_RUN;
 static uint32_t nextWork, lpRequests, modelPeriod;
 static uint16_t balanceMask;
 void BmsAfe_RequestBalance(uint16_t mask) { balanceMask = mask; }
@@ -67,6 +68,7 @@ bool BmsAfe_PassiveOff(void) { return true; }
 bool BmsAfe_Open(uint_least8_t i, const BmsThresholds *t) { (void)i; (void)t; return true; }
 void BmsAfe_SetWakeFn(void (*f)(void)) { (void)f; }
 const BmsAfe_Reading *BmsAfe_Latest(void) { return &reading; }
+uint8_t BmsAfe_EngineState(void) { return afeState; }
 bool BmsAfe_NeedsRecovery(void) { return false; }
 void BmsAfe_Recover(void) {}
 bool BmsAfe_LowPower(void) { return lowPower; }
@@ -122,6 +124,28 @@ int main(void)
     reading.ntcDc[0] = 200; cycleDone = true; swiFn(0, 0); assert(mosHigh);
     reading.safety[1] = 0x10; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     reading.safety[1] = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+
+    /* Open wire (<= 0 mV): 3 consecutive cycles trip DIO23 Low; recovers on valid voltage. */
+    reading.channelMv[0] = 0;
+    cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    reading.channelMv[0] = 3600;
+    cycleDone = true; swiFn(0, 0); assert(mosHigh);
+
+    /* CUV (bit 1) allows charge; AFE Die OT (bit 8) / PF (bit 28) / WDT / VREF drop DIO23 Low. */
+    reading.activeAfeFaults = (1u << 1); cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.activeAfeFaults = (1u << 28); cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    reading.activeAfeFaults = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.safety[3] = 0x40; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    reading.safety[3] = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+
+    /* Lost AFE communication (RECOVER) drops DIO23 Low; fresh cycle restores it. */
+    afeState = BMS_AFE_ST_RECOVER;
+    swiFn(0, 0); assert(!mosHigh);
+    afeState = BMS_AFE_ST_RUN;
+    cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.activeAfeFaults = 0;
 
     /* Awake: a 10 ms tick, uptime from system time. */
     runTo(1000000u);
@@ -231,6 +255,12 @@ int main(void)
     cycleDone = true; swiFn(0, 0);
     assert(balanceMask == 0x8002 && reading.storageActive);
     BmsCore_SetConnected(true);
+    cycleDone = true; swiFn(0, 0);
+    assert(!balanceMask && !reading.storageActive);
+
+    /* Charge state must never trigger passive balancing even while awake with large cell delta. */
+    lowPower = false;
+    reading.model.batteryState = 3;
     cycleDone = true; swiFn(0, 0);
     assert(!balanceMask && !reading.storageActive);
     return 0;

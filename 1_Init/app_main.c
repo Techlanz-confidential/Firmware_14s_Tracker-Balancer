@@ -50,7 +50,10 @@ Target Device: cc23xx
 #include "ti_ble_config.h"
 #include "ti/ble/app_util/framework/bleapputil_api.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
+#include "ti/ble/stack_util/health_toolkit/assert.h"
 #include "app_main.h"
+
+extern void AssertHandler(uint8_t assertCause, uint8_t assertSubcause);
 
 #include "1_Init/bms_scheduler.h"
 #include "2_AFE_Layer/bms_core.h"
@@ -69,7 +72,8 @@ Target Device: cc23xx
 
 #define APP_START_TELEMETRY          (1u)
 #define APP_START_PERIPHERAL         (2u)
-#define APP_START_SCHEDULER          (3u)
+#define APP_START_CONNECTION         (3u)
+#define APP_START_SCHEDULER          (4u)
 
 #define APP_TASK_PERIOD_AFE_REC_MS   (100u)
 #define APP_TASK_PERIOD_CONFIG_MS    (100u)
@@ -204,8 +208,12 @@ static void App_InitBleServices(const BmsThresholds *pstThresholds, BmsThreshold
         BmsRecovery_Request(BMS_RECOVERY_STARTUP, APP_START_PERIPHERAL, (uint8_t)eStatus);
     }
 
-    /* Register GAP connection / parameter update handlers. */
-    (void)Connection_start();
+    /* Register GAP connection, parameter update, GATT flow, and HCI error handlers. */
+    eStatus = Connection_start();
+    if ((eStatus != SUCCESS) && (BmsRecovery_StartupMayReset(BmsRecovery_Last()) == true))
+    {
+        BmsRecovery_Request(BMS_RECOVERY_STARTUP, APP_START_CONNECTION, (uint8_t)eStatus);
+    }
 }
 
 /**
@@ -266,15 +274,16 @@ static void App_InitScheduler(void)
 /*============================================================================*/
 
 /**
- * @brief Unused critical error callback required by BLEAppUtil_init() signature.
+ * @brief Critical stack/framework error handler forwarding fatal BLE errors to AssertHandler().
  *
- * @param[in] errorCode  Stack error code.
- * @param[in] pInfo      Optional error context pointer.
+ * @param[in] errorCode  Stack or framework error status code.
+ * @param[in] pInfo      Optional error context pointer (unused).
  */
 void criticalErrorHandler(int32 errorCode, void *pInfo)
 {
-    (void)errorCode;
     (void)pInfo;
+    /* Record unrecoverable BLE framework/radio error in .TI.noinit SRAM and reboot cleanly. */
+    AssertHandler(HAL_ASSERT_CAUSE_INTERNAL_ERROR, (uint8_t)errorCode);
 }
 
 /**
