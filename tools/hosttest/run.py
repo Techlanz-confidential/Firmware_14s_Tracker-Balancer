@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     "-o", str(afe)], check=True)
     for scenario in ("cadence", "nack", "timeout", "stuck", "held", "busy", "arb", "wedge", "boot_held", "wake_nack", "wake_ignored", "checksum", "mismatch", "persistent", "sealed", "por",
                      "reg2", "reg2_up", "reg2_offv", "reg2_sealed", "reg2_reg1", "reg2_voltage",
-                     "reg2_cfg", "reg2_por", "reg2_nack", "reg2_nack2", "reg2_expire", "lowpower"):
+                     "reg2_cfg", "reg2_por", "reg2_nack", "reg2_nack2", "reg2_expire", "lowpower", "storage"):
         subprocess.run([afe, scenario], check=True)
         print(f"AFE {scenario} passed")
     # Regulator OTP provisioning images (BMS_AFE_OTP_PROVISION 1 trial, 2 burn).

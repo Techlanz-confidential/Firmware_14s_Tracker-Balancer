@@ -289,6 +289,8 @@ uint32_t BmsAfe_TakeFaultEdges(void);
  *        charger) and the engine reads everything every 5 s instead of
  *        100 ms. Off: SLEEP_DISABLE, 100 ms again. Taken at the next cycle.
  */
+/* Requested populated VC mask, produced in the core SWI. */
+void BmsAfe_RequestBalance(uint16_t mask);
 void BmsAfe_SetLowPower(bool lowPower);
 /** Current acquisition schedule. Read Battery Status bit 15 separately for actual silicon sleep. */
 bool BmsAfe_LowPower(void);

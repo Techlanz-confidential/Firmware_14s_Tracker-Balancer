@@ -163,6 +163,7 @@ void App_StackInitDoneHandler(gapDeviceInitDoneEvent_t *deviceInitDoneData)
     // Peripheral role: advertise and accept the central's connection.
     status = Peripheral_start();
     
+    /*Recovery Reason of BLE Stack why it may have reset*/
     if ((status != SUCCESS) && (BmsRecovery_StartupMayReset(BmsRecovery_Last()) == true))
     {
         /* Not advertising: nobody can connect. Reset once, after the AFE

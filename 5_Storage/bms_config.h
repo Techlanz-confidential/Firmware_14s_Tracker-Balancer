@@ -23,8 +23,8 @@
  * Written now: everything except the shunt/current calibration fields
  * (BMS_CFG_SHUNT_CAL_ENABLE 0) and the password (no login session yet: a
  * password that is not checked would only mislead). Used now: the device
- * name (GAP name and scan response). The other fields are stored and read
- * back; nothing acts on them yet (balancing stays disabled).
+ * name (GAP name and scan response), automatic storage delay, storage target,
+ * and minimum bleed voltage.
  */
 #ifndef BMS_CONFIG_H
 #define BMS_CONFIG_H
@@ -68,7 +68,7 @@ typedef struct
     int32_t currentCalAfeMa;     /**< AFE reading at that point.         */
     /* Configured pack capacity in milliampere-hours. */
     uint16_t capacityMah;
-    uint16_t balStartMv; /**< Stored; balancing stays disabled.  */
+    uint16_t balStartMv; /**< Spread threshold for ordinary levelling (inactive).  */
     /* Stored stop threshold for the cell voltage spread in millivolts. */
     uint16_t balStopMv;
     /* Stored balancing margin in millivolts. */

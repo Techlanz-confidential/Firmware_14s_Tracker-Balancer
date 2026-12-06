@@ -6,7 +6,8 @@
 /* Load the last valid whole-second usage checkpoint and anchor the RTC for this boot. */
 void BmsUsage_Start(uint64_t now);
 /* Accumulate elapsed whole seconds from the wrapping RTC and service the hourly checkpoint. */
-void BmsUsage_Update(uint64_t now);
+uint32_t BmsUsage_SavedCycles(void);
+void BmsUsage_Update(uint64_t now, uint32_t cycles);
 /* Total accumulated uptime in seconds, saturated at UINT32_MAX. */
 uint32_t BmsUsage_Seconds(void);
 /* Telemetry storage status: 0 healthy, 1 unreadable record, 2 checkpoint failure. */

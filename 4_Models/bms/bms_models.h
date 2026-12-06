@@ -21,8 +21,7 @@ typedef struct
     float socInputV;
     float chartSlope;
     uint32_t steps; /* valid steps since boot */
-    /* V003 cycle_count chart: Vxx_asw_cycle_count (starts at 1, RAM only, so it
-     * restarts at every boot), its capacity sum (+0.25 per SOC % change; a cycle
+    /* V003 cycle_count chart: Vxx_asw_cycle_count (whole count restored at boot), its capacity sum (+0.25 per SOC % change; a cycle
      * is counted at 2 x Ah = 50) and its state (1 summing, 2 reset, 0 not run). */
     uint32_t socGained; /* cumulative positive SOC percentage points since boot */
     float cycleCount;
@@ -33,6 +32,10 @@ typedef struct
 /** @brief Any task: the state chart's app configuration request input
  *  (a submitted configuration waits for SW1; bms_config.c). */
 void BmsChart_SetConfigRequest(bool request);
+
+/* Restore before starting the core. BLE task reads the total for NV checkpoints. */
+void BmsModels_RestoreCycles(uint32_t count);
+uint32_t BmsModels_TotalCycles(void);
 
 /** @brief Any task: true while the state chart is in Sleep or Storage (its
  *  battery state output 11 or 12). Reads the generated chart's output only. */

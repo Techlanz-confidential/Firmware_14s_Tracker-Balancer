@@ -207,7 +207,7 @@ class LivePanel(tk.Frame):
             self.temperature.set("Thermistors", s["thermistors"])
         elif kind == 0xB1:
             self.pack_values.set("Partial cycles", f"{s['partial_cycles']:.3f}")
-            # V003 Vxx_asw_cycle_count: RAM only in the model, so it restarts at 1 each boot.
+            # V003 Vxx_asw_cycle_count: whole count restored at boot; partial progress is volatile.
             self.pack_values.set("MATLAB cycle count",
                                  f"{s['matlab_cycle_count']:g} · capacity sum {s['matlab_capacity_sum']:g} / 50")
             self.pack_values.set("Model steps", str(s["model_steps"]))

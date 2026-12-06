@@ -34,7 +34,7 @@
  *       [8] scale (0 unknown, 1..4 = 0.1/1/10/100 mA), [9] commanded DIO23 level.
  *       Write 0x1B level 0 0 to set DIO23 (0 low, 1 high).
  *  0xB1 MODEL_CYC: slow page after 0xAB. [2..5] MATLAB V003 Vxx_asw_cycle_count
- *                 (binary32, starts at 1, RAM only), [6..9] its capacity sum
+ *                 (binary32, starts at 1, whole count restored from NV), [6..9] its capacity sum
  *                 (binary32, +0.25 per SOC % change, a cycle at 50), [10..13] valid
  *                 model steps since boot, [14..17] AFE cycle, [18] cycle chart
  *                 state (1 summing, 2 reset), [19] bit 0 last step valid.

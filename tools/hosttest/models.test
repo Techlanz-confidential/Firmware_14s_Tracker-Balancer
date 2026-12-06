@@ -7,6 +7,7 @@ int main(void)
 {
     int16_t cells[16] = {0};
     BmsModel_Result result = {0};
+    BmsModels_RestoreCycles(17);
     unsigned i;
     const unsigned knots[] = {3000,3170,3220,3280,3340,3400,3450,3490,3530,3570,3610,3650,3690,3730,3770,3810,3850,3900,3970,4050,4200};
     assert(BmsOcv_Percent(2.0F) == 0 && BmsOcv_Percent(5.0F) == 100);
@@ -108,7 +109,7 @@ int main(void)
         uint32_t t = 900000u;
         float before = result.cycleCount;
         int mv = 3000, dir = 1;
-        assert(before >= 1.0F && result.cycleChartState != 0u);
+        assert(before >= 17.0F && result.cycleChartState != 0u);
         for (unsigned n = 0; n < 40000u && result.cycleCount < before + 1.0F; n++) {
             mv += dir;
             if (mv >= 4200 || mv <= 3000) dir = -dir;
