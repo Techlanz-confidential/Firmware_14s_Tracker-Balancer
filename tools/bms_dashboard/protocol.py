@@ -76,7 +76,8 @@ AFE_ERRORS = {0: "none", 1: "NACK", 2: "timeout", 3: "bus error", 4: "wrong devi
 THRESHOLD_SOURCES = {0: "none", 1: "NVM", 2: "defaults", 3: "defaults (NOT stored)"}
 
 # AFE fault map, production bit numbering (bq76952_sm.c Afe_UpdateFaultMap).
-FAULT_BITS = {0: "Cell overvoltage", 1: "Cell undervoltage", 8: "AFE die overtemperature",
+FAULT_BITS = {0: "Cell overvoltage", 1: "Cell undervoltage", 2: "Charge overcurrent",
+              3: "Discharge overcurrent", 8: "AFE die overtemperature",
               9: "AFE host watchdog", 10: "VREF fault", 11: "VSS fault",
               12: "Thermistor protection", 13: "Open-wire indication", 14: "AFE sealed",
               15: "AFE power-on reset", 28: "Permanent failure", 31: "I2C driver reopened"}

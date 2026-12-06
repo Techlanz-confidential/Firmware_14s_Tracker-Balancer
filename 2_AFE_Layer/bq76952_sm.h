@@ -39,7 +39,9 @@ extern "C"
 {
 #endif
 
-#define BMS_AFE_CHANNELS (16u)
+#define BMS_AFE_CHANNELS      (16u)
+#define BMS_AFE_FAULT_OCC_BIT (2u)  /**< activeAfeFaults/latchedAfeFaults bit for Charge Overcurrent.    */
+#define BMS_AFE_FAULT_OCD_BIT (3u)  /**< activeAfeFaults/latchedAfeFaults bit for Discharge Overcurrent. */
 
 /** Engine state, sent in telemetry. */
 typedef enum
@@ -306,6 +308,21 @@ uint32_t BmsAfe_IdleTicks(uint32_t tick);
 
 /** @brief Set by bms_core.c: posts the BMS software interrupt. */
 void BmsAfe_SetWakeFn(void (*wakeFn)(void));
+
+/**
+ * @brief Cancel any remaining low-power idle sleep delay and run the next measurement cycle at once.
+ *
+ * Called from bms_core.c when BQ76952 ALERT wakes the CC2340 from low-power Sleep
+ * (e.g. due to SRP/SRN Wake Comparator current or a hardware protection event).
+ */
+void BmsAfe_WakeNow(void);
+
+/**
+ * @brief Record additional rising fault bits (e.g. CC2 software OCC/OCD) for NV fault logging.
+ *
+ * @param[in] edges  Fault bitmask whose newly risen bits should be queued for BmsAfe_TakeFaultEdges().
+ */
+void BmsAfe_NoteFaultEdges(uint32_t edges);
 
 #ifdef __cplusplus
 }

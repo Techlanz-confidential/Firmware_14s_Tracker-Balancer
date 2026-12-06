@@ -1,90 +1,91 @@
 /**
  * @file  bms_chart.c
- * @brief Wrapper around the generated battery state chart (asw_batt_stt_machine_V002).
+ * @brief Isolation wrapper around Simulink-generated current-based state machine (V001).
  *
- * The generated chart is compiled exactly as received from MATLAB: this file
- * includes its .c and only supplies its inputs, steps it, and reads its
- * outputs. Nothing generated is edited (user rule).
+ * Renames the colliding ERT global symbols (`rtDW_l`, `rtM_j`, `DW_l5`,
+ * `RT_MODEL_d`, `tag_RTM_j`) so `asw_batt_stt_machine_current_based_V001` links
+ * alongside `asw_batt_soc_current_based_est_V001` without modifying generated files.
  */
-#include <stdbool.h> /* bool for the wrapper API                                  */
-#include <stdint.h>  /* fixed-width types used by the wrapper API                 */
+#include "bms_models.h"
 
-/* Both generated models (chart and SOC estimator) export the same private
- * state names (rtDW_l, rtM_j, ...). These defines rename the chart's copies
- * to *_stt inside this translation unit only, so the two models link side by
- * side without editing either generated file. */
-#define rtDW_l     rtDW_stt                                  /* chart block states                     */
-#define rtM_j      rtM_stt                                   /* chart real-time model object           */
-#define DW_l5      DW_stt_t                                  /* chart block-state type                 */
-#define RT_MODEL_d RT_MODEL_stt_t                            /* chart real-time model type             */
-#define tag_RTM_j  tag_RTM_stt                               /* chart real-time model struct tag       */
-#include "../generated/stt_v002/asw_batt_stt_machine_V002.c" /* the chart, unmodified */
+#include <stdbool.h> /* bool for the wrapper API */
 
 /*
- * Chart inputs. The generated code declares them extern (it expects the
- * integration to own them); they are defined here. Each is written by
- * BmsChart_Step below, by BmsChart_SetConfigRequest, or left at its
- * production value.
+ * Both ERT models export identically named globals (rtDW_l, rtM_j, DW_l5).
+ * Redirect the state chart's symbols to private names before including it.
  */
-boolean_T rtVbx_asw_ble_conn;            /* a central is connected (exits Sleep)           */
-boolean_T rtVbx_bsw_act_bal_en;          /* active balancing request: none on this board   */
-boolean_T rtVbx_bsw_app_config_request;  /* a submitted configuration waits for SW1        */
-boolean_T rtVbx_bsw_ota_update;          /* OTA in progress: OTA not ported, always false  */
-boolean_T rtVbx_bsw_pas_bal_en;          /* passive balancing request: always disabled     */
-boolean_T rtVbx_bsw_shipping_mode_input; /* shipping mode request: not ported, false       */
-uint16_T rtVnx_bsw_button_time;          /* SW1 held, whole seconds                        */
-uint8_T rtVnx_bsw_storage_time_input;    /* storage timer input: 0 = storage disabled      */
-real32_T rtVxx_bsw_max_cell_volt;        /* highest used cell, volts                       */
-real32_T rtVxx_bsw_min_cell_volt;        /* lowest used cell, volts                        */
-real32_T rtVxx_bsw_storage_mode_volt;    /* storage target, volts (5.0 = storage off)      */
-boolean_T rtasw_batt_stt_machine_enable; /* run the chart this step                        */
+#define rtDW_l     rtDW_stt
+#define rtM_j      rtM_stt
+#define DW_l5      DW_stt_t
+#define RT_MODEL_d RT_MODEL_stt_t
+#define tag_RTM_j  tag_RTM_stt
+
+/* Include the generated state machine directly into this translation unit. */
+#include "../generated/stt_current_v001/asw_batt_stt_machine_current_based_V001.c"
+
+/*
+ * Chart input storage owned by this wrapper. `rtVxx_bsw_batt_current` and
+ * `rtVnx_asw_soc_percent` are shared directly with bms_models.c and the SOC model.
+ */
+boolean_T rtVbx_asw_ble_conn;            /**< True while a BLE central is connected (exits Sleep).     */
+boolean_T rtVbx_bsw_act_bal_en;          /**< External active-balancing active flag (unused by chart).  */
+boolean_T rtVbx_bsw_app_config_request;  /**< Staged configuration awaits SW1 confirmation.            */
+boolean_T rtVbx_bsw_ota_update;          /**< OTA update flag (not active on this image).              */
+boolean_T rtVbx_bsw_pas_bal_en;          /**< External passive-balancing active flag (unused by chart). */
+boolean_T rtVbx_bsw_shipping_mode_input; /**< Shipping mode input (unused).                            */
+uint16_T rtVnx_bsw_button_time;          /**< Debounced SW1 hold time in whole seconds.                */
+uint8_T rtVnx_bsw_storage_time_input;    /**< Chart storage timer input (0 = managed by core layer).   */
+real32_T rtVxx_bsw_max_cell_volt;        /**< Highest valid pack cell voltage in volts.                */
+real32_T rtVxx_bsw_min_cell_volt;        /**< Lowest valid pack cell voltage in volts.                 */
+real32_T rtVxx_bsw_storage_mode_volt;    /**< Storage target cell voltage in volts.                    */
+boolean_T rtasw_batt_stt_machine_enable; /**< Enable port driving the 100 ms state chart step.         */
 
 /**
- * @brief Return true when the V002 state chart is inside its Sleep or Storage superstate.
+ * @brief Query whether the current-based state chart is currently in Sleep (11) or Storage (12).
  *
- * @return true if rtVnx_asw_batt_stt is 11 (NORMAL_SLEEP) or 12 (STORAGE).
+ * @return true if battery state is 11 or 12; false otherwise.
  */
 bool BmsChart_InSleep(void)
 {
-    /* Read single-byte atomic output published by asw_batt_stt_machine_V002_step(). */
-    uint8_T state = rtVnx_asw_batt_stt; /* one-byte read of the chart output */
+    /* Read the 1-byte chart output state cleanly. */
+    uint8_T state = rtVnx_asw_batt_stt;
 
-    /* Both states allow MCU 5 s low-power standby pacing while BLE is disconnected. */
-    return (state == 11u) || (state == 12u); /* NORMAL_SLEEP or STORAGE */
+    return (state == 11u) || (state == 12u);
 }
 
 /**
- * @brief Forward pending SW1 configuration confirmation state into the V002 state chart.
+ * @brief Synchronize the chart's pending configuration flag for SW1 confirmation.
  *
- * @param[in] request  True while BmsConfig_Awaiting() waits for a 3 s SW1 hold (from bms_telemetry.c).
+ * @param[in] request  true while a staged config waits for SW1 hold confirmation.
  */
 void BmsChart_SetConfigRequest(bool request)
 {
-    /* Atomic 1-byte write consumed on the next BmsChart_Step() in SWI context. */
-    rtVbx_bsw_app_config_request = request; /* latched by the chart, cleared on disconnect */
+    rtVbx_bsw_app_config_request = request ? true : false;
 }
 
 /**
- * @brief Feed cell min/max voltages, BLE link, and button hold into generated chart V002.
+ * @brief Drive all chart inputs and execute one step of State_Machine/V001.
  *
- * @param[in] minMv          Lowest populated cell voltage in mV (computed by BmsModels_Step).
- * @param[in] maxMv          Highest populated cell voltage in mV (computed by BmsModels_Step).
- * @param[in] connected      True if BLE central is active (from bms_core.c).
- * @param[in] buttonSeconds  Debounced SW1 hold duration in seconds (from bms_core.c).
+ * @param[in] minMv          Lowest valid cell voltage in millivolts.
+ * @param[in] maxMv          Highest valid cell voltage in millivolts.
+ * @param[in] currentA       Signed pack current in amperes (+ charging, - discharging).
+ * @param[in] connected      true if a BLE central is currently connected.
+ * @param[in] buttonSeconds  Debounced SW1 hold duration in whole seconds.
  */
-void BmsChart_Step(uint16_t minMv, uint16_t maxMv, bool connected, uint16_t buttonSeconds)
+void BmsChart_Step(uint16_t minMv, uint16_t maxMv, float currentA, bool connected, uint16_t buttonSeconds)
 {
-    /* Supply debounced SW1 seconds; >0 wakes chart from Sleep, >=3 confirms staged config. */
-    rtVnx_bsw_button_time = buttonSeconds;     /* chart leaves Sleep when > 0, confirms config at >= 3 */
-    /* Inform chart of active BLE link so connected sessions never enter Sleep. */
-    rtVbx_asw_ble_conn = connected;            /* chart leaves Sleep on a connection                   */
-    /* Convert millivolts to Volts for Simulink real32_T inputs. */
-    rtVxx_bsw_min_cell_volt = minMv / 1000.0F; /* mV -> V, the chart's unit                            */
-    rtVxx_bsw_max_cell_volt = maxMv / 1000.0F; /* mV -> V                                              */
-    /* Park chart storage target at 5.0 V so external bms_core.c Storage SM owns bleed control. */
-    rtVxx_bsw_storage_mode_volt = 5.0F;        /* storage off: no cell ever exceeds 5.0 V + 0.5 V      */
-    /* Keep enabled subsystem active on every valid AFE cell burst. */
-    rtasw_batt_stt_machine_enable = true;      /* enabled every step                                   */
-    /* Step unmodified MATLAB Stateflow state machine V002. */
-    asw_batt_stt_machine_V002_step();          /* the generated chart step                             */
+    /* Populate voltage, current, connectivity, and button inputs in physical units. */
+    rtVxx_bsw_min_cell_volt      = (real32_T)minMv / 1000.0F;
+    rtVxx_bsw_max_cell_volt      = (real32_T)maxMv / 1000.0F;
+    rtVxx_bsw_batt_current       = (real32_T)currentA;
+    rtVbx_asw_ble_conn           = connected ? true : false;
+    rtVnx_bsw_button_time        = buttonSeconds;
+    rtVbx_bsw_act_bal_en         = false;
+    rtVbx_bsw_pas_bal_en         = false;
+    rtVxx_bsw_storage_mode_volt  = 3.5F;
+    rtVnx_bsw_storage_time_input = 0u;
+    rtasw_batt_stt_machine_enable = true;
+
+    /* Advance the generated Simulink state chart by one step. */
+    asw_batt_stt_machine_current_based_V001_step();
 }

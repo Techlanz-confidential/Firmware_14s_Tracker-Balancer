@@ -94,16 +94,25 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 /* Data memory (TRM SLUUBY2B 13.3). */
 #define AFE_DM_SHUT_CELL_MV   (0x923Fu) /* 2 bytes, 0 = off */
 #define AFE_DM_SHUT_STACK     (0x9241u) /* 2 bytes, 0 = off */
+#define AFE_DM_SLEEP_CURR     (0x9248u) /* Power:Sleep:Sleep Current, I2 (2 bytes, 1 mA)              */
+#define AFE_DM_WAKE_COMP_CURR (0x924Bu) /* Power:Sleep:Wake Comparator Current, I2 (2 bytes, 1 mA)    */
 #define AFE_DM_AUTO_SHUT_MIN  (0x9254u) /* 1 byte,  0 = off */
 #define AFE_DM_PROT_A         (0x9261u) /* Enabled Protections A, 1 byte */
 #define AFE_DM_PROT_B         (0x9262u) /* Enabled Protections B, 1 byte (0: none) */
 #define AFE_DM_PROT_C         (0x9263u) /* Enabled Protections C, 1 byte (0: none) */
+#define AFE_DM_ALARM_MASK     (0x926Du) /* Settings:Alarm:Default Alarm Mask, U2 (2 bytes)            */
 #define AFE_DM_CUV_THRESHOLD  (0x9275u) /* 1 byte, 50.6 mV units */
 #define AFE_DM_CUV_DELAY      (0x9276u) /* 2 bytes, 3.3 ms units */
 #define AFE_DM_COV_THRESHOLD  (0x9278u) /* 1 byte, 50.6 mV units */
 #define AFE_DM_COV_DELAY      (0x9279u) /* 2 bytes, 3.3 ms units */
 #define AFE_DM_CUV_HYST       (0x927Bu) /* 1 byte, 50.6 mV units */
 #define AFE_DM_COV_HYST       (0x927Cu) /* 1 byte, 50.6 mV units */
+#define AFE_DM_OCC_THRESHOLD  (0x9280u) /* Protections:OCC:Threshold, U1 (1 byte, 2 mV/LSB, 2..62)    */
+#define AFE_DM_OCC_DELAY      (0x9281u) /* Protections:OCC:Delay, U1 (1 byte, 3.3 ms/LSB, 1..127)     */
+#define AFE_DM_OCD1_THRESHOLD (0x9282u) /* Protections:OCD1:Threshold, U1 (1 byte, 2 mV/LSB, 2..100)  */
+#define AFE_DM_OCD1_DELAY     (0x9283u) /* Protections:OCD1:Delay, U1 (1 byte, 3.3 ms/LSB, 1..127)    */
+#define AFE_DM_OCD2_THRESHOLD (0x9284u) /* Protections:OCD2:Threshold, U1 (1 byte, 2 mV/LSB, 2..100)  */
+#define AFE_DM_OCD2_DELAY     (0x9285u) /* Protections:OCD2:Delay, U1 (1 byte, 3.3 ms/LSB, 1..127)    */
 #define AFE_DM_DA_CONFIG      (0x9303u) /* 1 byte; bit 2 USER_VOLTS_CV: 1 = 10 mV units */
 #define AFE_DM_VCELL_MODE     (0x9304u) /* 2 bytes */
 #define AFE_DA_USER_VOLTS_CV  (1u << 2) /* DA Configuration bit 2 */
@@ -131,7 +140,21 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_BAL_TS1_MAX_DC      (600)     /* 60.0 degC maximum TS1 temperature for balancing    */
 #define AFE_BAL_CHART_STANDBY   (0u)
 
-#define AFE_PROT_A_COV_CUV (0x0Cu) /* COV | CUV: alarms only, no FETs here */
+/* Enabled Protections A: CUV (0x04), COV (0x08), OCC (0x10), OCD1 (0x20), OCD2 (0x40); NO SCD (0x80). */
+#define AFE_PROT_A_MASK (0x7Cu)
+
+/* SLEEP wake via SRP/SRN Wake Comparator -> ALERT WAKE bit (bit 0). ADSCAN/FULLSCAN stay disabled. */
+#define AFE_SLEEP_CURR_MA      (50u)     /* Power:Sleep:Sleep Current (above zero-current ADC noise)   */
+#define AFE_WAKE_COMP_CURR_MA  (500u)    /* Power:Sleep:Wake Comparator Current (SLUUBY2B minimum 0.5A) */
+#define AFE_DEFAULT_ALARM_WAKE (0xF801u) /* Safety A/B/C + PF + Masked alerts + WAKE (0x0001)          */
+
+/* Hardware current protection backstops in 2 mV/LSB steps across BMS_AFE_SHUNT_UOHM (NO SCD). */
+#define AFE_OCC_TARGET_MA    (35000u)
+#define AFE_OCC_DELAY_STEPS  (10u) /* ~33 ms hardware OCC debounce  */
+#define AFE_OCD1_TARGET_MA   (110000u)
+#define AFE_OCD1_DELAY_STEPS (15u) /* ~50 ms hardware OCD1 debounce */
+#define AFE_OCD2_TARGET_MA   (165000u)
+#define AFE_OCD2_DELAY_STEPS (2u)  /* ~6.6 ms hardware OCD2 fast    */
 
 /* Timing, in 10 ms ticks. */
 #define AFE_TICKS_IO_TIMEOUT   (5u)  /* one transaction: 50 ms */
@@ -258,7 +281,10 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_CAP_GAIN, 4u, 0u, AFE_FIXED},
     {AFE_DM_DA_CONFIG, 1u, 0u, AFE_FIXED},
     {AFE_DM_VCELL_MODE, 2u, 0u, AFE_CELL_MAP},          /* used cells                   */
-    {AFE_DM_PROT_A, 1u, AFE_PROT_A_COV_CUV, AFE_FIXED}, /* COV and CUV only             */
+    {AFE_DM_SLEEP_CURR, 2u, 0u, AFE_FIXED},             /* Sleep Current threshold (mA) */
+    {AFE_DM_WAKE_COMP_CURR, 2u, 0u, AFE_FIXED},         /* SRP/SRN Wake Comparator (mA) */
+    {AFE_DM_ALARM_MASK, 2u, 0u, AFE_FIXED},             /* Default Alarm Mask (+ WAKE)  */
+    {AFE_DM_PROT_A, 1u, AFE_PROT_A_MASK, AFE_FIXED},    /* COV/CUV/OCC/OCD1/OCD2 (no SCD) */
     {AFE_DM_PROT_B, 1u, 0u, AFE_FIXED},                 /* no temperature protections   */
     {AFE_DM_PROT_C, 1u, 0u, AFE_FIXED},                 /* none                         */
     {AFE_DM_CUV_THRESHOLD, 1u, 0u, AFE_CUV_TRIP},       /* user                         */
@@ -267,6 +293,12 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_COV_THRESHOLD, 1u, 0u, AFE_COV_TRIP},       /* user                         */
     {AFE_DM_COV_DELAY, 2u, 0u, AFE_COV_DELAY},          /* user                         */
     {AFE_DM_COV_HYST, 1u, 0u, AFE_COV_HYST},            /* user                         */
+    {AFE_DM_OCC_THRESHOLD, 1u, 0u, AFE_FIXED},          /* Charge OC threshold (2 mV)   */
+    {AFE_DM_OCC_DELAY, 1u, AFE_OCC_DELAY_STEPS, AFE_FIXED},
+    {AFE_DM_OCD1_THRESHOLD, 1u, 0u, AFE_FIXED},         /* Discharge OC1 threshold      */
+    {AFE_DM_OCD1_DELAY, 1u, AFE_OCD1_DELAY_STEPS, AFE_FIXED},
+    {AFE_DM_OCD2_THRESHOLD, 1u, 0u, AFE_FIXED},         /* Discharge OC2 threshold      */
+    {AFE_DM_OCD2_DELAY, 1u, AFE_OCD2_DELAY_STEPS, AFE_FIXED},
     {AFE_DM_SHUT_CELL_MV, 2u, 0u, AFE_FIXED},           /* no cell-voltage shutdown     */
     {AFE_DM_SHUT_STACK, 2u, 0u, AFE_FIXED},             /* no stack-voltage shutdown    */
     {AFE_DM_AUTO_SHUT_MIN, 1u, 0u, AFE_FIXED},          /* no automatic shutdown        */
@@ -357,6 +389,7 @@ static bool afe_slowCycle;         /* this cycle also reads safety, temps, PF, a
 
 /* Low power: requested by the BLE task, taken at a cycle boundary. */
 static volatile bool afe_lowPowerReq;
+static volatile bool afe_wakeNow; /* Asynchronous ALERT wake cancels idle period cleanly */
 static bool afe_lowPower;
 static uint8_t afe_cfgAttempts; /* failed CONFIG/VERIFY passes (3 -> exit only) */
 static bool afe_exitOnly;       /* settings would not verify: only leave CONFIG_UPDATE */
@@ -575,6 +608,36 @@ static uint32_t Afe_WriteValue(const Afe_Write *write)
     if (write->addr == AFE_DM_DA_CONFIG) /* keep the other bits (stack units); 10 mA userA: +-327 A */
     {
         return (uint32_t)((afe_daConfig & (uint8_t)~AFE_DA_USER_AMPS_MASK) | AFE_DA_USER_AMPS_10MA);
+    }
+
+    if (write->addr == AFE_DM_SLEEP_CURR)
+    {
+        return AFE_SLEEP_CURR_MA;
+    }
+
+    if (write->addr == AFE_DM_WAKE_COMP_CURR)
+    {
+        return AFE_WAKE_COMP_CURR_MA;
+    }
+
+    if (write->addr == AFE_DM_ALARM_MASK)
+    {
+        return AFE_DEFAULT_ALARM_WAKE;
+    }
+
+    if (write->addr == AFE_DM_OCC_THRESHOLD)
+    {
+        return Afe_Clamp((AFE_OCC_TARGET_MA * (uint32_t)BMS_AFE_SHUNT_UOHM + 1000000u) / 2000000u, 2u, 62u);
+    }
+
+    if (write->addr == AFE_DM_OCD1_THRESHOLD)
+    {
+        return Afe_Clamp((AFE_OCD1_TARGET_MA * (uint32_t)BMS_AFE_SHUNT_UOHM + 1000000u) / 2000000u, 2u, 100u);
+    }
+
+    if (write->addr == AFE_DM_OCD2_THRESHOLD)
+    {
+        return Afe_Clamp((AFE_OCD2_TARGET_MA * (uint32_t)BMS_AFE_SHUNT_UOHM + 1000000u) / 2000000u, 2u, 100u);
     }
 
     return write->setting == AFE_FIXED ? write->defaultValue : afe_values[write->setting - 1u];
@@ -2143,6 +2206,16 @@ static void Afe_UpdateFaultMap(const uint8_t pf[8])
         faults |= 1u << 1; /* CUV */
     }
 
+    if (a & 0x10u) /* Status A bit 4 */
+    {
+        faults |= 1u << BMS_AFE_FAULT_OCC_BIT; /* OCC: Charge Overcurrent */
+    }
+
+    if ((a & 0x60u) || (c & 0xA0u)) /* Status A OCD1/OCD2 | Status C OCDL/OCD3 (NO SCD) */
+    {
+        faults |= 1u << BMS_AFE_FAULT_OCD_BIT; /* Discharge Overcurrent */
+    }
+
     if (b & 0x40u) /* Status B bit 6 */
     {
         faults |= 1u << 8; /* internal OT */
@@ -2770,7 +2843,8 @@ uint32_t BmsAfe_IdleTicks(uint32_t tick)
 
     /* Idle only between measurement cycles, with nothing requested or in flight. */
     if ((afe_state != BMS_AFE_ST_RUN) || (afe_opActive != 0u) || (afe_seq != 0u) || (afe_xferPending == true) ||
-        (afe_stagedPending == true) || (afe_reg2Request != AFE_REG2_REQ_NONE) || (afe_lowPowerReq != afe_lowPower))
+        (afe_stagedPending == true) || (afe_reg2Request != AFE_REG2_REQ_NONE) || (afe_lowPowerReq != afe_lowPower) ||
+        (afe_wakeNow == true))
     {
         return 0u;
     }
@@ -2778,6 +2852,29 @@ uint32_t BmsAfe_IdleTicks(uint32_t tick)
     left = (int32_t)(afe_nextCycle - tick); /* wrap-safe difference */
 
     return (left > 0) ? (uint32_t)left : 0u;
+}
+
+/**
+ * @brief Cancel any remaining low-power idle sleep delay and trigger an immediate cycle.
+ */
+void BmsAfe_WakeNow(void)
+{
+    afe_wakeNow = true;
+
+    if (afe_wakeFn != NULL)
+    {
+        afe_wakeFn();
+    }
+}
+
+/**
+ * @brief Record additional rising fault bits (e.g. CC2 software OCC/OCD) for NV logging.
+ */
+void BmsAfe_NoteFaultEdges(uint32_t edges)
+{
+    uintptr_t key = HwiP_disable();
+    afe_faultEdges |= edges;
+    HwiP_restore(key);
 }
 
 /**
@@ -3028,6 +3125,12 @@ bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
                         break;
                     }
 
+                    if ((afe_seq == 0u) && (afe_wakeNow == true))
+                    {
+                        afe_wakeNow   = false;
+                        afe_nextCycle = tick;
+                    }
+
                     if ((afe_seq == 0u) && (Afe_Reached(tick, afe_nextCycle) == false)) /* cycle not due yet */
                     {
                         return cycleDone;
@@ -3096,9 +3199,9 @@ bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
 
                 Afe_Absorb(); /* keep what was read */
 
-                /* Cells just read: step the models now, at a fixed offset from the
+                /* Cells and Stack+CC2 just read: step the models now, at a fixed offset from the
                  * cycle start, before the slower temperature and status reads. */
-                if ((afe_state == BMS_AFE_ST_RUN) && (afe_seq == 1u) && (cellsReady != NULL))
+                if ((afe_state == BMS_AFE_ST_RUN) && (afe_seq == 2u) && (cellsReady != NULL))
                 {
                     cellsReady(&afe_work, tick);
                 }
