@@ -162,6 +162,42 @@ bool BmsThresholds_Valid(const BmsThresholds *t)
     return true;
 }
 
+#if defined(__ti__) || defined(__TI_COMPILER_VERSION__)
+/**
+ * @brief Compute 16-bit CRC-16/CCITT-FALSE checksum shared across target storage modules.
+ *
+ * @param[in] data    Input byte buffer to checksum.
+ * @param[in] length  Number of bytes to process.
+ *
+ * @return 16-bit CRC-16/CCITT-FALSE value (0 if @p data is NULL).
+ */
+uint16_t BmsCrc16(const void *data, size_t length)
+{
+    const uint8_t *bms_bytes = (const uint8_t *)data;
+    /* CRC-16/CCITT-FALSE seed; polynomial 0x1021, MSB first, no final XOR. */
+    uint16_t bms_crc = 0xFFFFu;
+    size_t   bms_index;
+    uint8_t  bms_bit;
+
+    if (data == NULL)
+    {
+        return 0u;
+    }
+
+    /* Fold every payload byte MSB-first so thresholds, config, usage, and fault logs share one loop. */
+    for (bms_index = 0u; bms_index < length; bms_index++)
+    {
+        bms_crc = (uint16_t)(bms_crc ^ ((uint16_t)bms_bytes[bms_index] << 8));
+        for (bms_bit = 0u; bms_bit < 8u; bms_bit++)
+        {
+            bms_crc = ((bms_crc & 0x8000u) != 0u) ? (uint16_t)((bms_crc << 1) ^ 0x1021u) : (uint16_t)(bms_crc << 1);
+        }
+    }
+
+    return bms_crc;
+}
+#endif
+
 /**
  * @brief Compute 16-bit CCITT CRC over all 24 bytes of @p t for NV checks & 0xA3 telemetry.
  */

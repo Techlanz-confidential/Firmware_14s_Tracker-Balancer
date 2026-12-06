@@ -185,36 +185,51 @@ static uint8_t Cfg_Size(uint8_t kind)
 }
 
 /**
- * @brief Extract element @p index of field @p f from BmsConfig without unaligned access.
+ * @brief Decode little-endian byte span into an unsigned 32-bit raw scalar without alignment assumptions.
  *
- * @param[in] c      Source configuration structure (staged or NV candidate).
- * @param[in] f      Field metadata row from cfg_fields[].
- * @param[in] index  Element index within array fields (0 for scalar fields).
+ * @param[in] at    Pointer to field bytes inside BmsConfig or incoming BLE command buffer.
+ * @param[in] size  Element width in bytes (1, 2, or 4).
  *
- * @return Sign-extended int64 value ready for min/max comparison.
+ * @return Zero-extended 32-bit value ready for Cfg_InRange().
  */
-static int64_t Cfg_Get(const BmsConfig *c, const Cfg_FieldInfo *f, uint8_t index)
+static uint32_t Cfg_UnpackRaw(const uint8_t *at, uint8_t size)
 {
-    const uint8_t *at = (const uint8_t *)c + f->offset + (index * Cfg_Size(f->kind)); /* the element's bytes */
     uint32_t raw = 0u;
-    uint8_t byte;
+    uint8_t  byte;
 
-    for (byte = 0u; byte < Cfg_Size(f->kind); byte++) /* little endian, any alignment */
+    /* Assemble little-endian bytes iteratively on any alignment. */
+    for (byte = 0u; byte < size; byte++)
     {
         raw |= (uint32_t)at[byte] << (8u * byte);
     }
 
-    switch (f->kind) /* signed kinds: sign-extend from their width */
+    return raw;
+}
+
+/**
+ * @brief Validate a decoded scalar raw element against its field descriptor bounds in 32-bit arithmetic.
+ *
+ * @param[in] f    Field metadata row from cfg_fields[].
+ * @param[in] raw  Decoded little-endian raw bits returned by Cfg_UnpackRaw().
+ *
+ * @return true if the element lies within [f->min, f->max].
+ */
+static bool Cfg_InRange(const Cfg_FieldInfo *f, uint32_t raw)
+{
+    int32_t s32Val;
+
+    /* Unsigned kinds fit directly in uint32_t bounds comparisons (all mins >= 0). */
+    if ((f->kind == (uint8_t)CFG_U8) || (f->kind == (uint8_t)CFG_U16) || (f->kind == (uint8_t)CFG_U32))
     {
-        case CFG_I8:
-            return (int8_t)raw;
-        case CFG_I16:
-            return (int16_t)raw;
-        case CFG_I32:
-            return (int32_t)raw;
-        default: /* unsigned */
-            return raw;
+        return (raw >= (uint32_t)f->min) && (raw <= (uint32_t)f->max);
     }
+
+    /* Sign-extend signed kinds into 32-bit signed integers before comparing against table bounds. */
+    s32Val = (f->kind == (uint8_t)CFG_I8)    ? (int32_t)(int8_t)raw
+             : (f->kind == (uint8_t)CFG_I16) ? (int32_t)(int16_t)raw
+                                             : (int32_t)raw;
+
+    return (s32Val >= f->min) && (s32Val <= f->max);
 }
 
 /**
@@ -279,8 +294,8 @@ void BmsConfig_Defaults(BmsConfig *out)
     uint8_t i;
 
     /* The old firmware's defaults (BSW/CONFIG/bms_config.c). */
-    (void)memset(out, 0, sizeof(*out));                                /* reserved and unset fields 0 */
-    (void)strncpy(out->chemistry, "LiPo", BMS_CFG_CHEMISTRY_LEN - 1u); /* terminator from the memset  */
+    (void)memset(out, 0, sizeof(*out));                              /* reserved and unset fields 0 */
+    (void)memcpy(out->chemistry, "LiPo", 4u);                        /* terminator from the memset  */
     out->cellCount = (uint8_t)BMS_CFG_CELLS;                           /* 14S                         */
     
     out->capacityMah = 30000u;                                         /* 30 Ah                       */
@@ -300,8 +315,8 @@ void BmsConfig_Defaults(BmsConfig *out)
     out->lvl1LandingDv = (uint16_t)(((261u * BMS_CFG_CELLS) + 3u) / 6u);
     out->lvl2LandingDv = (uint16_t)(((201u * BMS_CFG_CELLS) + 3u) / 6u);
    
-    (void)strncpy(out->deviceName, "VouwlBatt", BMS_CFG_NAME_LEN - 1u);          /* GAP name + scan response */
-    (void)strncpy(out->batteryId, "VOUWL_Batt_01", BMS_CFG_BATTERY_ID_LEN - 1u); /* 13 chars + terminator  */
+    (void)memcpy(out->deviceName, "VouwlBatt", 9u);                              /* GAP name + scan response */
+    (void)memcpy(out->batteryId, "VOUWL_Batt_01", 13u);                          /* 13 chars + terminator  */
     out->shuntUohmX10 = CFG_SHUNT_DEFAULT;                                       /* 120 uOhm (0.12 mOhm)            */
     out->currentCalClampMa = 1;                                                  /* gain 1: 1 mA reads as 1 mA      */
     out->currentCalAfeMa = 1;
@@ -327,7 +342,6 @@ bool BmsConfig_Valid(const BmsConfig *c, const BmsThresholds *t)
     uint8_t field;          /* field id                 */
     uint8_t index;          /* element within the field */
     const Cfg_FieldInfo *f; /* its table row            */
-    int64_t value;          /* element value            */
 
     if (c == NULL)
     {
@@ -348,13 +362,16 @@ bool BmsConfig_Valid(const BmsConfig *c, const BmsThresholds *t)
             continue;
         }
 
-        for (index = 0u; index < f->count; index++) /* numbers: every element in range */
         {
-            value = Cfg_Get(c, f, index);
+            uint8_t        size = Cfg_Size(f->kind);
+            const uint8_t *base = (const uint8_t *)c + f->offset;
 
-            if ((value < f->min) || (value > f->max))
+            for (index = 0u; index < f->count; index++) /* numbers: every element in range */
             {
-                return false;
+                if (Cfg_InRange(f, Cfg_UnpackRaw(base + (index * size), size)) == false)
+                {
+                    return false;
+                }
             }
         }
     }
@@ -367,9 +384,9 @@ bool BmsConfig_Valid(const BmsConfig *c, const BmsThresholds *t)
         return false;
     }
 
-    /* Gain between 0.25 and 4: a mistyped pair cannot turn 25 A into 800 A. */
-    if ((((int64_t)c->currentCalClampMa * 4) < c->currentCalAfeMa) ||
-        (((int64_t)c->currentCalAfeMa * 4) < c->currentCalClampMa))
+    /* Gain between 0.25 and 4 without 64-bit math (both values validated >= 1 above). */
+    if (((uint32_t)c->currentCalClampMa <= (((uint32_t)c->currentCalAfeMa - 1u) >> 2)) ||
+        ((uint32_t)c->currentCalAfeMa <= (((uint32_t)c->currentCalClampMa - 1u) >> 2)))
     {
         return false;
     }
@@ -611,9 +628,6 @@ BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *da
     const Cfg_FieldInfo *f; /* field's table row                 */
     uint8_t *at;            /* field's first byte in the staged copy */
     uint8_t size;           /* bytes per element                 */
-    int64_t value;          /* new element value                 */
-    uint32_t raw = 0u;      /* its bytes, little endian          */
-    uint8_t byte;
 
     if (field >= (uint8_t)BMS_CFG_FIELD_COUNT) /* no such field */
     {
@@ -667,18 +681,7 @@ BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *da
         return (index >= f->count) ? BMS_CFG_ERR_ID : BMS_CFG_ERR_LENGTH;
     }
 
-    for (byte = 0u; byte < size; byte++) /* little endian */
-    {
-        raw |= (uint32_t)data[byte] << (8u * byte);
-    }
-
-    /* Sign-extend signed kinds, so -7 is checked as -7. */
-    value = (f->kind == (uint8_t)CFG_I8)    ? (int64_t)(int8_t)raw
-            : (f->kind == (uint8_t)CFG_I16) ? (int64_t)(int16_t)raw
-            : (f->kind == (uint8_t)CFG_I32) ? (int64_t)(int32_t)raw
-                                            : (int64_t)raw;
-
-    if ((value < f->min) || (value > f->max)) /* the field's own range; cross-field rules at submit */
+    if (Cfg_InRange(f, Cfg_UnpackRaw(data, size)) == false) /* the field's own range; cross-field rules at submit */
     {
         return BMS_CFG_ERR_RANGE;
     }

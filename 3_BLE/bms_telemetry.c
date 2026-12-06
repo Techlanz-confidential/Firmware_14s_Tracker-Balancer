@@ -606,14 +606,17 @@ static uint8_t BmsTlm_CycleReset(const uint8_t *cmd)
     uint32_t pressMs;
     uint32_t presses = BmsCore_ButtonPresses(&pressMs);
     /* Step 1: Arm cycle reset only while no BmsConfig confirmation is already waiting. */
-    if (memcmp(cmd + 1, "ARM", 3u) == 0 && !BmsConfig_Awaiting())
+    if ((cmd[1] == (uint8_t)'A') && (cmd[2] == (uint8_t)'R') && (cmd[3] == (uint8_t)'M') && !BmsConfig_Awaiting())
     {
         cycleResetStartedMs = now;
         cycleResetPresses = presses;
         cycleResetArmed = true;
         return BMS_TLM_OK;
     }
-    if (memcmp(cmd + 1, "RST", 3u) != 0) return BMS_TLM_ERR_RANGE;
+    if ((cmd[1] != (uint8_t)'R') || (cmd[2] != (uint8_t)'S') || (cmd[3] != (uint8_t)'T'))
+    {
+        return BMS_TLM_ERR_RANGE;
+    }
     /* Step 2: Confirm RST only if SW1 pressed AFTER arming and held >= 3 s within 12 s. */
     bool confirmed = cycleResetArmed && !BmsConfig_Awaiting() &&
                      now - cycleResetStartedMs <= BMS_CFG_CONFIRM_MS &&
@@ -924,13 +927,16 @@ static void BmsTlm_BeginFrame(uint8_t u8Type)
  */
 static void BmsTlm_BuildAckFrame(void)
 {
+    uint8_t u8Cmd    = bmsTlm_cmdValue[0];
+    uint8_t u8Status = BmsTlm_Command(bmsTlm_cmdValue, bmsTlm_cmdLen);
+
     /* Write common [0]=0xA6 header, [1]=setSeq, [2]=cmdId, [3]=result status. */
     BmsTlm_BeginFrame(BMS_TLM_FRAME_ACK);
-    bmsTlm_dataValue[2] = bmsTlm_cmdValue[0];
-    bmsTlm_dataValue[3] = BmsTlm_Command(bmsTlm_cmdValue, bmsTlm_cmdLen);
+    bmsTlm_dataValue[2] = u8Cmd;
+    bmsTlm_dataValue[3] = u8Status;
 
     /* Pack command-specific metadata into ACK payload bytes [4..19]. */
-    if ((bmsTlm_cmdValue[0] == BMS_TLM_CMD_FAULT_LOG) && (bmsTlm_dataValue[3] == BMS_TLM_OK))
+    if ((u8Cmd == BMS_TLM_CMD_FAULT_LOG) && (u8Status == BMS_TLM_OK))
     {
         /* Query live fault-log counters/tokens cleanly from 5_Storage/bms_fault_log.c. */
         BmsFaultLog_Summary stSummary;
@@ -944,7 +950,7 @@ static void BmsTlm_BuildAckFrame(void)
         bmsTlm_dataValue[15] = stSummary.status;
         BmsTlm_Put32(&bmsTlm_dataValue[16], stSummary.pendingFaults);
     }
-    else if (bmsTlm_cmdValue[0] == BMS_TLM_CMD_CFG_READ)
+    else if (u8Cmd == BMS_TLM_CMD_CFG_READ)
     {
         /* Query live configuration record state, sequence, CRC16, and confirmation countdown. */
         BmsConfig_Status stCfg;
@@ -961,7 +967,7 @@ static void BmsTlm_BuildAckFrame(void)
         bmsTlm_dataValue[18] = (uint8_t)BMS_CFG_SHUNT_CAL_ENABLE;
         bmsTlm_dataValue[19] = (uint8_t)BMS_CFG_VERSION;
     }
-    else if ((bmsTlm_cmdValue[0] == BMS_TLM_CMD_INFO) && (bmsTlm_dataValue[3] == BMS_TLM_OK))
+    else if ((u8Cmd == BMS_TLM_CMD_INFO) && (u8Status == BMS_TLM_OK))
     {
         /* Return FW version, protocol rev, AFE ID/cellMap, CRCs, and engine state. */
         bmsTlm_dataValue[4]  = (uint8_t)BMS_FW_VERSION_MAJOR;
@@ -977,7 +983,7 @@ static void BmsTlm_BuildAckFrame(void)
         bmsTlm_dataValue[18] = (uint8_t)bmsTlm_source;
         bmsTlm_dataValue[19] = BmsTlm_stReading.state;
     }
-    else if ((bmsTlm_cmdValue[0] == BMS_TLM_SYNC_TIME) || (bmsTlm_cmdValue[0] == BMS_TLM_READ_TIME))
+    else if ((u8Cmd == BMS_TLM_SYNC_TIME) || (u8Cmd == BMS_TLM_READ_TIME))
     {
         /* Return synchronized 64-bit Unix epoch seconds (0 if unsynchronized). */
         uint64_t u64Epoch = BmsUsage_Epoch();
