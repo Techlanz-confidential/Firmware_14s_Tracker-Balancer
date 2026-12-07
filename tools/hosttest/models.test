@@ -171,6 +171,30 @@ int main(void)
         }
         BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);
         assert(result.batteryState == 3u);
+
+        /* CSV regression: +144 mV Cell-8 balance pulse spread and consecutive -1.5 mV
+         * torn-scan dips must hold Charge, whereas a sustained >3 s drop exits cleanly. */
+        cells[6] = 3960;
+        cells[7] = 3816;
+        cells[8] = 3955;
+        BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);
+        BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);
+        assert(result.batteryState == 3u);
+        for (i = 0; i < 16; i++) {
+            if ((0xcfffu & (1u << i)) != 0u) cells[i] = 3903; /* -2 mV dip across pack */
+        }
+        for (unsigned n = 0; n < 15u; n++) {
+            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);
+            assert(result.batteryState == 3u);
+        }
+        /* Unplug charger (-40 mV sustained > 3.0 s): must leave Charge cleanly. */
+        for (i = 0; i < 16; i++) {
+            if ((0xcfffu & (1u << i)) != 0u) cells[i] = 3860;
+        }
+        for (unsigned n = 0; n < 45u; n++) {
+            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);
+        }
+        assert(result.batteryState == 0u);
     }
     return 0;
 }
