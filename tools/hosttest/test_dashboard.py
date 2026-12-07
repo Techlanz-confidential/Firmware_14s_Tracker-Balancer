@@ -245,6 +245,9 @@ def test_dashboard_view():
         view = Dashboard(root, link, confirm=lambda title, text: confirmations.append(text) or True)
         link.events.put(("scan", "AA:BB", "VouwlBatt", -60, None))
         view.pump()
+        link.events.put(("scan", "AA:BB", "VouwlBatt", -61, None))
+        view.pump()
+        assert view.scan_rows.get(view.device.get()) == "AA:BB"
         view.toggle_connection()
         view.pump()
         view.pump()

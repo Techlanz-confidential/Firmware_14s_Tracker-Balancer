@@ -28,6 +28,7 @@
 #include DeviceFamily_constructPath(inc/hw_systim.h)
 /* clang-format on */
 #include "ti_drivers_config.h"
+#include "6_SOC_Indicator/bms_features.h"
 
 /* Bus-busy probe and the standby constraint: target only (the gcc host tests
  * stub ti/drivers without these and supply Test_I2cBusBusy instead). */
@@ -120,10 +121,12 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_DM_CAP_GAIN      (0x91ACu) /* Calibration:Current:Capacity Gain, F4 */
 #define AFE_DA_USER_AMPS_MASK (0x03u)
 #define AFE_DA_USER_AMPS_10MA (0x02u)  /* centiamp userA */
-#define AFE_CC_GAIN          (7.4768F * 1000.0F / (float)BMS_AFE_SHUNT_UOHM)
+#define AFE_CC_GAIN          (7.5684F * 1000.0F / (float)BMS_AFE_SHUNT_UOHM)
 #define AFE_CAP_GAIN         (AFE_CC_GAIN * 298261.6178F)
-#define AFE_DM_BALANCE_CONFIG   (0x9335u) /* TRM 10.1 / 13.3: Balancing Configuration (CB_SLEEP) */
+#define AFE_DM_BALANCE_CONFIG   (0x9335u) /* TRM 10.1 / 13.3: Balancing Configuration */
 #define AFE_DM_BALANCE_INTERVAL (0x9339u) /* TRM 10.1: Cell Balance Interval watchdog (20 s)    */
+/* When passive balancing is disabled, set CB_NO_CMD (0x10) with CB_SLEEP/CB_RLX/CB_CHG all 0. */
+#define AFE_DM_BAL_CFG_VALUE    (BMS_PASSIVE_BALANCER_ENABLED ? 0x04u : 0x10u)
 #define AFE_SUB_CB_ACTIVE_CELLS (0x0083u) /* TRM 10.1: Host-controlled passive balance mask     */
 #define AFE_BAL_SETTLE_CYCLES   (3u)      /* Cycles required after valid preconditions          */
 #define AFE_BAL_REFRESH_TICKS   (500u)    /* 5 s refresh inside 20 s Cell Balance Interval      */
@@ -270,7 +273,7 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_SHUT_CELL_MV, 2u, 0u, AFE_FIXED},           /* no cell-voltage shutdown     */
     {AFE_DM_SHUT_STACK, 2u, 0u, AFE_FIXED},             /* no stack-voltage shutdown    */
     {AFE_DM_AUTO_SHUT_MIN, 1u, 0u, AFE_FIXED},          /* no automatic shutdown        */
-    {AFE_DM_BALANCE_CONFIG, 1u, 0x04u, AFE_FIXED},   /* CB_SLEEP; autonomous modes disabled */
+    {AFE_DM_BALANCE_CONFIG, 1u, AFE_DM_BAL_CFG_VALUE, AFE_FIXED}, /* 0x04 CB_SLEEP, or 0x10 CB_NO_CMD off */
     {AFE_DM_BALANCE_INTERVAL, 1u, 20u, AFE_FIXED},   /* stop bleeding after 20 s without host refresh */
     {0x92FCu, 1u, 0x82u, AFE_FIXED},                    /* ALERT open drain, active low */
     {0x92FDu, 1u, 0x07u, AFE_FIXED},                    /* TS1 */
@@ -1392,8 +1395,8 @@ static bool Afe_BalanceOp(Afe_Op *pstOp)
     uint16_t u16Mask = Afe_u16RequestedBalance;
     Afe_BalAction_t eAction = AFE_BAL_SM_IDLE;
 
-    /* Force stop (0x0000) immediately whenever thermal, state, or fault guards fail. */
-    if (Afe_IsBalanceEligible() == false)
+    /* Force stop (0x0000) immediately whenever disabled or thermal/state/fault guards fail. */
+    if (!BMS_PASSIVE_BALANCER_ENABLED || (Afe_IsBalanceEligible() == false))
     {
         u16Mask = 0u;
     }

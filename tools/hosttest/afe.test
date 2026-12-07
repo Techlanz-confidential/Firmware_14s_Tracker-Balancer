@@ -1,6 +1,7 @@
 /* Drive the production sequencer via its public entry points. Each scenario
  * runs in a fresh process, as it would on a freshly booted board. */
 #include "2_AFE_Layer/bq76952_sm.h"
+#include "6_SOC_Indicator/bms_features.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 #include "ti/drivers/GPIO.h"
 #include <assert.h>
@@ -522,11 +523,19 @@ int main(int argc, char **argv)
                 const BmsAfe_Reading *r = BmsAfe_Latest();
                 if (mode("storage")) {
                     BmsAfe_SetLowPower(true);
+#if BMS_PASSIVE_BALANCER_ENABLED
                     if (balWrites == 3) {
                         assert(memory[0x83] == 0 && memory[0x84] == 0);
                         return 0;
                     }
                     if (balWrites) assert(memory[0x83] == 1 && memory[0x84] == 0x40);
+#else
+                    if (r->cycles >= 4u) {
+                        assert(balWrites == 0 && memory[0x83] == 0 && memory[0x84] == 0);
+                        assert(memory[0x9335] == 0x10u);
+                        return 0;
+                    }
+#endif
                     continue;
                 }
                 if (mode("cadence")) {
@@ -575,7 +584,7 @@ int main(int argc, char **argv)
                     else assert(r->configFlags == 3 && r->appliedCrc == BmsThresholds_Crc(&thresholds));
                     if (r->configFlags == 3)
                     {
-                        float cc = 7.4768F * 1000.0F / (float)BMS_AFE_SHUNT_UOHM;
+                        float cc = 7.5684F * 1000.0F / (float)BMS_AFE_SHUNT_UOHM;
                         float cap = cc * 298261.6178F;
                         assert(memcmp(memory + 0x91A8, &cc, 4) == 0 && memcmp(memory + 0x91AC, &cap, 4) == 0);
                         assert(memory[0x9303] == 0x12 && r->cc2Unit == 3);

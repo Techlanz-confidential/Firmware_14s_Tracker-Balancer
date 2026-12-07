@@ -467,6 +467,7 @@ static void BmsCore_EvalStorage(BmsAfe_Reading *pstSample, uint32_t u32Tick)
     }
 }
 
+#if BMS_PASSIVE_BALANCER_ENABLED
 /**
  * @brief Exclude adjacent populated cell channels around @p u8BestCh per TRM 10.1 / SLUAA81.
  *
@@ -551,6 +552,7 @@ static uint16_t BmsCore_SelectPassiveMask(const BmsAfe_Reading *pstSample, int16
 
     return u16Mask;
 }
+#endif
 
 /**
  * @brief Drive or inhibit the external active-balancer enable GPIO (DIO10).
@@ -674,12 +676,16 @@ static void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstSample, uint32_t u3
     /* Storage mode overrides normal balancing using the slow sleep target voltage. */
     if (pstSample->storageActive == true)
     {
+#if BMS_PASSIVE_BALANCER_ENABLED
         int16_t s16Target = (BmsCore_u16StorageTargetMv > BmsCore_u16BalanceFloorMv)
                                 ? (int16_t)BmsCore_u16StorageTargetMv
                                 : (int16_t)BmsCore_u16BalanceFloorMv;
         BmsCore_SetActiveEnable(false);
         BmsCore_eBalStage = BMSCORE_BAL_IDLE;
         BmsAfe_RequestBalance(BmsCore_SelectPassiveMask(pstSample, s16Target));
+#else
+        BmsCore_StopBalance();
+#endif
         return;
     }
 
@@ -741,9 +747,13 @@ static void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstSample, uint32_t u3
 
     /* Drive GPIO active enable or update BQ76952 CB_ACTIVE_CELLS bitmask cleanly. */
     BmsCore_SetActiveEnable(BmsCore_eBalStage == BMSCORE_BAL_ACTIVE);
+#if BMS_PASSIVE_BALANCER_ENABLED
     BmsAfe_RequestBalance((BmsCore_eBalStage == BMSCORE_BAL_PASSIVE)
                               ? BmsCore_SelectPassiveMask(pstSample, (int16_t)(s16MinMv + (int16_t)BmsCore_u8PassiveStopMv))
                               : 0u);
+#else
+    BmsAfe_RequestBalance(0u);
+#endif
 }
 
 /*============================================================================*/

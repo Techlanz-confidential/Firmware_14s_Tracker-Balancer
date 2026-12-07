@@ -21,4 +21,10 @@
 #define BMS_ACTIVE_BALANCER_FITTED (0)
 #endif
 
+/* BQ76952 internal passive cell balancing (0x0083 CB_ACTIVE_CELLS / 0x9335).
+ * Set to 0 to disable all autonomous and host-controlled passive balancing. */
+#ifndef BMS_PASSIVE_BALANCER_ENABLED
+#define BMS_PASSIVE_BALANCER_ENABLED (0)
+#endif
+
 #endif /* BMS_FEATURES_H */
