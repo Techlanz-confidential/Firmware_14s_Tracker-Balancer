@@ -149,6 +149,7 @@ class Dashboard:
         self.device_info = None
         self.needs_history = False
         self.scan_rows: dict[str, str] = {}
+        self.scan_by_address: dict[str, str] = {}
         self._last_scan_ui = 0.0
         self._last_refresh_at = 0.0
         self.last_frame = 0.0
@@ -388,17 +389,19 @@ class Dashboard:
             soc = "SOC —" if summary.soc is None else f"SOC {summary.soc}%"
             flag = "  FAULT" if summary.fault else ""
             text += f"  ·  {soc}  {summary.stack_v:.2f} V{flag}"
-        selected = self.scan_rows.get(self.device.get())
-        known = address in self.scan_rows.values()
-        self.scan_rows = {k: v for k, v in self.scan_rows.items() if v != address}
-        self.scan_rows[text] = address
+        known = address in self.scan_by_address
+        self.scan_by_address[address] = text
         now = time.monotonic()
-        # Avoid reconfiguring the Combobox on every advertisement burst for an already-listed board.
+        # Refresh scan_rows and the Combobox together so the displayed string is always selectable.
         if (not known) or (not self.device.get()) or ((now - self._last_scan_ui) >= 0.5):
             self._last_scan_ui = now
+            selected = self.scan_rows.get(self.device.get())
+            self.scan_rows = {label: addr for addr, label in self.scan_by_address.items()}
             self.device.configure(values=sorted(self.scan_rows))
-            if not self.device.get() or selected == address:
-                self.device.set(text)  # keep the choice when its line is refreshed
+            if not self.device.get():
+                self.device.set(text)
+            elif selected in self.scan_by_address:
+                self.device.set(self.scan_by_address[selected])  # keep the chosen board selected on refresh
 
     def link_changed(self, text: str, connected: bool) -> None:
         was = self.connected

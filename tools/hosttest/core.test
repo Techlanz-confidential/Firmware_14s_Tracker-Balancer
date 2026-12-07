@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <string.h>
 #include "2_AFE_Layer/bms_core.h"
+#include "6_SOC_Indicator/bms_features.h"
 #include "4_Models/bms/bms_models.h"
 #include "ti/drivers/GPIO.h"
 #include "ti/drivers/dpl/ClockP.h"
@@ -261,7 +262,11 @@ int main(void)
     assert(!balanceMask && !reading.storageActive);
     nowUs += 60000000;
     cycleDone = true; swiFn(0, 0);
+#if BMS_PASSIVE_BALANCER_ENABLED
     assert(balanceMask == 0x8002 && reading.storageActive);
+#else
+    assert(balanceMask == 0u && reading.storageActive);
+#endif
     BmsCore_SetConnected(true);
     cycleDone = true; swiFn(0, 0);
     assert(!balanceMask && !reading.storageActive);
