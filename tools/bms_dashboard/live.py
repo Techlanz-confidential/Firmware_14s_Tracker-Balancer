@@ -57,9 +57,11 @@ class LivePanel(tk.Frame):
         actions = tk.Frame(board.body, bg=COLORS["card"])
         actions.grid(row=len(self.board.values), column=0, columnspan=2, sticky="w", pady=(8, 0))
         self.actions = actions
-        self.read_clock_button = self._button(actions, "Read clock", lambda: self.request_clock(False))
+        clock_row = tk.Frame(actions, bg=COLORS["card"])
+        clock_row.pack(fill="x", anchor="w")
+        self.read_clock_button = self._button(clock_row, "Read clock", lambda: self.request_clock(False))
         self.read_clock_button.pack(side="left", padx=(0, 6))
-        self.sync_clock_button = self._button(actions, "Sync to this PC", lambda: self.request_clock(True))
+        self.sync_clock_button = self._button(clock_row, "Sync to this PC", lambda: self.request_clock(True))
         self.sync_clock_button.pack(side="left")
 
         cells = Card(self, "Cell voltages")
