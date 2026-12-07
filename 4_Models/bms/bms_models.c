@@ -62,7 +62,7 @@ static uint32_t validSteps;
 #define BMS_MODELS_SPREAD_JUMP_MV   (80u)     /* sudden 1-scan delta jump blocked as pulse glitch */
 #define BMS_MODELS_SPREAD_STREAK    (8u)      /* accept persistent spread after 800 ms            */
 #define BMS_MODELS_CHG_DROP_V       (0.0003F) /* clamp drops > 0.3 mV below peak (< -0.5 mV/s)   */
-#define BMS_MODELS_CHG_HOLD_STEPS   (30u)     /* bridge charger/balance pauses up to 3.0 s        */
+#define BMS_MODELS_CHG_HOLD_STEPS   (50u)     /* bridge charger/balance pauses up to 5.0 s        */
 #define BMS_MODELS_SLEEP_WAKE_STEPV (0.010F)  /* 10 mV shift in Sleep triggers fast wake          */
 
 static bool     bCleanBase;
@@ -134,7 +134,7 @@ static float BmsModels_FilterVoltage(float *pfMean, uint16_t *pu16MinMv, uint16_
 
         if (rtVnx_asw_batt_stt == 3u)
         {
-            /* While charging, ride through transient SkyRC PWM/balance pauses up to 3.0 s
+            /* While charging, ride through transient SkyRC PWM/balance pauses up to 5.0 s
              * so torn-scan dips > 0.3 mV never trip V002's zero-debounce -0.5 mV/s cutoff. */
             if ((fFiltered < (fChargeFilterV - BMS_MODELS_CHG_DROP_V)) &&
                 (u8ChargeDropHold < BMS_MODELS_CHG_HOLD_STEPS))
