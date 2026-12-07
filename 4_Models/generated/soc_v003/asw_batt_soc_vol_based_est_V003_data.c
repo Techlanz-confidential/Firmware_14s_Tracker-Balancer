@@ -71,6 +71,50 @@ const ConstP_df rtConstP = {
 };
 
 /*
+ * 22 Ah LiHV pack OCV-to-SOC curve (from V-Sense_SOC_Curve.pdf, "22000 mAh curve"),
+ * converted from 6S pack voltage (18.0 V .. 26.1 V) to individual cell voltage
+ * (packV / 6.0 -> 3.000 V .. 4.350 V), ascending 0% -> 100% (71 points).
+ *
+ * NOTE: On feature/production-firmware-optimization, asw_batt_soc_vol_based_est_V003.c
+ * calls BmsOcv_Percent() in 4_Models/bms/bms_ocv.h instead of rtConstP.
+ *   - To test 22 Ah LiHV on THIS branch: enable the 22 Ah LiHV block in bms_ocv.h.
+ *   - To use rtConstP directly (e.g. Simulink lookup / prod_currsense): replace
+ *     rtConstP above, and change pooled4/pooled5 array sizes from [111] to [71] in
+ *     the matching model header (70U max index in look1_iflf_binlcpw/binlx).
+ */
+/*
+const ConstP_df rtConstP = {
+  // SOC (%) — 71 points (ascending)
+  { 0.0F, 0.29682295F, 0.46400433F, 0.94883034F, 2.2862814F, 3.4565511F,
+    4.7104114F, 6.0478625F, 7.552495F, 9.0571274F, 10.56176F, 12.066392F,
+    13.571025F, 15.075657F, 16.58029F, 18.084922F, 19.589555F, 21.094187F,
+    22.598819F, 24.103452F, 25.608084F, 27.112717F, 28.617349F, 30.121982F,
+    31.626614F, 33.131247F, 34.635879F, 36.140511F, 37.645144F, 39.149776F,
+    40.654409F, 42.159041F, 43.663674F, 45.168306F, 46.672939F, 48.177571F,
+    49.682203F, 51.186836F, 52.691468F, 54.196101F, 55.700733F, 57.205366F,
+    58.709998F, 60.21463F, 61.719263F, 63.223895F, 64.728528F, 66.23316F,
+    67.737793F, 69.242425F, 70.747058F, 72.25169F, 73.756322F, 75.260955F,
+    76.765587F, 78.27022F, 79.774852F, 81.279485F, 82.784117F, 84.28875F,
+    85.793382F, 87.298014F, 88.802647F, 90.307279F, 91.811912F, 93.316544F,
+    94.821177F, 96.325809F, 97.830442F, 99.418665F, 100.0F },
+
+  // Individual cell voltage (V) = 6S packV / 6.0 — 71 points (ascending)
+  { 3.0F, 3.0239879F, 3.0772621F, 3.212418F, 3.3148013F, 3.3640416F,
+    3.3927294F, 3.4134749F, 3.4313103F, 3.4471048F, 3.4614414F, 3.4754865F,
+    3.486616F, 3.4968707F, 3.5068339F, 3.5165056F, 3.5244278F, 3.5335163F,
+    3.5408554F, 3.5484861F, 3.554659F, 3.561415F, 3.568171F, 3.5758017F,
+    3.5831408F, 3.5887306F, 3.5960697F, 3.6031172F, 3.6098732F, 3.6180871F,
+    3.6263009F, 3.6345147F, 3.6433116F, 3.6532748F, 3.6644043F, 3.6755337F,
+    3.6869548F, 3.699542F, 3.713004F, 3.7270491F, 3.7422604F, 3.7574718F,
+    3.7735578F, 3.7913932F, 3.8071877F, 3.8241484F, 3.8416923F, 3.8589446F,
+    3.87678F, 3.8946154F, 3.9121592F, 3.9308694F, 3.9495795F, 3.967998F,
+    3.9864165F, 4.0054182F, 4.0238368F, 4.0422553F, 4.0609654F, 4.079384F,
+    4.0960531F, 4.1141801F, 4.1308493F, 4.1469353F, 4.163896F, 4.1811483F,
+    4.2004415F, 4.2217757F, 4.2486496F, 4.2882822F, 4.35F }
+};
+*/
+
+/*
  * File trailer for generated code.
  *
  * [EOF]

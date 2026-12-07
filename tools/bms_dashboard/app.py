@@ -7,7 +7,7 @@ import tkinter as tk
 from concurrent.futures import Future
 from dataclasses import asdict
 from datetime import datetime
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 from typing import Callable, Optional
 
 from . import protocol as p
@@ -30,6 +30,7 @@ FONT_SMALL = ("Segoe UI", 9)
 FONT_TITLE = ("Segoe UI Semibold", 15)
 FONT_CARD = ("Segoe UI Semibold", 11)
 FONT_MONO = ("Consolas", 9)
+FONT_MONO_VALUE = ("Consolas", 10)
 
 
 def uptime_text(seconds: int) -> str:
@@ -54,28 +55,43 @@ class Card(tk.Frame):
 
 
 class KeyValues:
-    """Two-column label grid; values can be recolored."""
+    """Two-column label grid with pinned column widths so live updates never jiggle."""
 
-    def __init__(self, parent, keys: list[str]):
+    def __init__(self, parent, keys: list[str], multiline: tuple[str, ...] = (), mono: tuple[str, ...] = ()):
         self.values: dict[str, tk.Label] = {}
         self.keys: list[tk.Label] = []
         self._cache: dict[str, tuple[str, str]] = {}
+        self._last_wrap = 0
+        key_font = tkfont.Font(root=parent.winfo_toplevel(), font=FONT_SMALL)
+        self._key_width = max((key_font.measure(key) for key in keys), default=80) + 18
+        multiline_set = set(multiline)
+        mono_set = set(mono)
         for row, key in enumerate(keys):
-            label = tk.Label(parent, text=key, bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL, anchor="w")
+            label = tk.Label(parent, text=key, bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL, anchor="nw")
             label.grid(row=row, column=0, sticky="nw", padx=(0, 14), pady=1)
-            value = tk.Label(parent, text="—", bg=COLORS["card"], fg=COLORS["text"], font=FONT,
-                             anchor="w", justify="left")
-            value.grid(row=row, column=1, sticky="w", pady=1)
+            value = tk.Label(
+                parent, text="—", bg=COLORS["card"], fg=COLORS["text"],
+                font=FONT_MONO_VALUE if key in mono_set else FONT,
+                anchor="nw", justify="left",
+                height=2 if key in multiline_set else 1,
+            )
+            value.grid(row=row, column=1, sticky="new", pady=1)
             self.keys.append(label)
             self.values[key] = value
-        parent.columnconfigure(1, weight=1)
+        parent.columnconfigure(0, minsize=self._key_width)
+        parent.columnconfigure(1, weight=1, minsize=180)
         parent.bind("<Configure>", self._wrap, add="+")
 
     def _wrap(self, event) -> None:
-        """Wrap values to the card's current width."""
-        key_width = max(label.winfo_reqwidth() for label in self.keys) + 20
+        """Wrap values to the card's current width with hysteresis to avoid feedback jitter."""
+        if event.width < 120:
+            return
+        wrap = max(140, event.width - self._key_width - 8)
+        if abs(wrap - self._last_wrap) < 4:
+            return
+        self._last_wrap = wrap
         for value in self.values.values():
-            value.configure(wraplength=max(120, event.width - key_width))
+            value.configure(wraplength=wrap)
 
     def set(self, key: str, text: str, tone: str = "text") -> None:
         if self._cache.get(key) == (text, tone):
@@ -183,9 +199,10 @@ class Dashboard:
         tk.Label(header, text="VouwlBatt BMS", bg=COLORS["bg"], fg=COLORS["text"],
                  font=FONT_TITLE).pack(side="left")
         self.pill = tk.Label(header, text="  Not connected  ", bg=COLORS["chip_off"], fg=COLORS["muted"],
-                             font=FONT_SMALL, padx=6, pady=3)
+                             font=FONT_SMALL, width=22, padx=6, pady=3, anchor="center")
         self.pill.pack(side="right", padx=(10, 0))
         self.connect_button = self._button(header, "Connect", self.toggle_connection)
+        self.connect_button.configure(width=11)
         self.connect_button.pack(side="right", padx=4)
         self._button(header, "Scan", self.scan).pack(side="right", padx=4)
         self.device = ttk.Combobox(header, width=58, state="readonly", style="Dark.TCombobox")
@@ -232,10 +249,16 @@ class Dashboard:
 
         recovery = Card(grid, "Recovery")
         recovery.grid(row=0, column=1, sticky="nsew", padx=(8, 0), pady=(0, 10))
-        self.recovery = KeyValues(recovery.body, [
-            "Telemetry", "AFE engine", "AFE measuring", "I2C driver reopened", "Failed AFE transactions",
-            "Notification failures", "Disconnects", "Stalled-link drops", "MCU uptime", "Reset register",
-            "Last self-reset", "Watchdog", "Fault log storage"])
+        self.recovery = KeyValues(
+            recovery.body,
+            [
+                "Telemetry", "AFE engine", "AFE measuring", "I2C driver reopened", "Failed AFE transactions",
+                "Notification failures", "Disconnects", "Stalled-link drops", "MCU uptime", "Reset register",
+                "Last self-reset", "Watchdog", "Fault log storage",
+            ],
+            multiline=("AFE engine", "Disconnects", "Stalled-link drops", "Fault log storage"),
+            mono=("I2C driver reopened", "Failed AFE transactions", "Notification failures", "MCU uptime"),
+        )
 
         bottom = tk.Frame(grid, bg=COLORS["bg"])
         bottom.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(10, 0))
@@ -245,7 +268,12 @@ class Dashboard:
 
         reg2 = Card(bottom, "REG2 supply")
         reg2.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        self.reg2 = KeyValues(reg2.body, ["Commanded", "Last request", "REG12 Config", "Last byte sent"])
+        self.reg2 = KeyValues(
+            reg2.body,
+            ["Commanded", "Last request", "REG12 Config", "Last byte sent"],
+            multiline=("Last request", "REG12 Config"),
+            mono=("Last byte sent",),
+        )
         buttons = tk.Frame(reg2.body, bg=COLORS["card"])
         buttons.grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
         self.reg2_on = self._button(buttons, "Switch on", lambda: self.request_reg2(True))
@@ -255,8 +283,11 @@ class Dashboard:
 
         board = Card(bottom, "Board configuration")
         board.grid(row=0, column=1, sticky="nsew", padx=8)
-        self.board = KeyValues(board.body, ["Firmware", "AFE", "Settings on the AFE", "Thresholds",
-                                            "Advertising", "Regulator OTP"])
+        self.board = KeyValues(
+            board.body,
+            ["Firmware", "AFE", "Settings on the AFE", "Thresholds", "Advertising", "Regulator OTP"],
+            multiline=("AFE", "Thresholds", "Advertising", "Regulator OTP"),
+        )
         self._button(board.body, "Read configuration", self.read_config).grid(
             row=len(self.board.values), column=0, columnspan=2, sticky="w", pady=(8, 0))
 
@@ -476,9 +507,10 @@ class Dashboard:
                 self.note("REG2: " + p.REG2_OUTCOMES.get(body.reg2_outcome, str(body.reg2_outcome)))
         self.fault_map = body
         self.afe_chips.show(body.active, body.latched)
-        self.fault_caption.configure(
-            text="Waiting for the first fault sample" if body.cycle == 0
-            else f"Sample {body.cycle} · red: active now · amber: seen since boot")
+        caption = ("Waiting for the first fault sample" if body.cycle == 0
+                   else f"Sample {body.cycle} · red: active now · amber: seen since boot")
+        if self.fault_caption.cget("text") != caption:
+            self.fault_caption.configure(text=caption)
         outcome = p.REG2_OUTCOMES.get(body.reg2_outcome, str(body.reg2_outcome))
         refused = body.reg2_outcome >= 4 and body.reg2_outcome != 9
         self.reg2.set("Commanded", p.REG2_LIVE.get(body.reg2_live, str(body.reg2_live)),

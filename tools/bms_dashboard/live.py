@@ -21,29 +21,39 @@ class LivePanel(tk.Frame):
     """Tk-thread-only view; receive() takes one unmodified notification."""
 
     def __init__(self, parent, link=None, later=None):
-        from .app import Card, COLORS, FONT, FONT_SMALL, KeyValues
+        from .app import Card, COLORS, FONT_MONO_VALUE, FONT_SMALL, KeyValues
 
         super().__init__(parent, bg=COLORS["bg"])
         self.link = link
         self.later = later
         self.connected = False
-        self.columnconfigure(0, weight=3)
-        self.columnconfigure(1, weight=2)
+        self.columnconfigure(0, weight=3, uniform="live_col")
+        self.columnconfigure(1, weight=2, uniform="live_col")
         self.rowconfigure(1, weight=1)
         pack = Card(self, "Pack")
         pack.grid(row=0, column=0, sticky="nsew", padx=(10, 4), pady=(10, 4))
-        self.pack_values = KeyValues(pack.body, [
-            "Stack voltage", "Cell delta (AFE)", "Cell sum (AFE)", "SOC", "Battery chart",
-            "MATLAB cycle count",
-            "CC2 current", "Partial cycles", "DIO23", "AFE sleep", "AFE cycles",
-        ])
+        self.pack_values = KeyValues(
+            pack.body,
+            [
+                "Stack voltage", "Cell delta (AFE)", "Cell sum (AFE)", "SOC", "Battery chart",
+                "MATLAB cycle count",
+                "CC2 current", "Partial cycles", "DIO23", "AFE sleep", "AFE cycles",
+            ],
+            multiline=("Cell delta (AFE)", "Battery chart", "MATLAB cycle count", "AFE sleep"),
+            mono=("Stack voltage", "Cell sum (AFE)", "SOC", "CC2 current", "Partial cycles", "AFE cycles"),
+        )
 
         board = Card(self, "Board telemetry")
         board.grid(row=0, column=1, rowspan=3, sticky="nsew", padx=(4, 10), pady=(10, 4))
-        self.board = KeyValues(board.body, [
-            "MCU uptime", "Notification failures",
-            "Usage", "Safety status", "Board clock",
-        ])
+        self.board = KeyValues(
+            board.body,
+            [
+                "MCU uptime", "Notification failures",
+                "Usage", "Safety status", "Board clock",
+            ],
+            multiline=("Usage",),
+            mono=("MCU uptime", "Notification failures", "Safety status", "Board clock"),
+        )
         actions = tk.Frame(board.body, bg=COLORS["card"])
         actions.grid(row=len(self.board.values), column=0, columnspan=2, sticky="w", pady=(8, 0))
         self.actions = actions
@@ -60,20 +70,26 @@ class LivePanel(tk.Frame):
             row, col = divmod(i, 7)
             cells.body.columnconfigure(col, weight=1, uniform="cell")
             tk.Label(cells.body, text=f"Cell {i + 1}", bg=COLORS["card"], fg=COLORS["muted"],
-                     font=FONT_SMALL).grid(row=2 * row, column=col, pady=(3, 0))
-            value = tk.Label(cells.body, bg=COLORS["card"], fg=COLORS["text"], font=FONT)
-            value.grid(row=2 * row + 1, column=col, pady=(0, 4))
+                     font=FONT_SMALL).grid(row=2 * row, column=col, sticky="ew", pady=(3, 0))
+            value = tk.Label(cells.body, bg=COLORS["card"], fg=COLORS["text"], font=FONT_MONO_VALUE,
+                             width=8, anchor="center")
+            value.grid(row=2 * row + 1, column=col, sticky="ew", pady=(0, 4))
             self.cell_values.append(value)
         self.sample_age = tk.StringVar()
         self.sample_age_label = tk.Label(cells.body, textvariable=self.sample_age, bg=COLORS["card"],
                                          fg=COLORS["muted"], font=FONT_SMALL, anchor="w")
-        self.sample_age_label.grid(row=4, column=0, columnspan=7, sticky="w")
+        self.sample_age_label.grid(row=4, column=0, columnspan=7, sticky="ew")
         self.colors = COLORS
         self.stale = False
 
         temp = Card(self, "Temperatures")
         temp.grid(row=2, column=0, sticky="ew", padx=(10, 4), pady=4)
-        self.temperature = KeyValues(temp.body, ["AFE die", "Thermistors"])
+        self.temperature = KeyValues(
+            temp.body,
+            ["AFE die", "Thermistors"],
+            multiline=("Thermistors",),
+            mono=("AFE die",),
+        )
         self.reset()
         self.set_connected(False)
 
@@ -167,8 +183,9 @@ class LivePanel(tk.Frame):
                 if self._cell_cache[idx] != entry:
                     self._cell_cache[idx] = entry
                     value.configure(text=text, fg=fg)
-            self.stale = False
-            self.sample_age_label.configure(fg=self.colors["muted"])
+            if self.stale:
+                self.stale = False
+                self.sample_age_label.configure(fg=self.colors["muted"])
             self.pack_values.set("Stack voltage", f"{s['stack_mv'] / 1000:.2f} V")
             self.pack_values.set("AFE sleep", s["afe_sleep"])
             self.temperature.set("AFE die", f"{s['die_c']:.1f} °C")
