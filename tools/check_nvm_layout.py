@@ -9,13 +9,14 @@ import re
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = 0x73000
+NON_OAD_BASE = 0x73000
+OAD_DUAL_IMAGE_BASE = 0x76000
 PAGE = 0x800
 COUNT = 6
 FLASH_END = 0x80000
 
 
-def check_image(lines):
+def check_image(lines, flash_start, nv_base):
     base = 0
     ended = False
     image = {}
@@ -29,8 +30,10 @@ def check_image(lines):
         payload = row[4:-1]
         if kind == 0:
             start = base + address
-            if start < FLASH_END and start + size > BASE:
+            if start < FLASH_END and start + size > nv_base:
                 raise ValueError(f"HEX programs reserved NV at line {number}, address {start:#x}")
+            if start < flash_start:
+                raise ValueError(f"HEX programs below application region at line {number}, address {start:#x}")
             for offset, value in enumerate(payload, start):
                 if offset in image:
                     raise ValueError(f'duplicate HEX address {offset:#x}')
@@ -52,18 +55,32 @@ def main():
     parser.add_argument("--objcopy", default=shutil.which("tiarmobjcopy"))
     args = parser.parse_args()
     build = ROOT / args.build
+    genmap = (build / "syscfg/ti_utils_build_linker.cmd.genmap").read_text()
+    oad_dual = bool(re.search(r"^#define ti_utils_build_GenMap_OAD_DUAL_IMAGE 0x1$", genmap, re.M))
+    nv_base = OAD_DUAL_IMAGE_BASE if oad_dual else NON_OAD_BASE
+    if oad_dual:
+        hdr_match = re.search(r"^#define ti_utils_build_GenMap_APP_HDR_ADDR (0x[0-9a-fA-F]+)$", genmap, re.M)
+        if not hdr_match:
+            raise ValueError("missing APP_HDR_ADDR in genmap for OAD_DUAL_IMAGE")
+        app_hdr = int(hdr_match[1], 16)
+        flash_start = app_hdr + 0x100
+        flash_size = (nv_base - app_hdr) // 2 - 0x100
+    else:
+        flash_start = 0
+        flash_size = nv_base
+
     layout = (build / "basic_ble.map").read_text()
-    for name, start, size in (("FLASH", 0, BASE), ("NVS_SLOT", BASE, PAGE * COUNT)):
+    app_region = "APP_SLOT" if oad_dual else "FLASH"
+    for name, start, size in ((app_region, flash_start, flash_size), ("NVS_SLOT", nv_base, PAGE * COUNT)):
         row = re.search(rf"^\s*{name}\s+([\da-fA-F]+)\s+([\da-fA-F]+)\s", layout, re.M)
         if row is None or tuple(int(x, 16) for x in row.groups()) != (start, size):
-            raise ValueError(f"unexpected {name} region")
+            raise ValueError(f"unexpected {name} region (expected {start:#x}, {size:#x})")
     project = ET.parse(ROOT / ".cproject")
     for config in project.findall(".//cconfiguration"):
         defines = [v.get("value") for v in config.iter("listOptionValue")]
         if [d for d in defines if d and d.startswith("NVOCMP_NVPAGES=")] != [f"NVOCMP_NVPAGES={COUNT}"]:
             raise ValueError(f"unexpected page count in {config.get('id')}")
-    genmap = (build / "syscfg/ti_utils_build_linker.cmd.genmap").read_text()
-    for suffix, expected in (("BASE", BASE), ("SIZE", PAGE * COUNT)):
+    for suffix, expected in (("BASE", nv_base), ("SIZE", PAGE * COUNT)):
         match = re.search(rf"^#define ti_utils_build_GenMap_NVS_CONFIG_NVSINTERNAL_{suffix} (0x[0-9a-fA-F]+)$", genmap, re.M)
         if not match or int(match[1], 16) != expected:
             raise ValueError(f"generated NVS {suffix} mismatch")
@@ -77,12 +94,12 @@ def main():
     reservations = []
     for index in range(count):
         kind, _, _, addr, filesz, memsz = struct.unpack_from("<6I", elf, phoff + stride * index)
-        if kind == 1 and addr < FLASH_END and addr + memsz > BASE:
+        if kind == 1 and addr < FLASH_END and addr + memsz > nv_base:
             reservations.append((addr, filesz, memsz))
-    if reservations != [(BASE, 0, COUNT * PAGE)]:
+    if reservations != [(nv_base, 0, COUNT * PAGE)]:
         raise ValueError(f"unexpected ELF NV reservation {reservations}")
 
-    installed = check_image((build / "basic_ble.hex").read_text().splitlines())
+    installed = check_image((build / "basic_ble.hex").read_text().splitlines(), flash_start, nv_base)
     if not args.objcopy:
         makefile = (build / "makefile").read_text()
         root = re.search(r'^CG_TOOL_ROOT\s*[:?]?=\s*"?([^"\r\n]+)', makefile, re.M)
@@ -93,11 +110,11 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         regenerated = Path(directory) / "fresh.hex"
         subprocess.run([args.objcopy, "-O", "ihex", str(out), str(regenerated)], check=True)
-        if check_image(regenerated.read_text().splitlines()) != installed:
+        if check_image(regenerated.read_text().splitlines(), flash_start, nv_base) != installed:
             raise ValueError("HEX differs from the current OUT")
     print(f"{args.build}: all {len(installed):,} HEX bytes match the linked OUT.")
     for index in range(COUNT):
-        lo = BASE + index * PAGE
+        lo = nv_base + index * PAGE
         print(f"NV page {index}: 0x{lo:05X}..0x{lo+PAGE-1:05X}")
     print("HEX contains no data in Main or either previous NV region.")
 
