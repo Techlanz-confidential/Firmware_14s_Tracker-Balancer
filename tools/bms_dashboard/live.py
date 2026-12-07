@@ -48,11 +48,11 @@ class LivePanel(tk.Frame):
         self.board = KeyValues(
             board.body,
             [
-                "MCU uptime", "Notification failures",
+                "Firmware", "MCU uptime", "Notification failures",
                 "Usage", "Safety status", "Board clock",
             ],
             multiline=("Usage",),
-            mono=("MCU uptime", "Notification failures", "Safety status", "Board clock"),
+            mono=("Firmware", "MCU uptime", "Notification failures", "Safety status", "Board clock"),
         )
         actions = tk.Frame(board.body, bg=COLORS["card"])
         actions.grid(row=len(self.board.values), column=0, columnspan=2, sticky="w", pady=(8, 0))

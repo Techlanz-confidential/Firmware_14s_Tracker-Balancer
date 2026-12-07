@@ -48,7 +48,7 @@ int main(void)
     BmsAfe_Reading r; uint8_t adv[16]; unsigned i;
     memset(&r, 0, sizeof(r));
     r.cellMap = 0x0003; r.channelMv[0] = 3321; r.channelMv[1] = 3456; r.stackMv = 6777;
-    r.activeAfeFaults = 0x00000102u; r.batteryStatus = 0x0208; r.alarmStatus = 0xBEEF;
+    r.activeAfeFaults = 0x00000102u; r.batteryStatus = 0x0208; r.alarmStatus = 0xA55A;
     r.safety[1] = 0x04; r.safety[3] = 0x40; r.safety[5] = 0x02; r.dieTempDc = -15;
     r.ntcMeasured = 1; r.ntcDc[0] = -55; r.ntcDc[2] = 301; r.ntcDc[3] = 0; r.ntcDc[4] = 1; r.ntcDc[5] = 2;
     r.state = 4; r.lastError = 6; r.busRecoveries = 7; r.reg2Live = 2;
@@ -97,7 +97,7 @@ def test_layouts_match_firmware():
     record = p.log_record(record_bytes)
     assert record.crc_ok and record.seq == 1 and record.epoch == 1700000123 and record.uptime_s == 60
     assert record.new_faults == 0x80000003 and record.merged == 1 and record.active_faults == 0x102
-    assert record.battery_status == 0x0208 and record.alarm_status == 0xBEEF
+    assert record.battery_status == 0x0208 and record.alarm_status == 0xA55A
     assert (record.min_cell_mv, record.max_cell_mv, record.stack_10mv) == (3321, 3456, 677)
     assert (record.die_dc, record.min_ntc_dc, record.max_ntc_dc) == (-15, -55, 301)
     assert record.safety == bytes((4, 0x40, 2)) and record.afe_state == 4 and record.last_error == 6
@@ -253,6 +253,7 @@ def test_dashboard_view():
         view.pump()
         assert view.connected and link.sent[0] == bytes((0x17, 0, 0, 0))
         assert bytes((0x14, 0, 0, 0)) in link.sent
+        assert view.live.board.get("Firmware") == "0.4.0 · protocol 2"
         assert view.live.board.get("Board clock") == "not synchronized"
         assert str(view.live.read_clock_button.cget("state")) == "normal"
         assert view.board.get("Settings on the AFE") == "applied, verified"
