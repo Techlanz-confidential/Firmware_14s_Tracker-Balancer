@@ -74,6 +74,7 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 #define BMS_TLM_FRAME_CELL_STATS (0xAFu) /* AFE max/min cell, delta V, cell sum */
 #define BMS_TLM_FRAME_MODEL_CYC  (0xB1u) /* MATLAB V003 cycle count, capacity sum, steps     */
 #define BMS_TLM_FRAME_OTP        (0xB2u) /* regulator OTP provisioning report (provisioning images) */
+#define BMS_TLM_FRAME_CURRENTS   (0xB4u) /* CC1/CC2/CC3 currents and raw CC2/CC3 counts (after 0xB3) */
 #define BMS_TLM_SET_SLOTS        (5u)    /* CELLS_A, CELLS_B, STATUS, CELL_STATS, HEALTH */
 #define BMS_TLM_FRAME_ACK     (0xA6u) /* answer to one command               */
 
@@ -170,6 +171,7 @@ static bool bmsTlm_modelDue;                /* 0xA9 next                        
 static bool bmsTlm_ntcDue;                  /* 0xAA next                                   */
 static bool bmsTlm_faultMapDue;             /* 0xAB next                                   */
 static bool bmsTlm_benchDue;
+static bool bmsTlm_currentsDue;             /* 0xB4 next (after 0xB3)                      */
 #if BMS_AFE_OTP_PROVISION
 static bool bmsTlm_otpDue;                  /* 0xB2 next (after 0xB3), provisioning images  */
 #endif
@@ -223,6 +225,7 @@ static void BmsTlm_ResetStream(void)
     bmsTlm_ntcDue = false;
     bmsTlm_faultMapDue = false;
     bmsTlm_benchDue = false;
+    bmsTlm_currentsDue = false;
     bmsTlm_modelCycDue = false;
 #if BMS_AFE_OTP_PROVISION
     bmsTlm_otpDue = false;
@@ -1123,10 +1126,33 @@ static void BmsTlm_BuildNextStreamFrame(void)
     }
 #endif
 
+    /* Priority 7a: Send the current-sense diagnostics frame (0xB4), from the reading snapshot.
+     * [2..3] CC1 userA, [4..5] CC3 userA, [6..7] CC2 userA (latest 0x3A), [8..11] CC2 counts,
+     * [12..15] CC3 counts, [16] userA unit 1..4 (0 unknown), [17..18] shunt uOhm the gain
+     * was computed from, [19] cycles since DASTATUS5 was read (0xFF = not yet). */
+    if (bmsTlm_currentsDue == true)
+    {
+        uint32_t u32Age = BmsTlm_stReading.cycles - BmsTlm_stReading.currentsCycle;
+
+        bmsTlm_currentsDue = false;
+        BmsTlm_BeginFrame(BMS_TLM_FRAME_CURRENTS);
+        BmsTlm_Put16(&bmsTlm_dataValue[2], (uint16_t)BmsTlm_stReading.cc1Current);
+        BmsTlm_Put16(&bmsTlm_dataValue[4], (uint16_t)BmsTlm_stReading.cc3Current);
+        BmsTlm_Put16(&bmsTlm_dataValue[6], (uint16_t)BmsTlm_stReading.cc2Raw);
+        BmsTlm_Put32(&bmsTlm_dataValue[8], (uint32_t)BmsTlm_stReading.cc2Counts);
+        BmsTlm_Put32(&bmsTlm_dataValue[12], (uint32_t)BmsTlm_stReading.cc3Counts);
+        bmsTlm_dataValue[16] = BmsTlm_stReading.cc2Unit;
+        BmsTlm_Put16(&bmsTlm_dataValue[17], (uint16_t)BMS_AFE_SHUNT_UOHM);
+        bmsTlm_dataValue[19] = (BmsTlm_stReading.currentsCycle == 0u) ? 0xFFu
+                             : ((u32Age > 254u) ? 254u : (uint8_t)u32Age);
+        return;
+    }
+
     /* Priority 7: Send bench coulomb-counter & CHG FET state debug frame (0xB3). */
     if (bmsTlm_benchDue == true)
     {
         bmsTlm_benchDue = false;
+        bmsTlm_currentsDue = true;
 #if BMS_AFE_OTP_PROVISION
         bmsTlm_otpDue = true;
 #endif

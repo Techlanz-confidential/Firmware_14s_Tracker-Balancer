@@ -42,6 +42,11 @@ def main():
         assert panel.pack_values.get("CC2 current") == "-221 mA"
         panel.receive(struct.pack("<BBIhBB10x", 0xB3, 0, 126, -9500, 3, 1))  # -95 A discharging, 10 mA units
         assert panel.pack_values.get("CC2 current") == "-95.00 A"
+        # 0xB4: CC1/CC3 (DASTATUS5) and CC2 in 10 mA, raw counts, shunt 110 uOhm, read 1 cycle ago.
+        panel.receive(struct.pack("<BBhhhiiBHB", 0xB4, 0, -2795, -2801, -2800, -105000, -104900, 3, 110, 1))
+        assert panel.pack_values.get("CC1 · CC2 · CC3") == "CC1 -27.95 A · CC2 -28.00 A · CC3 -28.01 A"
+        assert panel.pack_values.get("CC2 raw") == "CC2 -105000 counts = -3104.2 µV = -28.22 A at 110 µΩ"
+        assert panel.pack_values.get("CC3 raw").startswith("CC3 -104900 counts = -3101.3 µV")
         assert panel.pack_values.get("Partial cycles") == "—"
         assert panel.pack_values.get("DIO23") == "High · charging allowed"
         assert panel.board.get("MCU uptime") == "1 s"

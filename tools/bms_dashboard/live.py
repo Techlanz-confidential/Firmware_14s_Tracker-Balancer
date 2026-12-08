@@ -37,10 +37,12 @@ class LivePanel(tk.Frame):
             [
                 "Stack voltage", "Cell delta (AFE)", "Cell sum (AFE)", "SOC", "Battery chart",
                 "MATLAB cycle count",
-                "CC2 current", "Partial cycles", "DIO23", "AFE sleep", "AFE cycles",
+                "CC2 current", "CC1 · CC2 · CC3", "CC2 raw", "CC3 raw", "Partial cycles", "DIO23", "AFE sleep",
+                "AFE cycles",
             ],
             multiline=("Cell delta (AFE)", "Battery chart", "MATLAB cycle count", "AFE sleep"),
-            mono=("Stack voltage", "Cell sum (AFE)", "SOC", "CC2 current", "Partial cycles", "AFE cycles"),
+            mono=("Stack voltage", "Cell sum (AFE)", "SOC", "CC2 current", "CC1 · CC2 · CC3", "CC2 raw", "CC3 raw",
+                  "Partial cycles", "AFE cycles"),
         )
 
         board = Card(self, "Board telemetry")
@@ -162,7 +164,7 @@ class LivePanel(tk.Frame):
         return self.colors["bad"] if mv == 0 else self.colors["text"]
 
     def receive(self, raw, received=None):
-        if len(raw) != 20 or raw[0] not in (0xA1, 0xA2, 0xA3, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAF, 0xB1, 0xB2, 0xB3):
+        if len(raw) != 20 or raw[0] not in (0xA1, 0xA2, 0xA3, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAF, 0xB1, 0xB2, 0xB3, 0xB4):
             return
         kind = raw[0]
         if received is None:
@@ -227,6 +229,11 @@ class LivePanel(tk.Frame):
         elif kind == 0xB3:
             self.pack_values.set("CC2 current", s["cc2_display"])
             self.pack_values.set("DIO23", s["dio23"])
+        elif kind == 0xB4:
+            filters, cc2_raw, cc3_raw = s["currents_lines"]
+            self.pack_values.set("CC1 · CC2 · CC3", filters)
+            self.pack_values.set("CC2 raw", cc2_raw)
+            self.pack_values.set("CC3 raw", cc3_raw)
         elif kind == 0xAA:
             self.temperature.set("Thermistors", s["thermistors"])
         elif kind == 0xB1:

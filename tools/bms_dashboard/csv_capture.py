@@ -15,6 +15,7 @@ LIVE_FIELDS = (
     "soc battery_state chart_label model_ready model_cycle usage_seconds "
     "otp_mode otp_outcome otp_battery_status otp_reg0_before otp_reg12_before otp_reg0_after otp_reg12_after "
     "otp_check otp_write otp_flags uptime_ms cycles partial_cycles cc2_ma dio23 notify_failures usage_status "
+    "cc1_ma cc3_ma cc2_counts cc3_counts cc2_shunt_uv cc3_shunt_uv cc2_counts_ma cc3_counts_ma shunt_uohm currents_age "
     "drops disconnect_reason reset_register epoch thermistors peripheral_faults ntc_mask ntc_cycle"
 ).split()
 NTC_PINS = ("TS1", "TS2", "TS3", "CFETOFF", "DFETOFF", "DCHG")
