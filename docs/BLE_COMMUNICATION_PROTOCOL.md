@@ -76,18 +76,20 @@ Threshold field ids: 0 covTripMv, 1 covClearMv, 2 cuvTripMv, 3 cuvClearMv, 4 cov
 | Command | Bytes | Answer |
 |---|---|---|
 | 0x10 read thresholds | `10 00 00 00` | ACK, then 0xA4, 0xA5 |
-| 0x11 set threshold | `11 id lo hi` | ACK (whole set validated, stored, applied, verified) |
-| 0x12 defaults | `12 00 00 00` | ACK |
+| 0x11 set threshold | `11 id lo hi` | ACK = whole set validated and staged (7 outside Standby); stored, applied and verified in Configuration confirmation; read 0x10 to see it |
+| 0x12 defaults | `12 00 00 00` | ACK = staged (7 outside Standby); applied like 0x11 |
 | 0x13 set clock | `13` + uint64 Unix s | ACK [4..11] = clock |
 | 0x14 read clock | `14 00 00 00` | ACK [4..11] = clock (0 = not synchronized) |
 | 0x15 REG2 | `15 s 00 00` (s 0 off, 1 on) | ACK = queued; outcome in 0xAB; firmware 0.6.3 times out manual ON after 10 s and parks TX before OFF |
 | 0x16 fault log | `16 age 00 00` (0..43, 0xFF summary; firmware up to 0.6.1: 0..31) | ACK [4..19] summary, then three 0xAC |
 | 0x17 info | `17 00 00 00` | ACK [4..19] firmware/protocol/AFE, then 0xAD |
 | 0x18 config read | `18 w 00 00` (0 live, 1 staged, 0xFF summary) | ACK [4..19] status, then ten 0xAE |
-| 0x19 config field | `19 f i n data[n]` | ACK |
-| 0x1A commit | `1A 1 0 0` submit / `1A 0 0 0` discard | ACK (then hold SW1 3 s to apply) |
+| 0x19 config field | `19 f i n data[n]` | ACK (7 outside Standby) |
+| 0x1A commit | `1A 1 0 0` submit / `1A 0 0 0` discard | ACK (submit: 7 outside Standby); stored in Configuration confirmation, outcome in 0x18 status; discard also drops a staged threshold |
 
-ACK results: 0 ok, 1 bad length, 2 bad id, 3 out of range, 4 NVM write failed, 5 unknown command, 6 not writable in this build, 7 not now. Only one command is held at a time; a second write before its ACK is refused with ATT "insufficient resources" (the dashboard serializes commands with a lock).
+Configuration writes (0x11, 0x12, 0x19, 0x1A submit) are accepted only while the chart is in Standby (0xA9 [4] = 0) and the AFE is ready. A staged change asks the chart for Configuration confirmation (state 5); with `BMS_CFG_REQUIRE_SW1_CONFIRM` 0 (default) the firmware supplies the 3 s confirmation itself, with 1 a 3 s SW1 hold is needed. The chart only enters state 5 from Standby, so nothing is written while charging or discharging. The change is stored and applied during the 3 s in state 5; a staged change is dropped on disconnect or after 12 s without confirmation.
+
+ACK results: 0 ok, 1 bad length, 2 bad id, 3 out of range, 4 NVM write failed, 5 unknown command, 6 not writable in this build, 7 not now (the BMS is not in Standby, or nothing is staged). Only one command is held at a time; a second write before its ACK is refused with ATT "insufficient resources" (the dashboard serializes commands with a lock).
 
 ## Recovery
 

@@ -67,7 +67,7 @@ def main():
         assert panel.pack_values.get("Partial cycles") == "0.000"
         panel.receive(cycles)
         assert panel.pack_values.get("Partial cycles") == "0.250"
-        assert panel.pack_values.get("MATLAB cycle count") == "3 · capacity sum 12.5 / 50"
+        assert panel.pack_values.get("Cycles") == "3"
         capture.write("board", "notification", capture.snapshot(panel, []), frame=p.decode(cycles))
         row = list(csv.DictReader(io.StringIO(output.getvalue())))[-1]
         assert row["cell_14_mv"] == "3714" and row["cell_set_seq"] == "255"

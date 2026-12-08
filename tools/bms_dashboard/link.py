@@ -30,6 +30,7 @@ from . import protocol as p
 ACK_TIMEOUT_S = 5.0       # the board answers on its next 100 ms tick
 LOG_PART_TIMEOUT_S = 4.0  # three frames after the ACK
 CONNECT_TIMEOUT_S = 20.0
+THRESHOLD_CONFIRM_TIMEOUT_S = 8.0  # firmware drops a staged threshold after 12 s (BMS_CFG_CONFIRM_MS)
 
 
 class CommandError(Exception):
@@ -298,8 +299,15 @@ class BmsLink:
                 fmt = "<h" if 7 <= field <= 10 else "<H"
                 payload = bytes((0x11, field)) + struct.pack(fmt, value)
                 self._accepted(await self._send_locked(payload))
-            _, data = await self._read_pages(client, p.command(p.CMD_READ_THRESHOLDS), 2)
-            values = p.decode_thresholds(data)
-            if field is not None and values.get(p.ALL_THRESHOLD_FIELDS[field]) != value:
-                raise CommandError("Saved threshold differs from the board readback")
-            return values
+            # The board stages the value and applies it only in Configuration confirmation
+            # (entered from Standby about one second later), so poll the readback until it lands.
+            deadline = self._loop.time() + THRESHOLD_CONFIRM_TIMEOUT_S
+            while True:
+                _, data = await self._read_pages(client, p.command(p.CMD_READ_THRESHOLDS), 2)
+                values = p.decode_thresholds(data)
+                if field is None or values.get(p.ALL_THRESHOLD_FIELDS[field]) == value:
+                    return values
+                if self._loop.time() >= deadline:
+                    raise CommandError("The board did not apply the threshold (Configuration confirmation "
+                                       "runs only in Standby); the table shows the board values")
+                await asyncio.sleep(0.5)

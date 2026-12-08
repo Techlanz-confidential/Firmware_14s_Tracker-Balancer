@@ -130,7 +130,8 @@ class ProtectionPanel(ttk.Frame):
         session = self.session
         confirmed = messagebox.askyesno("Save protection threshold",
             f"Change {label} from {_display(field, old)} to {_display(field, value)} ({unit})?\n\n"
-            "The board validates this setting and writes it directly to NVM. No SW1 confirmation is required.",
+            "The BMS must be in Standby. The board validates the value, enters Configuration confirmation "
+            "(about 3 s) and only then writes it to NVM. No SW1 hold is needed.",
             parent=self)
         if confirmed and self.connected and self.session == session and not self.busy:
             self._fetch(self.link.save_threshold(ALL_FIELDS.index(field), value), (field, value))
@@ -139,7 +140,7 @@ class ProtectionPanel(ttk.Frame):
         session = self.session
         self.busy = True
         self._controls()
-        self.message.set("Saving and reading back…" if expected else "Reading thresholds…")
+        self.message.set("Waiting for Configuration confirmation and reading back…" if expected else "Reading thresholds…")
 
         def done(result):
             if session != self.session:
