@@ -29,6 +29,7 @@
 #include "2_AFE_Layer/bms_core.h"            /* readings, uptime, button, low power  */
 #include "5_Storage/bms_fault_log.h"       /* fault log (0x16 / 0xAC)              */
 #include "bms_advertise.h"       /* advertising data and name            */
+#include "3_BLE/Profiles/app_oad.h"
 #include "1_Init/bms_version.h"         /* firmware / protocol version (0x17)   */
 #include "6_SOC_Indicator/bms_soc_display.h"     /* SOC display and timed REG2 power */
 #include "5_Storage/bms_config.h"          /* configuration record (0x18..0x1A)    */
@@ -987,6 +988,9 @@ static void BmsTlm_BuildAckFrame(void)
         bmsTlm_dataValue[4]  = (uint8_t)BMS_FW_VERSION_MAJOR;
         bmsTlm_dataValue[5]  = (uint8_t)BMS_FW_VERSION_MINOR;
         bmsTlm_dataValue[6]  = (uint8_t)BMS_FW_VERSION_PATCH;
+#if defined(OAD_CFG) && defined(OAD_DUAL_IMAGE)
+        OAD_GetRunningVersion(&bmsTlm_dataValue[4]);
+#endif
         bmsTlm_dataValue[7]  = (uint8_t)BMS_TLM_PROTOCOL;
         BmsTlm_Put16(&bmsTlm_dataValue[8], BmsTlm_stReading.deviceNumber);
         BmsTlm_Put16(&bmsTlm_dataValue[10], bmsTlm_thresholds.cellMap);

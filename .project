@@ -358,5 +358,40 @@
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/services/dev_info/dev_info_service.h</locationURI>
 		</link>
+		<link>
+			<name>8_TI_SDK/common/Services/oad/oad_service.c</name>
+			<type>1</type>
+			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/services/oad/src/oad_service.c</locationURI>
+		</link>
+		<link>
+			<name>8_TI_SDK/common/Services/oad/oad_service.h</name>
+			<type>1</type>
+			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/services/oad/oad_service.h</locationURI>
+		</link>
+		<link>
+			<name>8_TI_SDK/common/Profiles/oad/oad_profile.c</name>
+			<type>1</type>
+			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/profiles/oad/src/oad_profile.c</locationURI>
+		</link>
+		<link>
+			<name>8_TI_SDK/common/Profiles/oad/oad_profile.h</name>
+			<type>1</type>
+			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/profiles/oad/oad_profile.h</locationURI>
+		</link>
+		<link>
+			<name>8_TI_SDK/common/Util/SwUpdate/sw_update.h</name>
+			<type>1</type>
+			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/app_util/sw_update/sw_update.h</locationURI>
+		</link>
+		<link>
+			<name>8_TI_SDK/common/Util/SwUpdate/flash_interface.h</name>
+			<type>1</type>
+			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/common/cc26xx/flash_interface/flash_interface.h</locationURI>
+		</link>
+		<link>
+			<name>8_TI_SDK/common/Util/SwUpdate/flash_interface_oad.c</name>
+			<type>1</type>
+			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/app_util/sw_update/src/flash_interface_oad.c</locationURI>
+		</link>
 	</linkedResources>
 </projectDescription>
