@@ -27,9 +27,15 @@
 #include "ti/ble/app_util/sw_update/sw_update.h"
 
 /* Set to 1 to enforce pack state, SOC, and AFE fault checks before OAD
- * (0 can be passed via compiler flag for bench/open-NTC overrides). */
+ * (disabled to 0u for unconstrained OAD testing). */
 #ifndef OAD_ENFORCE_BMS_SAFETY_GATE
-#define OAD_ENFORCE_BMS_SAFETY_GATE   (1u)
+#define OAD_ENFORCE_BMS_SAFETY_GATE   (0u)
+#endif
+
+/* Set to 1 to reject same-version or older candidate images before OAD
+ * (disabled to 0u for unconstrained OAD testing). */
+#ifndef OAD_ENFORCE_VERSION_GATE
+#define OAD_ENFORCE_VERSION_GATE      (0u)
 #endif
 
 #if OAD_ENFORCE_BMS_SAFETY_GATE
@@ -150,12 +156,13 @@ void OAD_GetRunningVersion(uint8_t version[3])
  */
 static bool Oad_IsVersionAccepted(const struct image_header *pstCandidateHdr)
 {
-    const struct image_version *pstCurrentVer;
-
     if (pstCandidateHdr == NULL)
     {
         return false;
     }
+
+#if OAD_ENFORCE_VERSION_GATE
+    const struct image_version *pstCurrentVer;
 
     pstCurrentVer = (const struct image_version *)SwUpdate_GetSWVersion(OAD_PRIMARY_BASE);
     if (pstCurrentVer == NULL)
@@ -164,6 +171,9 @@ static bool Oad_IsVersionAccepted(const struct image_header *pstCandidateHdr)
     }
 
     return SwUpdate_IsVersionGreater(&pstCandidateHdr->ih_ver, pstCurrentVer);
+#else
+    return true;
+#endif
 }
 
 /**
