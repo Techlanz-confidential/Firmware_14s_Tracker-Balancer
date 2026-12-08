@@ -152,6 +152,12 @@ def test_commands_and_frames():
     body = p.decode(fault_map).body
     assert (body.active, body.latched, body.cycle, body.reg2_outcome, body.reg2_live) == (0x8002, 0x8003, 55, 2, 1)
     assert (body.reg12_config, body.reg12_sent, body.log_seq16) == (0x0D, 0xDD, 0x1234)
+    assert p.FAULT_BITS[2] == "Charge overcurrent" and p.FAULT_BITS[3] == "Discharge overcurrent"
+    thr_voltage = p.decode_thresholds(struct.pack("<7H4hH12x", 4250, 4210, 2800, 3000, 250, 250, 4200, 600, 550, 0, 50, 0xCFFF))
+    assert len(thr_voltage) == 12 and "occTrip10mA" not in thr_voltage
+    thr_current = p.decode_thresholds(struct.pack("<7H4h7H", 4250, 4210, 2800, 3000, 250, 250, 4200, 600, 550, 0, 50, 0xCFFF,
+                                                  3500, 33, 11000, 50, 16500, 7))
+    assert len(thr_current) == 18 and thr_current["occTrip10mA"] == 3500 and thr_current["ocd2DelayMs"] == 7
     summary_ack = struct.pack("<BBBBIBBHHBBI", 0xA6, 1, 0x16, 0, 77, 32, 32, 3, 9, 2, 2, 1 << 15)
     summary = p.log_summary(p.decode(summary_ack).body)
     assert (summary.newest_seq, summary.stored, summary.write_failures, summary.merged, summary.pending) == (77, 32, 3, 9, 1 << 15)
