@@ -34,7 +34,7 @@
 #define CFG_PACK_OFFSET_MV       (10)
 #define CFG_SHUNT_MIN            (100u)
 #define CFG_SHUNT_MAX            (10000u)
-#define CFG_SHUNT_DEFAULT        (670u)  /* 67 uOhm = BMS_AFE_SHUNT_UOHM (bq76952_sm.h), calibrated */
+#define CFG_SHUNT_DEFAULT        (BMS_CFG_SHUNT_DEFAULT_X10) /* = BMS_AFE_SHUNT_UOHM x 10 (bq76952_sm.h) */
 #define CFG_NTC_R25_MIN          (1000u)
 #define CFG_NTC_R25_MAX          (50000u)
 #define CFG_NTC_OFFSET_C         (20)
@@ -110,7 +110,7 @@ _Static_assert(sizeof(Cfg_Slot) == 168u && offsetof(Cfg_Slot, crc) == 166u, "con
 #if (BMS_CFG_SHUNT_CAL_ENABLE == 1)
 #define CFG_SHUNT_FLAGS (0u) /* shunt calibration writable */
 #else
-#define CFG_SHUNT_FLAGS (CFG_ROFF) /* no shunt on this board: read only (user) */
+#define CFG_SHUNT_FLAGS (CFG_ROFF) /* calibration disabled in this build: read only */
 #endif
 
 /* Order = BmsConfig_Field (the BLE field ids). Ranges from the old firmware. */
@@ -299,6 +299,14 @@ static void Cfg_BalanceDefaults(BmsConfig *c)
     c->passiveStopMv = 20u;
 }
 
+/* Uncalibrated shunt: the build default and a neutral calibration pair (1 mA reads as 1 mA). */
+static void Cfg_ShuntDefaults(BmsConfig *c)
+{
+    c->shuntUohmX10 = CFG_SHUNT_DEFAULT;
+    c->currentCalClampMa = 1;
+    c->currentCalAfeMa = 1;
+}
+
 static void Cfg_ProtTimingDefaults(BmsConfig *c)
 {
     c->protRecoveryMs = 10000u; /* 10,000 ms (10 s) BQ76952 Protections:Recovery:Time (0x92AF) */
@@ -339,9 +347,7 @@ void BmsConfig_Defaults(BmsConfig *out)
    
     (void)memcpy(out->deviceName, "VouwlBatt", 9u);                              /* GAP name + scan response */
     (void)memcpy(out->batteryId, "VOUWL_Batt_01", 13u);                          /* 13 chars + terminator  */
-    out->shuntUohmX10 = CFG_SHUNT_DEFAULT;                                       /* 120 uOhm (0.12 mOhm)            */
-    out->currentCalClampMa = 1;                                                  /* gain 1: 1 mA reads as 1 mA      */
-    out->currentCalAfeMa = 1;
+    Cfg_ShuntDefaults(out);
 
     for (i = 0u; i < BMS_CFG_NTCS; i++) /* six 10 kOhm thermistors */
     {
@@ -472,6 +478,7 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
         }
         Cfg_BalanceDefaults(v); /* Convert the validated V1 copy in RAM. */
         Cfg_ProtTimingDefaults(v);
+        Cfg_ShuntDefaults(v);
     }
     else if (slot->version == 2u)
     {
@@ -481,6 +488,12 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
             return false;
         }
         Cfg_ProtTimingDefaults(v);
+        Cfg_ShuntDefaults(v);
+    }
+    else if ((slot->version == 3u) && (slot->length == sizeof(BmsConfig)))
+    {
+        /* V1..V3 shunt fields were read-only and unused (AFE ran on BMS_AFE_SHUNT_UOHM): start uncalibrated. */
+        Cfg_ShuntDefaults(&slot->values);
     }
     else if ((slot->version != BMS_CFG_VERSION) || (slot->length != sizeof(BmsConfig)))
     {
@@ -751,6 +764,34 @@ BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *da
     return BMS_CFG_OK;
 }
 
+#if (BMS_CFG_SHUNT_CAL_ENABLE == 1)
+/**
+ * @brief One-point current calibration: fold a new meter/BMS current pair into the shunt.
+ *
+ * The AFE reports I_bms = V / R_used and the clamp meter I_true = V / R_true, so
+ * R_true = R_used x I_bms / I_true. Applied only when the staged pair differs from
+ * the live one and the shunt itself was not edited (an explicit shunt wins). A
+ * result outside 0..65535 becomes 0, which BmsConfig_Valid() refuses.
+ *
+ * @param[in,out] c  Staged record about to be validated.
+ */
+static void Cfg_ApplyCurrentCalibration(BmsConfig *c)
+{
+    uint64_t shunt;
+
+    if ((c->shuntUohmX10 != cfg_live.shuntUohmX10) ||
+        ((c->currentCalClampMa == cfg_live.currentCalClampMa) && (c->currentCalAfeMa == cfg_live.currentCalAfeMa)) ||
+        (c->currentCalClampMa <= 0) || (c->currentCalAfeMa <= 0))
+    {
+        return;
+    }
+
+    shunt = (((uint64_t)cfg_live.shuntUohmX10 * (uint32_t)c->currentCalAfeMa) + ((uint32_t)c->currentCalClampMa / 2u)) /
+            (uint32_t)c->currentCalClampMa;
+    c->shuntUohmX10 = (shunt > 0xFFFFu) ? 0u : (uint16_t)shunt;
+}
+#endif
+
 /**
  * @brief Freeze staged copy and arm the 12 s physical SW1 hold confirmation window (cmd 0x1A 1).
  *
@@ -761,13 +802,20 @@ BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *da
  */
 BmsConfig_Answer BmsConfig_Submit(const BmsThresholds *t, uint32_t nowMs)
 {
+    uint16_t stagedShunt = cfg_staged.shuntUohmX10;
+
     if (cfg_state != BMS_CFG_EDITING) /* nothing staged, or already submitted */
     {
         return BMS_CFG_ERR_STATE;
     }
 
+#if (BMS_CFG_SHUNT_CAL_ENABLE == 1)
+    Cfg_ApplyCurrentCalibration(&cfg_staged); /* new meter/BMS pair: fold it into the shunt */
+#endif
+
     if (BmsConfig_Valid(&cfg_staged, t) == false) /* whole record, cross-field rules included */
     {
+        cfg_staged.shuntUohmX10 = stagedShunt; /* as staged: a resubmit folds again */
         cfg_result = BMS_CFG_R_INVALID;
 
         return BMS_CFG_ERR_RANGE; /* stays EDITING: fix the field and submit again */

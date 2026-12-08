@@ -92,7 +92,7 @@ def test_layouts_match_firmware():
     assert cfg["deviceName"] == "VouwlBatt" and cfg["batteryId"] == "VOUWL_Batt_01" and cfg["chemistry"] == "LiPo"
     assert cfg["cellCount"] == 14 and cfg["capacityMah"] == 30000 and cfg["maxDischargeCurrentMa"] == 110000
     assert cfg["cellOffsetMv"][13] == -9 and cfg["ntcOffsetC"][5] == -3 and cfg["currentCalAfeMa"] == 2
-    assert cfg["ntcNominalR"] == [10000] * 6 and cfg["ntcEnabledMask"] == 0x3D and cfg["shuntUohmX10"] == 670
+    assert cfg["ntcNominalR"] == [10000] * 6 and cfg["ntcEnabledMask"] == 0x3D and cfg["shuntUohmX10"] == 1100
     assert cfg["lvl1LandingDv"] == 609 and cfg["lvl2LandingDv"] == 469 and cfg["password"] == ""
     assert cfg["protRecoveryMs"] == 10000 and cfg["otDelayMs"] == 10000
     assert p.config_record(cfg_bytes[:152])["passiveStopMv"] == cfg["passiveStopMv"]
@@ -346,3 +346,16 @@ if __name__ == "__main__":
     test_commands_and_frames()
     test_dashboard_view()
     print("Dashboard protocol, layout cross-check and view tests passed")
+
+
+def test_current_calibration_pair():
+    from bms_dashboard.config_panel import calibration_pair
+    assert calibration_pair(40.6, [-22740] * 16) == (40600, 22740)   # discharge: magnitudes
+    assert calibration_pair(-20.0, [19900, 20100] * 8) == (20000, 20000)
+    for meter, samples in ((40.6, [None] * 16), (40.6, [22740, -22740] * 8), (40.6, [20000, 23000] * 8),
+                           (1.0, [1000] * 16), (40.6, [200000] * 16)):
+        try:
+            calibration_pair(meter, samples)
+        except ValueError:
+            continue
+        raise AssertionError((meter, samples))

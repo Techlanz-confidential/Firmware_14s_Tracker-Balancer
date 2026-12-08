@@ -3,6 +3,8 @@
 #include <string.h>
 #include "5_Storage/bms_config.h"
 #include "5_Storage/bms_nv_layout.h"
+#include "5_Storage/bms_crc.h"
+#include <stddef.h>
 #include "ti/common/nv/nvintf.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 
@@ -36,6 +38,12 @@ static BmsConfig_Answer put16(uint8_t field, uint8_t index, uint16_t v, uint32_t
 {
     uint8_t b[2] = { (uint8_t)v, (uint8_t)(v >> 8) };
     return BmsConfig_Write(field, index, b, 2, t);
+}
+
+static BmsConfig_Answer put32(uint8_t field, int32_t v, uint32_t t)
+{
+    uint8_t b[4] = { (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24) };
+    return BmsConfig_Write(field, 0, b, 4, t);
 }
 
 static BmsConfig_Answer text(uint8_t field, uint8_t offset, const char *s, uint32_t t)
@@ -79,8 +87,12 @@ int main(void)
     assert(BmsConfig_Write(BMS_CFG_F_CAPACITY, 0, four, 1, t) == BMS_CFG_ERR_LENGTH);
     assert(put16(BMS_CFG_F_CELL_OFFSET, 14, 1, t) == BMS_CFG_ERR_ID);
     assert(put16(BMS_CFG_F_CELL_OFFSET, 13, (uint16_t)-11, t) == BMS_CFG_ERR_RANGE);
+#if !BMS_CFG_SHUNT_CAL_ENABLE
     assert(put16(BMS_CFG_F_SHUNT, 0, 1300, t) == BMS_CFG_ERR_DISABLED);
-    assert(BmsConfig_Write(BMS_CFG_F_CAL_CLAMP, 0, four, 4, t) == BMS_CFG_ERR_DISABLED);
+    assert(put32(BMS_CFG_F_CAL_CLAMP, 5, t) == BMS_CFG_ERR_DISABLED);
+#endif
+    assert(BmsConfig_Live()->shuntUohmX10 == BMS_CFG_SHUNT_DEFAULT_X10 && BmsConfig_Live()->currentCalClampMa == 1 &&
+           BmsConfig_Live()->currentCalAfeMa == 1);
     assert(text(BMS_CFG_F_PASSWORD, 0, "secret", t) == BMS_CFG_ERR_DISABLED);
     assert(text(BMS_CFG_F_NAME, 5, "1234567890123456", t) == BMS_CFG_ERR_LENGTH); /* 5 + 16 > 20 */
     assert(BmsConfig_Write(BMS_CFG_F_NAME, 0, four, 17, t) == BMS_CFG_ERR_LENGTH);
@@ -187,5 +199,49 @@ int main(void)
     assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->capacityMah == 43000);
     slot[1][40] ^= 1;
     assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_DEFAULTS && BmsConfig_Live()->capacityMah == 30000);
+
+    /* Fresh NV for the calibration and migration checks. */
+    present[0] = present[1] = 0;
+    assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_DEFAULTS);
+#if BMS_CFG_SHUNT_CAL_ENABLE
+    /* One-point calibration: 40.6 A on the meter, 22.74 A from the BMS: 1100 x 22740 / 40600 = 616.1. */
+    assert(put32(BMS_CFG_F_CAL_CLAMP, 40600, t) == BMS_CFG_OK && put32(BMS_CFG_F_CAL_AFE, 22740, t) == BMS_CFG_OK);
+    assert(BmsConfig_Submit(&thr, t) == BMS_CFG_OK && confirm(&t));
+    assert(BmsConfig_Live()->shuntUohmX10 == 616 && BmsConfig_Live()->currentCalClampMa == 40600 &&
+           BmsConfig_Live()->currentCalAfeMa == 22740);
+    /* An unrelated save does not fold the stored pair again. */
+    assert(put16(BMS_CFG_F_CAPACITY, 0, 31000, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+    assert(confirm(&t) && BmsConfig_Live()->shuntUohmX10 == 616);
+    /* A second calibration compounds on the live shunt: 616 x 20000 / 20500 = 601.0. */
+    assert(put32(BMS_CFG_F_CAL_CLAMP, 20500, t) == BMS_CFG_OK && put32(BMS_CFG_F_CAL_AFE, 20000, t) == BMS_CFG_OK);
+    assert(BmsConfig_Submit(&thr, t) == BMS_CFG_OK && confirm(&t) && BmsConfig_Live()->shuntUohmX10 == 601);
+    /* An explicit shunt in the same submit wins over the pair. */
+    assert(put16(BMS_CFG_F_SHUNT, 0, 9000, t) == BMS_CFG_OK && put32(BMS_CFG_F_CAL_CLAMP, 10000, t) == BMS_CFG_OK);
+    assert(BmsConfig_Submit(&thr, t) == BMS_CFG_OK && confirm(&t) && BmsConfig_Live()->shuntUohmX10 == 9000);
+    /* Result above 1 mOhm (9000 x 2) or ratio beyond 4: refused, staged shunt kept as written. */
+    assert(put32(BMS_CFG_F_CAL_CLAMP, 10001, t) == BMS_CFG_OK && put32(BMS_CFG_F_CAL_AFE, 20002, t) == BMS_CFG_OK);
+    assert(BmsConfig_Submit(&thr, t) == BMS_CFG_ERR_RANGE && BmsConfig_View(true)->shuntUohmX10 == 9000);
+    assert(put32(BMS_CFG_F_CAL_AFE, 50000, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_ERR_RANGE);
+    BmsConfig_Discard();
+    assert(BmsConfig_Live()->shuntUohmX10 == 9000);
+#endif
+    /* A V3 record (shunt read-only and unused then) loads with the shunt reset to uncalibrated. */
+    assert(put16(BMS_CFG_F_CAPACITY, 0, 32000, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+    assert(confirm(&t));
+    {
+        unsigned s = present[0] ? 0u : 1u;
+        unsigned shunt = 8u + (unsigned)offsetof(BmsConfig, shuntUohmX10);
+        unsigned clampAt = 8u + (unsigned)offsetof(BmsConfig, currentCalClampMa);
+        uint16_t crc;
+        present[1u - s] = 0;
+        slot[s][0] = 3; slot[s][1] = 0;                       /* version 3 */
+        slot[s][shunt] = (uint8_t)670u; slot[s][shunt + 1] = (uint8_t)(670u >> 8);
+        slot[s][clampAt] = 7;                                 /* stray pair from an old GUI */
+        crc = BmsCrc16(slot[s], 166u);
+        slot[s][166] = (uint8_t)crc; slot[s][167] = (uint8_t)(crc >> 8);
+    }
+    assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->capacityMah == 32000);
+    assert(BmsConfig_Live()->shuntUohmX10 == BMS_CFG_SHUNT_DEFAULT_X10 && BmsConfig_Live()->currentCalClampMa == 1 &&
+           BmsConfig_Live()->currentCalAfeMa == 1);
     return 0;
 }

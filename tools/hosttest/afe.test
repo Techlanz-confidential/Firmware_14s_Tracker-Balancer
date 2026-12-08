@@ -6,6 +6,8 @@
 #include <assert.h>
 #include <string.h>
 
+#define TEST_SHUNT_X10 (670u) /* 67 uOhm: differs from the 110 uOhm boot default */
+
 static I2C_Params driver;
 static I2C_Transaction *pending;
 static unsigned opens, cancels, configEntries, clocks, sleepDisables, sleepEnables, tempReads, alarmClears;
@@ -514,6 +516,9 @@ int main(int argc, char **argv)
     assert(strncmp(scenario, "otp", 3) == 0); /* provisioning builds run only these */
     return otpRun(&thresholds);
 #endif
+    BmsAfe_SetShunt(TEST_SHUNT_X10); /* calibrated shunt from the config record */
+    BmsAfe_SetShunt(0);              /* out of range: ignored, no divide by zero */
+    BmsAfe_SetShunt(10001);
     assert(BmsAfe_Open(0, &thresholds));
     for (tick = 0; tick < 15000; tick++) {
         nowTick = tick;
@@ -575,7 +580,7 @@ int main(int argc, char **argv)
                     else assert(r->configFlags == 3 && r->appliedCrc == BmsThresholds_Crc(&thresholds));
                     if (r->configFlags == 3)
                     {
-                        float cc = 7.4768F * 1000.0F / (float)BMS_AFE_SHUNT_UOHM;
+                        float cc = 74768.0F / (float)TEST_SHUNT_X10; /* 7.4768 / Rsense(mOhm) */
                         float cap = cc * 298261.6178F;
                         assert(memcmp(memory + 0x91A8, &cc, 4) == 0 && memcmp(memory + 0x91AC, &cap, 4) == 0);
                         assert(memory[0x9303] == 0x12 && r->cc2Unit == 3);
@@ -583,9 +588,9 @@ int main(int argc, char **argv)
                         assert(memory[0x9262] == 0x10u); /* HW OTC on TS1 (0x07) */
                         assert(memory[0x929A] == 60u && memory[0x929B] == 10u && memory[0x929C] == 55u);
                         assert(memory[0x92AF] == 10u);   /* 10 s global HW recovery time */
-                        uint32_t expOcc = ((uint32_t)thresholds.occTrip10mA * 10u * (uint32_t)BMS_AFE_SHUNT_UOHM + 1000000u) / 2000000u;
-                        uint32_t expOcd1 = ((uint32_t)thresholds.ocd1Trip10mA * 10u * (uint32_t)BMS_AFE_SHUNT_UOHM + 1000000u) / 2000000u;
-                        uint32_t expOcd2 = ((uint32_t)thresholds.ocd2Trip10mA * 10u * (uint32_t)BMS_AFE_SHUNT_UOHM + 1000000u) / 2000000u;
+                        uint32_t expOcc = ((uint32_t)thresholds.occTrip10mA * TEST_SHUNT_X10 + 1000000u) / 2000000u;
+                        uint32_t expOcd1 = ((uint32_t)thresholds.ocd1Trip10mA * TEST_SHUNT_X10 + 1000000u) / 2000000u;
+                        uint32_t expOcd2 = ((uint32_t)thresholds.ocd2Trip10mA * TEST_SHUNT_X10 + 1000000u) / 2000000u;
                         if (expOcc < 2u) { expOcc = 2u; } else if (expOcc > 62u) { expOcc = 62u; }
                         if (expOcd1 < 2u) { expOcd1 = 2u; } else if (expOcd1 > 100u) { expOcd1 = 100u; }
                         if (expOcd2 < 2u) { expOcd2 = 2u; } else if (expOcd2 > 100u) { expOcd2 = 100u; }

@@ -73,6 +73,12 @@ with tempfile.TemporaryDirectory() as tmp:
                     str(root / "5_Storage/bms_config.c"), str(root / "5_Storage/bms_thresholds.c"),
                     "-o", str(config_sw1)], check=True)
     subprocess.run([config_sw1], check=True)
+    config_nocal = Path(tmp) / "config_nocal.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DBMS_CFG_SHUNT_CAL_ENABLE=0",
+                    "-I", str(here), "-I", str(root), "-x", "c", str(here / "config.test"),
+                    str(root / "5_Storage/bms_config.c"), str(root / "5_Storage/bms_thresholds.c"),
+                    "-o", str(config_nocal)], check=True)
+    subprocess.run([config_nocal], check=True)
     print("Configuration record staging, direct/SW1 confirmation, ranges and NV slot tests passed")
     core = Path(tmp) / "core.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here), "-I", str(root),

@@ -914,8 +914,11 @@ static const gattServiceCBs_t bmsTlm_cbs = {BmsTlm_ReadAttr, BmsTlm_WriteAttr, N
 /*============================================================================*/
 
 /* Every 100 ms awake (2000 ms low power), BLE task: task-only BMS work, then one frame. */
+_Static_assert(BMS_CFG_SHUNT_DEFAULT_X10 == (BMS_AFE_SHUNT_UOHM * 10u),
+               "config default shunt must match the AFE boot shunt");
+
 /**
- * @brief Apply live storage delay and balancing thresholds to the core engine.
+ * @brief Apply live storage delay, balancing thresholds and current-sense shunt to the core/AFE.
  */
 static void BmsTlm_ApplyStorage(void)
 {
@@ -924,6 +927,7 @@ static void BmsTlm_ApplyStorage(void)
     BmsCore_SetStorage(pstCfg->autoStorageMinutes, pstCfg->storageMv, pstCfg->balMinCellMv);
     BmsCore_SetCurrentLimits(pstCfg->maxChargeCurrentMa, pstCfg->maxDischargeCurrentMa, pstCfg->capacityMah);
     BmsAfe_SetTiming(pstCfg->protRecoveryMs, pstCfg->otDelayMs);
+    BmsAfe_SetShunt(pstCfg->shuntUohmX10); /* calibrated shunt: CC Gain + OCC/OCD codes */
 }
 
 /**
@@ -1334,7 +1338,7 @@ void BmsTelemetry_ServiceConfig(uint32_t u32NowMs)
     {
         BmsTlm_ApplyStorage();
         BmsTlm_ApplyName();
-        BmsAfe_RequestConfig(&bmsTlm_thresholds); /* push updated recoveryMs / otDelayMs to AFE */
+        BmsAfe_RequestConfig(&bmsTlm_thresholds); /* push updated timing and shunt to the AFE */
     }
 
     /* Notify the battery chart so confirmation state stays synchronized. */

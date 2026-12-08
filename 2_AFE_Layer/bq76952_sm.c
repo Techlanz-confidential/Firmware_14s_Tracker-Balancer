@@ -133,8 +133,8 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_DM_CAP_GAIN      (0x91ACu) /* Calibration:Current:Capacity Gain, F4 */
 #define AFE_DA_USER_AMPS_MASK (0x03u)
 #define AFE_DA_USER_AMPS_10MA (0x02u)  /* centiamp userA */
-#define AFE_CC_GAIN          (7.4768F * 1000.0F / (float)BMS_AFE_SHUNT_UOHM)
-#define AFE_CAP_GAIN         (AFE_CC_GAIN * 298261.6178F)
+#define AFE_CC_GAIN_X10      (74768.0F)    /* 7.4768 / Rsense(mOhm) = 74768 / Rsense(0.1 uOhm) */
+#define AFE_CAP_GAIN_FACTOR  (298261.6178F)
 #define AFE_DM_BALANCE_CONFIG   (0x9335u) /* TRM 10.1 / 13.3: Balancing Configuration (CB_SLEEP) */
 #define AFE_DM_BALANCE_INTERVAL (0x9339u) /* TRM 10.1: Cell Balance Interval watchdog (20 s)    */
 #define AFE_SUB_CB_ACTIVE_CELLS (0x0083u) /* TRM 10.1: Host-controlled passive balance mask     */
@@ -284,7 +284,7 @@ enum
  * values occupy RAM. */
 static const Afe_Write afe_writes[] = {
     /* Current sense (values from Afe_WriteValue): CC Gain and Capacity Gain for
-     * BMS_AFE_SHUNT_UOHM, then USER_AMPS = 10 mA so CC2 Current reaches +-327 A. */
+     * the effective shunt (BmsAfe_SetShunt), then USER_AMPS = 10 mA so CC2 reaches +-327 A. */
     {AFE_DM_CC_GAIN, 4u, 0u, AFE_FIXED},
     {AFE_DM_CAP_GAIN, 4u, 0u, AFE_FIXED},
     {AFE_DM_DA_CONFIG, 1u, 0u, AFE_FIXED},
@@ -411,6 +411,8 @@ static uint16_t afe_values[AFE_SETTING_COUNT - 1]; /* one per user setting (AFE_
 static uint16_t afe_writesCrc;                     /* CRC of the thresholds they came from        */
 static uint16_t afe_recoveryMs = 10000u;           /* BQ76952 0x92AF Protections:Recovery:Time    */
 static uint16_t afe_otDelayMs = 10000u;            /* BQ76952 0x929B Protections:OTC:Delay        */
+static uint16_t afe_shuntX10 = (uint16_t)(BMS_AFE_SHUNT_UOHM * 10u); /* requested shunt, 0.1 uOhm */
+static uint16_t afe_writesShuntX10 = (uint16_t)(BMS_AFE_SHUNT_UOHM * 10u); /* shunt of afe_values */
 
 /* Staged by the BLE task; taken by the engine with interrupts off. */
 static BmsThresholds afe_staged;
@@ -587,7 +589,7 @@ static void Afe_SetBatteryStatus(uint16_t status)
 /**
  * @brief Return IEEE-754 little-endian bit pattern for a 32-bit float setting (CC/Capacity Gain).
  *
- * @param[in] value  Calibration float computed from BMS_AFE_SHUNT_UOHM.
+ * @param[in] value  Calibration float computed from the effective shunt (afe_writesShuntX10).
  *
  * @return Unsigned 32-bit raw memory representation matching BQ76952 Data Memory order.
  */
@@ -611,12 +613,12 @@ static uint32_t Afe_WriteValue(const Afe_Write *write)
 {
     if (write->addr == AFE_DM_CC_GAIN) /* the shunt, TRM 13.2.2.1 */
     {
-        return Afe_FloatBits(AFE_CC_GAIN);
+        return Afe_FloatBits(AFE_CC_GAIN_X10 / (float)afe_writesShuntX10);
     }
 
     if (write->addr == AFE_DM_CAP_GAIN) /* TRM 13.2.2.2 */
     {
-        return Afe_FloatBits(AFE_CAP_GAIN);
+        return Afe_FloatBits((AFE_CC_GAIN_X10 / (float)afe_writesShuntX10) * AFE_CAP_GAIN_FACTOR);
     }
 
     if (write->addr == AFE_DM_DA_CONFIG) /* keep the other bits (stack units); 10 mA userA: +-327 A */
@@ -658,10 +660,12 @@ static void Afe_BuildWrites(const BmsThresholds *t)
     uint32_t covSteps = ((uint32_t)t->covDelayMs * 10u + 16u) / 33u;
     uint16_t cuvDelay = (uint16_t)((cuvSteps <= 3u) ? 1u : ((cuvSteps - 2u > 2047u) ? 2047u : (cuvSteps - 2u)));
     uint16_t covDelay = (uint16_t)((covSteps <= 3u) ? 1u : ((covSteps - 2u > 2047u) ? 2047u : (covSteps - 2u)));
-    /* BQ76952 Protections:OCC/OCD1/OCD2: 2 mV/LSB across BMS_AFE_SHUNT_UOHM and 3.3 ms/LSB (1..127). */
-    uint32_t occMa          = (uint32_t)t->occTrip10mA * 10u;
-    uint32_t ocd1Ma         = (uint32_t)t->ocd1Trip10mA * 10u;
-    uint32_t ocd2Ma         = (uint32_t)t->ocd2Trip10mA * 10u;
+    /* BQ76952 Protections:OCC/OCD1/OCD2: 2 mV/LSB across the effective shunt and 3.3 ms/LSB (1..127).
+     * code = I(10 mA) x R(0.1 uOhm) / 2,000,000 (65535 x 10000 fits in 32 bits). */
+    uint32_t occ10mA        = (uint32_t)t->occTrip10mA;
+    uint32_t ocd110mA       = (uint32_t)t->ocd1Trip10mA;
+    uint32_t ocd210mA       = (uint32_t)t->ocd2Trip10mA;
+    uint32_t shuntX10;
     uint32_t occDelaySteps  = ((uint32_t)t->occDelayMs * 10u + 16u) / 33u;
     uint32_t ocd1DelaySteps = ((uint32_t)t->ocd1DelayMs * 10u + 16u) / 33u;
     uint32_t ocd2DelaySteps = ((uint32_t)t->ocd2DelayMs * 10u + 16u) / 33u;
@@ -673,7 +677,9 @@ static void Afe_BuildWrites(const BmsThresholds *t)
     uintptr_t key = HwiP_disable();
     otDelayMs     = afe_otDelayMs;
     recoveryMs    = afe_recoveryMs;
+    afe_writesShuntX10 = afe_shuntX10; /* CC/Capacity Gain and OC codes come from one shunt value */
     HwiP_restore(key);
+    shuntX10 = afe_writesShuntX10;
     if (otRecC >= otTripC)
     {
         otRecC = otTripC - 1;
@@ -688,13 +694,13 @@ static void Afe_BuildWrites(const BmsThresholds *t)
     afe_values[AFE_COV_DELAY - 1u] = covDelay;
     afe_values[AFE_COV_HYST - 1u] = Afe_Clamp(covHyst, 2u, 20u);
     afe_values[AFE_OCC_TRIP - 1u] =
-        Afe_Clamp((occMa * (uint32_t)BMS_AFE_SHUNT_UOHM + 1000000u) / 2000000u, 2u, 62u);
+        Afe_Clamp((occ10mA * shuntX10 + 1000000u) / 2000000u, 2u, 62u);
     afe_values[AFE_OCC_DELAY - 1u] = Afe_Clamp(occDelaySteps, 1u, 127u);
     afe_values[AFE_OCD1_TRIP - 1u] =
-        Afe_Clamp((ocd1Ma * (uint32_t)BMS_AFE_SHUNT_UOHM + 1000000u) / 2000000u, 2u, 100u);
+        Afe_Clamp((ocd110mA * shuntX10 + 1000000u) / 2000000u, 2u, 100u);
     afe_values[AFE_OCD1_DELAY - 1u] = Afe_Clamp(ocd1DelaySteps, 1u, 127u);
     afe_values[AFE_OCD2_TRIP - 1u] =
-        Afe_Clamp((ocd2Ma * (uint32_t)BMS_AFE_SHUNT_UOHM + 1000000u) / 2000000u, 2u, 100u);
+        Afe_Clamp((ocd210mA * shuntX10 + 1000000u) / 2000000u, 2u, 100u);
     afe_values[AFE_OCD2_DELAY - 1u] = Afe_Clamp(ocd2DelaySteps, 1u, 127u);
     afe_values[AFE_OTC_TRIP - 1u] = (uint8_t)(int8_t)otTripC;
     afe_values[AFE_OTC_DELAY - 1u] = Afe_Clamp(((uint32_t)otDelayMs + 500u) / 1000u, 0u, 255u);
@@ -702,6 +708,23 @@ static void Afe_BuildWrites(const BmsThresholds *t)
     afe_values[AFE_PROT_RECOV - 1u] = Afe_Clamp(((uint32_t)recoveryMs + 500u) / 1000u, 0u, 255u);
     afe_work.ntcMeasured = false;         /* NTC values count only after this config is verified */
     afe_writesCrc = BmsThresholds_Crc(t); /* reported as "applied" after VERIFY            */
+}
+
+/**
+ * @brief Store the effective current-sense shunt (0.1 uOhm); out-of-range values are ignored.
+ */
+void BmsAfe_SetShunt(uint16_t shuntUohmX10)
+{
+    uintptr_t key;
+
+    if ((shuntUohmX10 < BMS_AFE_SHUNT_X10_MIN) || (shuntUohmX10 > BMS_AFE_SHUNT_X10_MAX))
+    {
+        return; /* never divide by zero or write a nonsense gain */
+    }
+
+    key = HwiP_disable();
+    afe_shuntX10 = shuntUohmX10;
+    HwiP_restore(key);
 }
 
 /**

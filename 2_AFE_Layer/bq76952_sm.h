@@ -168,12 +168,14 @@ typedef enum
 
 /*
  * Current-sense shunt across SRP/SRN, in micro-ohm, as the AFE effectively sees
- * it: 67 uOhm, one-point calibration on the bench (2026-12-05). Fitted: two
- * Littelfuse SSA3921L0M30FWR (0.3 mOhm) in parallel; 4.4 mV measured at J5 at
- * 40.6 A (clamp), yet 0.12 mOhm gave -22.74 A: 120 x 22.74 / 40.6 = 67.2 uOhm.
- * The value absorbs whatever loses signal between the shunt and SRP/SRN (still
- * to be measured across C23); recalibrate when the board or shunt changes.
- * The engine writes
+ * it. This is only the boot default: the effective value used at runtime is the
+ * configuration record's shuntUohmX10 (0.1 uOhm), pushed with BmsAfe_SetShunt()
+ * before BmsAfe_Open() and after every configuration commit, and recalibrated
+ * over BLE (bms_config.c: shunt = shunt x AFE reading / meter reading).
+ * History: two Littelfuse SSA3921L0M30FWR (0.3 mOhm) in parallel = 0.12 mOhm
+ * nominal; a one-point bench calibration (2026-12-05) gave 67 uOhm; 110 uOhm
+ * since 38b49be. The value absorbs whatever loses signal between the shunt and
+ * SRP/SRN. The engine writes
  * CC Gain = 7.4768 / Rsense(mOhm) and Capacity Gain = CC Gain x 298261.6178 to
  * AFE RAM (TRM SLUUBY2B 13.2.2.1-2) and USER_AMPS = 10 mA, so CC2 Current
  * (cc2Raw x cc2Unit) is the real current up to +-327 A in 10 mA steps.
@@ -266,6 +268,17 @@ void BmsAfe_RequestConfig(const BmsThresholds *thresholds);
 
 /** @brief BLE task: update BQ76952 recovery time (0x92AF, ms) and OTC delay (0x929B, ms). */
 void BmsAfe_SetTiming(uint16_t recoveryMs, uint16_t otDelayMs);
+
+/** Accepted effective shunt range, 0.1 uOhm (10 uOhm .. 1 mOhm); BmsAfe_SetShunt ignores others. */
+#define BMS_AFE_SHUNT_X10_MIN (100u)
+#define BMS_AFE_SHUNT_X10_MAX (10000u)
+
+/**
+ * @brief BLE task: set the effective current-sense shunt (0.1 uOhm) used for CC Gain,
+ *        Capacity Gain and the OCC/OCD1/OCD2 thresholds. Takes effect at the next
+ *        configuration write (BmsAfe_Open() or BmsAfe_RequestConfig()).
+ */
+void BmsAfe_SetShunt(uint16_t shuntUohmX10);
 
 #if BMS_AFE_OTP_PROVISION
 /** @brief Any task: copy of the regulator OTP provisioning report (frame 0xB2). */
