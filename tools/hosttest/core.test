@@ -81,8 +81,14 @@ bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
     return false;
 }
 bool BmsChart_InSleep(void) { return chartSleep; }
+static bool chartPasBal; /* the chart's pas_bal_en input */
+void BmsChart_SetPassiveBalancing(bool on) { chartPasBal = on; }
 void BmsModels_Step(const int16_t c[16], uint16_t m, uint32_t t, uint32_t p, bool conn, uint16_t b, BmsModel_Result *r)
 { (void)c; (void)m; (void)t; (void)conn; (void)r; modelPeriod = p; if (b > 0) chartSleep = false; }
+
+/* One completed AFE cycle at the present time. */
+static void cycle(void) { cycleDone = true; swiFn(0, 0); }
+static void cycles(unsigned n) { while (n-- > 0u) cycle(); }
 
 /* Advance time to @p us, firing the clock whenever its deadline passes. */
 static void runTo(uint64_t us)
@@ -179,8 +185,8 @@ int main(void)
     runTo(5810000u);
     assert(period == 0u && timeout == 4990000u && modelPeriod == BMS_CORE_LP_PERIOD_TICKS);
 
-    /* A new fault during low power changes nothing: still low power. */
-    reading.activeAfeFaults = 1u << 0;
+    /* A new discharge-side fault during low power changes nothing: still low power. */
+    reading.activeAfeFaults = (1u << 1) | (1u << 2);
     cycleDone = true;
     nextWork = 0;
     runTo(6500000u);
@@ -262,14 +268,163 @@ int main(void)
 #else
     assert(balanceMask == 0u && reading.storageActive);
 #endif
-    BmsCore_SetConnected(true);
-    cycleDone = true; swiFn(0, 0);
-    assert(!balanceMask && !reading.storageActive);
-
-    /* Charge state must never trigger passive balancing even while awake with large cell delta. */
+    /* Storage is a latched state: it keeps draining and keeps the board awake while it does. */
+#if BMS_PASSIVE_BALANCER_ENABLED
+    assert(!lowPowerReq);                       /* draining: leave low power */
+#else
+    assert(lowPowerReq);                        /* nothing to drain: Storage may sleep */
+#endif
     lowPower = false;
+    /* A connection does not end Storage (the chart may go to Standby meanwhile). */
+    BmsCore_SetConnected(true);
+    reading.model.batteryState = 0;
+    cycle();
+    assert(reading.storageActive && !chartPasBal);
+#if BMS_PASSIVE_BALANCER_ENABLED
+    assert(balanceMask == 0x8002);
+#endif
+    BmsCore_SetConnected(false);
+    reading.model.batteryState = 11;
+
+    /* Every cell at the target: Storage ends to Standby (the chart is woken out of Sleep). */
+    reading.channelMv[1] = 3800; reading.channelMv[14] = 3795; reading.channelMv[15] = 3790;
+    reading.channelMv[0] = 3780;
+    cycle();
+    assert(!reading.storageActive && !balanceMask && chartSleep);
+    cycle();                                    /* the chart sees button_time 1 */
+    assert(!chartSleep && !reading.storageActive);
+
+    /* Back in Sleep for the delay, just above target: no re-entry inside the 10 mV band. */
+    reading.channelMv[1] = 3809;
+    chartSleep = true;
+    cycle();
+    nowUs += 61000000; cycle();
+    assert(!reading.storageActive);
+    reading.channelMv[1] = 4100;
+    cycle();
+    assert(reading.storageActive);
+
+    /* SW1 held 10 s ends Storage for Standby; a shorter hold only wakes the chart. */
+    lowPower = false;
+    runTo(nowUs);
+    buttonLevel = 0;
+    buttonFn(CONFIG_GPIO_PUSH_IN);
+    runTo(nowUs + 100000u);
+    cycle();
+    assert(!chartSleep && reading.storageActive && BmsCore_ButtonSeconds() == 0); /* wake hold */
+    runTo(nowUs + 9000000u);
+    cycle();
+    assert(reading.storageActive);
+    runTo(nowUs + 1000000u);
+    cycle();
+    assert(!reading.storageActive && !balanceMask);
+    buttonLevel = 1;
+    runTo(nowUs + 100000u);
+
+    /* A charger or load ends Storage at once: the chart's own state shows. */
+    chartSleep = true;
+    cycle();
+    nowUs += 61000000; cycle();
+    assert(reading.storageActive);
     reading.model.batteryState = 3;
-    cycleDone = true; swiFn(0, 0);
-    assert(!balanceMask && !reading.storageActive);
+    cycle();
+    assert(!reading.storageActive && !balanceMask);
+    lowPower = false;
+    cycle();
+    assert(!balanceMask && !reading.storageActive);      /* Charge never balances */
+    reading.model.batteryState = 2;
+    cycle();
+    assert(!balanceMask);                                /* nor does Discharge */
+
+    /* Standby levelling: spread >= start for 1 s, then until spread <= stop. */
+    chartSleep = false;
+    reading.model.batteryState = 0;
+    BmsCore_SetLevelling(50, 20);
+    reading.channelMv[0] = 3820; reading.channelMv[1] = 3900;
+    reading.channelMv[14] = 3895; reading.channelMv[15] = 3860;
+    cycles(5);
+    reading.channelMv[1] = 3850; reading.channelMv[14] = 3850; /* one reading at spread 30: restart */
+    cycle();
+    reading.channelMv[1] = 3900; reading.channelMv[14] = 3895;
+    cycles(9);
+    assert(!balanceMask && !chartPasBal);
+    cycle();
+#if BMS_PASSIVE_BALANCER_ENABLED
+    assert(balanceMask == 0x8002 && chartPasBal);       /* 3900 and 3860 (> 3820 + 20) */
+    reading.channelMv[1] = 3850; reading.channelMv[14] = 3839; reading.channelMv[15] = 3835;
+    cycle();
+    assert(balanceMask == 0x0002 && chartPasBal);       /* spread 30: only cell 1 above 3840 */
+    reading.channelMv[1] = 3838;
+    cycle();
+    assert(!balanceMask && !chartPasBal);               /* spread 19 <= 20: converged */
+    reading.channelMv[1] = 3900;
+    cycles(10);
+    assert(balanceMask && chartPasBal);
+    reading.channelMv[1] = 3835; reading.channelMv[14] = 3830; reading.channelMv[15] = 3825;
+    cycle();
+    assert(!balanceMask && !chartPasBal);               /* spread 15 <= 20: converged */
+    /* Low power, a fault, or a low pack stop it at once. */
+    reading.channelMv[1] = 3900; cycles(10); assert(balanceMask);
+    lowPower = true; cycle(); assert(!balanceMask && !chartPasBal);
+    lowPower = false; cycles(10); assert(balanceMask);
+    reading.safety[3] = 0x01; cycle(); assert(!balanceMask && !chartPasBal);
+    reading.safety[3] = 0; cycles(10); assert(balanceMask);
+    reading.channelMv[0] = 3400; cycle(); assert(!balanceMask && !chartPasBal); /* min at floor */
+#else
+    assert(!balanceMask && !chartPasBal);
+#endif
+
+    /* AFE die >= 70 C pauses balancing; it resumes only at <= 60 C. */
+#if BMS_PASSIVE_BALANCER_ENABLED
+    reading.channelMv[0] = 3820; cycles(10); assert(balanceMask);
+    reading.dieTempDc = 700; cycle(); assert(!balanceMask && !chartPasBal);
+    reading.dieTempDc = 650; cycles(12); assert(!balanceMask);
+    reading.dieTempDc = 600; cycles(10); assert(balanceMask && chartPasBal);
+    reading.dieTempDc = 250;
+#endif
+
+    /* Storage bleeds up to 4 non-adjacent cells; a bleeding cell keeps its slot within 10 mV. */
+#if BMS_PASSIVE_BALANCER_ENABLED
+    reading.cellMap = 0x3fff;                    /* 14 cells, VC1..VC14 */
+    for (unsigned c = 0; c < 14; ++c) reading.channelMv[c] = 3790;
+    reading.channelMv[1] = 4000; reading.channelMv[3] = 3990; reading.channelMv[5] = 3980;
+    reading.channelMv[7] = 3970; reading.channelMv[9] = 3960; reading.channelMv[2] = 3995;
+    reading.model.batteryState = 11; chartSleep = true; lowPower = false;
+    cycle();
+    nowUs += 61000000; cycle();
+    assert(reading.storageActive && balanceMask == 0x00AA);   /* 1, 3, 5, 7: never 2 (next to 1, 3) */
+    reading.channelMv[9] = 3975;                              /* +5 mV over cell 7: not enough */
+    cycle(); assert(balanceMask == 0x00AA);
+    reading.channelMv[9] = 3985;                              /* +15 mV over cell 7: takes its slot */
+    cycle(); assert(balanceMask == 0x022A);
+    reading.channelMv[1] = 3800; reading.channelMv[2] = 3790;  /* cell 1 reached the target */
+    cycle(); assert((balanceMask & 0x0002) == 0 && (balanceMask & 0x0228) == 0x0228);
+    for (unsigned c = 0; c < 14; ++c) reading.channelMv[c] = 3790;
+    cycle(); assert(!reading.storageActive && !balanceMask);  /* all at the target: Standby */
+    cycle();
+    reading.cellMap = 0xc003; reading.channelMv[14] = 3790; reading.channelMv[15] = 3790;
+#endif
+
+    /* A new charge-side fault in Sleep wakes the chart to Standby once; it never holds the
+     * board awake: back in Sleep (the chart's own timer) it may sleep with the fault active. */
+    reading.model.batteryState = 11; reading.activeAfeFaults = 0;
+    chartSleep = true; lowPower = false;
+    nowUs += 2000000; cycle();
+    assert(lowPowerReq);
+    lowPower = true;
+    reading.activeAfeFaults = 1u << 0;           /* COV */
+    cycle();
+    assert(!mosHigh);
+    cycle();                                     /* the chart steps with button_time 1 */
+    assert(!chartSleep && !lowPowerReq);
+    chartSleep = true;                           /* 120 s later the chart is back in Sleep */
+    nowUs += 1100000; cycle();
+    assert(lowPowerReq);                         /* the fault is still active: sleeps anyway */
+    cycles(3);
+    assert(chartSleep && lowPowerReq);           /* same fault: no second wake */
+    reading.activeAfeFaults = 0; cycle();
+    reading.activeAfeFaults = 1u << 0; cycle(); cycle();
+    assert(!chartSleep);                         /* cleared, then a new fault: wakes again */
+    reading.activeAfeFaults = 0; cycle();
     return 0;
 }

@@ -7,15 +7,12 @@ import json
 from . import protocol as p
 
 
-# First after time and frame type, so they are easy to find: cells, then every current.
-# cc*_ma are the AFE's own readings (CC2 every cycle, CC1/CC3 from DASTATUS5 ~1 s);
-# cc*_counts are raw coulomb counter counts, cc*_shunt_uv those counts across the shunt
-# (29.56 nV each), and cc*_counts_ma that voltage over shunt_uohm, with no AFE gain.
+# First after time and frame type, so they are easy to find: cells, then the current.
+# cc3_ma is the AFE's CC3 reading (DASTATUS5, ~1 s); cc3_counts its raw coulomb counter
+# counts, cc3_shunt_uv those counts across the shunt (29.56 nV each), and cc3_counts_ma
+# that voltage over shunt_uohm, with no AFE gain.
 CELL_FIELDS = tuple(f"cell_{n}_mv" for n in range(1, 15))
-CURRENT_FIELDS = (
-    "cc2_ma cc3_ma cc1_ma cc2_counts cc3_counts cc2_shunt_uv cc3_shunt_uv cc2_counts_ma cc3_counts_ma "
-    "shunt_uohm currents_age"
-).split()
+CURRENT_FIELDS = "cc3_ma cc3_counts cc3_shunt_uv cc3_counts_ma shunt_uohm currents_age".split()
 LIVE_FIELDS = (
     "cell_set_seq die_c battery_status alarm_status afe_sleep "
     "matlab_cycle_count matlab_capacity_sum matlab_cycle_state matlab_cycle_valid "

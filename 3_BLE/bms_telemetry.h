@@ -20,11 +20,14 @@
  *                   3 out of range, 4 NVM write failed, 5 unknown command)
  *  0xA7 HEALTH    : [2..5] tick uptime ms, [6..9] completed AFE cycles at the
  *                   start of this set, [10..13] reserved,
- *                   [14..15] pack current (AFE CC2), signed 10 mA, + charging,
+ *                   [14..15] pack current (AFE CC3, ~1 s), signed 10 mA, + charging,
  *                   0x8000 = not measured yet, [16..19] notification API failures.
  *  0xAF CELL_STATS: AFE cell extrema, delta and sum.
- *  0xB3 BENCH     : [2..5] cumulative positive SOC points, [6..7] signed CC2 raw,
- *                   [8] scale (0 unknown, 1..4 = 0.1/1/10/100 mA), [9] DIO23 level.
+ *  0xB3 BENCH     : [2..5] cumulative positive SOC points, [6..7] signed CC3 raw,
+ *                   [8] scale (0 unknown/not read yet, 1..4 = 0.1/1/10/100 mA), [9] DIO23 level.
+ *  0xB4 CURRENTS  : [2..3] CC3 userA, [4..7] CC3 raw counts (~29.56 nV each),
+ *                   [8] userA unit 1..4 (0 unknown), [9..10] shunt uOhm,
+ *                   [11] cycles since DASTATUS5 was read (0xFF = not yet).
  *  0xB1 MODEL_CYC : slow page after 0xAB. [2..5] cycle count (binary32),
  *                   [6..9] capacity sum (binary32), [14..17] AFE cycle,
  *                   [18] cycle chart state, [19] bit 0 last step valid.
@@ -90,6 +93,12 @@ void BmsTelemetry_SetWatchdogActive(bool bActive);
  * @param[in] u32NowMs  Current scheduler millisecond timestamp.
  */
 void BmsTelemetry_SyncPowerMode(uint32_t u32NowMs);
+
+/**
+ * @brief BLE task, GAP link established: leave the low-power scheduler and
+ *        telemetry cadence at once instead of at the next 2 s wake.
+ */
+void BmsTelemetry_LinkUp(void);
 
 /**
  * @brief Scheduler task: drain AFE fault edges and persist logs after 60 s startup delay.

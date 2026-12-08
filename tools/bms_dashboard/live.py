@@ -37,11 +37,11 @@ class LivePanel(tk.Frame):
             [
                 "Stack voltage", "Cell delta (AFE)", "Cell sum (AFE)", "SOC", "Battery chart",
                 "Cycles",
-                "CC2 current", "CC1 · CC2 · CC3", "CC2 raw", "CC3 raw", "Partial cycles", "DIO23", "AFE sleep",
+                "Current (CC3)", "CC3 raw", "Partial cycles", "DIO23", "AFE sleep",
                 "AFE cycles",
             ],
             multiline=("Cell delta (AFE)", "Battery chart", "AFE sleep"),
-            mono=("Stack voltage", "Cell sum (AFE)", "SOC", "Cycles", "CC2 current", "CC1 · CC2 · CC3", "CC2 raw", "CC3 raw",
+            mono=("Stack voltage", "Cell sum (AFE)", "SOC", "Cycles", "Current (CC3)", "CC3 raw",
                   "Partial cycles", "AFE cycles"),
         )
 
@@ -212,7 +212,7 @@ class LivePanel(tk.Frame):
         elif kind == 0xA7:
             self.pack_values.set("AFE cycles", str(s["cycles"]))
             if int.from_bytes(raw[14:16], "little", signed=True) != -32768:  # current in every set (~2 s)
-                self.pack_values.set("CC2 current", s["cc2_display"])
+                self.pack_values.set("Current (CC3)", s["current_display"])
             ms = s["uptime_ms"]
             if self.uptime_seconds_sample is not None:
                 # A7 milliseconds wrap after 49.7 days. A3 supplies full uptime seconds.
@@ -230,13 +230,13 @@ class LivePanel(tk.Frame):
             self.usage_seconds = s["usage_seconds"]
             self._show_usage()
         elif kind == 0xB3:
-            self.pack_values.set("CC2 current", s["cc2_display"])
+            if "current_display" in s:
+                self.pack_values.set("Current (CC3)", s["current_display"])
             self.pack_values.set("DIO23", s["dio23"])
         elif kind == 0xB4:
-            filters, cc2_raw, cc3_raw = s["currents_lines"]
-            self.pack_values.set("CC1 · CC2 · CC3", filters)
-            self.pack_values.set("CC2 raw", cc2_raw)
-            self.pack_values.set("CC3 raw", cc3_raw)
+            if "current_display" in s:
+                self.pack_values.set("Current (CC3)", s["current_display"])
+            self.pack_values.set("CC3 raw", s["cc3_raw"])
         elif kind == 0xAA:
             self.temperature.set("Thermistors", s["thermistors"])
         elif kind == 0xB1:

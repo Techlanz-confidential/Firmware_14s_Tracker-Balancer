@@ -287,6 +287,8 @@ class Dashboard:
         self.reg2_on.pack(side="left", padx=(0, 6))
         self.reg2_off = self._button(buttons, "Switch off", lambda: self.request_reg2(False))
         self.reg2_off.pack(side="left")
+        self.find_button = self._button(buttons, "Find my battery", self.find_battery)
+        self.find_button.pack(side="left", padx=(6, 0))
 
         board = Card(bottom, "Board configuration")
         board.grid(row=0, column=1, sticky="nsew", padx=8)
@@ -333,7 +335,7 @@ class Dashboard:
 
     def _set_controls(self) -> None:
         state = "normal" if self.connected else "disabled"
-        for button in (self.reg2_on, self.reg2_off, self.reset_cycles, *self.mos_buttons):
+        for button in (self.reg2_on, self.reg2_off, self.find_button, self.reset_cycles, *self.mos_buttons):
             button.configure(state=state)
         self.connect_button.configure(text="Disconnect" if self.connected else "Connect")
 
@@ -395,6 +397,8 @@ class Dashboard:
             soc = "SOC —" if summary.soc is None else f"SOC {summary.soc}%"
             flag = "  FAULT" if summary.fault else ""
             text += f"  ·  {soc}  {summary.stack_v:.2f} V{flag}"
+            if summary.build is not None:
+                text += f"  ·  {p.BUILD_VARIANTS.get(summary.build, f'build {summary.build}')}"
         known = address in self.scan_by_address
         self.scan_by_address[address] = text
         now = time.monotonic()
@@ -679,6 +683,21 @@ class Dashboard:
             return
         self.note(f"REG2 {verb} requested")
         self.later(self.link.send(p.reg2_command(on)), self._reg2_done)
+
+    def find_battery(self) -> None:
+        """0x1D 01: the board switches REG2 on and sounds the buzzer for 10 s (no confirmation needed)."""
+        self.note("Find my battery requested")
+
+        def done(result: Future) -> None:
+            try:
+                ack = result.result()
+            except Exception as exc:
+                self.note(f"Find my battery not delivered: {exc}")
+                return
+            self.note("Find my battery: REG2 on and buzzer for 10 s" if ack.ok
+                      else f"Find my battery refused: {p.ACK_RESULTS.get(ack.result, ack.result)}")
+
+        self.later(self.link.send(p.find_command(True)), done)
 
     def _reg2_done(self, done: Future) -> None:
         try:

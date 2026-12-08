@@ -5,6 +5,7 @@
     python tools/bms_compact_cli.py --read-thresholds
     python tools/bms_compact_cli.py --set 0 4250         # field id, value (see FIELDS)
     python tools/bms_compact_cli.py --defaults
+    python tools/bms_compact_cli.py --find               # find my battery: REG2 + buzzer, 10 s
 
 Needs: pip install bleak
 """
@@ -33,7 +34,7 @@ RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range", 4: "N
            6: "disabled in this build", 7: "refused: the BMS is not in Standby"}
 
 
-def cc2_text(current_ma):
+def current_text(current_ma):
     """Pack current, + charging: amps from 1 A up, else mA."""
     return f"{current_ma / 1000:+.2f} A" if abs(current_ma) >= 1000 else f"{current_ma:+g} mA"
 
@@ -42,15 +43,10 @@ def cc2_text(current_ma):
 CC_COUNT_NV = 1.24 / (5 * 2**23) * 1e9  # ~29.56 nV
 
 
-def currents_text(state):
-    """One line per CC filter for 0xB4: userA value, and the raw counts as shunt voltage and amps."""
-    def amps(ma):
-        return "—" if ma is None else cc2_text(ma)
+def cc3_raw_text(state):
+    """0xB4 raw CC3 counts as shunt voltage and amps (no AFE gain applied)."""
     shunt = state["shunt_uohm"] or 1
-    return (f"CC1 {amps(state['cc1_ma'])} · CC2 {amps(state['cc2_ma'])} · CC3 {amps(state['cc3_ma'])}",
-            f"CC2 {state['cc2_counts']:+d} counts = {state['cc2_shunt_uv']:+.1f} µV = "
-            f"{state['cc2_counts_ma'] / 1000:+.2f} A at {shunt} µΩ",
-            f"CC3 {state['cc3_counts']:+d} counts = {state['cc3_shunt_uv']:+.1f} µV = "
+    return (f"{state['cc3_counts']:+d} counts = {state['cc3_shunt_uv']:+.1f} µV = "
             f"{state['cc3_counts_ma'] / 1000:+.2f} A at {shunt} µΩ")
 
 
@@ -75,27 +71,27 @@ def decode(frame, state):
     if kind == 0xB3:
         gained, raw, unit, high = struct.unpack_from("<IhBB", frame, 2)
         current = raw * (0.1, 1, 10, 100)[unit - 1] if 1 <= unit <= 4 else None
-        # CC2 Current: + charging; 10 mA userA after configuration (+-327 A, TRM Table 4-3).
-        display = cc2_text(current) if current is not None else f"{raw} counts (scale unknown)"
-        state.update(soc_gained_pct=gained, cc2_ma=current, cc2_display=display, dio23=dio23_text(bool(high)))
-        return f"SOC gained {gained}% | CC2 {display} | DIO23 {state['dio23']}"
+        # CC3 Current: + charging; 10 mA userA after configuration (+-327 A, TRM Table 4-3).
+        state.update(soc_gained_pct=gained, dio23=dio23_text(bool(high)))
+        if current is not None:
+            state.update(cc3_ma=current, current_display=current_text(current))
+        display = state["current_display"] if current is not None else "not read yet"
+        return f"SOC gained {gained}% | CC3 {display} | DIO23 {state['dio23']}"
     if kind == 0xB4:
-        # Current diagnostics: CC1/CC3 (DASTATUS5) and CC2 (0x3A) in userA, raw CC2/CC3 counts.
-        cc1, cc3, cc2, cc2_counts, cc3_counts, unit, shunt, age = struct.unpack_from("<hhhiiBHB", frame, 2)
+        # Pack current: CC3 (DASTATUS5) in userA and its raw counts.
+        cc3, cc3_counts, unit, shunt, age = struct.unpack_from("<hiBHB", frame, 2)
         scale = (0.1, 1, 10, 100)[unit - 1] if 1 <= unit <= 4 else None
-        ma = (lambda v: None if scale is None else v * scale)
-        uv2, uv3 = cc2_counts * CC_COUNT_NV / 1000, cc3_counts * CC_COUNT_NV / 1000
+        uv3 = cc3_counts * CC_COUNT_NV / 1000
         divisor = shunt or 1  # uV / uOhm = A
-        state.update(cc1_ma=ma(cc1), cc3_ma=ma(cc3), cc2_ma=ma(cc2), cc2_counts=cc2_counts, cc3_counts=cc3_counts,
-                     cc2_shunt_uv=uv2, cc3_shunt_uv=uv3, cc2_counts_ma=uv2 / divisor * 1000,
-                     cc3_counts_ma=uv3 / divisor * 1000, shunt_uohm=shunt, currents_age=None if age == 0xFF else age)
-        if scale is not None:
-            state["cc2_display"] = cc2_text(state["cc2_ma"])
+        state.update(cc3_counts=cc3_counts, cc3_shunt_uv=uv3, cc3_counts_ma=uv3 / divisor * 1000,
+                     shunt_uohm=shunt, currents_age=None if age == 0xFF else age)
         if age == 0xFF:
-            state["currents_lines"] = ("CC1/CC3 not read yet", "—", "—")
-            return "Currents: DASTATUS5 not read yet"
-        state["currents_lines"] = currents_text(state)
-        return " | ".join(state["currents_lines"])
+            state["cc3_raw"] = "not read yet"
+            return "CC3: DASTATUS5 not read yet"
+        if scale is not None:
+            state.update(cc3_ma=cc3 * scale, current_display=current_text(cc3 * scale))
+        state["cc3_raw"] = cc3_raw_text(state)
+        return f"CC3 {state.get('current_display', '—')} | {state['cc3_raw']}"
     if kind == 0xB1:
         # MATLAB V003 cycle_count chart: count, capacity sum (+0.25 per SOC % change, a cycle at 50).
         count, capacity, cycle, chart, flags = struct.unpack_from("<ff4xIBB", frame, 2)
@@ -168,12 +164,12 @@ def decode(frame, state):
         last = f"0x{reason:02X}" if drops else "none"
         return f"Disconnects {drops}, last reason {last} | reset register 0x{reset:08X}"
     if kind == 0xA7:
-        # [14..15]: pack current (CC2), signed 10 mA, + charging; 0x8000 = not measured (every ~2 s set).
+        # [14..15]: pack current (CC3), signed 10 mA, + charging; 0x8000 = not measured (every ~2 s set).
         ms, cycles, current10, refused = struct.unpack_from("<II4xhI", frame, 2)
         state.update(uptime_ms=ms, cycles=cycles, notify_failures=refused)
         if current10 != -32768:
-            state.update(cc2_ma=current10 * 10, cc2_display=cc2_text(current10 * 10))
-        current = state["cc2_display"] if current10 != -32768 else "not measured yet"
+            state.update(cc3_ma=current10 * 10, current_display=current_text(current10 * 10))
+        current = state["current_display"] if current10 != -32768 else "not measured yet"
         return (f"MCU {ms} ms | completed AFE cycles {cycles} | current {current}"
                 f" | notification failures {refused}")
     if kind == 0xA1:
@@ -239,6 +235,7 @@ async def main():
     ap.add_argument("--read-thresholds", action="store_true")
     ap.add_argument("--set", nargs=2, type=int, metavar=("FIELD_ID", "VALUE"))
     ap.add_argument("--defaults", action="store_true")
+    ap.add_argument("--find", action="store_true", help="find my battery: REG2 on + buzzer for 10 s (0x1D)")
     ap.add_argument("--seconds", type=float, default=0, help="stop after this long (0 = until Ctrl+C)")
     args = ap.parse_args()
 
@@ -283,6 +280,9 @@ async def main():
             await send_command(bytes([0x11, fid]) + struct.pack("<h" if value < 0 else "<H", value))
         if args.defaults:
             await send_command(bytes([0x12, 0, 0, 0]))
+        if args.find:
+            await send_command(bytes([0x1D, 1, 0, 0]))
+            print("Find my battery: REG2 on and buzzer for 10 s.", flush=True)
         if args.set or args.defaults:
             print("Staged. The board applies it in Configuration confirmation (Standby only, about 3 s); "
                   "stay connected and watch the thresholds frame.", flush=True)

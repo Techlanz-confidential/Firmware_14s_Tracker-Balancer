@@ -44,6 +44,11 @@ uint32_t BmsModels_TotalCycles(void);
  *  battery state output 11 or 12). Reads the generated chart's output only. */
 bool BmsChart_InSleep(void);
 
+/** @brief Core SWI: the state chart's passive balancing input (pas_bal_en). True
+ *  while Standby levelling runs, which keeps the chart in Standby (no Sleep).
+ *  One-byte write, read by the chart step in the same SWI. */
+void BmsChart_SetPassiveBalancing(bool active);
+
 /** @param periodTicks 10 ms ticks between readings (10 awake, 500 in low power). */
 void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, uint32_t periodTicks, bool connected,
                     uint16_t buttonSeconds, BmsModel_Result *result);

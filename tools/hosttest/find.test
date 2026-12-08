@@ -1,0 +1,71 @@
+/* Find-my-battery window (6_SOC_Indicator/bms_find.c), built with BMS_SOC_DISPLAY_UART=0. */
+#include <assert.h>
+#include <stdio.h>
+#include "6_SOC_Indicator/bms_find.h"
+#include "6_SOC_Indicator/bms_buzzer.h"
+#include "2_AFE_Layer/bq76952_sm.h"
+
+static BmsAfe_Reg2Live rail = BMS_AFE_REG2_LIVE_OFF; /* what the AFE reports */
+static int reg2On, reg2Off, starts, stops;
+
+void BmsAfe_RequestReg2(bool on) { if (on) reg2On++; else reg2Off++; }
+BmsAfe_Reg2Live BmsAfe_Reg2State(void) { return rail; }
+void BmsBuzzer_Start(void) { starts++; }
+void BmsBuzzer_Stop(void) { stops++; }
+
+int main(void)
+{
+    uint32_t t = 1000u;
+
+    /* Idle: servicing does nothing. */
+    BmsFind_Service(t);
+    assert(!BmsFind_Active() && reg2On == 0 && starts == 0 && BmsFind_LastSource() == 0);
+
+    /* A connection from Sleep: REG2 requested, buzzer waits for the rail. */
+    BmsFind_Start(BMS_FIND_SRC_CONNECT, t);
+    assert(BmsFind_Active() && reg2On == 1 && BmsFind_LastSource() == BMS_FIND_SRC_CONNECT);
+    BmsFind_Service(t += 200u);
+    assert(starts == 0);                          /* REG2 not on yet: never drive the buzzer */
+    rail = BMS_AFE_REG2_LIVE_ON;
+    BmsFind_Service(t += 200u);
+    assert(starts == 1);
+    BmsFind_Service(t += 200u);
+    assert(starts == 1);                          /* started once */
+
+    /* REG2 drops (AFE reset): buzzer stops, and starts again when REG2 is back. */
+    rail = BMS_AFE_REG2_LIVE_UNKNOWN;
+    BmsFind_Service(t += 200u);
+    assert(stops == 1);
+    rail = BMS_AFE_REG2_LIVE_ON;
+    BmsFind_Service(t += 200u);
+    assert(starts == 2);
+
+    /* The window ends 10 s after the start: buzzer off, REG2 released. */
+    BmsFind_Service(1000u + BMS_FIND_WINDOW_MS - 1u);
+    assert(BmsFind_Active());
+    BmsFind_Service(1000u + BMS_FIND_WINDOW_MS);
+    assert(!BmsFind_Active() && stops == 2 && reg2Off == 1);
+
+    /* Command start, restart extends the window, command stop ends it at once. */
+    t = 50000u;
+    BmsFind_Start(BMS_FIND_SRC_COMMAND, t);
+    BmsFind_Service(t + 100u);
+    assert(starts == 3 && BmsFind_LastSource() == BMS_FIND_SRC_COMMAND);
+    BmsFind_Start(BMS_FIND_SRC_COMMAND, t + 8000u);  /* again before the end */
+    BmsFind_Service(t + 12000u);
+    assert(BmsFind_Active());                       /* 10 s from the restart, not the first start */
+    BmsFind_Stop(t + 12100u);
+    assert(!BmsFind_Active() && stops == 3 && reg2Off == 2);
+    BmsFind_Stop(t + 12200u);                       /* stopping twice is harmless */
+    assert(stops == 3);
+
+    /* Uptime wrap inside a window. */
+    BmsFind_Start(BMS_FIND_SRC_COMMAND, 0xFFFFF000u);
+    BmsFind_Service(0x00000100u);
+    assert(BmsFind_Active());
+    BmsFind_Service(0xFFFFF000u + BMS_FIND_WINDOW_MS);
+    assert(!BmsFind_Active());
+
+    printf("Find-my-battery window tests passed\n");
+    return 0;
+}

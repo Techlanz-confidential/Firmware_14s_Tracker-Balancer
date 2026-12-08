@@ -399,7 +399,7 @@ static void cellsReady(BmsAfe_Reading *sample, uint32_t tick)
     if (mode("storage")) {
         sample->model.sampleValid = true;
         sample->storageActive = true;
-        BmsAfe_RequestBalance(balWrites >= 2 ? 0 : 0x4001);
+        BmsAfe_RequestBalance(0x4001); /* the core keeps asking; the driver decides */
     }
     cellTick = tick;
     sample->model.steps = ++cellBursts;
@@ -528,13 +528,19 @@ int main(int argc, char **argv)
             if (BmsAfe_Step(tick, cellsReady)) {
                 const BmsAfe_Reading *r = BmsAfe_Latest();
                 if (mode("storage")) {
-                    BmsAfe_SetLowPower(true);
 #if BMS_PASSIVE_BALANCER_ENABLED
-                    if (balWrites == 3) {
-                        assert(memory[0x83] == 0 && memory[0x84] == 0);
+                    /* Awake: the mask is written (host balancing, AFE NORMAL mode, CB_SLEEP off). */
+                    if (balWrites == 1) {
+                        assert(memory[0x83] == 1 && memory[0x84] == 0x40 && !BmsAfe_LowPower());
+                        assert(memory[0x9335] == 0x00u);
+                        BmsAfe_SetLowPower(true);
+                    }
+                    /* Low power: balancing stops at once even though the core still asks. */
+                    if (balWrites == 2) {
+                        assert(memory[0x83] == 0 && memory[0x84] == 0 && BmsAfe_LowPower());
                         return 0;
                     }
-                    if (balWrites) assert(memory[0x83] == 1 && memory[0x84] == 0x40);
+                    assert(balWrites < 2);
 #else
                     if (r->cycles >= 4u) {
                         assert(balWrites == 0 && memory[0x83] == 0 && memory[0x84] == 0);
@@ -598,7 +604,7 @@ int main(int argc, char **argv)
                         float cc = 7.5684F * 1000.0F / (float)BMS_AFE_SHUNT_UOHM;
                         float cap = cc * 298261.6178F;
                         assert(memcmp(memory + 0x91A8, &cc, 4) == 0 && memcmp(memory + 0x91AC, &cap, 4) == 0);
-                        assert(memory[0x9303] == 0x12 && r->cc2Unit == 3);
+                        assert(memory[0x9303] == 0x12 && r->currentUnit == 3);
                     }
                     if (mode("por") || mode("mismatch")) assert(configEntries == 2 && injected);
                     if (mode("stuck")) assert(opens == 2 && clocks >= 9);
@@ -610,8 +616,7 @@ int main(int argc, char **argv)
                     assert(r->afeMaxCellMv == 3745 && r->afeMinCellMv == 3730);
                     /* Same block: CC1/CC3 currents and the raw CC2/CC3 counts. */
                     assert(r->currentsCycle == r->cellStatsCycle);
-                    assert(r->cc3Current == -2801 && r->cc1Current == -2795);
-                    assert(r->cc2Counts == -105000 && r->cc3Counts == -104900);
+                    assert(r->cc3Current == -2801 && r->cc3Counts == -104900);
                     assert(r->afeCellSumMv == (mode("sealed") ? 523490u : 52349u));
                     /* Shared bus: waits and lost arbitrations are not failures. */
                     if (mode("busy")) assert(busyChecks > transfers && opens == 1 && r->readsFailed == 0);
