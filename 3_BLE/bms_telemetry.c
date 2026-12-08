@@ -682,7 +682,9 @@ static void BmsTlm_ApplyName(void)
     }
 
     (void)memset(attDeviceName, 0, GAP_DEVICE_NAME_LEN); /* SysConfig's GAP name buffer, zero padded */
+    
     (void)memcpy(attDeviceName, name, length);
+    
     (void)GGS_SetParameter(GGS_DEVICE_NAME_ATT, GAP_DEVICE_NAME_LEN, attDeviceName); /* GAP Device Name */
     BmsAdv_SetName(name);                                                            /* scan response  */
 }

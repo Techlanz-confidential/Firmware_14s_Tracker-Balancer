@@ -534,10 +534,14 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     /* Copy instantaneous diagnostics (unfiltered mean, median input, V003 derivative/voltage). */
     result->meanV = mean;
     result->socInputV = filtered;
+    
     result->chartSlope = rtVxx_asw_filtered_voltage_deri;
+    
     result->chartVoltage100uV = (uint16_t)(rtVxx_asw_filtered_voltage * 10000.0F + 0.5F);
+    
     previousState = rtVnx_asw_batt_stt;
     /* Step V002 Stateflow chart (reads rtVxx_asw_filtered_voltage & rtVxx_asw_filtered_voltage_deri). */
+   
     BmsChart_Step(minMv, maxMv, connected, buttonSeconds);
     if (bGuarded == true)
     {
@@ -586,10 +590,13 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     }
     /* Publish estimator state, battery chart state, and saturated total cycle count. */
     result->estimatorState = rtVnx_asw_soc_est_state; /* generated estimator state      */
+   
     result->batteryState = rtVnx_asw_batt_stt;        /* generated chart state (0..12)  */
     uint32_t completed = rtVxx_asw_cycle_count >= 1.0F ? (uint32_t)rtVxx_asw_cycle_count - 1u : 0u;
+   
     totalCycles = completed > UINT32_MAX - cycleBase ? UINT32_MAX : cycleBase + completed;
     result->cycleCount = (float)totalCycles;
+   
     result->capacitySum = rtDW_l.Vxx_asw_capacity_sum; /* progress toward the next one  */
     result->cycleChartState = rtDW_l.is_c1_asw_batt_soc_vol_based_es;
 }
