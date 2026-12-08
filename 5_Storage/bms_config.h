@@ -44,6 +44,10 @@ extern "C"
 #define BMS_CFG_SHUNT_CAL_ENABLE (0) /* no shunt on this board: shunt/current calibration read-only */
 #endif
 
+#ifndef BMS_CFG_REQUIRE_SW1_CONFIRM
+#define BMS_CFG_REQUIRE_SW1_CONFIRM (0) /* 0: submit commits directly; 1: require 3 s SW1 hold */
+#endif
+
 #define BMS_CFG_VERSION        (2u)
 #define BMS_CFG_CELLS          (14u)
 #define BMS_CFG_NTCS           (6u)

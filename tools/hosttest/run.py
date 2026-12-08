@@ -67,7 +67,13 @@ with tempfile.TemporaryDirectory() as tmp:
                     "-x", "c", str(here / "config.test"), str(root / "5_Storage/bms_config.c"),
                     str(root / "5_Storage/bms_thresholds.c"), "-o", str(config)], check=True)
     subprocess.run([config], check=True)
-    print("Configuration record staging, SW1 confirmation, ranges and NV slot tests passed")
+    config_sw1 = Path(tmp) / "config_sw1.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DBMS_CFG_REQUIRE_SW1_CONFIRM=1",
+                    "-I", str(here), "-I", str(root), "-x", "c", str(here / "config.test"),
+                    str(root / "5_Storage/bms_config.c"), str(root / "5_Storage/bms_thresholds.c"),
+                    "-o", str(config_sw1)], check=True)
+    subprocess.run([config_sw1], check=True)
+    print("Configuration record staging, direct/SW1 confirmation, ranges and NV slot tests passed")
     core = Path(tmp) / "core.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here), "-I", str(root),
                     "-x", "c", str(here / "core.test"), str(root / "2_AFE_Layer/bms_core.c"),

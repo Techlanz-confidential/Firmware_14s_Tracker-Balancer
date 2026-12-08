@@ -202,7 +202,7 @@ class ConfigPanel(ttk.Frame):
         payload = p.config_submit() if submit else p.config_discard()
         def acknowledged(_):
             if submit:
-                self.note.set("Release SW1, then hold it for 3 seconds within the 12-second confirmation window.")
+                self.note.set("Submitting configuration changes to the board…")
                 self._poll_status()
             else:
                 self.read(False, "Changes discarded. Live configuration read back.")
@@ -215,7 +215,7 @@ class ConfigPanel(ttk.Frame):
     def _wait_confirm(self, status):
         self.status = status
         if status.state == 2:
-            self.note.set(f"Release SW1, then hold for 3 seconds. {status.seconds_left} s remaining.")
-            self.poll = self.after(800, self._poll_status)
+            self.note.set(f"Waiting for board save (or hold SW1 3 s if required). {status.seconds_left} s remaining.")
+            self.poll = self.after(400, self._poll_status)
         else:
             self.read(False, f"Board result: {p.CFG_RESULTS.get(status.result, 'unknown')}. Live values read back.")
