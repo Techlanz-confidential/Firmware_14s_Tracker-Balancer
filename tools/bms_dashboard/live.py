@@ -46,7 +46,7 @@ class LivePanel(tk.Frame):
         )
 
         board = Card(self, "Board telemetry")
-        board.grid(row=0, column=1, rowspan=3, sticky="nsew", padx=(4, 10), pady=(10, 4))
+        board.grid(row=0, column=1, sticky="nsew", padx=(4, 10), pady=(10, 4))
         self.board = KeyValues(
             board.body,
             [
@@ -66,8 +66,11 @@ class LivePanel(tk.Frame):
         self.sync_clock_button = self._button(clock_row, "Sync to this PC", lambda: self.request_clock(True))
         self.sync_clock_button.pack(side="left")
 
-        cells = Card(self, "Cell voltages")
-        cells.grid(row=1, column=0, sticky="nsew", padx=(10, 4), pady=4)
+        # Cells and temperatures have their own page (the app adds cells_page as a tab): the Pack card is tall.
+        self.cells_page = tk.Frame(parent, bg=COLORS["bg"])
+        self.cells_page.columnconfigure(0, weight=1)
+        cells = Card(self.cells_page, "Cell voltages")
+        cells.grid(row=0, column=0, sticky="new", padx=10, pady=(10, 4))
         self.cell_values = []
         self._cell_cache = [None] * 14
         for i in range(14):
@@ -86,8 +89,8 @@ class LivePanel(tk.Frame):
         self.colors = COLORS
         self.stale = False
 
-        temp = Card(self, "Temperatures")
-        temp.grid(row=2, column=0, sticky="ew", padx=(10, 4), pady=4)
+        temp = Card(self.cells_page, "Temperatures")
+        temp.grid(row=1, column=0, sticky="new", padx=10, pady=4)
         self.temperature = KeyValues(
             temp.body,
             ["AFE die", "Thermistors"],

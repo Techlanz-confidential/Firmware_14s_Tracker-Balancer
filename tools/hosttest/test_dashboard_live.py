@@ -74,6 +74,18 @@ def main():
         assert row["raw_hex"] == cycles.hex() and row["uptime_ms"] == "1000"
         assert row["matlab_cycle_count"] == "3.0"
         assert row["matlab_capacity_sum"] == "12.5" and row["matlab_cycle_state"] == "1"
+        # Cells and every current come first, right after time and frame type.
+        header = next(csv.reader(io.StringIO(output.getvalue())))
+        assert header[5:22] == ["stack_mv", *(f"cell_{n}_mv" for n in range(1, 15)), "cc2_ma", "cc3_ma"]
+        currents = struct.pack("<BBhhhiiBHB", 0xB4, 7, -2795, -2801, -2800, -105000, -104900, 3, 110, 1)
+        panel.receive(currents)
+        capture.write("board", "notification", capture.snapshot(panel, []), frame=p.decode(currents))
+        row = list(csv.DictReader(io.StringIO(output.getvalue())))[-1]
+        assert row["frame_type"] == "0xB4" and row["cell_1_mv"] == "3701" and row["stack_mv"] == "52190"
+        assert (row["cc1_ma"], row["cc2_ma"], row["cc3_ma"]) == ("-27950", "-28000", "-28010")
+        assert (row["cc2_counts"], row["cc3_counts"], row["shunt_uohm"]) == ("-105000", "-104900", "110")
+        assert round(float(row["cc2_shunt_uv"]), 1) == -3104.2 and round(float(row["cc2_counts_ma"])) == -28220
+        assert round(float(row["cc3_counts_ma"])) == -28193 and row["currents_age"] == "1"
         # 0xAF, firmware layout: max, min (int16 mV), delta (uint16 mV), sum (uint32 mV), cycle, flags.
         stats = struct.pack("<BBhhHIIB3x", 0xAF, 0, 3745, 3730, 15, 52349, 140, 0x03)
         assert len(stats) == 20

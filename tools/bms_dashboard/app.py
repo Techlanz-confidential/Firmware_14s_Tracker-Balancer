@@ -229,7 +229,9 @@ class Dashboard:
         grid = tk.Frame(self.tabs, bg=COLORS["bg"])
         self.configuration = ConfigPanel(self.tabs, self.link, self.later, self.log_event)
         self.protection = ProtectionPanel(self.tabs, self.link, self.later, self.log_event)
-        for panel, title in ((self.live, "Live telemetry"), (grid, "Faults and recovery"),
+        self.faults_page = grid
+        for panel, title in ((self.live, "Live telemetry"), (self.live.cells_page, "Cells and temperatures"),
+                             (grid, "Faults and recovery"),
                              (self.configuration, "Configuration"), (self.protection, "Protection thresholds")):
             self.tabs.add(panel, text=title)
         self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
@@ -442,7 +444,7 @@ class Dashboard:
             self._tab_changed()
 
     def _tab_changed(self, event=None):
-        if self.connected and self.needs_history and self.tabs.index("current") == 1:
+        if self.connected and self.needs_history and self.tabs.select() == str(self.faults_page):
             self.read_log_all()
 
     def frame(self, frame: p.Frame) -> None:

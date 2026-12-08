@@ -266,7 +266,12 @@ def test_dashboard_view():
         assert str(view.live.read_clock_button.cget("state")) == "normal"
         assert view.board.get("Settings on the AFE") == "applied, verified"
         assert not any(cmd[0] == p.CMD_FAULT_LOG for cmd in link.sent)
-        view.tabs.select(1)
+        view.tabs.select(1)  # the cells page does not ask for the fault log
+        view._tab_changed()
+        view.pump()
+        assert not any(cmd[0] == p.CMD_FAULT_LOG for cmd in link.sent)
+        assert view.tabs.tab(1, "text") == "Cells and temperatures"
+        view.tabs.select(view.faults_page)
         view._tab_changed()
         view.pump()
         rows = [view.log_table.item(item, "values") for item in view.log_table.get_children()]
