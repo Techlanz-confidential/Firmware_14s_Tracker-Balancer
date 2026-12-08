@@ -293,13 +293,13 @@ class BmsLink:
         async with self._command_lock:
             self._check_client(client)
             if field is not None:
-                if not 0 <= field < len(p.THRESHOLD_FIELDS):
+                if not 0 <= field < len(p.ALL_THRESHOLD_FIELDS):
                     raise ValueError("Unknown threshold")
                 fmt = "<h" if 7 <= field <= 10 else "<H"
                 payload = bytes((0x11, field)) + struct.pack(fmt, value)
                 self._accepted(await self._send_locked(payload))
             _, data = await self._read_pages(client, p.command(p.CMD_READ_THRESHOLDS), 2)
-            values = dict(zip(p.THRESHOLD_FIELDS, struct.unpack_from("<7H4hH", data)))
-            if field is not None and values[p.THRESHOLD_FIELDS[field]] != value:
+            values = p.decode_thresholds(data)
+            if field is not None and values.get(p.ALL_THRESHOLD_FIELDS[field]) != value:
                 raise CommandError("Saved threshold differs from the board readback")
             return values

@@ -18,6 +18,9 @@ PROTOCOL = 5
 # Commands (bms_telemetry.h). Each is four bytes; the ACK frame 0xA6 answers it.
 THRESHOLD_FIELDS = ("covTripMv", "covClearMv", "cuvTripMv", "cuvClearMv", "covDelayMs", "cuvDelayMs",
                     "fullChargeMv", "otTripDc", "otClearDc", "utTripDc", "utClearDc", "cellMap")
+CURRENT_THRESHOLD_FIELDS = ("occTrip10mA", "occDelayMs", "ocd1Trip10mA", "ocd1DelayMs",
+                            "ocd2Trip10mA", "ocd2DelayMs")
+ALL_THRESHOLD_FIELDS = THRESHOLD_FIELDS + CURRENT_THRESHOLD_FIELDS
 CMD_READ_THRESHOLDS = 0x10
 CMD_REG2 = 0x15
 CMD_FAULT_LOG = 0x16
@@ -76,7 +79,8 @@ AFE_ERRORS = {0: "none", 1: "NACK", 2: "timeout", 3: "bus error", 4: "wrong devi
 THRESHOLD_SOURCES = {0: "none", 1: "NVM", 2: "defaults", 3: "defaults (NOT stored)"}
 
 # AFE fault map, production bit numbering (bq76952_sm.c Afe_UpdateFaultMap).
-FAULT_BITS = {0: "Cell overvoltage", 1: "Cell undervoltage", 8: "AFE die overtemperature",
+FAULT_BITS = {0: "Cell overvoltage", 1: "Cell undervoltage", 2: "Charge overcurrent",
+              3: "Discharge overcurrent", 8: "AFE die overtemperature",
               9: "AFE host watchdog", 10: "VREF fault", 11: "VSS fault",
               12: "Thermistor protection", 13: "Open-wire indication", 14: "AFE sealed",
               15: "AFE power-on reset", 28: "Permanent failure", 31: "I2C driver reopened"}
@@ -207,6 +211,17 @@ def clock_epoch(ack: Ack) -> int:
     if len(ack.extra) < 8:
         raise ValueError("clock acknowledgement is missing the time")
     return struct.unpack_from("<Q", ack.extra)[0]
+
+
+def decode_thresholds(data: bytes) -> dict[str, int]:
+    """Decode concatenated 0xA4[2..19] + 0xA5[2..19] payloads (12 voltage or 18 current fields)."""
+    if len(data) < 36:
+        raise ValueError("threshold payload must be 36 bytes (0xA4 + 0xA5)")
+    values = dict(zip(THRESHOLD_FIELDS, struct.unpack_from("<7H4hH", data, 0)))
+    extra = struct.unpack_from("<6H", data, 24)
+    if any(extra):
+        values.update(zip(CURRENT_THRESHOLD_FIELDS, extra))
+    return values
 
 
 # ----------------------------------------------------------------------------- frames
