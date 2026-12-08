@@ -5,24 +5,26 @@
 #include "ti/common/nv/nvintf.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 
-static uint8_t records[4][30], present[4];
-static unsigned writes, tearAt = 30;
+static uint8_t records[4][42], present[4], storedLen[4];
+static unsigned writes, tearAt = 42;
 static int readFault = -1;
 int osal_snv_read(unsigned id, osalSnvLen_t length, void *out)
 {
     unsigned slot = id - BLE_NVID_CUST_START;
-    assert(slot < 4 && slot != 1 && length == 30);
+    assert(slot < 4 && slot != 1 && (length == 30 || length == 42));
     if ((int)slot == readFault) return 1;
     if (!present[slot]) return NVINTF_NOTFOUND;
+    if (storedLen[slot] && length > storedLen[slot]) return 4; /* NVINTF_BADLENGTH on shorter legacy slot */
     memcpy(out, records[slot], length);
     return SUCCESS;
 }
 int osal_snv_write(unsigned id, osalSnvLen_t length, void *data)
 {
     unsigned slot = id - BLE_NVID_CUST_START;
-    assert(slot >= 2 && slot < 4 && length == 30);
+    assert(slot >= 2 && slot < 4 && length == 42);
     writes++;
     present[slot] = 1;
+    storedLen[slot] = 42;
     memcpy(records[slot], data, tearAt);
     return SUCCESS; /* Even a falsely successful partial write must be caught. */
 }
@@ -32,18 +34,19 @@ int main(void)
     uint16_t crc;
     unsigned cut;
     assert(BmsThresholds_Load(&a) == BMS_THRESHOLDS_FROM_DEFAULTS && writes == 0);
+    assert(a.occTrip10mA == 3500 && a.ocd1Trip10mA == 11000 && a.ocd2Trip10mA == 16500);
     assert(BmsThresholds_Save(&a) && writes == 1);
     assert(BmsThresholds_Save(&a) && writes == 1);
     b = a;
     b.fullChargeMv--;
-    for (cut = 0; cut < 30; cut++) {
-        memset(records[3], 0xA5, 30);
+    for (cut = 0; cut < 42; cut++) {
+        memset(records[3], 0xA5, 42);
         tearAt = cut;
         assert(!BmsThresholds_Save(&b));
         assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM);
         assert(loaded.fullChargeMv == a.fullChargeMv);
     }
-    tearAt = 30;
+    tearAt = 42;
     assert(BmsThresholds_Save(&b));
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.fullChargeMv == b.fullChargeMv);
     records[3][4] ^= 1;
@@ -54,14 +57,37 @@ int main(void)
     records[2][4] ^= 1;
     unsigned before = writes;
     assert(!BmsThresholds_Save(&b) && writes == before);
+    /* Current protection validation ranges and ordering. */
+    b = a; b.occTrip10mA = 499; assert(!BmsThresholds_Valid(&b));
+    b = a; b.ocd2Trip10mA = 10000; assert(!BmsThresholds_Valid(&b)); /* < ocd1Trip10mA */
+    b = a; b.ocd2DelayMs = 60; assert(!BmsThresholds_Valid(&b));    /* > ocd1DelayMs */
+    b = a; b.occTrip10mA = 4000; b.occDelayMs = 40;
+    present[2] = 1; present[3] = 0; storedLen[2] = 42;
+    records[2][0] = 3; records[2][1] = 0; records[2][2] = 0; records[2][3] = 0;
+    memcpy(records[2] + 4, &a, sizeof(a));
+    crc = BmsCrc16(records[2], 40);
+    memcpy(records[2] + 40, &crc, 2);
+    assert(BmsThresholds_Save(&b) && loaded.fullChargeMv == a.fullChargeMv);
+    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.occTrip10mA == 4000 && loaded.occDelayMs == 40);
+    /* Migrate legacy V2 30-byte slot cleanly (voltage defaults + current defaults). */
     memset(present, 0, sizeof(present));
-    present[0] = 1;
-    records[0][0] = 1;
-    records[0][2] = sizeof(a);
-    memcpy(records[0]+4, &a, sizeof(a));
-    crc = BmsThresholds_Crc(&a);
-    memcpy(records[0]+28, &crc, sizeof(crc));
+    present[2] = 1; storedLen[2] = 30;
+    records[2][0] = 2; records[2][1] = 0; records[2][2] = 7; records[2][3] = 0;
+    BmsThresholds v2vals = a; v2vals.fullChargeMv = 4180;
+    memcpy(records[2] + 4, &v2vals, 24);
+    crc = BmsCrc16(records[2], 28);
+    memcpy(records[2] + 28, &crc, 2);
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM);
-    assert(BmsThresholds_Save(&b) && present[2]);
+    assert(loaded.fullChargeMv == 4180 && loaded.occTrip10mA == 3500 && loaded.ocd2DelayMs == 7);
+    assert(BmsThresholds_Save(&loaded) && storedLen[3] == 42);
+    /* Migrate legacy V1 ID+0 30-byte record cleanly. */
+    memset(present, 0, sizeof(present));
+    present[0] = 1; storedLen[0] = 30;
+    records[0][0] = 1; records[0][1] = 0; records[0][2] = 24; records[0][3] = 0;
+    memcpy(records[0]+4, &a, 24);
+    crc = BmsCrc16(records[0]+4, 24);
+    memcpy(records[0]+28, &crc, sizeof(crc));
+    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.occTrip10mA == 3500);
+    assert(BmsThresholds_Save(&b) && present[2] && storedLen[2] == 42);
     return 0;
 }

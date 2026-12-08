@@ -5,9 +5,9 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 if __package__.startswith("tools."):
-    from ..bms_compact_cli import FIELDS, SIGNED
+    from ..bms_compact_cli import ALL_FIELDS, FIELDS, SIGNED
 else:
-    from bms_compact_cli import FIELDS, SIGNED
+    from bms_compact_cli import ALL_FIELDS, FIELDS, SIGNED
 
 LABELS = {
     "covTripMv": ("Cell overvoltage trip", "mV"),
@@ -22,6 +22,12 @@ LABELS = {
     "utTripDc": ("Undertemperature trip", "0.1 °C"),
     "utClearDc": ("Undertemperature recovery", "0.1 °C"),
     "cellMap": ("Populated cell channels", "bit mask"),
+    "occTrip10mA": ("Charge overcurrent (HW OCC) trip", "10 mA"),
+    "occDelayMs": ("Charge overcurrent (HW OCC) delay", "ms"),
+    "ocd1Trip10mA": ("Discharge overcurrent 1 (HW OCD1) trip", "10 mA"),
+    "ocd1DelayMs": ("Discharge overcurrent 1 (HW OCD1) delay", "ms"),
+    "ocd2Trip10mA": ("Discharge overcurrent 2 (HW OCD2) trip", "10 mA"),
+    "ocd2DelayMs": ("Discharge overcurrent 2 (HW OCD2) delay", "ms"),
 }
 
 
@@ -41,16 +47,16 @@ class ProtectionPanel(ttk.Frame):
         self.rowconfigure(0, weight=1)
 
         self.table = ttk.Treeview(self, columns=("field", "value", "unit"),
-                                  show="headings", selectmode="browse", height=12, style="Dark.Treeview")
-        for col, label, width in (("field", "Protection setting", 260), ("value", "Board value", 110),
+                                  show="headings", selectmode="browse", height=18, style="Dark.Treeview")
+        for col, label, width in (("field", "Protection setting", 280), ("value", "Board value", 130),
                                   ("unit", "Unit", 100)):
             self.table.heading(col, text=label)
             self.table.column(col, width=width, stretch=col == "field")
-        for field in FIELDS:
+        for field in ALL_FIELDS:
             label, unit = LABELS[field]
             self.table.insert("", "end", iid=field, values=(label, "—", unit))
         self.table.grid(row=0, column=0, sticky="nsew")
-        self.table.selection_set(FIELDS[0])
+        self.table.selection_set(ALL_FIELDS[0])
         self.table.bind("<<TreeviewSelect>>", lambda _: self._select())
 
         controls = ttk.Frame(self)
@@ -78,7 +84,7 @@ class ProtectionPanel(ttk.Frame):
 
     def _clear(self):
         self.values.clear()
-        for field in FIELDS:
+        for field in ALL_FIELDS:
             self.table.set(field, "value", "—")
         self._select()
 
@@ -88,11 +94,14 @@ class ProtectionPanel(ttk.Frame):
         self.entry.delete(0, tk.END)
         if selection and selection[0] in self.values:
             self.entry.insert(0, _display(selection[0], self.values[selection[0]]))
+        elif selection and self.values and not self.busy:
+            self.message.set("Current protections require a current-sense build.")
         self._controls()
 
     def _controls(self):
         ready = self.connected and not self.busy
-        editing = ready and bool(self.values) and bool(self.table.selection())
+        selection = self.table.selection()
+        editing = ready and bool(self.values) and bool(selection) and (selection[0] in self.values)
         self.read_button.configure(state="normal" if ready else "disabled")
         self.entry.configure(state="normal" if editing else "disabled")
         self.save_button.configure(state="normal" if editing else "disabled")
@@ -124,7 +133,7 @@ class ProtectionPanel(ttk.Frame):
             "The board validates this setting and writes it directly to NVM. No SW1 confirmation is required.",
             parent=self)
         if confirmed and self.connected and self.session == session and not self.busy:
-            self._fetch(self.link.save_threshold(FIELDS.index(field), value), (field, value))
+            self._fetch(self.link.save_threshold(ALL_FIELDS.index(field), value), (field, value))
 
     def _fetch(self, future, expected=None):
         session = self.session
@@ -143,8 +152,8 @@ class ProtectionPanel(ttk.Frame):
                 self.values = dict(values)
                 if self.on_record:
                     self.on_record("thresholds", self.values)
-                for field in FIELDS:
-                    self.table.set(field, "value", _display(field, values[field]))
+                for field in ALL_FIELDS:
+                    self.table.set(field, "value", _display(field, values[field]) if field in values else "N/A (voltage)")
                 self._select()
                 if expected and values[expected[0]] != expected[1]:
                     self.message.set("Readback differs from the requested value. The table shows the board values.")
