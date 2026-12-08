@@ -1553,14 +1553,18 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
 
             return true;
         case 4u:
-            if (afe_slowCycle == true) /* Safety Alert/Status A, B, C (0x02..0x07): 6 bytes */
+            if (afe_slowCycle == false)
             {
-                Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_SAFETY_ALERT_A, 6u);
-
-                return true;
+                /* Fast cycle: the passive balance mask (0x0083) is written, refreshed or
+                 * stopped here, so the 3-cycle settle is 300 ms and a stop lands within
+                 * 100 ms. The fast cycle ends after it (case 5 returns false). */
+                return Afe_BalanceOp(op);
             }
 
-            return false; /* fast cycle ends after Alarm Status */
+            /* Safety Alert/Status A, B, C (0x02..0x07): 6 bytes */
+            Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_SAFETY_ALERT_A, 6u);
+
+            return true;
         case 5u:
             if (afe_slowCycle == true) /* Int temp .. TS3 .. DCHG (0x68..0x79): 9 x 2 = 18 bytes */
             {
@@ -2294,6 +2298,24 @@ static void Afe_Absorb(void)
             break;
 
         case BMS_AFE_ST_RUN: /* afe_seq matches the Afe_CycleOp index */
+            /* The balance op (CB_ACTIVE_CELLS) runs at step 4 on fast cycles and 8/9 on
+             * slow ones, so it is recognised by its address, not its step. */
+            if (afe_op.addr == AFE_SUB_CB_ACTIVE_CELLS)
+            {
+                if (afe_op.kind == AFE_OP_SUB_READ)
+                {
+                    Afe_u16IssuedBalance = Afe_U16(afe_rx);
+                    Afe_bPassiveOff      = (Afe_u16IssuedBalance == 0u);
+                    Afe_bCheckPassiveOff = false;
+                }
+                else
+                {
+                    Afe_u16IssuedBalance = Afe_U16(afe_op.data);
+                }
+
+                break;
+            }
+
             switch (afe_seq)
             {
                 case 0u: /* Battery Status */
@@ -2345,22 +2367,6 @@ static void Afe_Absorb(void)
                         afe_work.cc3Current    = (int16_t)Afe_U16(&afe_rx[20]);
                         afe_work.cc3Counts     = Afe_CcCounts(&afe_rx[28]);
                         afe_work.currentsCycle = afe_work.cycles + 1u;
-                    }
-                    break;
-                case 8u:
-                case 9u:
-                    if (afe_op.addr == AFE_SUB_CB_ACTIVE_CELLS)
-                    {
-                        if (afe_op.kind == AFE_OP_SUB_READ)
-                        {
-                            Afe_u16IssuedBalance = Afe_U16(afe_rx);
-                            Afe_bPassiveOff      = (Afe_u16IssuedBalance == 0u);
-                            Afe_bCheckPassiveOff = false;
-                        }
-                        else
-                        {
-                            Afe_u16IssuedBalance = Afe_U16(afe_op.data);
-                        }
                     }
                     break;
                 default:
@@ -3120,8 +3126,7 @@ bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
                         Afe_u32BalanceTick = tick;
                         afe_slowCount++;
                         /* Every low-power cycle reads everything (safety, temperatures). */
-                        afe_slowCycle = (afe_slowCount >= AFE_SLOW_EVERY) || afe_lowPower ||
-                                        ((Afe_u16RequestedBalance == 0u) && (Afe_u16IssuedBalance != 0u));
+                        afe_slowCycle = (afe_slowCount >= AFE_SLOW_EVERY) || afe_lowPower;
 
                         if (afe_slowCycle == true) /* restart the count to the next slow cycle */
                         {

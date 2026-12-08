@@ -154,7 +154,7 @@ void osalInitTasks( void )
 #if defined ( GATT_NO_SERVICE_CHANGED )
   cfg_gapBond_gatt_no_service_changed = 1;
 #endif
-#if defined ( GATT_NO_CLIENT )
+#if defined ( GAP_BOND_MGR ) && defined ( GATT_NO_CLIENT )
   cfg_gapBond_gatt_no_client = 1;
 #endif
 #if defined ( GATT_MAX_PREPARE_WRITES )
