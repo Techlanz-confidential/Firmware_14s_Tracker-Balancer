@@ -343,6 +343,7 @@
         } else if (kind === 0xAF) {
           const flags = dv.getUint8(16);
           state.afeDeltaValid = (flags & 0x03) === 0x03;
+          state.afeSkewCorrected = (flags & 0x04) !== 0;
           if (flags & 0x01) {
             state.afeMaxMv = dv.getInt16(2, true);
             state.afeMinMv = dv.getInt16(4, true);
@@ -437,7 +438,7 @@
           el("tStack").textContent = state.stackMv != null ? `${(state.stackMv / 1000).toFixed(2)} V` : "—";
           el("tSoc").textContent = state.soc != null ? (state.modelReady ? `${state.soc}%` : "Warming up") : "—";
           el("tChart").textContent = state.battState != null ? `${CHART_STATES[state.battState] || state.battState} (${state.battState})` : "—";
-          el("tDelta").textContent = state.afeDeltaMv != null ? `${state.afeDeltaMv} mV` : "—";
+          el("tDelta").textContent = state.afeDeltaMv != null ? `${state.afeDeltaMv} mV${state.afeSkewCorrected ? " (charger skew corrected)" : ""}` : "—";
           el("tDio23").textContent = state.dio23High == null ? "—" : (state.dio23High ? "High (Allowed)" : "Low (Cutoff)");
           el("tDio23").style.color = state.dio23High == null ? "var(--text)" : (state.dio23High ? "var(--ok)" : "var(--bad)");
           const slp = (state.batt & 0x8000) ? "Sleep" : "Awake";

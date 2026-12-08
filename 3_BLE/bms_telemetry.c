@@ -397,9 +397,32 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
 
         case BMS_TLM_FRAME_CELL_STATS:
         {
-            /* The AFE's own DASTATUS5 figures (slow cycles: 1 s awake, 5 s low power). */
-            int32_t delta = (int32_t)r->afeMaxCellMv - (int32_t)r->afeMinCellMv; /* max - min, mV */
+            /* The AFE's own DASTATUS5 figures (slow cycles: 1 s awake, 5 s low power), except
+             * while the core corrected charger balance-lead skew (skewMask): the AFE's figures
+             * then include the wire drop, so max/min come from the corrected cells (bit 2). */
+            int16_t maxMv = r->afeMaxCellMv;
+            int16_t minMv = r->afeMinCellMv;
+            int32_t delta;
             uint8_t flags = 0u;
+
+            if (r->skewMask != 0u)
+            {
+                uint8_t channel;
+
+                maxMv = INT16_MIN;
+                minMv = INT16_MAX;
+                for (channel = 0u; channel < BMS_AFE_CHANNELS; channel++)
+                {
+                    if ((r->cellMap & (1u << channel)) != 0u)
+                    {
+                        maxMv = (r->channelMv[channel] > maxMv) ? r->channelMv[channel] : maxMv;
+                        minMv = (r->channelMv[channel] < minMv) ? r->channelMv[channel] : minMv;
+                    }
+                }
+                flags |= 0x04u;
+            }
+
+            delta = (int32_t)maxMv - (int32_t)minMv; /* max - min, mV */
 
             if (r->cellStatsCycle != 0u) /* read at least once this boot */
             {
@@ -411,8 +434,8 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
                 flags |= 0x02u;
             }
 
-            BmsTlm_Put16(&out[2], (uint16_t)r->afeMaxCellMv); /* [2..3] max cell, mV (signed)  */
-            BmsTlm_Put16(&out[4], (uint16_t)r->afeMinCellMv); /* [4..5] min cell, mV (signed)  */
+            BmsTlm_Put16(&out[2], (uint16_t)maxMv); /* [2..3] max cell, mV (signed)  */
+            BmsTlm_Put16(&out[4], (uint16_t)minMv); /* [4..5] min cell, mV (signed)  */
             /* [6..7] delta V = max - min, mV, 0..65535 */
             BmsTlm_Put16(&out[6], (uint16_t)((delta < 0) ? 0 : ((delta > 65535) ? 65535 : delta)));
             BmsTlm_Put32(&out[8], r->afeCellSumMv);    /* [8..11] AFE sum of cells, mV        */
