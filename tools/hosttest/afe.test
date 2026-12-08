@@ -582,6 +582,11 @@ int main(int argc, char **argv)
                     if (mode("sealed")) assert(configEntries == 0 && !r->configFlags);
                     else if (mode("persistent")) assert(configEntries == 3 && !r->configFlags);
                     else assert(r->configFlags == 3 && r->appliedCrc == BmsThresholds_Crc(&thresholds));
+                    if (r->configFlags == 3) {
+                        assert(memory[0x9262] == 0x10u); /* HW OTC enabled on TS1 (0x07) */
+                        assert(memory[0x929A] == 60u && memory[0x929B] == 10u && memory[0x929C] == 55u);
+                        assert(memory[0x92AF] == 10u);   /* 10 s global HW recovery time */
+                    }
                     if (r->configFlags == 3)
                     {
                         float cc = 7.5684F * 1000.0F / (float)BMS_AFE_SHUNT_UOHM;

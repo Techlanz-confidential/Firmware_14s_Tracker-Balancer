@@ -106,32 +106,27 @@ int main(void)
     reading.cellMap = 1;
     reading.ntcMeasured = true;
     for (unsigned i = 0; i < 6; ++i) reading.ntcDc[i] = 250;
+    /* Hardware AFE is authoritative for DIO23: raw cell/TS1 readings alone do not trip. */
     reading.channelMv[0] = 4250;
-    cycleDone = true; swiFn(0, 0);
-    BmsCore_RequestCharge(true); assert(!mosHigh);
-    reading.channelMv[0] = 4211; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-    reading.channelMv[0] = 4210; cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    for (unsigned i = 1; i < 6; ++i) reading.ntcDc[i] = (i % 2) ? 600 : 100;
+    reading.ntcDc[0] = 600;
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    reading.ntcDc[0] = -450; cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    reading.ntcDc[0] = 1400; cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    reading.ntcDc[0] = 600; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-    reading.ntcDc[0] = 1400; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-    reading.ntcDc[0] = 501; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-    reading.ntcDc[0] = 500; cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    /* Cold ambient (<= 10.0 C) never drops DIO23 so cold drone flights stay powered. */
+    /* Hardware AFE Safety Status A COV (0x08) and activeAfeFaults bit 0 drop DIO23 Low. */
+    reading.safety[1] = 0x08; cycleDone = true; swiFn(0, 0);
+    BmsCore_RequestCharge(true); assert(!mosHigh);
+    reading.safety[1] = 0; reading.activeAfeFaults = (1u << 0);
+    cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    reading.activeAfeFaults = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    /* Non-TS1 thermistors and cold ambient keep DIO23 High; HW OTC (0x10 in SSB) drops DIO23. */
     reading.ntcDc[0] = 100; cycleDone = true; swiFn(0, 0); assert(mosHigh);
     reading.ntcDc[0] = 250;
     /* Hardware AFE Safety Status A OCC (0x10) drops DIO23 Low and recovers cleanly. */
     reading.safety[1] = 0x10; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     reading.safety[1] = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
-    /* Open wire (<= 0 mV / bit 13) keeps DIO23 High (drone flight fail-safe). */
-    reading.channelMv[0] = 0;
+    /* Open wire (bit 13 / COV+CUV together) keeps DIO23 High (drone flight fail-safe). */
+    reading.safety[1] = 0x0C; reading.activeAfeFaults = (1u << 13) | (1u << 0);
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    reading.channelMv[0] = 3600;
+    reading.safety[1] = 0; reading.activeAfeFaults = 0;
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
     /* CUV, discharge faults, and AFE peripheral faults (PF, VREF/VSS, WDT, Die OT, HWDF, PTOS)

@@ -94,6 +94,8 @@ def test_layouts_match_firmware():
     assert cfg["cellOffsetMv"][13] == -9 and cfg["ntcOffsetC"][5] == -3 and cfg["currentCalAfeMa"] == 2
     assert cfg["ntcNominalR"] == [10000] * 6 and cfg["ntcEnabledMask"] == 0x3D and cfg["shuntUohmX10"] == 670
     assert cfg["lvl1LandingDv"] == 609 and cfg["lvl2LandingDv"] == 469 and cfg["password"] == ""
+    assert cfg["protRecoveryMs"] == 10000 and cfg["otDelayMs"] == 10000
+    assert p.config_record(cfg_bytes[:152])["passiveStopMv"] == cfg["passiveStopMv"]
     record = p.log_record(record_bytes)
     assert record.crc_ok and record.seq == 1 and record.epoch == 1700000123 and record.uptime_s == 60
     assert record.new_faults == 0x80000003 and record.merged == 1 and record.active_faults == 0x102

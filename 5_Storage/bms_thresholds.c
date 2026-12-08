@@ -93,8 +93,8 @@ void BmsThresholds_Defaults(BmsThresholds *out)
     out->covClearMv = 4210u;
     out->cuvTripMv = 2800u;
     out->cuvClearMv = 3000u;
-    out->covDelayMs = 250u;
-    out->cuvDelayMs = 250u;
+    out->covDelayMs = 6700u; /* max BQ76952 hardware COV delay (~6.7 s) */
+    out->cuvDelayMs = 6700u; /* max BQ76952 hardware CUV delay (~6.7 s) */
     out->fullChargeMv = 4200u;
     out->otTripDc = 600;
     out->otClearDc = 550;
