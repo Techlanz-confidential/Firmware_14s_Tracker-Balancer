@@ -529,6 +529,13 @@ int main(int argc, char **argv)
                 const BmsAfe_Reading *r = BmsAfe_Latest();
                 if (mode("storage")) {
 #if BMS_PASSIVE_BALANCER_ENABLED
+                    /* Eligible from the first cycle that has NTCs and a verified config; the
+                     * mask must follow after the 3-cycle (300 ms) settle on 100 ms fast cycles,
+                     * not on the 1 s slow cycles. */
+                    static unsigned eligibleCycle;
+                    if (eligibleCycle == 0u && r->ntcMeasured && (r->configFlags & BMS_AFE_CFG_VERIFIED))
+                        eligibleCycle = r->cycles;
+                    if (balWrites == 0 && eligibleCycle != 0u) assert(r->cycles <= eligibleCycle + 4u);
                     /* Awake: the mask is written (host balancing, AFE NORMAL mode, CB_SLEEP off). */
                     if (balWrites == 1) {
                         assert(memory[0x83] == 1 && memory[0x84] == 0x40 && !BmsAfe_LowPower());
