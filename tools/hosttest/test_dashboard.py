@@ -45,7 +45,7 @@ bStatus_t GapAdv_disable(uint8_t h) { (void)h; return 0; }
 bStatus_t GapAdv_setParam(uint8_t h, int id, void *v) { (void)h; (void)id; (void)v; return 0; }
 int main(void)
 {
-    BmsAfe_Reading r; uint8_t adv[16]; unsigned i;
+    BmsAfe_Reading r; uint8_t adv[17]; unsigned i;
     memset(&r, 0, sizeof(r));
     r.cellMap = 0x0003; r.channelMv[0] = 3321; r.channelMv[1] = 3456; r.stackMv = 6777;
     r.activeAfeFaults = 0x00000102u; r.batteryStatus = 0x0208; r.alarmStatus = 0xA55A;
@@ -59,7 +59,7 @@ int main(void)
     for (i = 0; i < 48; i++) printf("%02x", slot[i]);
     printf("\n");
     BmsAdv_Encode(adv, &r, 0x12);
-    for (i = 0; i < 16; i++) printf("%02x", adv[i]);
+    for (i = 0; i < 17; i++) printf("%02x", adv[i]);
     printf("\n");
     {
         BmsConfig c;
@@ -113,12 +113,15 @@ def test_layouts_match_firmware():
     assert summary is not None and summary.soc == 42 and summary.state == 2 and summary.measured
     assert summary.fault and not summary.reg2_on and not summary.afe_down
     assert abs(summary.stack_v - 6.77) < 1e-9 and (summary.min_cell_mv, summary.max_cell_mv) == (3321, 3456)
-    assert summary.faults == 0x102 and summary.peripheral == 0x12
-    assert p.advert({0x1234: adv_bytes}) is None and p.advert({p.COMPANY_ID: adv_bytes[:15]}) is None
+    assert summary.faults == 0x102 and summary.peripheral == 0x12 and summary.build == 1
+    assert p.advert({0x1234: adv_bytes}) is None and p.advert({p.COMPANY_ID: adv_bytes[:16]}) is None
+    old = p.advert({p.COMPANY_ID: bytes((2,)) + adv_bytes[1:16]})  # format 2 boards still decode
+    assert old is not None and old.build is None and old.soc == 42
 
 
 def test_commands_and_frames():
     assert p.reg2_command(True) == bytes((0x15, 1, 0, 0)) and p.reg2_command(False) == bytes((0x15, 0, 0, 0))
+    assert p.find_command() == bytes((0x1D, 1, 0, 0)) and p.find_command(False) == bytes((0x1D, 0, 0, 0))
     assert p.clock_read_command() == bytes((0x14, 0, 0, 0))
     assert p.clock_set_command(0x100000001) == struct.pack("<BQ", 0x13, 0x100000001)
     assert p.clock_epoch(p.Ack(0x14, 0, struct.pack("<Q", 0))) == 0
@@ -323,7 +326,7 @@ def test_dashboard_view():
             assert rows[0]["event"] == "recording_started" and rows[0]["device"] == "AA:BB"
             assert any(r["event"] == "device_info" for r in rows)
             assert rows[-1]["raw_hex"] == wire.hex() and rows[-1]["matlab_cycle_count"] == "3.0"
-            assert rows[-1]["FaultMap_reg12_config"] == "13" and rows[-1]["cc2_ma"] == "0"  # 0xA7 [14..15] = 0 mA
+            assert rows[-1]["FaultMap_reg12_config"] == "13" and rows[-1]["cc3_ma"] == "0"  # 0xA7 [14..15] = 0 mA
             assert abs(float(rows[-1]["matlab_capacity_sum"]) - 12.5) < 1e-6
 
         # Regulator OTP provisioning image: frame 0xB2 in Board configuration.

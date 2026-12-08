@@ -22,16 +22,18 @@ try:
     health = struct.pack("<BBII4xhI", 0xA7, 2, 300000, 120, 672, 9)
     monitor.receive(None, health)
     assert health.hex() in capture.getvalue()
-    assert monitor.rows["CC2 current"].get() == "+6.72 A"  # 0xA7 [14..15]: 672 x 10 mA
+    assert monitor.rows["Current (CC3)"].get() == "+6.72 A"  # 0xA7 [14..15]: 672 x 10 mA
     monitor.receive(None, struct.pack("<BBIhBB10x", 0xB3, 0, 25, 672, 1, 0))
-    assert monitor.rows["CC2 current"].get() == "+67.2 mA"
+    assert monitor.rows["Current (CC3)"].get() == "+67.2 mA"
     monitor.receive(None, struct.pack("<BBIhBB10x", 0xB3, 0, 25, 10000, 3, 0))  # 10000 x 10 mA
-    assert monitor.rows["CC2 current"].get() == "+100.00 A"
-    monitor.receive(None, struct.pack("<BBhhhiiBHB", 0xB4, 0, 0, 0, 0, 0, 0, 3, 110, 0xFF))
-    assert monitor.rows["CC1 · CC2 · CC3"].get() == "CC1/CC3 not read yet"
-    monitor.receive(None, struct.pack("<BBhhhiiBHB", 0xB4, 1, -2795, -2801, -2800, -105000, -104900, 3, 110, 0))
-    assert monitor.rows["CC1 · CC2 · CC3"].get() == "CC1 -27.95 A · CC2 -28.00 A · CC3 -28.01 A"
-    assert "-3104.2 µV" in monitor.rows["CC2 raw"].get()
+    assert monitor.rows["Current (CC3)"].get() == "+100.00 A"
+    monitor.receive(None, struct.pack("<BBIhBB10x", 0xB3, 0, 25, 0, 0, 0))  # CC3 not read yet: kept
+    assert monitor.rows["Current (CC3)"].get() == "+100.00 A"
+    monitor.receive(None, struct.pack("<BBhiBHB8x", 0xB4, 0, 0, 0, 3, 110, 0xFF))
+    assert monitor.rows["CC3 raw"].get() == "not read yet"
+    monitor.receive(None, struct.pack("<BBhiBHB8x", 0xB4, 1, -2801, -104900, 3, 110, 0))
+    assert monitor.rows["Current (CC3)"].get() == "-28.01 A"
+    assert monitor.rows["CC3 raw"].get().startswith("-104900 counts = -3101.3 µV")
     monitor.receive(None, struct.pack("<BBff4xIBB", 0xB1, 3, 1, 12.5, 100, 1, 1))
     assert monitor.rows["Partial cycles"].get() == "0.250"
     assert monitor.rows["Cycles"].get() == "1"

@@ -33,20 +33,19 @@ def main():
         assert panel.temperature.get("AFE die") == "24.7 °C"
         panel.receive(struct.pack("<BBII4xhI", 0xA7, 0, 1000, 150, 221, 0))
         assert panel.pack_values.get("AFE cycles") == "150"
-        assert panel.pack_values.get("CC2 current") == "+2.21 A"  # 0xA7 [14..15]: 221 x 10 mA, every set
+        assert panel.pack_values.get("Current (CC3)") == "+2.21 A"  # 0xA7 [14..15]: 221 x 10 mA, every set
         panel.receive(struct.pack("<BBII4xhI", 0xA7, 0, 1000, 151, -10000, 0))
-        assert panel.pack_values.get("CC2 current") == "-100.00 A"
+        assert panel.pack_values.get("Current (CC3)") == "-100.00 A"
         panel.receive(struct.pack("<BBII4xhI", 0xA7, 0, 1000, 152, -32768, 0))  # 0x8000: not measured
-        assert panel.pack_values.get("CC2 current") == "-100.00 A"  # last value kept
+        assert panel.pack_values.get("Current (CC3)") == "-100.00 A"  # last value kept
         panel.receive(struct.pack("<BBIhBB10x", 0xB3, 0, 126, -221, 2, 1))
-        assert panel.pack_values.get("CC2 current") == "-221 mA"
+        assert panel.pack_values.get("Current (CC3)") == "-221 mA"
         panel.receive(struct.pack("<BBIhBB10x", 0xB3, 0, 126, -9500, 3, 1))  # -95 A discharging, 10 mA units
-        assert panel.pack_values.get("CC2 current") == "-95.00 A"
-        # 0xB4: CC1/CC3 (DASTATUS5) and CC2 in 10 mA, raw counts, shunt 110 uOhm, read 1 cycle ago.
-        panel.receive(struct.pack("<BBhhhiiBHB", 0xB4, 0, -2795, -2801, -2800, -105000, -104900, 3, 110, 1))
-        assert panel.pack_values.get("CC1 · CC2 · CC3") == "CC1 -27.95 A · CC2 -28.00 A · CC3 -28.01 A"
-        assert panel.pack_values.get("CC2 raw") == "CC2 -105000 counts = -3104.2 µV = -28.22 A at 110 µΩ"
-        assert panel.pack_values.get("CC3 raw").startswith("CC3 -104900 counts = -3101.3 µV")
+        assert panel.pack_values.get("Current (CC3)") == "-95.00 A"
+        # 0xB4: CC3 (DASTATUS5) in 10 mA, raw counts, shunt 110 uOhm, read 1 cycle ago.
+        panel.receive(struct.pack("<BBhiBHB8x", 0xB4, 0, -2801, -104900, 3, 110, 1))
+        assert panel.pack_values.get("Current (CC3)") == "-28.01 A"
+        assert panel.pack_values.get("CC3 raw") == "-104900 counts = -3101.3 µV = -28.19 A at 110 µΩ"
         assert panel.pack_values.get("Partial cycles") == "—"
         assert panel.pack_values.get("DIO23") == "High · charging allowed"
         assert panel.board.get("MCU uptime") == "1 s"
@@ -76,15 +75,16 @@ def main():
         assert row["matlab_capacity_sum"] == "12.5" and row["matlab_cycle_state"] == "1"
         # Cells and every current come first, right after time and frame type.
         header = next(csv.reader(io.StringIO(output.getvalue())))
-        assert header[5:22] == ["stack_mv", *(f"cell_{n}_mv" for n in range(1, 15)), "cc2_ma", "cc3_ma"]
-        currents = struct.pack("<BBhhhiiBHB", 0xB4, 7, -2795, -2801, -2800, -105000, -104900, 3, 110, 1)
+        assert header[5:22] == ["stack_mv", *(f"cell_{n}_mv" for n in range(1, 15)), "cc3_ma", "cc3_counts"]
+        assert not any(name.startswith(("cc1", "cc2")) for name in header)
+        currents = struct.pack("<BBhiBHB8x", 0xB4, 7, -2801, -104900, 3, 110, 1)
         panel.receive(currents)
         capture.write("board", "notification", capture.snapshot(panel, []), frame=p.decode(currents))
         row = list(csv.DictReader(io.StringIO(output.getvalue())))[-1]
         assert row["frame_type"] == "0xB4" and row["cell_1_mv"] == "3701" and row["stack_mv"] == "52190"
-        assert (row["cc1_ma"], row["cc2_ma"], row["cc3_ma"]) == ("-27950", "-28000", "-28010")
-        assert (row["cc2_counts"], row["cc3_counts"], row["shunt_uohm"]) == ("-105000", "-104900", "110")
-        assert round(float(row["cc2_shunt_uv"]), 1) == -3104.2 and round(float(row["cc2_counts_ma"])) == -28220
+        assert row["cc3_ma"] == "-28010"
+        assert (row["cc3_counts"], row["shunt_uohm"]) == ("-104900", "110")
+        assert round(float(row["cc3_shunt_uv"]), 1) == -3101.3
         assert round(float(row["cc3_counts_ma"])) == -28193 and row["currents_age"] == "1"
         # 0xAF, firmware layout: max, min (int16 mV), delta (uint16 mV), sum (uint32 mV), cycle, flags.
         stats = struct.pack("<BBhhHIIB3x", 0xAF, 0, 3745, 3730, 15, 52349, 140, 0x03)

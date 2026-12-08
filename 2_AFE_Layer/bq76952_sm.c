@@ -116,8 +116,8 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 /*
  * Current sense, TRM SLUUBY2B. SRP-SRN is digitized over +-200 mV (4.3), so a
  * 0.12 mOhm shunt is linear far past 100 A (12 mV). The limit is the 16-bit
- * CC2 Current (0x3A) in userA: +-32.767 A at the default 1 mA, +-327.67 A at
- * 10 mA (Table 4-3, DA Configuration USER_AMPS = 2, 13.3.2.18).
+ * current in userA (CC3, read from DASTATUS5): +-32.767 A at the default 1 mA,
+ * +-327.67 A at 10 mA (Table 4-3, DA Configuration USER_AMPS = 2, 13.3.2.18).
  * CC Gain = 7.4768 / Rsense(mOhm) (13.2.2.1, its default is the 1 mOhm value),
  * Capacity Gain = CC Gain x 298261.6178 (13.2.2.2); both IEEE-754 F4.
  */
@@ -130,7 +130,9 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_DM_BALANCE_CONFIG   (0x9335u) /* TRM 10.1 / 13.3: Balancing Configuration */
 #define AFE_DM_BALANCE_INTERVAL (0x9339u) /* TRM 10.1: Cell Balance Interval watchdog (20 s)    */
 /* When passive balancing is disabled, set CB_NO_CMD (0x10) with CB_SLEEP/CB_RLX/CB_CHG all 0. */
-#define AFE_DM_BAL_CFG_VALUE    (BMS_PASSIVE_BALANCER_ENABLED ? 0x04u : 0x10u)
+/* Enabled: 0x00 = host commands only, never in AFE SLEEP (CB_SLEEP 0: the host balances awake,
+ * so an AFE in SLEEP stops at the end of its Cell Balance Interval). Disabled: 0x10 CB_NO_CMD. */
+#define AFE_DM_BAL_CFG_VALUE    (BMS_PASSIVE_BALANCER_ENABLED ? 0x00u : 0x10u)
 #define AFE_SUB_CB_ACTIVE_CELLS (0x0083u) /* TRM 10.1: Host-controlled passive balance mask     */
 #define AFE_BAL_SETTLE_CYCLES   (3u)      /* Cycles required after valid preconditions          */
 #define AFE_BAL_REFRESH_TICKS   (500u)    /* 5 s refresh inside 20 s Cell Balance Interval      */
@@ -265,7 +267,7 @@ enum
  * user-dependent values occupy RAM. */
 static const Afe_Write afe_writes[] = {
     /* Current sense (values from Afe_WriteValue): CC Gain and Capacity Gain for
-     * BMS_AFE_SHUNT_UOHM, then USER_AMPS = 10 mA so CC2 Current reaches +-327 A. */
+     * BMS_AFE_SHUNT_UOHM, then USER_AMPS = 10 mA so CC3 Current reaches +-327 A. */
     {AFE_DM_CC_GAIN, 4u, 0u, AFE_FIXED},
     {AFE_DM_CAP_GAIN, 4u, 0u, AFE_FIXED},
     {AFE_DM_DA_CONFIG, 1u, 0u, AFE_FIXED},
@@ -286,7 +288,7 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_SHUT_CELL_MV, 2u, 0u, AFE_FIXED},           /* no cell-voltage shutdown     */
     {AFE_DM_SHUT_STACK, 2u, 0u, AFE_FIXED},             /* no stack-voltage shutdown    */
     {AFE_DM_AUTO_SHUT_MIN, 1u, 0u, AFE_FIXED},          /* no automatic shutdown        */
-    {AFE_DM_BALANCE_CONFIG, 1u, AFE_DM_BAL_CFG_VALUE, AFE_FIXED}, /* 0x04 CB_SLEEP, or 0x10 CB_NO_CMD off */
+    {AFE_DM_BALANCE_CONFIG, 1u, AFE_DM_BAL_CFG_VALUE, AFE_FIXED}, /* 0x00 host only, awake; 0x10 CB_NO_CMD */
     {AFE_DM_BALANCE_INTERVAL, 1u, 20u, AFE_FIXED},   /* stop bleeding after 20 s without host refresh */
     {0x92FCu, 1u, 0x82u, AFE_FIXED},                    /* ALERT open drain, active low */
     {0x92FDu, 1u, 0x07u, AFE_FIXED},                    /* TS1 */
@@ -1265,7 +1267,7 @@ static bool Afe_ProbeOp(uint8_t index, Afe_Op *op)
             /* Stack voltage units; configuration cannot be read when SEALED. */
             if ((afe_work.batteryStatus & AFE_BATT_SEC_MASK) == AFE_BATT_SEC_SEALED) /* keep the default */
             {
-                afe_work.cc2Unit = 0u; /* userA scale unavailable */
+                afe_work.currentUnit = 0u; /* userA scale unavailable */
                 return false;
             }
 
@@ -1420,18 +1422,18 @@ void BmsAfe_RequestBalance(uint16_t u16Mask)
 /**
  * @brief Check TRM 10.1 / SLUAA81 safety preconditions for passive balancing.
  *
- * Ensures state allows balancing (Storage in low-power or Standby only when awake; Charge is
- * disabled), samples & NTCs are fresh, AFE configuration is verified, zero AFE faults/safety
+ * Ensures state allows balancing (awake only: chart Standby or application Storage; never in
+ * low power, Charge or Discharge), samples & NTCs are fresh, AFE configuration is verified, zero AFE faults/safety
  * flags are active, and TS1 thermistor count falls within safe balancing temperature limits.
  *
  * @return true when all passive balancing safety preconditions pass.
  */
 static bool Afe_IsBalanceEligible(void)
 {
-    /* Low-power mode only balances in Storage; awake mode balances only in Standby (Charge disabled). */
-    bool bModeEligible = (afe_lowPower == true)
-                             ? afe_work.storageActive
-                             : (afe_work.model.batteryState == AFE_BAL_CHART_STANDBY);
+    /* Awake only (AFE NORMAL mode): Storage, or chart Standby. Low power always writes 0x0000. */
+    bool bModeEligible = (afe_lowPower == false) &&
+                         ((afe_work.storageActive == true) ||
+                          (afe_work.model.batteryState == AFE_BAL_CHART_STANDBY));
 
     /* Require valid AFE data, verified DM config, zero faults, and TS1 inside thermal window. */
     return (bModeEligible == true) &&
@@ -1521,7 +1523,7 @@ static bool Afe_BalanceOp(Afe_Op *pstOp)
 /**
  * @brief Sequence each I2C operation inside one measurement cycle (BMS_AFE_ST_RUN).
  *
- * Fast cycles (every 100 ms awake) read Battery Status, 16 cells, stack+CC2, Alarm Status,
+ * Fast cycles (every 100 ms awake) read Battery Status, 16 cells, stack voltage, Alarm Status,
  * and refresh passive balancing. Slow cycles (every 1 s / low power) also fetch Safety A/B/C,
  * die/NTC temperatures, PF Alert/Status, and DASTATUS5 max/min/sum statistics.
  *
@@ -1542,8 +1544,8 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
             Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_CELL1, 32u);
 
             return true;
-        case 2u: /* Stack voltage (0x34) through CC2 Current (0x3B): 8 bytes */
-            Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_STACK, 8u);
+        case 2u: /* Stack voltage (0x34): 2 bytes. The current is CC3, from DASTATUS5 (op 7). */
+            Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_STACK, 2u);
 
             return true;
         case 3u: /* Alarm Status (0x62), 2 bytes */
@@ -1574,7 +1576,7 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
 
         case 7u:
             /* DASTATUS5: the AFE's own max/min cell and cell sum, for delta V,
-             * and the CC1/CC3 currents and raw CC2/CC3 counts (the reply is the
+             * and the CC3 current and its raw counts (the reply is the
              * whole 32-byte block; slow cycles only; readable when SEALED too). */
             Afe_Set(op, AFE_OP_SUB_READ, AFE_SUB_DASTATUS5, AFE_DASTATUS5_LEN);
 
@@ -2285,7 +2287,7 @@ static void Afe_Absorb(void)
             else /* DA Configuration: USER_VOLTS_CV picks 10 mV or 1 mV stack units */
             {
                 afe_daConfig = afe_rx[0];
-                afe_work.cc2Unit = 1u + (afe_rx[0] & 3u);
+                afe_work.currentUnit = 1u + (afe_rx[0] & 3u);
                 afe_stackUnitMv = ((afe_rx[0] & AFE_DA_USER_VOLTS_CV) != 0u) ? 10u : 1u;
             }
 
@@ -2305,8 +2307,6 @@ static void Afe_Absorb(void)
 
                     break;
                 case 2u: /* stack voltage in user units */
-                    /* Burst 0x34..0x3B ends with signed CC2 Current. */
-                    afe_work.cc2Raw = (int16_t)Afe_U16(&afe_rx[6]);
                     afe_work.stackMv = (uint32_t)Afe_U16(afe_rx) * afe_stackUnitMv;
                     break; /* user-volts */
                 case 3u:   /* Alarm Status (cleared by op 8 if non-zero) */
@@ -2334,7 +2334,7 @@ static void Afe_Absorb(void)
                 case 6u: /* 8 bytes of PF Alert/Status A..D */
                     Afe_UpdateFaultMap(afe_rx);
                     break;
-                case 7u: /* DASTATUS5 bytes 4..9: max/min cell (mV), cell sum; 20..31: CC3, CC1, CC2/CC3 counts */
+                case 7u: /* DASTATUS5 bytes 4..9: max/min cell (mV), cell sum; 20..21 CC3, 28..31 CC3 counts */
                     afe_work.afeMaxCellMv = (int16_t)Afe_U16(&afe_rx[4]);
                     afe_work.afeMinCellMv = (int16_t)Afe_U16(&afe_rx[6]);
                     afe_work.afeCellSumMv = (uint32_t)Afe_U16(&afe_rx[8]) * afe_stackUnitMv;
@@ -2343,8 +2343,6 @@ static void Afe_Absorb(void)
                     if (afe_subLen >= 32u) /* the whole block came back (it is always 32 bytes) */
                     {
                         afe_work.cc3Current    = (int16_t)Afe_U16(&afe_rx[20]);
-                        afe_work.cc1Current    = (int16_t)Afe_U16(&afe_rx[22]);
-                        afe_work.cc2Counts     = Afe_CcCounts(&afe_rx[24]);
                         afe_work.cc3Counts     = Afe_CcCounts(&afe_rx[28]);
                         afe_work.currentsCycle = afe_work.cycles + 1u;
                     }
@@ -2610,7 +2608,7 @@ static bool Afe_ScriptDone(uint32_t tick)
 /**
  * @brief Compare verified read-back DM bytes in afe_rx[] against staged target configuration.
  *
- * Also captures DA_CONFIG current scaling unit byte into @c afe_work.cc2Unit.
+ * Also captures DA_CONFIG current scaling unit byte into @c afe_work.currentUnit.
  *
  * @return true if all bytes match the expected written threshold value.
  */
@@ -2621,7 +2619,7 @@ static bool Afe_VerifyMatches(void)
 
     if (write->addr == AFE_DM_DA_CONFIG)
     {
-        afe_work.cc2Unit = 1u + (afe_rx[0] & 3u);
+        afe_work.currentUnit = 1u + (afe_rx[0] & 3u);
     }
 
     return memcmp(afe_rx, &expected, write->len) == 0; /* little-endian CC2340 */

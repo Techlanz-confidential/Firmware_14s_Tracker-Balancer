@@ -30,7 +30,7 @@ boolean_T rtVbx_asw_ble_conn;            /* a central is connected (exits Sleep)
 boolean_T rtVbx_bsw_act_bal_en;          /* active balancing request: none on this board   */
 boolean_T rtVbx_bsw_app_config_request;  /* a submitted configuration waits for SW1        */
 boolean_T rtVbx_bsw_ota_update;          /* OTA in progress: OTA not ported, always false  */
-boolean_T rtVbx_bsw_pas_bal_en;          /* passive balancing request: always disabled     */
+boolean_T rtVbx_bsw_pas_bal_en;          /* Standby levelling running (bms_core.c)         */
 boolean_T rtVbx_bsw_shipping_mode_input; /* shipping mode request: not ported, false       */
 uint16_T rtVnx_bsw_button_time;          /* SW1 held, whole seconds                        */
 uint8_T rtVnx_bsw_storage_time_input;    /* storage timer input: 0 = storage disabled      */
@@ -57,6 +57,19 @@ bool BmsChart_InSleep(void)
 
     /* Both states allow MCU 5 s low-power standby pacing while BLE is disconnected. */
     return (state == 11u) || (state == 12u); /* NORMAL_SLEEP or STORAGE */
+}
+
+/**
+ * @brief Feed Standby passive levelling into the chart's pas_bal_en input.
+ *
+ * While true the chart cannot go from Standby to Sleep (its Standby -> Sleep guard needs
+ * !pas_bal_en), so the board stays awake while bms_core.c bleeds cells in Standby.
+ *
+ * @param[in] active  True while levelling runs (core SWI context, same as BmsChart_Step).
+ */
+void BmsChart_SetPassiveBalancing(bool active)
+{
+    rtVbx_bsw_pas_bal_en = active; /* one-byte write */
 }
 
 /**

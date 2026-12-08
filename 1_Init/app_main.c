@@ -65,6 +65,7 @@ extern void AssertHandler(uint8_t assertCause, uint8_t assertSubcause);
 #include "5_Storage/bms_thresholds.h"
 #include "5_Storage/bms_usage.h"
 #include "6_SOC_Indicator/bms_soc_display.h"
+#include "6_SOC_Indicator/bms_find.h"
 #include "7_Recovery/bms_recovery.h"
 
 /*============================================================================*/
@@ -160,6 +161,8 @@ static void App_TaskSocDisplay(uint32_t u32NowMs)
 {
     (void)u32NowMs;
     BmsSocDisplay_Service(linkDB_NumActive() != 0u);
+    /* Find-my-battery shares this 200 ms task (the scheduler table is full). */
+    BmsFind_Service(BmsCore_UptimeMs());
 }
 
 /*============================================================================*/
