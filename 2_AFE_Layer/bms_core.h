@@ -108,7 +108,24 @@ bool BmsCore_IsRunning(void);
  */
 void BmsCore_SetBalanceThresholds(uint8_t u8ActiveStartMv, uint8_t u8ActiveStopMv, uint8_t u8PassiveStopMv);
 
-/** @brief Configure automatic Storage mode delay and passive bleed voltage limits.
+/**
+ * @brief Configure Standby passive levelling (BQ76952 host-controlled balancing).
+ *
+ * In chart Standby, awake, levelling starts once the cell spread has been >= @p u16StartMv
+ * for 1 s and ends at <= @p u16StopMv (at least 5 mV); it bleeds at most two non-adjacent
+ * cells above lowest + stop, and holds the chart in Standby (pas_bal_en) meanwhile.
+ *
+ * @param[in] u16StartMv  Spread (mV) that starts levelling (config balStartMv).
+ * @param[in] u16StopMv   Spread (mV) that ends levelling (config balStopMv).
+ */
+void BmsCore_SetLevelling(uint16_t u16StartMv, uint16_t u16StopMv);
+
+/**
+ * @brief Configure the Storage state: entry delay and drain target.
+ *
+ * Storage is entered from chart Sleep after @p u32Minutes (disconnected, no SW1 wake) when a
+ * cell is above the target; it keeps the board awake while it drains cells to the target and
+ * ends on a 10 s SW1 hold or at the target (to Standby), or on Charge/Discharge.
  *
  * @param[in] u32Minutes   Minutes in Sleep before automatic Storage activates (0 = off).
  * @param[in] u16TargetMv  Target per-cell storage voltage in mV.

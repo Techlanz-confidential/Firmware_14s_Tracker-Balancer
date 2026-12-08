@@ -28,6 +28,7 @@ CMD_INFO = 0x17
 CMD_CFG_READ = 0x18
 CMD_CFG_WRITE = 0x19
 CMD_CFG_COMMIT = 0x1A
+CMD_FIND = 0x1D  # find-my-battery: 1 start (REG2 + buzzer, 10 s), 0 stop
 CFG_SUMMARY_ONLY = 0xFF
 LOG_SUMMARY_ONLY = 0xFF
 LOG_DEPTH = 100  # bms_fault_log.h; firmware up to 0.6.1 had 32 (the board reports its own in the summary)
@@ -178,6 +179,10 @@ def command(cmd: int, a: int = 0, b: int = 0, c: int = 0) -> bytes:
 
 def reg2_command(on: bool) -> bytes:
     return command(CMD_REG2, 1 if on else 0)
+
+
+def find_command(start: bool = True) -> bytes:
+    return command(CMD_FIND, 1 if start else 0)
 
 
 def log_command(age: int) -> bytes:
@@ -500,18 +505,22 @@ class AdvertSummary:
     max_cell_mv: int
     faults: int
     peripheral: int
+    build: Optional[int] = None  # format 3: 1 voltage build, 2 current build; None on format 2
+
+
+BUILD_VARIANTS = {1: "voltage build", 2: "current build"}
 
 
 def advert(manufacturer_data: dict[int, bytes]) -> Optional[AdvertSummary]:
-    """The board's manufacturer record (bms_advertise.h, format 2), or None."""
+    """The board's manufacturer record (bms_advertise.h, format 2 or 3), or None."""
     data = manufacturer_data.get(COMPANY_ID)
-    if data is None or len(data) != 16 or data[0] != 2:
+    if data is None or (len(data), data[0]) not in ((16, 2), (17, 3)):
         return None
     flags = data[1]
     stack, _current, _cold, _hot, low, high, faults, peripheral = struct.unpack_from("<HhbbHHHB", data, 3)
     return AdvertSummary(flags & 0x0F, bool(flags & 0x10), bool(flags & 0x20), bool(flags & 0x40),
                          bool(flags & 0x80), None if data[2] == 0xFF else data[2], stack / 100,
-                         low, high, faults, peripheral)
+                         low, high, faults, peripheral, data[16] if data[0] == 3 else None)
 
 
 # ----------------------------------------------------------------------------- configuration record (bms_config.h)

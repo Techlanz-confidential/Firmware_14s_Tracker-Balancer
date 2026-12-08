@@ -8,9 +8,19 @@
  * cell overvoltage (>= 4250 mV, recovers <= 4210 mV), charge overcurrent (OCC HW/SW),
  * and TS1 overtemperature (>= 60.0 C, recovers <= 50.0 C). Discharge, cold, open-wire,
  * AFE peripheral, and I2C lost faults never drop DIO23 so drone flight power stays safe.
- * Passive cell balancing follows BQ76952 TRM Section 10.1 and TI SLUAA81: at most
- * two non-adjacent populated cells bleed simultaneously and stop immediately on
- * faults, temperature violations, or overvoltage.
+ * In low power ALERT stays armed: the AFE wake comparator (current) or a new protection
+ * alert wakes the chart to Standby once; the chart's own timer returns it to Sleep.
+ * Passive cell balancing follows BQ76952 TRM Section 10.1 and TI SLUAA81: only
+ * non-adjacent populated cells bleed (at most 2 in Standby, 4 in Storage), a bleeding
+ * cell keeps its slot unless another is 10 mV higher, and all of it stops at once on
+ * faults, temperature violations, overvoltage, or an AFE die >= 70 C (resumes <= 60 C).
+ * Balancing runs only while awake (AFE in NORMAL mode), in two places:
+ *   - Standby levelling: chart Standby, spread >= balStartMv for 1 s, until the
+ *     spread is <= balStopMv; the chart's pas_bal_en input holds it in Standby.
+ *   - Storage: a latched state entered from Sleep by the auto-storage timer; it
+ *     drains cells above the storage target and keeps the board awake while doing
+ *     so. It ends on a 10 s SW1 hold or once every cell is at the target (both to
+ *     Standby), or when the chart enters Charge/Discharge (or any other state).
  */
 #include "bms_core.h"
 
@@ -47,7 +57,15 @@
 #define BMS_CORE_BAL_MIN_TEMP_DC  (100)
 #define BMS_CORE_BAL_MAX_TEMP_DC  (600)
 #define BMS_CORE_BAL_MAX_CELL_MV  (4250)
-#define BMS_CORE_MAX_PASSIVE_CELLS (2u)
+#define BMS_CORE_LEVEL_MAX_CELLS  (2u)  /* Standby levelling: at most 2 cells bleed at once      */
+#define BMS_CORE_STORAGE_MAX_CELLS (4u) /* Storage: at most 4 (~0.4 W in the AFE, ~+26 C, SLUAA81) */
+#define BMS_CORE_BAL_HOLD_MV      (10)  /* a bleeding cell keeps its slot unless beaten by 10 mV  */
+#define BMS_CORE_DIE_HOT_DC       (700) /* AFE die >= 70.0 C: pause all balancing               */
+#define BMS_CORE_DIE_COOL_DC      (600) /* ... until it is back <= 60.0 C                         */
+#define BMS_CORE_LEVEL_CONFIRM    (10u) /* cycles with spread >= start before levelling (1 s awake) */
+#define BMS_CORE_LEVEL_MIN_STOP_MV (5u) /* levelling always ends at a 5 mV spread or more           */
+#define BMS_CORE_STORAGE_HYST_MV  (10)  /* Storage starts only with a cell 10 mV above its target   */
+#define BMS_CORE_STORAGE_EXIT_S   (10u) /* SW1 held this long leaves Storage for Standby            */
 
 #define BMS_CORE_CHART_STANDBY    (0u)
 #define BMS_CORE_CHART_SLEEP      (11u)
@@ -101,6 +119,7 @@ static volatile uint32_t      BmsCore_u32ButtonPresses;
 static uint32_t               BmsCore_u32BtnChangeTick;
 static uint32_t               BmsCore_u32BtnPressedTick;
 static uint32_t               BmsCore_u32WakeTick;
+static volatile uint16_t      BmsCore_u16HoldSeconds; /* SW1 held, s, for any press (wake ones too) */
 static bool                   BmsCore_bRawPressed;
 static bool                   BmsCore_bWakePending;
 static volatile bool          BmsCore_bAlertWakeIrq;
@@ -122,6 +141,17 @@ static uint16_t               BmsCore_u16StorageTargetMv;
 static uint16_t               BmsCore_u16BalanceFloorMv;
 static bool                   BmsCore_bTimingStorage;
 static bool                   BmsCore_bStorageDue;
+static bool                   BmsCore_bStorage;      /* latched Storage state (SWI only)          */
+static bool                   BmsCore_bStorageBleed; /* Storage is draining a cell: stay awake    */
+
+/* Standby passive levelling (SWI only, thresholds set from the BLE task). */
+static uint16_t               BmsCore_u16LevelStartMv;
+static uint16_t               BmsCore_u16LevelStopMv;
+static bool                   BmsCore_bLevelling;
+static uint8_t                BmsCore_u8LevelConfirm;
+
+static uint16_t               BmsCore_u16BalMask;    /* last mask requested from the AFE          */
+static bool                   BmsCore_bDieHot;       /* AFE die too hot to balance (hysteresis)   */
 
 static BmsCore_BalStage_t     BmsCore_eBalStage = BMSCORE_BAL_IDLE;
 static uint8_t                BmsCore_u8ActiveStartMv;
@@ -198,6 +228,18 @@ static void BmsCore_OnButtonPressed(uint32_t u32Tick)
 }
 
 /**
+ * @brief Whole seconds SW1 has been held since the debounced press, saturating.
+ *
+ * @param[in] u32Tick  Current 10 ms tick count.
+ */
+static uint16_t BmsCore_HeldSeconds(uint32_t u32Tick)
+{
+    uint32_t u32HeldS = (u32Tick - BmsCore_u32BtnPressedTick) / BMS_CORE_TICKS_PER_SEC;
+
+    return (u32HeldS > UINT16_MAX) ? UINT16_MAX : (uint16_t)u32HeldS;
+}
+
+/**
  * @brief Advance the SW1 debounce and wake/display state machine each 10 ms tick.
  *
  * @param[in] u32Tick  Current 10 ms tick count.
@@ -222,6 +264,7 @@ static void BmsCore_StepButtonSm(uint32_t u32Tick)
         case BMSCORE_BTN_IDLE:
             /* Wait in IDLE with hold timer zeroed until a press is seen (debounced or starting). */
             BmsCore_u16ButtonSeconds = 0u;
+            BmsCore_u16HoldSeconds   = 0u;
             if ((bPressed == true) && (bStable == true))
             {
                 BmsCore_OnButtonPressed(u32Tick);
@@ -251,8 +294,11 @@ static void BmsCore_StepButtonSm(uint32_t u32Tick)
             BmsCore_u16ButtonSeconds = 0u;
             if ((bPressed == false) && (bStable == true))
             {
+                BmsCore_u16HoldSeconds = 0u;
                 BmsCore_eBtnState = BMSCORE_BTN_IDLE;
+                break;
             }
+            BmsCore_u16HoldSeconds = BmsCore_HeldSeconds(u32Tick); /* Storage exit only */
             break;
 
         case BMSCORE_BTN_DISPLAY_HOLD:
@@ -261,13 +307,12 @@ static void BmsCore_StepButtonSm(uint32_t u32Tick)
             if ((bPressed == false) && (bStable == true))
             {
                 BmsCore_u16ButtonSeconds = 0u;
+                BmsCore_u16HoldSeconds   = 0u;
                 BmsCore_eBtnState = BMSCORE_BTN_IDLE;
                 break;
             }
-            {
-                uint32_t u32HeldS = (u32Tick - BmsCore_u32BtnPressedTick) / BMS_CORE_TICKS_PER_SEC;
-                BmsCore_u16ButtonSeconds = (u32HeldS > UINT16_MAX) ? UINT16_MAX : (uint16_t)u32HeldS;
-            }
+            BmsCore_u16ButtonSeconds = BmsCore_HeldSeconds(u32Tick);
+            BmsCore_u16HoldSeconds   = BmsCore_u16ButtonSeconds;
             break;
     }
 }
@@ -411,20 +456,97 @@ static void BmsCore_PlanClock(void)
 /*============================================================================*/
 
 /**
- * @brief Evaluate automatic Storage mode entry and set @p pstSample->storageActive.
+ * @brief Storage drain target: the storage voltage, never below the balancing floor.
+ */
+static int16_t BmsCore_StorageTargetMv(void)
+{
+    uint16_t u16Target = (BmsCore_u16StorageTargetMv > BmsCore_u16BalanceFloorMv) ? BmsCore_u16StorageTargetMv
+                                                                                  : BmsCore_u16BalanceFloorMv;
+
+    return (u16Target > (uint16_t)INT16_MAX) ? INT16_MAX : (int16_t)u16Target;
+}
+
+/**
+ * @brief True when any populated cell reads above @p s16LimitMv.
+ */
+static bool BmsCore_AnyCellAbove(const BmsAfe_Reading *pstSample, int32_t s32LimitMv)
+{
+    uint8_t u8Ch;
+
+    for (u8Ch = 0u; u8Ch < BMS_AFE_CHANNELS; u8Ch++)
+    {
+        if (((pstSample->cellMap & (1u << u8Ch)) != 0u) && ((int32_t)pstSample->channelMv[u8Ch] > s32LimitMv))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * @brief Leave Storage. To Standby: the chart is woken out of Sleep (SW1-like, button_time 1).
+ */
+static void BmsCore_LeaveStorage(bool bToStandby, uint32_t u32Tick)
+{
+    BmsCore_bStorage       = false;
+    BmsCore_bStorageBleed  = false;
+    BmsCore_bTimingStorage = false;
+    BmsCore_bStorageDue    = false;
+
+    if ((bToStandby == true) && (BmsChart_InSleep() == true))
+    {
+        BmsCore_bWakePending = true;
+        BmsCore_u32WakeTick  = u32Tick;
+    }
+}
+
+/**
+ * @brief Step the Storage state and set @p pstSample->storageActive (reported as state 12).
+ *
+ * Entry: chart in Sleep, disconnected, no SW1 wake pending, for autoStorageMinutes, with a
+ * cell more than BMS_CORE_STORAGE_HYST_MV above the target. Exits: SW1 held 10 s, or every
+ * cell at or below the target, or Storage disabled (all three to Standby); the chart in any
+ * state but Sleep/Standby, e.g. Charge or Discharge (that state then shows). A connection
+ * does not end Storage.
  *
  * @param[in,out] pstSample  Current reading snapshot.
  * @param[in]     u32Tick    Current 10 ms tick.
  */
 static void BmsCore_EvalStorage(BmsAfe_Reading *pstSample, uint32_t u32Tick)
 {
+    int16_t s16TargetMv = BmsCore_StorageTargetMv();
+    uint8_t u8State     = pstSample->model.batteryState;
+    bool    bEligible;
+
+    if (BmsCore_bStorage == true)
+    {
+        if (pstSample->model.sampleValid == false)
+        {
+            /* no trustworthy state or cells this cycle: hold Storage, balancing is gated off */
+        }
+        else if ((u8State != BMS_CORE_CHART_SLEEP) && (u8State != BMS_CORE_CHART_STANDBY))
+        {
+            BmsCore_LeaveStorage(false, u32Tick); /* charger or load: the chart's state shows */
+        }
+        else if ((BmsCore_u16HoldSeconds >= BMS_CORE_STORAGE_EXIT_S) || (BmsCore_u32StorageDelayTicks == 0u) ||
+                 (BmsCore_AnyCellAbove(pstSample, s16TargetMv) == false))
+        {
+            BmsCore_LeaveStorage(true, u32Tick);
+        }
+        else
+        {
+            /* still draining toward the target */
+        }
+
+        pstSample->storageActive = BmsCore_bStorage;
+        return;
+    }
+
     /* Automatic Storage requires delay > 0, valid model, chart in SLEEP (11), disconnected, no SW1 wake. */
-    bool bEligible = (BmsCore_u32StorageDelayTicks != 0u) &&
-                     (pstSample->model.sampleValid == true) &&
-                     (pstSample->model.batteryState == BMS_CORE_CHART_SLEEP) &&
-                     (BmsCore_bConnected == false) &&
-                     (BmsCore_bWakePending == false);
-    uint8_t u8Ch;
+    bEligible = (BmsCore_u32StorageDelayTicks != 0u) && (pstSample->model.sampleValid == true) &&
+                (u8State == BMS_CORE_CHART_SLEEP) && (BmsCore_bConnected == false) &&
+                (BmsCore_bWakePending == false);
 
     pstSample->storageActive = false;
 
@@ -447,25 +569,16 @@ static void BmsCore_EvalStorage(BmsAfe_Reading *pstSample, uint32_t u32Tick)
         BmsCore_bStorageDue = true;
     }
 
-    if (BmsCore_bStorageDue == false)
+    /* Enter Storage once due if a populated cell is clearly above the target (no re-entry on noise). */
+    if ((BmsCore_bStorageDue == true) &&
+        (BmsCore_AnyCellAbove(pstSample, (int32_t)s16TargetMv + BMS_CORE_STORAGE_HYST_MV) == true))
     {
-        return;
-    }
-
-    /* Assert storageActive if any populated cell exceeds both storageMv and balance floor. */
-    for (u8Ch = 0u; u8Ch < BMS_AFE_CHANNELS; u8Ch++)
-    {
-        bool bUsed = (pstSample->cellMap & (1u << u8Ch)) != 0u;
-        if ((bUsed == true) &&
-            (pstSample->channelMv[u8Ch] > (int16_t)BmsCore_u16StorageTargetMv) &&
-            (pstSample->channelMv[u8Ch] > (int16_t)BmsCore_u16BalanceFloorMv))
-        {
-            pstSample->storageActive = true;
-            return;
-        }
+        BmsCore_bStorage         = true;
+        pstSample->storageActive = true;
     }
 }
 
+#if BMS_PASSIVE_BALANCER_ENABLED
 /**
  * @brief Exclude adjacent populated cell channels around @p u8BestCh per TRM 10.1 / SLUAA81.
  *
@@ -503,38 +616,44 @@ static void BmsCore_ExcludeNeighbors(uint16_t u16CellMap, uint8_t u8BestCh, uint
 }
 
 /**
- * @brief Select up to two highest non-adjacent populated cells above @p s16ThresholdMv.
+ * @brief Select up to @p u8MaxCells non-adjacent populated cells above @p s16ThresholdMv.
  *
- * Follows BQ76952 TRM Section 10.1 and TI SLUAA81 non-adjacent channel dissipation limits.
+ * Highest first (TRM 10.1 / SLUAA81: non-adjacent cells, a bounded number at once for the
+ * AFE's dissipation). A cell that is bleeding now ranks BMS_CORE_BAL_HOLD_MV higher, so it
+ * keeps its slot until it reaches the threshold or another cell is clearly higher: a few
+ * mV of measurement noise never swaps cells (or rewrites 0x0083) from one cycle to the next.
  *
  * @param[in] pstSample       Current AFE reading snapshot.
- * @param[in] s16ThresholdMv  Minimum cell voltage (mV) required to balance.
+ * @param[in] s16ThresholdMv  A cell bleeds only while strictly above this voltage (mV).
+ * @param[in] u8MaxCells      Most cells bleeding at once.
  *
  * @return 16-bit VC channel bitmask for CB_ACTIVE_CELLS (0x0083).
  */
-static uint16_t BmsCore_SelectPassiveMask(const BmsAfe_Reading *pstSample, int16_t s16ThresholdMv)
+static uint16_t BmsCore_SelectPassiveMask(const BmsAfe_Reading *pstSample, int16_t s16ThresholdMv, uint8_t u8MaxCells)
 {
     uint16_t u16Mask     = 0u;
     uint16_t u16Excluded = 0u;
     uint8_t  u8Pass;
 
-    /* Pick up to two highest cells per TRM 10.1 / SLUAA81 thermal dissipation rules. */
-    for (u8Pass = 0u; u8Pass < BMS_CORE_MAX_PASSIVE_CELLS; u8Pass++)
+    for (u8Pass = 0u; u8Pass < u8MaxCells; u8Pass++)
     {
-        int8_t  s8BestCh     = -1;
-        int16_t s16HighestMv = s16ThresholdMv;
+        int8_t  s8BestCh   = -1;
+        int32_t s32BestRank = INT32_MIN;
         uint8_t u8Ch;
 
         /* Scan only populated, unexcluded VC channels strictly above threshold. */
         for (u8Ch = 0u; u8Ch < BMS_AFE_CHANNELS; u8Ch++)
         {
-            uint16_t u16Bit = (uint16_t)(1u << u8Ch);
-            bool bCandidate = ((pstSample->cellMap & (uint16_t)(~u16Excluded) & u16Bit) != 0u);
+            uint16_t u16Bit     = (uint16_t)(1u << u8Ch);
+            bool     bCandidate = ((pstSample->cellMap & (uint16_t)(~u16Excluded) & u16Bit) != 0u) &&
+                              (pstSample->channelMv[u8Ch] > s16ThresholdMv);
+            int32_t  s32Rank    = (int32_t)pstSample->channelMv[u8Ch] +
+                              (((BmsCore_u16BalMask & u16Bit) != 0u) ? BMS_CORE_BAL_HOLD_MV : 0);
 
-            if ((bCandidate == true) && (pstSample->channelMv[u8Ch] > s16HighestMv))
+            if ((bCandidate == true) && (s32Rank > s32BestRank))
             {
-                s16HighestMv = pstSample->channelMv[u8Ch];
-                s8BestCh     = (int8_t)u8Ch;
+                s32BestRank = s32Rank;
+                s8BestCh    = (int8_t)u8Ch;
             }
         }
 
@@ -549,6 +668,17 @@ static uint16_t BmsCore_SelectPassiveMask(const BmsAfe_Reading *pstSample, int16
     }
 
     return u16Mask;
+}
+#endif
+
+/**
+ * @brief Request a CB_ACTIVE_CELLS mask from the AFE driver and remember it (the cells that
+ *        hold their slot in BmsCore_SelectPassiveMask).
+ */
+static void BmsCore_RequestMask(uint16_t u16Mask)
+{
+    BmsCore_u16BalMask = u16Mask;
+    BmsAfe_RequestBalance(u16Mask);
 }
 
 /**
@@ -572,13 +702,25 @@ static void BmsCore_SetActiveEnable(bool bEnable)
 }
 
 /**
+ * @brief End Standby levelling and release the chart's pas_bal_en (Sleep allowed again).
+ */
+static void BmsCore_StopLevelling(void)
+{
+    BmsCore_bLevelling     = false;
+    BmsCore_u8LevelConfirm = 0u;
+    BmsChart_SetPassiveBalancing(false);
+}
+
+/**
  * @brief Immediately stop all active and passive cell balancing.
  */
 static void BmsCore_StopBalance(void)
 {
     BmsCore_SetActiveEnable(false);
-    BmsCore_eBalStage = BMSCORE_BAL_IDLE;
-    BmsAfe_RequestBalance(0u);
+    BmsCore_eBalStage     = BMSCORE_BAL_IDLE;
+    BmsCore_bStorageBleed = false;
+    BmsCore_StopLevelling();
+    BmsCore_RequestMask(0u);
 }
 
 /**
@@ -592,18 +734,13 @@ static void BmsCore_StopBalance(void)
  */
 static bool BmsCore_IsBalanceSafe(const BmsAfe_Reading *pstSample, int16_t *ps16MinMv, int16_t *ps16MaxMv)
 {
-    bool    bAwake;
     int16_t s16Min = INT16_MAX;
     int16_t s16Max = 0;
     uint8_t u8Ch;
 
-    /* Only run balancing when awake in Standby (Charge disabled) or active Storage, with verified
-     * AFE configuration, valid TS1 temperature within 10..60 C, and zero active safety faults. */
-    bAwake = (BmsAfe_LowPower() == false) &&
-             (pstSample->model.batteryState == BMS_CORE_CHART_STANDBY);
-
-    if (((bAwake == false) && (pstSample->storageActive == false)) ||
-        (pstSample->model.sampleValid == false) ||
+    /* Balance only with verified AFE configuration, valid TS1 temperature within 10..60 C,
+     * DIO23 not cut off, and zero active safety faults (the state is checked by the caller). */
+    if ((pstSample->model.sampleValid == false) ||
         (pstSample->cellMap == 0u) ||
         ((pstSample->configFlags & BMS_AFE_CFG_VERIFIED) == 0u) ||
         (pstSample->ntcMeasured == false) ||
@@ -649,42 +786,20 @@ static bool BmsCore_IsBalanceSafe(const BmsAfe_Reading *pstSample, int16_t *ps16
     return true;
 }
 
+#if BMS_ACTIVE_BALANCER_FITTED
 /**
- * @brief Step the Storage passive and staged Active/Passive balancing state machine.
+ * @brief Staged Active -> Passive balancing (active balancer fitted). Awake in Standby only.
  *
- * @param[in] pstSample  Current AFE reading snapshot.
- * @param[in] u32Tick    Current 10 ms tick.
+ * @param[in] pstSample  Current AFE reading snapshot (safety already checked).
+ * @param[in] s16MinMv   Lowest populated cell, mV.
+ * @param[in] s16MaxMv   Highest populated cell, mV.
  */
-static void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstSample, uint32_t u32Tick)
+static void BmsCore_StepStaged(const BmsAfe_Reading *pstSample, int16_t s16MinMv, int16_t s16MaxMv)
 {
-    int16_t  s16MinMv = 0;
-    int16_t  s16MaxMv = 0;
     uint16_t u16DeltaMv;
 
-    BmsCore_u32BalCheckedTick = u32Tick;
-
-    /* Immediately halt both active and passive balancers if any safety gate fails. */
-    if (BmsCore_IsBalanceSafe(pstSample, &s16MinMv, &s16MaxMv) == false)
-    {
-        BmsCore_StopBalance();
-        return;
-    }
-
-    /* Storage mode overrides normal balancing using the slow sleep target voltage. */
-    if (pstSample->storageActive == true)
-    {
-        int16_t s16Target = (BmsCore_u16StorageTargetMv > BmsCore_u16BalanceFloorMv)
-                                ? (int16_t)BmsCore_u16StorageTargetMv
-                                : (int16_t)BmsCore_u16BalanceFloorMv;
-        BmsCore_SetActiveEnable(false);
-        BmsCore_eBalStage = BMSCORE_BAL_IDLE;
-        BmsAfe_RequestBalance(BmsCore_SelectPassiveMask(pstSample, s16Target));
-        return;
-    }
-
     /* Require valid monotonic thresholds and floor voltage above minimum threshold. */
-    if (!BMS_ACTIVE_BALANCER_FITTED ||
-        (s16MinMv <= (int16_t)BmsCore_u16BalanceFloorMv) ||
+    if ((s16MinMv <= (int16_t)BmsCore_u16BalanceFloorMv) ||
         (BmsCore_u8PassiveStopMv == 0u) ||
         (BmsCore_u8ActiveStartMv <= BmsCore_u8ActiveStopMv) ||
         (BmsCore_u8ActiveStopMv <= BmsCore_u8PassiveStopMv))
@@ -711,7 +826,7 @@ static void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstSample, uint32_t u3
             /* Return to Active only after confirming the passive FETs are completely off. */
             if (u16DeltaMv >= BmsCore_u8ActiveStartMv)
             {
-                BmsAfe_RequestBalance(0u);
+                BmsCore_RequestMask(0u);
                 BmsCore_eBalStage = BMSCORE_BAL_IDLE;
                 if (BmsAfe_PassiveOff() == true)
                 {
@@ -729,7 +844,7 @@ static void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstSample, uint32_t u3
             /* Enter Active stage when spread reaches activeStartMv and passive is off. */
             if (u16DeltaMv >= BmsCore_u8ActiveStartMv)
             {
-                BmsAfe_RequestBalance(0u);
+                BmsCore_RequestMask(0u);
                 if (BmsAfe_PassiveOff() == true)
                 {
                     BmsCore_eBalStage = BMSCORE_BAL_ACTIVE;
@@ -740,9 +855,154 @@ static void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstSample, uint32_t u3
 
     /* Drive GPIO active enable or update BQ76952 CB_ACTIVE_CELLS bitmask cleanly. */
     BmsCore_SetActiveEnable(BmsCore_eBalStage == BMSCORE_BAL_ACTIVE);
-    BmsAfe_RequestBalance((BmsCore_eBalStage == BMSCORE_BAL_PASSIVE)
-                              ? BmsCore_SelectPassiveMask(pstSample, (int16_t)(s16MinMv + (int16_t)BmsCore_u8PassiveStopMv))
+#if BMS_PASSIVE_BALANCER_ENABLED
+    BmsCore_RequestMask((BmsCore_eBalStage == BMSCORE_BAL_PASSIVE)
+                              ? BmsCore_SelectPassiveMask(pstSample, (int16_t)(s16MinMv + (int16_t)BmsCore_u8PassiveStopMv),
+                                                          BMS_CORE_LEVEL_MAX_CELLS)
                               : 0u);
+#else
+    BmsCore_RequestMask(0u);
+#endif
+}
+#endif
+
+#if !BMS_ACTIVE_BALANCER_FITTED
+/**
+ * @brief Standby passive levelling (no active balancer fitted): start once the spread has been
+ *        >= balStartMv for BMS_CORE_LEVEL_CONFIRM cycles, stop at <= balStopMv. Bleeds at most two
+ *        non-adjacent cells more than balStopMv above the lowest cell. Called awake in Standby only.
+ *
+ * @param[in] pstSample  Current AFE reading snapshot (safety already checked).
+ * @param[in] s16MinMv   Lowest populated cell, mV.
+ * @param[in] s16MaxMv   Highest populated cell, mV.
+ */
+static void BmsCore_StepLevelling(const BmsAfe_Reading *pstSample, int16_t s16MinMv, int16_t s16MaxMv)
+{
+    uint16_t u16DeltaMv = (uint16_t)((int32_t)s16MaxMv - (int32_t)s16MinMv);
+    uint16_t u16StopMv  = (BmsCore_u16LevelStopMv < BMS_CORE_LEVEL_MIN_STOP_MV) ? BMS_CORE_LEVEL_MIN_STOP_MV
+                                                                                : BmsCore_u16LevelStopMv;
+    uint16_t u16Mask    = 0u;
+
+    /* Valid thresholds, and never bleed a pack whose lowest cell is at or under the floor. */
+    if ((BmsCore_u16LevelStartMv <= u16StopMv) || (s16MinMv <= (int16_t)BmsCore_u16BalanceFloorMv))
+    {
+        BmsCore_StopLevelling();
+        BmsCore_RequestMask(0u);
+        return;
+    }
+
+    if (BmsCore_bLevelling == true)
+    {
+        if (u16DeltaMv <= u16StopMv)
+        {
+            BmsCore_StopLevelling(); /* converged */
+        }
+    }
+    else if (u16DeltaMv >= BmsCore_u16LevelStartMv)
+    {
+        /* A single noisy reading never starts a bleed: the spread must hold for 1 s. */
+        BmsCore_u8LevelConfirm++;
+        if (BmsCore_u8LevelConfirm >= BMS_CORE_LEVEL_CONFIRM)
+        {
+            BmsCore_bLevelling     = true;
+            BmsCore_u8LevelConfirm = 0u;
+        }
+    }
+    else
+    {
+        BmsCore_u8LevelConfirm = 0u;
+    }
+
+#if BMS_PASSIVE_BALANCER_ENABLED
+    if (BmsCore_bLevelling == true)
+    {
+        u16Mask = BmsCore_SelectPassiveMask(pstSample, (int16_t)(s16MinMv + (int16_t)u16StopMv),
+                                            BMS_CORE_LEVEL_MAX_CELLS);
+        if (u16Mask == 0u)
+        {
+            BmsCore_StopLevelling(); /* nothing above the stop band */
+        }
+    }
+#else
+    (void)pstSample;
+    BmsCore_StopLevelling(); /* compiled out: never hold the chart in Standby */
+#endif
+
+    /* While levelling, the chart's pas_bal_en input keeps it in Standby (no Sleep). */
+    BmsChart_SetPassiveBalancing(BmsCore_bLevelling);
+    BmsCore_RequestMask(u16Mask);
+}
+#endif
+
+/**
+ * @brief Step Storage draining, Standby levelling, or the staged Active/Passive balancer.
+ *
+ * Balancing runs only awake (AFE NORMAL mode, never in AFE SLEEP): Storage keeps the board
+ * awake while it has a cell to drain; Standby levelling holds the chart in Standby. Every
+ * other state (Sleep, Charge, Discharge, ...) requests 0x0000.
+ *
+ * @param[in] pstSample  Current AFE reading snapshot.
+ * @param[in] u32Tick    Current 10 ms tick.
+ */
+static void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstSample, uint32_t u32Tick)
+{
+    int16_t s16MinMv = 0;
+    int16_t s16MaxMv = 0;
+    bool    bSafe;
+
+    BmsCore_u32BalCheckedTick = u32Tick;
+
+    /* AFE die temperature (read every slow cycle): the bleed current heats the AFE itself. */
+    if (pstSample->dieTempDc >= BMS_CORE_DIE_HOT_DC)
+    {
+        BmsCore_bDieHot = true;
+    }
+    else if (pstSample->dieTempDc <= BMS_CORE_DIE_COOL_DC)
+    {
+        BmsCore_bDieHot = false;
+    }
+    else
+    {
+        /* between 60 and 70 C: keep the last decision */
+    }
+
+    bSafe = (BmsCore_bDieHot == false) && (BmsCore_IsBalanceSafe(pstSample, &s16MinMv, &s16MaxMv) == true);
+
+    /* Storage: drain cells above the target. The mask is requested even in low power; the AFE
+     * driver writes it only once awake, and bStorageBleed makes the core leave low power. */
+    if (pstSample->storageActive == true)
+    {
+        uint16_t u16Mask = 0u;
+
+        BmsCore_SetActiveEnable(false);
+        BmsCore_eBalStage = BMSCORE_BAL_IDLE;
+        BmsCore_StopLevelling();
+#if BMS_PASSIVE_BALANCER_ENABLED
+        if (bSafe == true)
+        {
+            u16Mask = BmsCore_SelectPassiveMask(pstSample, BmsCore_StorageTargetMv(), BMS_CORE_STORAGE_MAX_CELLS);
+        }
+#endif
+        BmsCore_bStorageBleed = (u16Mask != 0u);
+        BmsCore_RequestMask(u16Mask);
+        return;
+    }
+
+    BmsCore_bStorageBleed = false;
+
+    /* Outside Storage: only awake in chart Standby, and only when every safety gate passes. */
+    if ((bSafe == false) || (BmsAfe_LowPower() == true) ||
+        (pstSample->model.batteryState != BMS_CORE_CHART_STANDBY))
+    {
+        BmsCore_StopBalance();
+        return;
+    }
+
+#if !BMS_ACTIVE_BALANCER_FITTED
+    BmsCore_StepLevelling(pstSample, s16MinMv, s16MaxMv);
+#else
+    BmsCore_StepStaged(pstSample, s16MinMv, s16MaxMv);
+#endif
 }
 
 /*============================================================================*/
@@ -863,8 +1123,10 @@ static void BmsCore_SwiHandler(uintptr_t uArg0, uintptr_t uArg1)
         BmsCore_CheckCharge(pstLatest);
         BmsCore_UpdateBalanceSm(pstLatest, BmsCore_u32Tick);
 
-        /* Enter 5 s low-power polling only in chart Sleep with BLE disconnected and no recent wake. */
-        bLowPowerWanted = (BmsChart_InSleep() == true) && (BmsCore_bConnected == false) && (bFastWake == false);
+        /* Enter 2 s low-power polling only in chart Sleep with BLE disconnected, no recent wake,
+         * and no Storage drain running (cells are balanced only while awake). */
+        bLowPowerWanted = (BmsChart_InSleep() == true) && (BmsCore_bConnected == false) && (bFastWake == false) &&
+                          (BmsCore_bStorageBleed == false);
         if (bLowPowerWanted != BmsCore_bLowPowerWanted)
         {
             BmsCore_bLowPowerWanted = bLowPowerWanted;
@@ -965,6 +1227,20 @@ bool BmsCore_Start(const BmsThresholds *pstThresholds)
     ClockP_start(ClockP_handle(&BmsCore_stClock));
     BmsCore_bRunning = true;
     return true;
+}
+
+/**
+ * @brief Configure Standby passive levelling spread thresholds in millivolts.
+ */
+void BmsCore_SetLevelling(uint16_t u16StartMv, uint16_t u16StopMv)
+{
+    /* Stop any levelling atomically before replacing its limits; it restarts on the new ones. */
+    uintptr_t uKey = HwiP_disable();
+
+    BmsCore_StopBalance();
+    BmsCore_u16LevelStartMv = u16StartMv;
+    BmsCore_u16LevelStopMv  = u16StopMv;
+    HwiP_restore(uKey);
 }
 
 /**
