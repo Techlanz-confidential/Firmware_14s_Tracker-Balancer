@@ -75,6 +75,7 @@ Target Device: cc23xx
 #include "ti/ble/stack_util/health_toolkit/assert.h"
 #include "1_Init/app_main.h"
 #include "7_Recovery/bms_recovery.h"
+#include "6_SOC_Indicator/bms_find.h"
 
 //*****************************************************************************
 //! Prototypes
@@ -179,8 +180,20 @@ void Peripheral_GAPConnEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData)
                 break;
             }
 
+            /* Low power (chart Sleep, slow advertising) before this link: the connection
+             * itself is the wake-up, and it starts find-my-battery (REG2 + buzzer). Read
+             * before SetConnected, whose SWI starts leaving low power at once. */
+            bool bWokeFromSleep = BmsCore_LowPower();
+
             /* Notify core AFE engine and state chart that a central is now connected (exits Sleep). */
             BmsCore_SetConnected(true);
+            /* Awake scheduler and telemetry cadence now, not at the next 2 s low-power wake. */
+            BmsTelemetry_LinkUp();
+
+            if (bWokeFromSleep == true)
+            {
+                BmsFind_Start(BMS_FIND_SRC_CONNECT, BmsCore_UptimeMs());
+            }
             /* Re-advertise only if remaining connection slots exist (maxConnNum == 1 on this board). */
             if(linkDB_NumActive() < linkDB_NumConns())
             {

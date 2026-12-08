@@ -28,6 +28,7 @@
 #include DeviceFamily_constructPath(inc/hw_systim.h)
 /* clang-format on */
 #include "ti_drivers_config.h"
+#include "6_SOC_Indicator/bms_features.h" /* BMS_PASSIVE_BALANCER_ENABLED */
 
 /* Bus-busy probe and the standby constraint: target only (the gcc host tests
  * stub ti/drivers without these and supply Test_I2cBusBusy instead). */
@@ -137,6 +138,9 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_CAP_GAIN_FACTOR  (298261.6178F)
 #define AFE_DM_BALANCE_CONFIG   (0x9335u) /* TRM 10.1 / 13.3: Balancing Configuration (CB_SLEEP) */
 #define AFE_DM_BALANCE_INTERVAL (0x9339u) /* TRM 10.1: Cell Balance Interval watchdog (20 s)    */
+/* Enabled: 0x00 = host commands only, never in AFE SLEEP (CB_SLEEP 0: the host balances awake,
+ * so an AFE in SLEEP stops at the end of its Cell Balance Interval). Disabled: 0x10 CB_NO_CMD. */
+#define AFE_DM_BAL_CFG_VALUE    (BMS_PASSIVE_BALANCER_ENABLED ? 0x00u : 0x10u)
 #define AFE_SUB_CB_ACTIVE_CELLS (0x0083u) /* TRM 10.1: Host-controlled passive balance mask     */
 #define AFE_BAL_SETTLE_CYCLES   (3u)      /* Cycles required after valid preconditions          */
 #define AFE_BAL_REFRESH_TICKS   (500u)    /* 5 s refresh inside 20 s Cell Balance Interval      */
@@ -314,7 +318,7 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_SHUT_CELL_MV, 2u, 0u, AFE_FIXED},           /* no cell-voltage shutdown     */
     {AFE_DM_SHUT_STACK, 2u, 0u, AFE_FIXED},             /* no stack-voltage shutdown    */
     {AFE_DM_AUTO_SHUT_MIN, 1u, 0u, AFE_FIXED},          /* no automatic shutdown        */
-    {AFE_DM_BALANCE_CONFIG, 1u, 0x04u, AFE_FIXED},   /* CB_SLEEP; autonomous modes disabled */
+    {AFE_DM_BALANCE_CONFIG, 1u, AFE_DM_BAL_CFG_VALUE, AFE_FIXED}, /* 0x00 host only, awake; 0x10 CB_NO_CMD */
     {AFE_DM_BALANCE_INTERVAL, 1u, 20u, AFE_FIXED},   /* stop bleeding after 20 s without host refresh */
     {0x92FCu, 1u, 0x82u, AFE_FIXED},                    /* ALERT open drain, active low */
     {0x92FDu, 1u, 0x07u, AFE_FIXED},                    /* TS1 */
@@ -1480,18 +1484,18 @@ void BmsAfe_RequestBalance(uint16_t u16Mask)
 /**
  * @brief Check TRM 10.1 / SLUAA81 safety preconditions for passive balancing.
  *
- * Ensures state allows balancing (Storage in low-power or Standby only when awake; Charge is
- * disabled), samples & NTCs are fresh, AFE configuration is verified, zero AFE faults/safety
+ * Ensures state allows balancing (awake only: chart Standby or application Storage; never in
+ * low power, Charge or Discharge), samples & NTCs are fresh, AFE configuration is verified, zero AFE faults/safety
  * flags are active, and TS1 thermistor count falls within safe balancing temperature limits.
  *
  * @return true when all passive balancing safety preconditions pass.
  */
 static bool Afe_IsBalanceEligible(void)
 {
-    /* Low-power mode only balances in Storage; awake mode balances only in Standby (Charge disabled). */
-    bool bModeEligible = (afe_lowPower == true)
-                             ? afe_work.storageActive
-                             : (afe_work.model.batteryState == AFE_BAL_CHART_STANDBY);
+    /* Awake only (AFE NORMAL mode): Storage, or chart Standby. Low power always writes 0x0000. */
+    bool bModeEligible = (afe_lowPower == false) &&
+                         ((afe_work.storageActive == true) ||
+                          (afe_work.model.batteryState == AFE_BAL_CHART_STANDBY));
 
     /* Require valid AFE data, verified DM config, zero faults, and TS1 inside thermal window. */
     return (bModeEligible == true) &&
@@ -1521,8 +1525,8 @@ static bool Afe_BalanceOp(Afe_Op *pstOp)
     uint16_t u16Mask = Afe_u16RequestedBalance;
     Afe_BalAction_t eAction = AFE_BAL_SM_IDLE;
 
-    /* Force stop (0x0000) immediately whenever thermal, state, or fault guards fail. */
-    if (Afe_IsBalanceEligible() == false)
+    /* Force stop (0x0000) immediately whenever disabled or thermal/state/fault guards fail. */
+    if (!BMS_PASSIVE_BALANCER_ENABLED || (Afe_IsBalanceEligible() == false))
     {
         u16Mask = 0u;
     }

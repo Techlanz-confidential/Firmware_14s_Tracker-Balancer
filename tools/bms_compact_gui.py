@@ -52,6 +52,8 @@ class Monitor:
         ttk.Label(panel, textvariable=self.log_status).grid(row=len(self.rows) + 2, column=1, columnspan=2, sticky="w")
         ttk.Button(panel, text="Sync board clock", command=self.request_clock).grid(
             row=len(self.rows) + 3, column=0, sticky="w")
+        ttk.Button(panel, text="Find my battery", command=self.request_find).grid(
+            row=len(self.rows) + 3, column=1, sticky="w")
         for level, label in enumerate(("Allow charging (DIO23 Low)", "Cut off charging (DIO23 High)")):
             ttk.Button(panel, text=label, command=lambda value=level: self.request_mos(value)).grid(
                 row=len(self.rows) + 4, column=level, sticky="w")
@@ -127,6 +129,20 @@ class Monitor:
             return
         if self.operation is None or self.operation.done():
             self.operation = asyncio.create_task(self.settings_command(save))
+
+    def request_find(self):
+        if self.connected and (self.operation is None or self.operation.done()):
+            self.operation = asyncio.create_task(self.find_battery())
+
+    async def find_battery(self):
+        """0x1D 01: REG2 on and the buzzer for 10 s."""
+        try:
+            await self.send_settings(bytes((0x1D, 1, 0, 0)))
+            self.settings_status.set("Find my battery: REG2 on and buzzer for 10 s.")
+        except Exception as exc:
+            self.settings_status.set(f"Find my battery failed ({exc})")
+        finally:
+            self.ack = None
 
     def request_mos(self, level):
         if self.connected and (self.operation is None or self.operation.done()):

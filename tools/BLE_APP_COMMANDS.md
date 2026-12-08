@@ -1,6 +1,6 @@
 # BMS BLE commands for the mobile app
 
-Firmware: 0.6.x, telemetry protocol 6 (`prod_currsense`; `feature/skyrc-charge-guard` uses the same commands).
+Firmware: 0.6.x, telemetry protocol 7 on `VWL_Curr_1` (protocol 6 plus command 0x1D and advertising format 3). `prod_currsense` and `feature/skyrc-charge-guard` are protocol 6: same commands without 0x1D, advertising format 2.
 Config record version 4 on `prod_currsense` (current calibration writable), version 3 on `feature/skyrc-charge-guard`.
 
 All numbers are little endian. All offsets are byte offsets from 0.
@@ -70,13 +70,14 @@ Result codes:
 | 0x1A | `1A 01 00 00` submit, `1A 00 00 00` discard | Save or drop the staged configuration | ACK |
 | 0x1B | `1B 01 00 00` allow charging, `1B 00 00 00` cut off charging | Charge MOSFET (DIO23) request. Active protection faults still force it off | ACK |
 | 0x1C | `1C 41 52 4D` ("ARM"), then `1C 52 53 54` ("RST") | Reset the cycle counter. Between ARM and RST the user must hold SW1 for 3 s within 12 s | ACK (RST answers 7 if SW1 was not held) |
+| 0x1D | `1D 01 00 00` start, `1D 00 00 00` stop | Find my battery: REG2 on and the buzzer for 10 s (a new start restarts the 10 s). Works in any state. Protocol 7 only | ACK |
 
 ### ACK data for 0x17 (device info)
 
 | ACK offset | Size | Meaning |
 |---|---|---|
 | 4, 5, 6 | 1 each | firmware major, minor, patch |
-| 7 | 1 | protocol version (6) |
+| 7 | 1 | protocol version (7; 6 on `prod_currsense`) |
 | 8 | 2 | AFE device number |
 | 10 | 2 | cell map (bit n = VC channel n used; 14S = `0xCFFF`) |
 | 12 | 1 | AFE config flags (bit0 applied, bit1 verified) |
@@ -433,12 +434,12 @@ Join parts 0, 1, 2 into a 48-byte record:
 
 ## 8. Advertising data (without connecting)
 
-Manufacturer data, company id `0xFFFF`, 16 bytes:
+Manufacturer data, company id `0xFFFF`, 17 bytes (format 3; format 2 on older builds is the same without byte 16):
 
 | Offset | Type | Meaning |
 |---|---|---|
-| 0 | uint8 | format (2) |
-| 1 | uint8 | bits 0..3 battery state (same numbers as `0xA9`, 15 = unknown), bit4 fault, bit5 REG2 on, bit6 AFE down, bit7 measured |
+| 0 | uint8 | format (3) |
+| 1 | uint8 | bits 0..3 battery state (same numbers as `0xA9`, 12 = storage, 15 = unknown), bit4 fault, bit5 REG2 on, bit6 AFE down, bit7 measured |
 | 2 | uint8 | SOC % (`0xFF` = unknown) |
 | 3 | uint16 | stack voltage, 10 mV |
 | 5 | int16 | pack current, 10 mA units, + = charging (`0x8000` = not measured) |
@@ -448,6 +449,9 @@ Manufacturer data, company id `0xFFFF`, 16 bytes:
 | 11 | uint16 | max cell, mV |
 | 13 | uint16 | fault bits |
 | 15 | uint8 | board faults |
+| 16 | uint8 | build variant: 1 = voltage build (`VWL_Vtg_1`), 2 = current build (`VWL_Curr_1`) |
+
+Interval: 100 ms while awake, 1285 ms in Sleep. The board stays connectable in Sleep.
 
 ## 9. Charge MOSFET (DIO23) behaviour
 
@@ -455,3 +459,33 @@ Manufacturer data, company id `0xFFFF`, 16 bytes:
 - The firmware forces it off while the AFE reports cell overvoltage (COV/COV latch), charge overcurrent (OCC) or charge over-temperature (OTC), and turns it back on after the AFE recovers (recovery time = config field 28, default 10 s).
 - Discharge faults (undervoltage, discharge overcurrent) never cut it.
 - The live level is in frame `0xB3` byte 9.
+
+## 10. Sleep, wake and find my battery
+
+- **Sleep** (state 11): from Standby after 120 s with no central, no current and no balancing. The AFE may enter its SLEEP mode, the MCU reads it every 2 s and advertises every 1285 ms.
+- **Wake**: any of these brings the board back to Standby (or straight to Charge/Discharge):
+  - pack current above 0.1 A (the AFE wake comparator also raises ALERT at 0.5 A, which wakes the MCU at once);
+  - an SW1 press;
+  - a central connecting (no button needed). The first frames come at the normal 100 ms pace.
+- **Faults in Sleep**: the AFE's protections keep running in SLEEP. A fault raises ALERT, which wakes the MCU at once; it acts in that cycle (DIO23 cut-off, fault log, advertising fault bits) and the chart goes to Standby. With no other activity the chart's 120 s timer returns it to Sleep even if the fault is still active. The AFE raises ALERT again only for a new fault, so a lasting fault does not keep the board awake.
+- **Find my battery**: a connection that wakes the board from Sleep starts a find by itself; while connected, `1D 01 00 00` starts one and `1D 00 00 00` stops it. A find turns REG2 on (this also powers the SOC display) and sounds the buzzer once REG2 is up, for 10 s. The buzzer pattern is not implemented yet (empty hook in `6_SOC_Indicator/bms_buzzer.c`).
+
+## 11. Storage and passive balancing
+
+The board bleeds cells with the AFE's host-controlled balancing (about 65 mA per cell). It balances only while awake, never in AFE SLEEP, and only in two cases:
+
+| Case | Starts | Bleeds | Ends |
+|---|---|---|---|
+| Standby levelling (state 0) | cell spread ≥ balStartMv (config field 5, default 50) for 1 s, lowest cell above balMinCellMv (field 8, 3400) | up to 2 highest non-adjacent cells | spread ≤ balStopMv (field 6, default 20); at once on a state change, Sleep, a fault, temperature outside 10..60 °C, DIO23 cut-off or a cell ≥ 4250 mV |
+| Storage (state 12) | Sleep for autoStorageMinutes (field 10), no central, a cell more than 10 mV above max(storageMv, balMinCellMv) | up to 4 highest non-adjacent cells above that target | see below |
+
+Storage ends:
+
+- SW1 held 10 s → Standby;
+- every cell at or below the target → Standby;
+- a charger or load (Charge or Discharge) → that state;
+- autoStorageMinutes set to 0 → Standby.
+
+A connection does not end Storage. Configuration writes are refused in Storage.
+
+Levelling keeps the board in Standby (no Sleep mid-bleed). Charge and Discharge never balance. A bleeding cell keeps its slot until it reaches its stop level or another cell is more than 10 mV higher. All balancing pauses while the AFE die is at 70 °C or more and resumes at 60 °C or less. The bleed current flows inside the stack, so it does not show in the pack current.

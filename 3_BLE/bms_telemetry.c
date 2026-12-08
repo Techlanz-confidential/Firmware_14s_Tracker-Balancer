@@ -32,6 +32,7 @@
 #include "3_BLE/Profiles/app_oad.h"
 #include "1_Init/bms_version.h"         /* firmware / protocol version (0x17)   */
 #include "6_SOC_Indicator/bms_soc_display.h"     /* SOC display and timed REG2 power */
+#include "6_SOC_Indicator/bms_find.h"            /* find-my-battery (0x1D)           */
 #include "5_Storage/bms_config.h"          /* configuration record (0x18..0x1A)    */
 #include "4_Models/bms/bms_models.h"          /* state chart config request input     */
 #include "ti_ble_config.h"       /* attDeviceName (GAP name buffer)      */
@@ -87,6 +88,7 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 #define BMS_TLM_CMD_CFG_READ   (0x18u) /* read the configuration record      */
 #define BMS_TLM_CMD_CFG_WRITE  (0x19u) /* write one configuration field      */
 #define BMS_TLM_CMD_CFG_COMMIT (0x1Au) /* submit / discard the staged record */
+#define BMS_TLM_CMD_FIND       (0x1Du) /* find-my-battery: 1 start, 0 stop   */
 #define BMS_TLM_FRAME_CFG      (0xAEu) /* configuration record part          */
 /* 152-byte record in 16-byte frame payloads: 10 parts (the last half full). */
 #define BMS_TLM_CFG_PARTS   ((sizeof(BmsConfig) + 15u) / 16u)
@@ -771,6 +773,24 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
 
             return BMS_TLM_OK;
 
+        case BMS_TLM_CMD_FIND:
+            /* Exactly 0x1D 1|0 0 0: start (or restart) / stop the find window, any state. */
+            if ((cmd[1] > 1u) || (cmd[2] != 0u) || (cmd[3] != 0u))
+            {
+                return BMS_TLM_ERR_RANGE;
+            }
+
+            if (cmd[1] == 1u)
+            {
+                BmsFind_Start(BMS_FIND_SRC_COMMAND, BmsCore_UptimeMs());
+            }
+            else
+            {
+                BmsFind_Stop(BmsCore_UptimeMs());
+            }
+
+            return BMS_TLM_OK;
+
         case 0x1Bu: /* DIO23 charge cut-off: 0x1B 1 High requests charging, 0 Low cuts off */
             if (cmd[1] > 1u || cmd[2] || cmd[3])
             {
@@ -924,6 +944,7 @@ static void BmsTlm_ApplyStorage(void)
 {
     const BmsConfig *pstCfg = BmsConfig_Live();
     BmsCore_SetBalanceThresholds(pstCfg->activeStartMv, pstCfg->activeStopMv, pstCfg->passiveStopMv);
+    BmsCore_SetLevelling(pstCfg->balStartMv, pstCfg->balStopMv);
     BmsCore_SetStorage(pstCfg->autoStorageMinutes, pstCfg->storageMv, pstCfg->balMinCellMv);
     BmsCore_SetCurrentLimits(pstCfg->maxChargeCurrentMa, pstCfg->maxDischargeCurrentMa, pstCfg->capacityMah);
     BmsAfe_SetTiming(pstCfg->protRecoveryMs, pstCfg->otDelayMs);
@@ -1280,11 +1301,25 @@ static void BmsTlm_BuildNextStreamFrame(void)
 }
 
 /**
+ * @brief BLE task, GAP link established: switch to the awake cadence now.
+ *
+ * Without this the scheduler, still on its 2 s low-power wake, would keep the
+ * 2 s telemetry period for up to 2 s after the connection; the new link would
+ * see its first frames late. Same task as the scheduler, so no race.
+ */
+void BmsTelemetry_LinkUp(void)
+{
+    BmsTelemetry_SyncPowerMode(BmsCore_UptimeMs());
+}
+
+/**
  * @brief Scheduler task: synchronize advertising and wake cadence with low-power state.
  */
 void BmsTelemetry_SyncPowerMode(uint32_t u32NowMs)
 {
-    bool bLowPower = BmsCore_LowPower();
+    /* A connected central always gets the awake cadence, even before the core has
+     * finished leaving low power (BmsTelemetry_LinkUp runs this at once on connect). */
+    bool bLowPower = (BmsCore_LowPower() == true) && (linkDB_NumActive() == 0u);
 
     (void)u32NowMs;
 

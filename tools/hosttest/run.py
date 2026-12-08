@@ -43,6 +43,11 @@ with tempfile.TemporaryDirectory() as tmp:
     symbols = subprocess.run(["nm", str(normal)], check=True, capture_output=True, text=True).stdout
     assert "otp" not in symbols.lower(), "OTP code compiled into the normal image"
     print("Normal image: no OTP symbols")
+    find = Path(tmp) / "find.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DBMS_SOC_DISPLAY_UART=0", "-I", str(here),
+                    "-I", str(root), "-x", "c", str(here / "find.test"),
+                    str(root / "6_SOC_Indicator/bms_find.c"), "-o", str(find)], check=True)
+    subprocess.run([find], check=True)
     faultlog = Path(tmp) / "faultlog.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here),
                     "-I", str(root), "-x", "c", str(here / "faultlog.test"),

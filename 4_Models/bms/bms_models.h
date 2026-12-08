@@ -41,6 +41,11 @@ uint32_t BmsModels_TotalCycles(void);
 /** @brief Return true when the battery state chart is in Sleep (11) or Storage (12). */
 bool BmsChart_InSleep(void);
 
+/** @brief Core SWI: the state chart's passive balancing input (pas_bal_en). True
+ *  while Standby levelling runs, which keeps the chart in Standby (no Sleep).
+ *  One-byte write, read by the chart step in the same SWI. */
+void BmsChart_SetPassiveBalancing(bool active);
+
 /**
  * @brief Update nominal pack capacity used by Coulomb counting and cycle summation.
  *

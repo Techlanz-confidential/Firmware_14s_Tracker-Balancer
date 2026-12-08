@@ -92,6 +92,12 @@ void BmsTelemetry_SetWatchdogActive(bool bActive);
 void BmsTelemetry_SyncPowerMode(uint32_t u32NowMs);
 
 /**
+ * @brief BLE task, GAP link established: leave the low-power scheduler and
+ *        telemetry cadence at once instead of at the next 2 s wake.
+ */
+void BmsTelemetry_LinkUp(void);
+
+/**
  * @brief Scheduler task: drain AFE fault edges and persist logs after 60 s startup delay.
  *
  * @param[in] u32NowMs  Current scheduler millisecond timestamp.

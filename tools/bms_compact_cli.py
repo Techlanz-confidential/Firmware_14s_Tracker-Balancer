@@ -5,6 +5,7 @@
     python tools/bms_compact_cli.py --read-thresholds
     python tools/bms_compact_cli.py --set 0 4250         # field id, value (see FIELDS)
     python tools/bms_compact_cli.py --defaults
+    python tools/bms_compact_cli.py --find               # find my battery: REG2 + buzzer, 10 s
 
 Needs: pip install bleak
 """
@@ -205,6 +206,7 @@ async def main():
     ap.add_argument("--read-thresholds", action="store_true")
     ap.add_argument("--set", nargs=2, type=int, metavar=("FIELD_ID", "VALUE"))
     ap.add_argument("--defaults", action="store_true")
+    ap.add_argument("--find", action="store_true", help="find my battery: REG2 on + buzzer for 10 s (0x1D)")
     ap.add_argument("--seconds", type=float, default=0, help="stop after this long (0 = until Ctrl+C)")
     args = ap.parse_args()
 
@@ -248,6 +250,9 @@ async def main():
             await send_command(bytes([0x11, fid]) + struct.pack("<h" if value < 0 else "<H", value))
         if args.defaults:
             await send_command(bytes([0x12, 0, 0, 0]))
+        if args.find:
+            await send_command(bytes([0x1D, 1, 0, 0]))
+            print("Find my battery: REG2 on and buzzer for 10 s.", flush=True)
         start = time.monotonic()
         while client.is_connected and (args.seconds == 0 or time.monotonic() - start < args.seconds):
             await asyncio.sleep(1)

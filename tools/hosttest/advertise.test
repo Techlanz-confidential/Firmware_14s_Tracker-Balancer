@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <string.h>
 #include "3_BLE/bms_advertise.h"
+#include "1_Init/bms_version.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 
 static bool open_;          /* a prepare is waiting for its load or abort */
@@ -103,13 +104,15 @@ int main(void)
 
     /* No reading: everything marked unknown. */
     BmsAdv_Encode(p, NULL, 0x21);
-    assert(p[0] == 2 && p[1] == 0x4F && p[2] == 0xFF && p[5] == 0x00 && p[6] == 0x80);
+    assert(p[0] == 3 && p[1] == 0x4F && p[2] == 0xFF && p[5] == 0x00 && p[6] == 0x80);
     assert(p[7] == 0x80 && p[8] == 0x80 && p[9] == 0 && p[12] == 0 && p[13] == 0 && p[15] == 0x21);
+    assert(p[16] == BMS_BUILD_VARIANT && BMS_BUILD_VARIANT == 2u); /* current build */
 
     BmsAdv_Encode(p, &r, 0);
     assert(p[1] == (3 | 0x80) && p[2] == 57 && p[3] == (1001 & 255) && p[4] == (1001 >> 8));
     assert((int8_t)p[7] == -6 && (int8_t)p[8] == 26);            /* TS2 ignored, rounded */
     assert((p[9] | (p[10] << 8)) == 3299 && (p[11] | (p[12] << 8)) == 3410); /* used cells only */
+    assert(p[16] == 2u);
 
     r.activeAfeFaults = (1u << 14) | (1u << 15);                 /* sealed and POR: states */
     BmsAdv_Encode(p, &r, 0);
@@ -132,8 +135,8 @@ int main(void)
     BmsAdv_Service(&r, 0, false, t);
     assert(prepares == 1 && loads == 1 && advertising && loaded);
     assert(loaded[0] == 2 && loaded[1] == 1 && loaded[2] == 6 && loaded[3] == 3 && loaded[4] == 2);
-    assert(loaded[5] == 0xF0 && loaded[6] == 0xFF && loaded[7] == 19 && loaded[8] == 0xFF);
-    assert(loaded[9] == 0xFF && loaded[10] == 0xFF && loaded[11] == 2);
+    assert(loaded[5] == 0xF0 && loaded[6] == 0xFF && loaded[7] == 20 && loaded[8] == 0xFF);
+    assert(loaded[9] == 0xFF && loaded[10] == 0xFF && loaded[11] == 3 && loaded[27] == 2);
 
     /* Changed: not before 2 s after the last publish. */
     r.channelMv[0] = 3200;
