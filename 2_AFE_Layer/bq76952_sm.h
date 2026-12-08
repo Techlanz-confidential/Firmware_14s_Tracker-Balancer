@@ -185,8 +185,10 @@ typedef struct
 {
     /** One bit per populated VC channel, in the order used by channelMv. */
     uint16_t cellMap;
+    /** Channels whose channelMv the core replaced for charger balance-lead skew (bms_core.c). */
+    uint16_t skewMask;
     BmsModel_Result model;               /* populated by the core on publication */
-    int16_t channelMv[BMS_AFE_CHANNELS]; /**< VC1..VC16, mV (raw, signed).           */
+    int16_t channelMv[BMS_AFE_CHANNELS]; /**< VC1..VC16, mV (signed; see skewMask). */
     uint16_t batteryStatus;              /**< Battery Status (0x12).                 */
     uint16_t alarmStatus;                /**< Alarm Status (0x62).                   */
     uint8_t currentUnit; /* userA scale: 0 unknown, 1..4 = 0.1, 1, 10, 100 mA */
