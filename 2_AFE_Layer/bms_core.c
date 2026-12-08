@@ -37,12 +37,6 @@
 #define BMS_CORE_BTN_DEBOUNCE_TK  (3u)
 #define BMS_CORE_WAKE_FAST_TICKS  (100u)
 
-#define BMS_CORE_OV_TRIP_MV       (4250)
-#define BMS_CORE_OV_RECOVER_MV    (4210)
-#define BMS_CORE_TS1_MIN_VALID_DC (-450)
-#define BMS_CORE_TS1_MAX_VALID_DC (1400)
-#define BMS_CORE_OTC_TRIP_DC      (600)
-#define BMS_CORE_OTC_RECOVER_DC   (500)
 #define BMS_CORE_AFE_SSA_COV_BIT  (0x08u)
 #define BMS_CORE_AFE_SSA_OCC_BIT  (0x10u)
 #define BMS_CORE_AFE_SSB_OTC_BIT  (0x10u) /* Safety Status B OTC only                     */
@@ -117,8 +111,6 @@ static volatile bool          BmsCore_bHaveReading;
 static bool                   BmsCore_bChargeBlocked;
 static bool                   BmsCore_bChargeRequested = true;
 static volatile bool          BmsCore_bChargeHigh      = true;
-static bool                   BmsCore_bFaultOv;
-static bool                   BmsCore_bFaultHot;
 static bool                   BmsCore_bFaultAfeHw;
 
 /* Storage and cell-balancing state machine variables. */
@@ -767,72 +759,13 @@ static void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstSample, uint32_t u3
  */
 static void BmsCore_ApplyCharge(void)
 {
-    BmsCore_bChargeBlocked = BmsCore_bFaultOv ||
-                             BmsCore_bFaultHot ||
-                             BmsCore_bFaultAfeHw;
+    BmsCore_bChargeBlocked = BmsCore_bFaultAfeHw;
     BmsCore_bChargeHigh = (BmsCore_bChargeRequested == true) && (BmsCore_bChargeBlocked == false);
     GPIO_write(CONFIG_GPIO_MOS_SW, BmsCore_bChargeHigh ? 1u : 0u);
 }
 
 /**
- * @brief Evaluate cell overvoltage hysteresis (>= 4250 mV trip, <= 4210 mV recover).
- *
- * Also trips immediately on BQ76952 Safety Status A COV or Safety Status C COVL.
- *
- * @param[in] pstReading    Latest AFE snapshot.
- * @param[in] bCellsValid   True if all mapped cells returned positive voltages.
- * @param[in] s16HighestMv  Highest mapped cell voltage in mV.
- */
-static void BmsCore_EvalOvFault(const BmsAfe_Reading *pstReading, bool bCellsValid, int16_t s16HighestMv)
-{
-    /* Latch overvoltage immediately on cell >= 4250 mV or AFE COV/COVL fault bits. */
-    if ((s16HighestMv >= BMS_CORE_OV_TRIP_MV) ||
-        ((pstReading->safety[1] & BMS_CORE_AFE_SSA_COV_BIT) != 0u) ||
-        ((pstReading->activeAfeFaults & (1u << 0)) != 0u))
-    {
-        BmsCore_bFaultOv = true;
-        return;
-    }
-
-    /* Clear only when all populated cells read validly and fall <= 4210 mV hysteresis. */
-    if ((bCellsValid == true) && (s16HighestMv <= BMS_CORE_OV_RECOVER_MV))
-    {
-        BmsCore_bFaultOv = false;
-    }
-}
-
-/**
- * @brief Evaluate TS1 overtemperature hysteresis (>= 60.0 C trip, <= 50.0 C recover); open/short holds state.
- *
- * Undertemperature is intentionally excluded from DIO23 cutoff so cold drone flights stay powered.
- *
- * @param[in] pstReading  Latest AFE snapshot.
- */
-static void BmsCore_EvalTs1Faults(const BmsAfe_Reading *pstReading)
-{
-    int16_t s16Ts1Dc = pstReading->ntcDc[0];
-
-    /* Hold previous hot fault state when TS1 is unmeasured or open/shorted. */
-    if ((pstReading->ntcMeasured == false) ||
-        (s16Ts1Dc <= BMS_CORE_TS1_MIN_VALID_DC) ||
-        (s16Ts1Dc >= BMS_CORE_TS1_MAX_VALID_DC))
-    {
-        return;
-    }
-
-    /* Hysteresis loop for overtemperature: trip >= 60.0 C, clear <= 50.0 C. */
-    if (s16Ts1Dc >= BMS_CORE_OTC_TRIP_DC)
-    {
-        BmsCore_bFaultHot = true;
-    }
-    else if (s16Ts1Dc <= BMS_CORE_OTC_RECOVER_DC)
-    {
-        BmsCore_bFaultHot = false;
-    }
-}
-
-/**
- * @brief Update DIO23 cutoff state from COV, AFE OCC/COVL/OTC, and TS1 overtemperature.
+ * @brief Update DIO23 cutoff strictly from BQ76952 HW charge protections (COV/COVL, OCC, OTC).
  *
  * Intentionally ignores discharge faults (CUV, OCD/SCD, OTD/UTD), cold ambient (UTC),
  * open-wire tap glitches, AFE peripheral faults (WDT, VREF, VSS, HWDF, PTOS, PF, Die OT),
@@ -842,38 +775,15 @@ static void BmsCore_EvalTs1Faults(const BmsAfe_Reading *pstReading)
  */
 static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading)
 {
-    int16_t s16HighestMv = 0;
-    bool    bCellsValid  = (pstReading->cellMap != 0u);
-    uint8_t u8Ch;
+    bool bOpenWire = ((pstReading->activeAfeFaults & (1u << 13)) != 0u) ||
+                     ((pstReading->safety[1] & 0x0Cu) == 0x0Cu);
 
-    /* Find highest populated cell voltage; invalid cells keep any active OV latch from clearing. */
-    for (u8Ch = 0u; u8Ch < BMS_AFE_CHANNELS; u8Ch++)
-    {
-        if ((pstReading->cellMap & (1u << u8Ch)) == 0u)
-        {
-            continue;
-        }
-
-        if (pstReading->channelMv[u8Ch] <= 0)
-        {
-            bCellsValid = false;
-        }
-
-        if (pstReading->channelMv[u8Ch] > s16HighestMv)
-        {
-            s16HighestMv = pstReading->channelMv[u8Ch];
-        }
-    }
-
-    /* Update latched overvoltage and TS1 overtemperature flags with hysteresis. */
-    BmsCore_EvalOvFault(pstReading, bCellsValid, s16HighestMv);
-    BmsCore_EvalTs1Faults(pstReading);
-
-    /* Block charging only on charge hardware protections: OCC, COV/COVL, or OTC. */
-    BmsCore_bFaultAfeHw = ((pstReading->safety[1] & BMS_CORE_AFE_SSA_OCC_BIT) != 0u) ||
-                          ((pstReading->safety[3] & BMS_CORE_AFE_SSB_OTC_BIT) != 0u) ||
-                          ((pstReading->safety[5] & BMS_CORE_AFE_SSC_COVL_BIT) != 0u) ||
-                          ((pstReading->activeAfeFaults & BMS_CORE_AFE_FAULT_BLOCK_MASK) != 0u);
+    /* Block charging strictly on BQ76952 HW charge protections: OCC, COV/COVL, or OTC. */
+    BmsCore_bFaultAfeHw = (bOpenWire == false) &&
+                          (((pstReading->safety[1] & (BMS_CORE_AFE_SSA_COV_BIT | BMS_CORE_AFE_SSA_OCC_BIT)) != 0u) ||
+                           ((pstReading->safety[3] & BMS_CORE_AFE_SSB_OTC_BIT) != 0u) ||
+                           ((pstReading->safety[5] & BMS_CORE_AFE_SSC_COVL_BIT) != 0u) ||
+                           ((pstReading->activeAfeFaults & BMS_CORE_AFE_FAULT_BLOCK_MASK) != 0u));
 
     BmsCore_ApplyCharge();
 }

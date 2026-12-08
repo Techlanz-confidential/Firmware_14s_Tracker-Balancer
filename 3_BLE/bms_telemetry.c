@@ -910,6 +910,7 @@ static void BmsTlm_ApplyStorage(void)
     const BmsConfig *pstCfg = BmsConfig_Live();
     BmsCore_SetBalanceThresholds(pstCfg->activeStartMv, pstCfg->activeStopMv, pstCfg->passiveStopMv);
     BmsCore_SetStorage(pstCfg->autoStorageMinutes, pstCfg->storageMv, pstCfg->balMinCellMv);
+    BmsAfe_SetTiming(pstCfg->protRecoveryMs, pstCfg->otDelayMs);
 }
 
 /**
@@ -1315,11 +1316,12 @@ void BmsTelemetry_ServiceConfig(uint32_t u32NowMs)
 {
     (void)u32NowMs;
 
-    /* Apply staged config record once SW1 hold confirmation completes. */
+    /* Apply staged config record once direct/SW1 confirmation completes. */
     if (BmsConfig_Step(BmsCore_UptimeMs(), BmsCore_ButtonSeconds(), linkDB_NumActive() != 0u) == true)
     {
         BmsTlm_ApplyStorage();
         BmsTlm_ApplyName();
+        BmsAfe_RequestConfig(&bmsTlm_thresholds); /* push updated recoveryS / otDelayS to AFE */
     }
 
     /* Notify the battery chart so confirmation state stays synchronized. */
