@@ -196,5 +196,57 @@ int main(void)
         }
         assert(result.batteryState == 0u);
     }
+    /* Log bms-20261208-122725 (voltage only): 28 A on the flat part of the curve sags only
+     * ~0.43 mV/s per cell with +-2 mV per-cell noise; Discharge must hold for 5 minutes.
+     * The rebound after the load stops (+60 mV, tau 15 s) must never become Charge, a charger
+     * after the 60 s guard must, and the relaxation after Charge must never become Discharge. */
+    {
+        uint32_t t = 3000000u, seed = 12345u;
+        float mv = 3950.0F, base;
+        unsigned n, k, firstStandby = 0u;
+#define SET_NOISY(v) do { for (i = 0; i < 16; i++) { if ((0xcfffu & (1u << i)) != 0u) { \
+            seed = seed * 1103515245u + 12345u; cells[i] = (int16_t)((v) + 0.5F + (float)((int)((seed >> 16) % 5u) - 2)); } } } while (0)
+        SET_NOISY(mv);
+        for (n = 0; n < 400u; n++) { SET_NOISY(mv); BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result); }
+        assert(result.batteryState == 0u);
+        /* Load on: ~45 mV IR sag over 1 s, then the slow flat-region sag. */
+        for (n = 0; n < 10u; n++) { mv -= 4.5F; SET_NOISY(mv); BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result); }
+        for (n = 0; n < 3000u; n++) {
+            mv -= 0.043F;
+            SET_NOISY(mv);
+            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);
+            if (n >= 50u) assert(result.batteryState == 2u);
+        }
+        /* Load off: rebound +60 mV with a 15 s time constant, watched for 3 minutes. */
+        base = mv;
+        for (n = 0; n < 1800u; n++) {
+            mv = base + 60.0F * (1.0F - expf(-(float)n / 150.0F));
+            SET_NOISY(mv);
+            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);
+            assert(result.batteryState != 3u);
+            if ((firstStandby == 0u) && (result.batteryState == 0u)) firstStandby = n + 1u;
+        }
+        assert(result.batteryState == 0u && firstStandby > 0u && firstStandby <= 60u); /* real stop: left in < 6 s */
+        /* Charger: +1 mV/s per cell; recognised once the guard is over. */
+        for (n = 0, k = 0; n < 600u && result.batteryState != 3u; n++) {
+            mv += 0.1F;
+            SET_NOISY(mv);
+            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);
+            k = n + 1u;
+        }
+        assert(result.batteryState == 3u && k < 600u);
+        for (n = 0; n < 600u; n++) { mv += 0.1F; SET_NOISY(mv); BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result); }
+        assert(result.batteryState == 3u);
+        /* Charger off: relaxation -40 mV, tau 10 s, watched for 2 minutes: never Discharge. */
+        base = mv;
+        for (n = 0; n < 1200u; n++) {
+            mv = base - 40.0F * (1.0F - expf(-(float)n / 100.0F));
+            SET_NOISY(mv);
+            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);
+            assert(result.batteryState != 2u);
+        }
+        assert(result.batteryState == 0u);
+#undef SET_NOISY
+    }
     return 0;
 }
