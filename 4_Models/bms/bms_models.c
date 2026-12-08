@@ -76,7 +76,123 @@ static uint8_t  u8ChargeDropHold;
 static bool     bSleepAnchor;
 static float    fSleepAnchorV;
 
+/*
+ * Voltage-only direction guards around the V002 chart (the chart is not
+ * modified; only its slope input is conditioned, awake cadence only).
+ * Log bms-20261208-122725: at 28 A on the flat part of the curve the cell
+ * slope was only ~-0.43 mV/s, so noise windows flatter than -0.1 mV/s for
+ * 10 s (or one noisy rising sample) dropped Discharge to Standby, and the
+ * chart cannot re-enter Discharge below -0.5 mV/s. When the load stopped,
+ * the rebound (+1 mV/s, still +0.4 mV/s 30 s later) was taken as Charge.
+ *   1. In Discharge: a rise must persist 2 s and a flat slope 15 s before the
+ *      chart sees it (it then adds its own 10 s: ~25 s for a flat exit). A
+ *      real stop rebounds strongly and still exits in ~2 s.
+ *   2. For 60 s after Discharge ends, a rising slope is not passed on
+ *      (rebound is not charging); a charger is recognised after that.
+ *   3. For 25 s after Charge ends, a falling slope is not passed on
+ *      (relaxation is not a load).
+ */
+#define BMS_MODELS_DSG_RISE_STEPS   (20u)      /* 2 s of rise before leaving Discharge        */
+#define BMS_MODELS_DSG_FLAT_STEPS   (150u)     /* 15 s flat hold (+10 s chart exit = 25 s)    */
+#define BMS_MODELS_DSG_HOLD_SLOPE   (-0.0002F) /* V/s: resets the chart's exit counter only   */
+#define BMS_MODELS_DSG_REBOUND_STEPS (600u)    /* 60 s: no Charge from post-load rebound      */
+#define BMS_MODELS_CHG_RELAX_STEPS  (250u)     /* 25 s: no Discharge from post-charge relaxing */
+
+static uint8_t  u8DsgRiseSteps;    /* consecutive rising readings while in Discharge   */
+static uint8_t  u8DsgFlatSteps;    /* consecutive flat readings while in Discharge     */
+static uint16_t u16ReboundSteps;   /* readings left in the post-discharge guard        */
+static uint16_t u16RelaxSteps;     /* readings left in the post-charge guard           */
+/* The SOC model's own slope output. It publishes rtVxx_asw_filtered_voltage_deri
+ * only on its 1 s sub-rate and the chart reads the held value in between, so the
+ * guarded value is written just for the chart step and the model's value is put
+ * back afterwards: the guard never reads its own output. */
+static float    fModelSlope;
+
 static float median(float a, float b, float c);
+
+/**
+ * @brief Condition the chart's slope input against flat-discharge drop-outs and rebound/relaxation (see above).
+ *
+ * SWI context only, like all model state here. Awake cadence only: Sleep keeps its own wake logic.
+ *
+ * @param[in] u32PeriodTicks  Reading cadence (10 awake).
+ * @param[in] bReseeded       True after a gap or rate switch: all guards restart.
+ *
+ * @return true if the chart input was replaced (the caller restores fModelSlope after the chart step).
+ */
+static bool BmsModels_GuardSlope(uint32_t u32PeriodTicks, bool bReseeded)
+{
+    float fSlope = fModelSlope;
+
+    if ((bReseeded == true) || (u32PeriodTicks >= 100u))
+    {
+        u8DsgRiseSteps  = 0u;
+        u8DsgFlatSteps  = 0u;
+        u16ReboundSteps = 0u;
+        u16RelaxSteps   = 0u;
+
+        return false; /* Sleep cadence keeps its own wake logic; a re-seed starts flat */
+    }
+
+    if (rtVnx_asw_batt_stt == 2u) /* DISCHARGE */
+    {
+        if (fSlope > 0.0005F) /* the chart would leave at once */
+        {
+            u8DsgFlatSteps = 0u;
+            if (u8DsgRiseSteps < BMS_MODELS_DSG_RISE_STEPS)
+            {
+                u8DsgRiseSteps++;
+                fSlope = BMS_MODELS_DSG_HOLD_SLOPE;
+            }
+        }
+        else if (fSlope > -0.0001F) /* the chart's exit counter would count */
+        {
+            u8DsgRiseSteps = 0u;
+            if (u8DsgFlatSteps < BMS_MODELS_DSG_FLAT_STEPS)
+            {
+                u8DsgFlatSteps++;
+                fSlope = BMS_MODELS_DSG_HOLD_SLOPE;
+            }
+        }
+        else /* clearly falling: discharge confirmed */
+        {
+            u8DsgRiseSteps = 0u;
+            u8DsgFlatSteps = 0u;
+        }
+    }
+    else
+    {
+        u8DsgRiseSteps = 0u;
+        u8DsgFlatSteps = 0u;
+
+        if (rtVnx_asw_batt_stt == 0u) /* STANDBY: the guards after a load or a charge */
+        {
+            if ((u16ReboundSteps > 0u) && (fSlope > 0.0F))
+            {
+                fSlope = 0.0F; /* rebound after a load is not charging */
+            }
+
+            if ((u16RelaxSteps > 0u) && (fSlope < 0.0F))
+            {
+                fSlope = 0.0F; /* relaxation after a charge is not a load */
+            }
+        }
+    }
+
+    if (u16ReboundSteps > 0u)
+    {
+        u16ReboundSteps--;
+    }
+
+    if (u16RelaxSteps > 0u)
+    {
+        u16RelaxSteps--;
+    }
+
+    rtVxx_asw_filtered_voltage_deri = fSlope; /* this chart step only */
+
+    return true;
+}
 
 /**
  * @brief Guard against charger-pulse torn AFE scans, apply charge pause hold, and accelerate Sleep wake.
@@ -301,6 +417,7 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
         rtDW_l.Diff = 0.0F;                     /* no step                                */
         rtVxx_asw_filtered_voltage = mean;      /* chart input: filtered voltage          */
         rtVxx_asw_filtered_voltage_deri = 0.0F; /* chart input: slope 0 (no charge/load)  */
+        fModelSlope = 0.0F;                     /* the model's published slope, too       */
         socBaseline = false;
         history[0] = history[1] = mean;         /* median filter history                  */
         warmup = 0;                             /* 20 readings before results count       */
@@ -315,6 +432,8 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     lastMap = cellMap;
     /* Run torn-scan guard, SkyRC charge-pause hold, or fast Sleep wakeup conditioning. */
     filtered = BmsModels_FilterVoltage(&mean, &minMv, &maxMv, periodTicks, bReseeded);
+    /* Voltage-only guards: hold Discharge through flat stretches, ignore rebound and relaxation. */
+    bool bGuarded = BmsModels_GuardSlope(periodTicks, bReseeded);
 
     /* Copy instantaneous diagnostics (unfiltered mean, median input, V003 derivative/voltage). */
     result->meanV = mean;
@@ -324,17 +443,28 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     previousState = rtVnx_asw_batt_stt;
     /* Step V002 Stateflow chart (reads rtVxx_asw_filtered_voltage & rtVxx_asw_filtered_voltage_deri). */
     BmsChart_Step(minMv, maxMv, connected, buttonSeconds);
+    if (bGuarded == true)
+    {
+        rtVxx_asw_filtered_voltage_deri = fModelSlope; /* the model's value again, as it published it */
+    }
     /* Classify Charge->Standby transitions by slope (< -0.5 mV/s) vs flat CV dwell termination. */
     if (previousState == 3u && rtVnx_asw_batt_stt == 0u)
     {
         /* V002 can leave Charge on a falling slope or a sustained flat voltage. */
         lastChargeExit = result->chartSlope < -0.0005F ? 2u : 1u;
+        u16RelaxSteps  = (periodTicks < 100u) ? BMS_MODELS_CHG_RELAX_STEPS : 0u; /* relaxation guard */
+    }
+
+    if ((previousState == 2u) && (rtVnx_asw_batt_stt == 0u))
+    {
+        u16ReboundSteps = (periodTicks < 100u) ? BMS_MODELS_DSG_REBOUND_STEPS : 0u; /* rebound guard */
     }
     /* Feed spike-filtered cell mean voltage into V003 SOC estimator and step it. */
     rtVxx_bsw_batt_voltage = filtered;                     /* SOC model input                  */
 
     rtasw_batt_soc_volt_based_est_e = 1.0F;                /* estimator enabled                */
     asw_batt_soc_vol_based_est_V003_step();                /* generated SOC step               */
+    fModelSlope = rtVxx_asw_filtered_voltage_deri;         /* its slope (new on its 1 s rate)  */
 
     /* Require 20 valid samples after reset/gap before declaring SOC ready for UI/beacons. */
     if (warmup < 20u) /* count up to 20 valid readings after a re-seed */
