@@ -60,7 +60,7 @@ int main(void)
     /* Current protection validation ranges and ordering. */
     b = a; b.occTrip10mA = 499; assert(!BmsThresholds_Valid(&b));
     b = a; b.ocd2Trip10mA = 10000; assert(!BmsThresholds_Valid(&b)); /* < ocd1Trip10mA */
-    b = a; b.ocd2DelayMs = 60; assert(!BmsThresholds_Valid(&b));    /* > ocd1DelayMs */
+    b = a; b.ocd1DelayMs = 50; b.ocd2DelayMs = 60; assert(!BmsThresholds_Valid(&b)); /* > ocd1DelayMs */
     b = a; b.occTrip10mA = 4000; b.occDelayMs = 40;
     present[2] = 1; present[3] = 0; storedLen[2] = 42;
     records[2][0] = 3; records[2][1] = 0; records[2][2] = 0; records[2][3] = 0;

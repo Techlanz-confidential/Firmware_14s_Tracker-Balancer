@@ -6,7 +6,7 @@
 #include "ti/common/nv/nvintf.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 
-static uint8_t slot[2][164];
+static uint8_t slot[2][168];
 static int present[2], failWrite, tearWrite, failRead = -1;
 static unsigned writes;
 
@@ -14,7 +14,7 @@ static unsigned slotOf(unsigned id) { assert(id == BMS_NV_CONFIG_A || id == BMS_
 int osal_snv_read(unsigned id, osalSnvLen_t n, void *out)
 {
     unsigned s = slotOf(id);
-    assert(n == 164);
+    assert(n == 164 || n == 168);
     if ((int)s == failRead) return 1;
     if (!present[s]) return NVINTF_NOTFOUND;
     memcpy(out, slot[s], n);
@@ -23,7 +23,7 @@ int osal_snv_read(unsigned id, osalSnvLen_t n, void *out)
 int osal_snv_write(unsigned id, osalSnvLen_t n, void *data)
 {
     unsigned s = slotOf(id);
-    assert(n == 164);
+    assert(n == 168);
     writes++;
     if (failWrite) { failWrite--; return 1; }
     present[s] = 1;
@@ -70,7 +70,8 @@ int main(void)
     assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_DEFAULTS && writes == 0);
     assert(strcmp(BmsConfig_Live()->deviceName, "VouwlBatt") == 0 && BmsConfig_Live()->cellCount == 14);
     assert(BmsConfig_Live()->activeStartMv == 120 && BmsConfig_Live()->activeStopMv == 50 &&
-           BmsConfig_Live()->passiveStopMv == 20);
+           BmsConfig_Live()->passiveStopMv == 20 && BmsConfig_Live()->protRecoveryMs == 10000 &&
+           BmsConfig_Live()->otDelayMs == 10000);
 
     /* Field checks: id, range, length, disabled fields, string bounds. */
     assert(BmsConfig_Write(BMS_CFG_FIELD_COUNT, 0, four, 1, t) == BMS_CFG_ERR_ID);
@@ -90,6 +91,8 @@ int main(void)
     assert(text(BMS_CFG_F_NAME, 0, "VouwlPack-", t) == BMS_CFG_OK);
     assert(text(BMS_CFG_F_NAME, 10, "0042", t) == BMS_CFG_OK);
     assert(put16(BMS_CFG_F_CAPACITY, 0, 42000, t) == BMS_CFG_OK);
+    assert(put16(BMS_CFG_F_PROT_RECOVERY, 0, 12000, t) == BMS_CFG_OK);
+    assert(put16(BMS_CFG_F_OT_DELAY, 0, 15000, t) == BMS_CFG_OK);
     assert(put16(BMS_CFG_F_CELL_OFFSET, 3, (uint16_t)-7, t) == BMS_CFG_OK);
     assert(strcmp(BmsConfig_View(true)->deviceName, "VouwlPack-0042") == 0);
     assert(strcmp(BmsConfig_Live()->deviceName, "VouwlBatt") == 0);
@@ -109,7 +112,8 @@ int main(void)
 #endif
     BmsConfig_GetStatus(&st, t);
     assert(st.state == BMS_CFG_IDLE && st.result == BMS_CFG_R_CONFIRMED && st.sequence == 1);
-    assert(BmsConfig_Live()->capacityMah == 42000 && BmsConfig_Live()->cellOffsetMv[3] == -7);
+    assert(BmsConfig_Live()->capacityMah == 42000 && BmsConfig_Live()->cellOffsetMv[3] == -7 &&
+           BmsConfig_Live()->protRecoveryMs == 12000 && BmsConfig_Live()->otDelayMs == 15000);
 
     /* Survives a restart. */
     assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->capacityMah == 42000);

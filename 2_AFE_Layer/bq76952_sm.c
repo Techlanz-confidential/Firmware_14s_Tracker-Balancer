@@ -111,9 +111,13 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_DM_OCC_DELAY      (0x9281u) /* Protections:OCC:Delay, U1 (1 byte, 3.3 ms/LSB, 1..127)     */
 #define AFE_DM_OCD1_THRESHOLD (0x9282u) /* Protections:OCD1:Threshold, U1 (1 byte, 2 mV/LSB, 2..100)  */
 #define AFE_DM_OCD1_DELAY     (0x9283u) /* Protections:OCD1:Delay, U1 (1 byte, 3.3 ms/LSB, 1..127)    */
-#define AFE_DM_OCD2_THRESHOLD (0x9284u) /* Protections:OCD2:Threshold, U1 (1 byte, 2 mV/LSB, 2..100)  */
-#define AFE_DM_OCD2_DELAY     (0x9285u) /* Protections:OCD2:Delay, U1 (1 byte, 3.3 ms/LSB, 1..127)    */
-#define AFE_DM_DA_CONFIG      (0x9303u) /* 1 byte; bit 2 USER_VOLTS_CV: 1 = 10 mV units */
+#define AFE_DM_OCD2_THRESHOLD     (0x9284u) /* Protections:OCD2:Threshold, U1 (1 byte, 2 mV/LSB, 2..100)  */
+#define AFE_DM_OCD2_DELAY         (0x9285u) /* Protections:OCD2:Delay, U1 (1 byte, 3.3 ms/LSB, 1..127)    */
+#define AFE_DM_OTC_THRESHOLD      (0x929Au) /* Protections:OTC:Threshold, I1 (1 degC/LSB)                 */
+#define AFE_DM_OTC_DELAY          (0x929Bu) /* Protections:OTC:Delay, U1 (1 s/LSB, 0..255)                */
+#define AFE_DM_OTC_RECOVERY       (0x929Cu) /* Protections:OTC:Recovery, I1 (1 degC/LSB)                  */
+#define AFE_DM_PROT_RECOVERY_TIME (0x92AFu) /* Protections:Recovery:Time, U1 (1 s/LSB, 0..255)            */
+#define AFE_DM_DA_CONFIG          (0x9303u) /* 1 byte; bit 2 USER_VOLTS_CV: 1 = 10 mV units               */
 #define AFE_DM_VCELL_MODE     (0x9304u) /* 2 bytes */
 #define AFE_DA_USER_VOLTS_CV  (1u << 2) /* DA Configuration bit 2 */
 
@@ -142,6 +146,8 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 
 /* Enabled Protections A: CUV (0x04), COV (0x08), OCC (0x10), OCD1 (0x20), OCD2 (0x40); NO SCD (0x80). */
 #define AFE_PROT_A_MASK (0x7Cu)
+/* Enabled Protections B: OTC (0x10) on TS1 (0x07) only; ignore open/other reported pins. */
+#define AFE_PROT_B_OTC  (0x10u)
 
 /* SLEEP wake via SRP/SRN Wake Comparator -> ALERT WAKE bit (bit 0). ADSCAN/FULLSCAN stay disabled. */
 #define AFE_SLEEP_CURR_MA      (50u)     /* Power:Sleep:Sleep Current (above zero-current ADC noise)   */
@@ -267,6 +273,10 @@ enum
     AFE_OCD1_DELAY,   /* discharge overcurrent 1 delay          */
     AFE_OCD2_TRIP,    /* discharge overcurrent 2 threshold      */
     AFE_OCD2_DELAY,   /* discharge overcurrent 2 delay          */
+    AFE_OTC_TRIP,     /* charge overtemperature threshold (C)   */
+    AFE_OTC_DELAY,    /* charge overtemperature delay (s)       */
+    AFE_OTC_RECOV,    /* charge overtemperature recovery (C)    */
+    AFE_PROT_RECOV,   /* global protections recovery time (s)   */
     AFE_SETTING_COUNT /* count, for the value array             */
 };
 
@@ -283,7 +293,7 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_WAKE_COMP_CURR, 2u, 0u, AFE_FIXED},         /* SRP/SRN Wake Comparator (mA) */
     {AFE_DM_ALARM_MASK, 2u, 0u, AFE_FIXED},             /* Default Alarm Mask (+ WAKE)  */
     {AFE_DM_PROT_A, 1u, AFE_PROT_A_MASK, AFE_FIXED},    /* COV/CUV/OCC/OCD1/OCD2 (no SCD) */
-    {AFE_DM_PROT_B, 1u, 0u, AFE_FIXED},                 /* no temperature protections   */
+    {AFE_DM_PROT_B, 1u, AFE_PROT_B_OTC, AFE_FIXED},     /* OTC on TS1 (0x07); ignore open */
     {AFE_DM_PROT_C, 1u, 0u, AFE_FIXED},                 /* none                         */
     {AFE_DM_CUV_THRESHOLD, 1u, 0u, AFE_CUV_TRIP},       /* user                         */
     {AFE_DM_CUV_DELAY, 2u, 0u, AFE_CUV_DELAY},          /* user                         */
@@ -297,6 +307,10 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_OCD1_DELAY, 1u, 0u, AFE_OCD1_DELAY},    /* Discharge OC1 delay (3.3 ms/LSB) */
     {AFE_DM_OCD2_THRESHOLD, 1u, 0u, AFE_OCD2_TRIP}, /* Discharge OC2 threshold (2 mV)   */
     {AFE_DM_OCD2_DELAY, 1u, 0u, AFE_OCD2_DELAY},    /* Discharge OC2 delay (3.3 ms/LSB) */
+    {AFE_DM_OTC_THRESHOLD, 1u, 0u, AFE_OTC_TRIP},   /* user OT trip (1 degC/LSB)        */
+    {AFE_DM_OTC_DELAY, 1u, 0u, AFE_OTC_DELAY},      /* user OT delay (1 s/LSB)          */
+    {AFE_DM_OTC_RECOVERY, 1u, 0u, AFE_OTC_RECOV},   /* user OT recovery (1 degC)        */
+    {AFE_DM_PROT_RECOVERY_TIME, 1u, 0u, AFE_PROT_RECOV}, /* global HW recovery time (s) */
     {AFE_DM_SHUT_CELL_MV, 2u, 0u, AFE_FIXED},           /* no cell-voltage shutdown     */
     {AFE_DM_SHUT_STACK, 2u, 0u, AFE_FIXED},             /* no stack-voltage shutdown    */
     {AFE_DM_AUTO_SHUT_MIN, 1u, 0u, AFE_FIXED},          /* no automatic shutdown        */
@@ -395,6 +409,8 @@ static bool afe_exitOnly;       /* settings would not verify: only leave CONFIG_
 /* Settings to write, built from the thresholds. */
 static uint16_t afe_values[AFE_SETTING_COUNT - 1]; /* one per user setting (AFE_FIXED needs none) */
 static uint16_t afe_writesCrc;                     /* CRC of the thresholds they came from        */
+static uint16_t afe_recoveryMs = 10000u;           /* BQ76952 0x92AF Protections:Recovery:Time    */
+static uint16_t afe_otDelayMs = 10000u;            /* BQ76952 0x929B Protections:OTC:Delay        */
 
 /* Staged by the BLE task; taken by the engine with interrupts off. */
 static BmsThresholds afe_staged;
@@ -649,6 +665,19 @@ static void Afe_BuildWrites(const BmsThresholds *t)
     uint32_t occDelaySteps  = ((uint32_t)t->occDelayMs * 10u + 16u) / 33u;
     uint32_t ocd1DelaySteps = ((uint32_t)t->ocd1DelayMs * 10u + 16u) / 33u;
     uint32_t ocd2DelaySteps = ((uint32_t)t->ocd2DelayMs * 10u + 16u) / 33u;
+    /* BQ76952 Protections:OTC uses signed whole-degC (I1) and 1 s delay; Recovery is 1 s/LSB. */
+    int32_t   otTripC = (t->otTripDc >= 0) ? ((t->otTripDc + 5) / 10) : ((t->otTripDc - 5) / 10);
+    int32_t   otRecC  = (t->otClearDc >= 0) ? ((t->otClearDc + 5) / 10) : ((t->otClearDc - 5) / 10);
+    uint16_t  otDelayMs;
+    uint16_t  recoveryMs;
+    uintptr_t key = HwiP_disable();
+    otDelayMs     = afe_otDelayMs;
+    recoveryMs    = afe_recoveryMs;
+    HwiP_restore(key);
+    if (otRecC >= otTripC)
+    {
+        otRecC = otTripC - 1;
+    }
 
     afe_work.cellMap = t->cellMap;                            /* reported with each reading          */
     afe_values[AFE_CELL_MAP - 1u] = t->cellMap;               /* Vcell Mode 0x9304                   */
@@ -667,8 +696,23 @@ static void Afe_BuildWrites(const BmsThresholds *t)
     afe_values[AFE_OCD2_TRIP - 1u] =
         Afe_Clamp((ocd2Ma * (uint32_t)BMS_AFE_SHUNT_UOHM + 1000000u) / 2000000u, 2u, 100u);
     afe_values[AFE_OCD2_DELAY - 1u] = Afe_Clamp(ocd2DelaySteps, 1u, 127u);
+    afe_values[AFE_OTC_TRIP - 1u] = (uint8_t)(int8_t)otTripC;
+    afe_values[AFE_OTC_DELAY - 1u] = Afe_Clamp(((uint32_t)otDelayMs + 500u) / 1000u, 0u, 255u);
+    afe_values[AFE_OTC_RECOV - 1u] = (uint8_t)(int8_t)otRecC;
+    afe_values[AFE_PROT_RECOV - 1u] = Afe_Clamp(((uint32_t)recoveryMs + 500u) / 1000u, 0u, 255u);
     afe_work.ntcMeasured = false;         /* NTC values count only after this config is verified */
     afe_writesCrc = BmsThresholds_Crc(t); /* reported as "applied" after VERIFY            */
+}
+
+/**
+ * @brief Store global hardware recovery time (0x92AF, ms) and OTC delay (0x929B, ms).
+ */
+void BmsAfe_SetTiming(uint16_t recoveryMs, uint16_t otDelayMs)
+{
+    uintptr_t key = HwiP_disable();
+    afe_recoveryMs = recoveryMs;
+    afe_otDelayMs  = otDelayMs;
+    HwiP_restore(key);
 }
 
 /*============================================================================*/
@@ -2864,16 +2908,6 @@ void BmsAfe_WakeNow(void)
     {
         afe_wakeFn();
     }
-}
-
-/**
- * @brief Record additional rising fault bits (e.g. CC2 software OCC/OCD) for NV logging.
- */
-void BmsAfe_NoteFaultEdges(uint32_t edges)
-{
-    uintptr_t key = HwiP_disable();
-    afe_faultEdges |= edges;
-    HwiP_restore(key);
 }
 
 /**

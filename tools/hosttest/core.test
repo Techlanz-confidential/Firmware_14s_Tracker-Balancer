@@ -66,7 +66,7 @@ void GPIO_setConfig(unsigned pin, unsigned c) { assert(pin == CONFIG_GPIO_ALERT_
 static BmsAfe_Reading reading;
 static bool lowPower, lowPowerReq, chartSleep, cycleDone, wakePending;
 static uint8_t afeState = BMS_AFE_ST_RUN;
-static uint32_t nextWork, lpRequests, modelPeriod, wakeNows, swFaultEdges;
+static uint32_t nextWork, lpRequests, modelPeriod, wakeNows;
 static int32_t  modelCurrentMa;
 static uint16_t balanceMask;
 void BmsAfe_RequestBalance(uint16_t mask) { balanceMask = mask; }
@@ -74,7 +74,6 @@ bool BmsAfe_PassiveOff(void) { return true; }
 bool BmsAfe_Open(uint_least8_t i, const BmsThresholds *t) { (void)i; (void)t; return true; }
 void BmsAfe_SetWakeFn(void (*f)(void)) { (void)f; }
 void BmsAfe_WakeNow(void) { wakeNows++; wakePending = true; }
-void BmsAfe_NoteFaultEdges(uint32_t e) { swFaultEdges |= e; }
 const BmsAfe_Reading *BmsAfe_Latest(void) { return &reading; }
 uint8_t BmsAfe_EngineState(void) { return afeState; }
 bool BmsAfe_NeedsRecovery(void) { return false; }
@@ -114,32 +113,27 @@ int main(void)
     reading.cellMap = 1;
     reading.ntcMeasured = true;
     for (unsigned i = 0; i < 6; ++i) reading.ntcDc[i] = 250;
+    /* Hardware AFE is authoritative for DIO23: raw cell/TS1 readings alone do not trip. */
     reading.channelMv[0] = 4250;
-    cycleDone = true; swiFn(0, 0);
-    BmsCore_RequestCharge(true); assert(!mosHigh);
-    reading.channelMv[0] = 4211; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-    reading.channelMv[0] = 4210; cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    for (unsigned i = 1; i < 6; ++i) reading.ntcDc[i] = (i % 2) ? 600 : 100;
+    reading.ntcDc[0] = 600;
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    reading.ntcDc[0] = -450; cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    reading.ntcDc[0] = 1400; cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    reading.ntcDc[0] = 600; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-    reading.ntcDc[0] = 1400; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-    reading.ntcDc[0] = 501; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-    reading.ntcDc[0] = 500; cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    /* Cold ambient (UTC <= 10.0 C) never drops DIO23 so cold drone flights stay powered. */
+    /* Hardware AFE Safety Status A COV (0x08) and activeAfeFaults bit 0 drop DIO23 Low. */
+    reading.safety[1] = 0x08; cycleDone = true; swiFn(0, 0);
+    BmsCore_RequestCharge(true); assert(!mosHigh);
+    reading.safety[1] = 0; reading.activeAfeFaults = (1u << 0);
+    cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    reading.activeAfeFaults = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    /* Cold ambient (<= 10.0 C) never drops DIO23 so cold drone flights stay powered. */
     reading.ntcDc[0] = 100; cycleDone = true; swiFn(0, 0); assert(mosHigh);
     reading.ntcDc[0] = 250;
     /* Hardware AFE Safety Status A OCC (0x10) drops DIO23 Low and recovers cleanly. */
     reading.safety[1] = 0x10; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     reading.safety[1] = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
-    /* Open wire (<= 0 mV / bit 13) keeps DIO23 High (drone flight safety) while holding OV hysteresis. */
-    reading.channelMv[0] = 0;
+    /* Open wire (bit 13 / COV+CUV together) keeps DIO23 High (drone flight fail-safe). */
+    reading.safety[1] = 0x0C; reading.activeAfeFaults = (1u << 13) | (1u << 0);
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    reading.channelMv[0] = 3600;
+    reading.safety[1] = 0; reading.activeAfeFaults = 0;
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
     /* Discharge faults (CUV, OCD1/2, OCDL/SCDL/OCD3, OTD/UTD) and AFE peripheral/chip faults
@@ -157,29 +151,16 @@ int main(void)
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
     reading.activeAfeFaults = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
-    /* Software CC2 current protections: OCC (> 20 A) debounces 10 cycles -> blocks DIO23 and sets fault bit 2;
-     * OCD (< -80 A) debounces 10 cycles -> sets fault bit 3 without blocking DIO23. */
+    /* Raw CC2 current without AFE Safety Status keeps DIO23 High and never injects SW faults. */
     {
         BmsAfe_Reading out;
         BmsCore_SetCurrentLimits(20000u, 80000u, 30000u);
         reading.cc2Unit = 3;
-        reading.cc2Raw  = 2500; /* +25.0 A */
-        for (unsigned k = 0; k < 9u; k++) { cycleDone = true; swiFn(0, 0); assert(mosHigh); }
-        cycleDone = true; swiFn(0, 0);
-        assert(!mosHigh && modelCurrentMa == 25000);
-        assert((swFaultEdges & (1u << BMS_AFE_FAULT_OCC_BIT)) != 0u);
-        assert(BmsCore_GetReading(&out) && (out.activeAfeFaults & (1u << BMS_AFE_FAULT_OCC_BIT)) != 0u);
-        reading.cc2Raw = 1700; /* +17.0 A <= 90% recovery */
-        for (unsigned k = 0; k < 20u; k++) { cycleDone = true; swiFn(0, 0); }
-        assert(mosHigh);
-
-        reading.cc2Raw = -9000; /* -90.0 A */
-        for (unsigned k = 0; k < 10u; k++) { cycleDone = true; swiFn(0, 0); assert(mosHigh); }
-        assert((swFaultEdges & (1u << BMS_AFE_FAULT_OCD_BIT)) != 0u);
-        assert(BmsCore_GetReading(&out) && (out.activeAfeFaults & (1u << BMS_AFE_FAULT_OCD_BIT)) != 0u);
-        assert(mosHigh); /* Discharge fault NEVER drops DIO23 */
+        reading.cc2Raw  = 2500;
+        for (unsigned k = 0; k < 12u; k++) { cycleDone = true; swiFn(0, 0); assert(mosHigh); }
+        assert(modelCurrentMa == 25000);
+        assert(BmsCore_GetReading(&out) && out.activeAfeFaults == 0u);
         reading.cc2Raw = 0;
-        for (unsigned k = 0; k < 20u; k++) { cycleDone = true; swiFn(0, 0); }
     }
 
     /* Lost AFE communication (RECOVER) keeps DIO23 High so tracker bus faults never drop flight power. */

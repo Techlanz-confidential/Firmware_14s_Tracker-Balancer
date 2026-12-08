@@ -264,6 +264,9 @@ void BmsAfe_Recover(void);
 /** @brief BLE task: new thresholds; applied and verified at the next opportunity. */
 void BmsAfe_RequestConfig(const BmsThresholds *thresholds);
 
+/** @brief BLE task: update BQ76952 recovery time (0x92AF, ms) and OTC delay (0x929B, ms). */
+void BmsAfe_SetTiming(uint16_t recoveryMs, uint16_t otDelayMs);
+
 #if BMS_AFE_OTP_PROVISION
 /** @brief Any task: copy of the regulator OTP provisioning report (frame 0xB2). */
 void BmsAfe_GetOtpReport(BmsAfe_OtpReport *out);
@@ -316,13 +319,6 @@ void BmsAfe_SetWakeFn(void (*wakeFn)(void));
  * (e.g. due to SRP/SRN Wake Comparator current or a hardware protection event).
  */
 void BmsAfe_WakeNow(void);
-
-/**
- * @brief Record additional rising fault bits (e.g. CC2 software OCC/OCD) for NV fault logging.
- *
- * @param[in] edges  Fault bitmask whose newly risen bits should be queued for BmsAfe_TakeFaultEdges().
- */
-void BmsAfe_NoteFaultEdges(uint32_t edges);
 
 #ifdef __cplusplus
 }

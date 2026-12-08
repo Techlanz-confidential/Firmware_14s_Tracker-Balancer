@@ -16,6 +16,7 @@ LABELS = (
     "Shunt (0.1 micro-ohm)", "Calibration meter current (mA)", "Calibration AFE current (mA)",
     "NTC {} nominal resistance (ohm)", "NTC {} offset (°C)", "NTC enable mask", "Cell resistance (milliohm)",
     "Active balancing start (mV)", "Active balancing stop (mV)", "Passive balancing stop (mV)",
+    "Protection recovery time (ms)", "Charge overtemperature delay (ms)",
 )
 
 
@@ -135,6 +136,8 @@ class ConfigPanel(ttk.Frame):
         self.table.delete(*self.table.get_children())
         for field, name, kind, count in p.CFG_FIELDS:
             if field >= 25 and self.status.version < 2:
+                continue
+            if field >= 28 and self.status.version < 3:
                 continue
             values = self.record[name]
             if kind == "s" or count == 1:
