@@ -37,6 +37,22 @@ def cc2_text(current_ma):
     return f"{current_ma / 1000:+.2f} A" if abs(current_ma) >= 1000 else f"{current_ma:+g} mA"
 
 
+# Raw coulomb counter LSB across SRP-SRN: VREF2 / (5 x 2^23), VREF2 ~1.24 V (TRM 4.3, 4.6).
+CC_COUNT_NV = 1.24 / (5 * 2**23) * 1e9  # ~29.56 nV
+
+
+def currents_text(state):
+    """One line per CC filter for 0xB4: userA value, and the raw counts as shunt voltage and amps."""
+    def amps(ma):
+        return "—" if ma is None else cc2_text(ma)
+    shunt = state["shunt_uohm"] or 1
+    return (f"CC1 {amps(state['cc1_ma'])} · CC2 {amps(state['cc2_ma'])} · CC3 {amps(state['cc3_ma'])}",
+            f"CC2 {state['cc2_counts']:+d} counts = {state['cc2_shunt_uv']:+.1f} µV = "
+            f"{state['cc2_counts_ma'] / 1000:+.2f} A at {shunt} µΩ",
+            f"CC3 {state['cc3_counts']:+d} counts = {state['cc3_shunt_uv']:+.1f} µV = "
+            f"{state['cc3_counts_ma'] / 1000:+.2f} A at {shunt} µΩ")
+
+
 def dio23_text(high):
     """DIO23 charge cut-off: High allows charging, Low cuts charging."""
     return "High · charging allowed" if high else "Low · charging cut off"
@@ -62,6 +78,23 @@ def decode(frame, state):
         display = cc2_text(current) if current is not None else f"{raw} counts (scale unknown)"
         state.update(soc_gained_pct=gained, cc2_ma=current, cc2_display=display, dio23=dio23_text(bool(high)))
         return f"SOC gained {gained}% | CC2 {display} | DIO23 {state['dio23']}"
+    if kind == 0xB4:
+        # Current diagnostics: CC1/CC3 (DASTATUS5) and CC2 (0x3A) in userA, raw CC2/CC3 counts.
+        cc1, cc3, cc2, cc2_counts, cc3_counts, unit, shunt, age = struct.unpack_from("<hhhiiBHB", frame, 2)
+        scale = (0.1, 1, 10, 100)[unit - 1] if 1 <= unit <= 4 else None
+        ma = (lambda v: None if scale is None else v * scale)
+        uv2, uv3 = cc2_counts * CC_COUNT_NV / 1000, cc3_counts * CC_COUNT_NV / 1000
+        divisor = shunt or 1  # uV / uOhm = A
+        state.update(cc1_ma=ma(cc1), cc3_ma=ma(cc3), cc2_ma=ma(cc2), cc2_counts=cc2_counts, cc3_counts=cc3_counts,
+                     cc2_shunt_uv=uv2, cc3_shunt_uv=uv3, cc2_counts_ma=uv2 / divisor * 1000,
+                     cc3_counts_ma=uv3 / divisor * 1000, shunt_uohm=shunt, currents_age=None if age == 0xFF else age)
+        if scale is not None:
+            state["cc2_display"] = cc2_text(state["cc2_ma"])
+        if age == 0xFF:
+            state["currents_lines"] = ("CC1/CC3 not read yet", "—", "—")
+            return "Currents: DASTATUS5 not read yet"
+        state["currents_lines"] = currents_text(state)
+        return " | ".join(state["currents_lines"])
     if kind == 0xB1:
         # MATLAB V003 cycle_count chart: count, capacity sum (+0.25 per SOC % change, a cycle at 50).
         count, capacity, cycle, chart, flags = struct.unpack_from("<ff4xIBB", frame, 2)

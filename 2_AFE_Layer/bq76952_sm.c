@@ -445,6 +445,28 @@ static uint16_t Afe_U16(const uint8_t *bytes)
 }
 
 /**
+ * @brief Decode a raw coulomb counter value: 32-bit little-endian, 24 bits of data.
+ *
+ * The AFE sign-extends bit 23 into the top byte (TRM 4.3); this extends it
+ * again so the value does not depend on the top byte.
+ *
+ * @param[in] bytes  Pointer to 4-byte little-endian buffer from BQ76952.
+ *
+ * @return Signed ADC counts.
+ */
+static int32_t Afe_CcCounts(const uint8_t *bytes)
+{
+    uint32_t u32Raw = (uint32_t)Afe_U16(bytes) | ((uint32_t)bytes[2] << 16);
+
+    if ((u32Raw & 0x00800000u) != 0u) /* negative: discharge */
+    {
+        return -(int32_t)(0x01000000u - u32Raw);
+    }
+
+    return (int32_t)u32Raw;
+}
+
+/**
  * @brief Wrap-safe signed comparison testing whether @p tick has reached @p when.
  *
  * @param[in] tick  Current engine tick count.
@@ -1551,8 +1573,9 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
             return true;                                /* reached only after the two slow-cycle reads */
 
         case 7u:
-            /* DASTATUS5: the AFE's own max/min cell and cell sum, for delta V
-             * (slow cycles only; readable when SEALED too). */
+            /* DASTATUS5: the AFE's own max/min cell and cell sum, for delta V,
+             * and the CC1/CC3 currents and raw CC2/CC3 counts (the reply is the
+             * whole 32-byte block; slow cycles only; readable when SEALED too). */
             Afe_Set(op, AFE_OP_SUB_READ, AFE_SUB_DASTATUS5, AFE_DASTATUS5_LEN);
 
             return true;
@@ -2311,11 +2334,20 @@ static void Afe_Absorb(void)
                 case 6u: /* 8 bytes of PF Alert/Status A..D */
                     Afe_UpdateFaultMap(afe_rx);
                     break;
-                case 7u: /* DASTATUS5 bytes 4..9: max cell, min cell (mV), cell sum (user units) */
+                case 7u: /* DASTATUS5 bytes 4..9: max/min cell (mV), cell sum; 20..31: CC3, CC1, CC2/CC3 counts */
                     afe_work.afeMaxCellMv = (int16_t)Afe_U16(&afe_rx[4]);
                     afe_work.afeMinCellMv = (int16_t)Afe_U16(&afe_rx[6]);
                     afe_work.afeCellSumMv = (uint32_t)Afe_U16(&afe_rx[8]) * afe_stackUnitMv;
                     afe_work.cellStatsCycle = afe_work.cycles + 1u; /* the cycle being completed */
+
+                    if (afe_subLen >= 32u) /* the whole block came back (it is always 32 bytes) */
+                    {
+                        afe_work.cc3Current    = (int16_t)Afe_U16(&afe_rx[20]);
+                        afe_work.cc1Current    = (int16_t)Afe_U16(&afe_rx[22]);
+                        afe_work.cc2Counts     = Afe_CcCounts(&afe_rx[24]);
+                        afe_work.cc3Counts     = Afe_CcCounts(&afe_rx[28]);
+                        afe_work.currentsCycle = afe_work.cycles + 1u;
+                    }
                     break;
                 case 8u:
                 case 9u:

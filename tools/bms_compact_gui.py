@@ -25,7 +25,7 @@ class Monitor:
         self.button.grid(row=0, column=2)
         self.rows = {}
         for row, key in enumerate(("Connection", "AFE sampling", "Cells (mV)", "Pack", "SOC", "Battery chart state", "AFE sleep status", "Temperature", "Thermistors", "Peripheral faults", "AFE fault map", "Board UTC", "Usage counter",
-                                   "CC2 current", "Partial cycles", "DIO23", "MCU uptime", "AFE cycles",
+                                   "CC2 current", "CC1 · CC2 · CC3", "CC2 raw", "CC3 raw", "Partial cycles", "DIO23", "MCU uptime", "AFE cycles",
                                    "Notification failures", "Last disconnect",
                                    "Reset register"), start=1):
             ttk.Label(panel, text=key).grid(row=row, column=0, sticky="nw", padx=(0, 12), pady=2)
@@ -262,6 +262,9 @@ class Monitor:
         elif data[0] == 0xB3:
             self.rows["CC2 current"].set(s["cc2_display"])
             self.rows["DIO23"].set(s["dio23"])
+        elif data[0] == 0xB4:
+            for key, text in zip(("CC1 · CC2 · CC3", "CC2 raw", "CC3 raw"), s["currents_lines"]):
+                self.rows[key].set(text)
         elif data[0] == 0xAA:
             self.rows["Peripheral faults"].set(s["peripheral_faults"])
             self.rows["Thermistors"].set(s["thermistors"])

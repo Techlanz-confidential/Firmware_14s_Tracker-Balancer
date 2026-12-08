@@ -219,6 +219,15 @@ typedef struct
     int16_t afeMinCellMv;   /**< Min Cell Voltage, mV (AFE).                 */
     uint32_t afeCellSumMv;  /**< Battery Voltage Sum, mV (AFE, user units).  */
     uint32_t cellStatsCycle; /**< Cycle these were read in, 0 = not yet.     */
+    /* Current diagnostics from the same DASTATUS5 block (TRM 4.3, 4.6, Table 4-5):
+     * CC1 (250 ms filter) and CC3 (average of CC3 Samples CC2 readings) in userA
+     * (cc2Unit), and the raw CC2/CC3 coulomb counter counts, 24-bit sign-extended,
+     * ~29.56 nV per count across SRP-SRN with no gain or offset applied. */
+    int16_t cc1Current;     /**< CC1 Current, userA.                         */
+    int16_t cc3Current;     /**< CC3 Current, userA.                         */
+    int32_t cc2Counts;      /**< CC2 raw counts.                             */
+    int32_t cc3Counts;      /**< CC3 raw counts.                             */
+    uint32_t currentsCycle; /**< Cycle these were read in, 0 = not yet.     */
 } BmsAfe_Reading;
 
 /**

@@ -501,6 +501,12 @@ int main(int argc, char **argv)
     memory[0x75 + 4] = 0xA1; memory[0x75 + 5] = 0x0E;
     memory[0x75 + 6] = 0x92; memory[0x75 + 7] = 0x0E;
     memory[0x75 + 8] = 0x7D; memory[0x75 + 9] = 0xCC;
+    /* CC3 -2801, CC1 -2795 userA; CC2 counts -105000 (sign-extended), CC3 counts
+     * -104900 with a zero top byte: the 24-bit value alone sets the sign. */
+    memory[0x75 + 20] = 0x0F; memory[0x75 + 21] = 0xF5;
+    memory[0x75 + 22] = 0x15; memory[0x75 + 23] = 0xF5;
+    memory[0x75 + 24] = 0xD8; memory[0x75 + 25] = 0x65; memory[0x75 + 26] = 0xFE; memory[0x75 + 27] = 0xFF;
+    memory[0x75 + 28] = 0x3C; memory[0x75 + 29] = 0x66; memory[0x75 + 30] = 0xFE; memory[0x75 + 31] = 0x00;
     length[1] = 2; memory[1] = 0x95; memory[2] = 0x76;
     length[0x9303] = 1; /* DA Configuration */
     if (mode("sealed") || mode("reg2_sealed")) battery = 0x8304;
@@ -602,6 +608,10 @@ int main(int argc, char **argv)
                     assert(r->cellStatsCycle != 0 && r->cellStatsCycle <= r->cycles);
                     /* Sum in user units: 1 mV after DA Configuration is read, the 10 mV default when sealed. */
                     assert(r->afeMaxCellMv == 3745 && r->afeMinCellMv == 3730);
+                    /* Same block: CC1/CC3 currents and the raw CC2/CC3 counts. */
+                    assert(r->currentsCycle == r->cellStatsCycle);
+                    assert(r->cc3Current == -2801 && r->cc1Current == -2795);
+                    assert(r->cc2Counts == -105000 && r->cc3Counts == -104900);
                     assert(r->afeCellSumMv == (mode("sealed") ? 523490u : 52349u));
                     /* Shared bus: waits and lost arbitrations are not failures. */
                     if (mode("busy")) assert(busyChecks > transfers && opens == 1 && r->readsFailed == 0);
