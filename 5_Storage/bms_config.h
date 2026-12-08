@@ -48,7 +48,7 @@ extern "C"
 #define BMS_CFG_REQUIRE_SW1_CONFIRM (0) /* 0: submit commits directly; 1: require 3 s SW1 hold */
 #endif
 
-#define BMS_CFG_VERSION        (2u)
+#define BMS_CFG_VERSION        (3u)
 #define BMS_CFG_CELLS          (14u)
 #define BMS_CFG_NTCS           (6u)
 #define BMS_CFG_CHEMISTRY_LEN  (11u) /* buffers include the terminator */
@@ -105,7 +105,9 @@ typedef struct
     uint8_t activeStartMv;  /* v2 thresholds use three previously reserved bytes. */
     uint8_t activeStopMv;
     uint8_t passiveStopMv;
-    uint8_t reserved[2];                 /**< Zero.                              */
+    uint16_t protRecoveryMs; /* v3: BQ76952 0x92AF Protections:Recovery:Time (ms). */
+    uint16_t otDelayMs;      /* v3: BQ76952 0x929B Protections:OTC:Delay (ms).      */
+    uint8_t reserved[2];     /**< Zero.                                           */
 } BmsConfig;
 
 /** Field ids for BLE writes (command 0x19) and the GUI. */
@@ -139,6 +141,8 @@ typedef enum
     BMS_CFG_F_ACTIVE_START,
     BMS_CFG_F_ACTIVE_STOP,
     BMS_CFG_F_PASSIVE_STOP,
+    BMS_CFG_F_PROT_RECOVERY,
+    BMS_CFG_F_OT_DELAY,
     BMS_CFG_FIELD_COUNT
 } BmsConfig_Field;
 

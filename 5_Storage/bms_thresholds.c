@@ -114,8 +114,8 @@ void BmsThresholds_Defaults(BmsThresholds *out)
     out->covClearMv = 4210u;
     out->cuvTripMv = 2800u;
     out->cuvClearMv = 3000u;
-    out->covDelayMs = 250u;
-    out->cuvDelayMs = 250u;
+    out->covDelayMs = 6700u; /* max BQ76952 hardware COV delay (~6.7 s) */
+    out->cuvDelayMs = 6700u; /* max BQ76952 hardware CUV delay (~6.7 s) */
     out->fullChargeMv = 4200u;
     out->otTripDc = 600;
     out->otClearDc = 550;
@@ -123,11 +123,11 @@ void BmsThresholds_Defaults(BmsThresholds *out)
     out->utClearDc = 50;
     out->cellMap = BMS_THRESHOLDS_CELL_MAP_14S;
     out->occTrip10mA = 3500u;   /* 35.0 A HW OCC backstop */
-    out->occDelayMs = 33u;      /* ~10 x 3.3 ms steps     */
+    out->occDelayMs = 419u;     /* max BQ76952 HW OCC delay (~419 ms) */
     out->ocd1Trip10mA = 11000u; /* 110.0 A HW OCD1        */
-    out->ocd1DelayMs = 50u;     /* ~15 x 3.3 ms steps     */
+    out->ocd1DelayMs = 419u;    /* max BQ76952 HW OCD1 delay (~419 ms)*/
     out->ocd2Trip10mA = 16500u; /* 165.0 A HW OCD2 fast   */
-    out->ocd2DelayMs = 7u;      /* ~2 x 3.3 ms steps      */
+    out->ocd2DelayMs = 7u;      /* ~2 x 3.3 ms fast OCD2  */
 }
 
 /**
