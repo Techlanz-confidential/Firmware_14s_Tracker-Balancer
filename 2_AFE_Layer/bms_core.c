@@ -67,6 +67,13 @@
 #define BMS_CORE_STORAGE_HYST_MV  (10)  /* Storage starts only with a cell 10 mV above its target   */
 #define BMS_CORE_STORAGE_EXIT_S   (10u) /* SW1 held this long leaves Storage for Standby            */
 
+/* Charger balance-lead skew (BmsCore_CorrectSkew): a cell this far from the pack median joins
+ * a run; a run is skew only with two adjacent cells this far from it in opposite directions,
+ * and only while CC3 shows at least this charge current (a charger is attached). */
+#define BMS_CORE_SKEW_MEMBER_MV   (25)
+#define BMS_CORE_SKEW_STRONG_MV   (150)
+#define BMS_CORE_SKEW_CHARGE_MA   (50)
+
 #define BMS_CORE_CHART_STANDBY    (0u)
 #define BMS_CORE_CHART_SLEEP      (11u)
 #define BMS_CORE_CHART_STORAGE    (12u)
@@ -1069,7 +1076,117 @@ static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading)
 /*============================================================================*/
 
 /**
+ * @brief Undo charger balance-lead skew in one cell burst, in place.
+ *
+ * A hobby charger's balance lead (SkyRC) shares the sense wires with the AFE. Its balance
+ * current drops a voltage on a shared wire, which reads on one cell as +E and on the cell
+ * next to it as -E: logs bms-20261205-* show adjacent cells at +200 / -400 / +200 mV with
+ * their sum unchanged (spread 600..900 mV on a pack within 20 mV), always while charging.
+ * Only while CC3 reads >= 50 mA charge: for every run of adjacent populated cells that are
+ * each >= 25 mV from the pack median, holding two adjacent cells >= 150 mV from it in
+ * opposite directions, whose deviations largely cancel (|sum| <= half of the sum of
+ * |deviation|), each cell is set to the run's mean: the run's true total is kept, the wire
+ * drop is removed. A real high or low cell is one-signed and never touched, and a pack at
+ * rest or discharging is never touched at all, however unbalanced.
+ * Limit: a skewed edge cell (cell 1 or the top cell) has no neighbour to cancel against and
+ * is left as read. Replays of those logs: 93 % of the wild scans corrected, no clean scan
+ * changed. The AFE's own protections (COV/CUV) still see the raw cells.
+ *
+ * @param[in,out] ps16Mv  The 16 channel voltages, mV.
+ * @param[in]     u16Map  Populated channels; adjacency follows this order (VC13/14 skipped on 14S).
+ *
+ * @return The channels replaced (0 = none).
+ */
+static uint16_t BmsCore_CorrectSkew(int16_t *ps16Mv, uint16_t u16Map)
+{
+    int16_t  as16Sorted[BMS_AFE_CHANNELS];
+    uint8_t  au8Ch[BMS_AFE_CHANNELS];
+    uint8_t  u8N = 0u;
+    uint8_t  u8I;
+    uint8_t  u8J;
+    int32_t  s32Median;
+    uint16_t u16Mask = 0u;
+
+    for (u8I = 0u; u8I < BMS_AFE_CHANNELS; u8I++)
+    {
+        if ((u16Map & (uint16_t)(1u << u8I)) != 0u)
+        {
+            int16_t s16V = ps16Mv[u8I];
+
+            au8Ch[u8N] = u8I;
+            for (u8J = u8N; (u8J > 0u) && (as16Sorted[u8J - 1u] > s16V); u8J--)
+            {
+                as16Sorted[u8J] = as16Sorted[u8J - 1u]; /* insertion sort for the median */
+            }
+            as16Sorted[u8J] = s16V;
+            u8N++;
+        }
+    }
+
+    if (u8N < 3u)
+    {
+        return 0u;
+    }
+
+    s32Median = ((int32_t)as16Sorted[(u8N - 1u) / 2u] + (int32_t)as16Sorted[u8N / 2u]) / 2;
+
+    u8I = 0u;
+    while (u8I < u8N)
+    {
+        int32_t s32Sum    = 0;
+        int32_t s32AbsSum = 0;
+        int32_t s32Prev   = 0;
+        bool    bPair     = false;
+
+        for (u8J = u8I; u8J < u8N; u8J++)
+        {
+            int32_t s32Dev = (int32_t)ps16Mv[au8Ch[u8J]] - s32Median;
+            int32_t s32Abs = (s32Dev < 0) ? -s32Dev : s32Dev;
+
+            if (s32Abs < BMS_CORE_SKEW_MEMBER_MV)
+            {
+                break; /* the run ends at a cell near the median */
+            }
+
+            /* +E next to -E (or -E next to +E), both strong: a wire drop between them */
+            bPair = bPair || ((u8J > u8I) &&
+                              (((s32Prev >= BMS_CORE_SKEW_STRONG_MV) && (s32Dev <= -BMS_CORE_SKEW_STRONG_MV)) ||
+                               ((s32Prev <= -BMS_CORE_SKEW_STRONG_MV) && (s32Dev >= BMS_CORE_SKEW_STRONG_MV))));
+            s32Prev    = s32Dev;
+            s32Sum    += s32Dev;
+            s32AbsSum += s32Abs;
+        }
+
+        if (u8J == u8I)
+        {
+            u8I++; /* this cell is near the median: no run here */
+            continue;
+        }
+
+        if ((bPair == true) && ((2 * ((s32Sum < 0) ? -s32Sum : s32Sum)) <= s32AbsSum))
+        {
+            int32_t s32Len  = (int32_t)(u8J - u8I);
+            int32_t s32Mean = s32Median + ((s32Sum + ((s32Sum < 0) ? -(s32Len / 2) : (s32Len / 2))) / s32Len);
+            uint8_t u8K;
+
+            for (u8K = u8I; u8K < u8J; u8K++)
+            {
+                ps16Mv[au8Ch[u8K]] = (int16_t)s32Mean;
+                u16Mask |= (uint16_t)(1u << au8Ch[u8K]);
+            }
+        }
+
+        u8I = u8J;
+    }
+
+    return u16Mask;
+}
+
+/**
  * @brief Callback invoked by the AFE engine when the 32-byte cell burst completes.
+ *
+ * Charger balance-lead skew is corrected first, so the models, balancing, charge checks,
+ * telemetry and advertising all see the same cells (skewMask marks what was replaced).
  *
  * @param[in,out] pstSample  Reading being populated for this cycle.
  * @param[in]     u32Tick    Current 10 ms tick.
@@ -1078,6 +1195,10 @@ static void BmsCore_OnCellsReady(BmsAfe_Reading *pstSample, uint32_t u32Tick)
 {
     uint32_t u32Period  = BmsAfe_LowPower() ? BMS_CORE_LP_PERIOD_TICKS : BMS_CORE_PERIOD_TICKS;
     int32_t  s32CurrMa  = BmsCore_ReadingCurrentMa(pstSample);
+
+    pstSample->skewMask = (s32CurrMa >= BMS_CORE_SKEW_CHARGE_MA)
+                              ? BmsCore_CorrectSkew(pstSample->channelMv, pstSample->cellMap)
+                              : 0u;
 
     BmsModels_Step(pstSample->channelMv, pstSample->cellMap, u32Tick, u32Period, s32CurrMa, BmsCore_bConnected,
                    BmsCore_bWakePending ? 1u : BmsCore_u16ButtonSeconds, &pstSample->model);

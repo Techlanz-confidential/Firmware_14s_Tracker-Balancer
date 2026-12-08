@@ -167,7 +167,13 @@ Slow pages are inserted between sets: `0xA8`, `0xA9`, `0xAA`, `0xAB`, `0xB1`, `0
 | 6 | uint16 | delta (max - min), mV |
 | 8 | uint32 | sum of cells, mV |
 | 12 | uint32 | measurement cycle of these values (0 = none yet) |
-| 16 | uint8 | bit0 valid, bit1 AFE cell map verified |
+| 16 | uint8 | bit0 valid, bit1 AFE cell map verified, bit2 charger balance-lead skew corrected |
+
+Max, min and delta are the AFE's own DASTATUS5 figures. While a charger's balance lead
+skews the readings (adjacent cells reading +E and -E around a shared sense wire, only
+with at least 50 mA of charge current), the firmware sets those cells to their mean
+before anything uses them; bit 2 is then set and max, min and delta come from the
+corrected cells, the same values the cell frames carry. The sum stays the AFE's.
 
 ### 0xA7 health and pack current
 
