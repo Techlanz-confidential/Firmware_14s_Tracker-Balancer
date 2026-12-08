@@ -39,6 +39,12 @@ real32_T rtVxx_bsw_min_cell_volt;        /* lowest used cell, volts             
 real32_T rtVxx_bsw_storage_mode_volt;    /* storage target, volts (5.0 = storage off)      */
 boolean_T rtasw_batt_stt_machine_enable; /* run the chart this step                        */
 
+/* Set by the BLE task, read in the SWI (one byte each). */
+static volatile bool bmsChart_autoConfirm; /* confirm a pending request in Standby, no SW1 */
+
+#define BMS_CHART_STANDBY        (0u) /* rtVnx_asw_batt_stt: STANDBY                        */
+#define BMS_CHART_CONFIRM_HOLD_S (3u) /* the chart's SW1 hold for Configuration confirmation */
+
 /**
  * @brief Return true when the V002 state chart is inside its Sleep or Storage superstate.
  *
@@ -54,13 +60,15 @@ bool BmsChart_InSleep(void)
 }
 
 /**
- * @brief Forward pending SW1 configuration confirmation state into the V002 state chart.
+ * @brief Forward a pending configuration change into the V002 state chart.
  *
- * @param[in] request  True while BmsConfig_Awaiting() waits for a 3 s SW1 hold (from bms_telemetry.c).
+ * @param[in] request      True while a submitted configuration or threshold change waits (bms_telemetry.c).
+ * @param[in] autoConfirm  True: confirm it for the chart in Standby without SW1 (see BmsChart_Step).
  */
-void BmsChart_SetConfigRequest(bool request)
+void BmsChart_SetConfigRequest(bool request, bool autoConfirm)
 {
-    /* Atomic 1-byte write consumed on the next BmsChart_Step() in SWI context. */
+    /* Atomic 1-byte writes consumed on the next BmsChart_Step() in SWI context. */
+    bmsChart_autoConfirm = autoConfirm;
     rtVbx_bsw_app_config_request = request; /* latched by the chart, cleared on disconnect */
 }
 
@@ -74,6 +82,16 @@ void BmsChart_SetConfigRequest(bool request)
  */
 void BmsChart_Step(uint16_t minMv, uint16_t maxMv, bool connected, uint16_t buttonSeconds)
 {
+    /* A change waits and the chart is in Standby: confirm it as a 3 s SW1 hold would, so
+     * the chart enters Configuration confirmation (5), where the BLE task saves it. Only
+     * in Standby, where SW1 time just restarts the Sleep timer; any other state ignores it
+     * here and the change expires unsaved. */
+    if ((bmsChart_autoConfirm == true) && (rtVbx_bsw_app_config_request == true) && (connected == true) &&
+        (rtVnx_asw_batt_stt == BMS_CHART_STANDBY) && (buttonSeconds < BMS_CHART_CONFIRM_HOLD_S))
+    {
+        buttonSeconds = BMS_CHART_CONFIRM_HOLD_S;
+    }
+
     /* Supply debounced SW1 seconds; >0 wakes chart from Sleep, >=3 confirms staged config. */
     rtVnx_bsw_button_time = buttonSeconds;     /* chart leaves Sleep when > 0, confirms config at >= 3 */
     /* Inform chart of active BLE link so connected sessions never enter Sleep. */

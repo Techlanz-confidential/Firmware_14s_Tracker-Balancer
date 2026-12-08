@@ -9,13 +9,13 @@
  *   old fullChargeMv                           -> fullChargeMv
  *   old otTripC/otClearC/utTripC/utClearC      -> otTripDc/otClearDc/utTripDc/utClearDc (0.1 degC)
  *
- * Changes are two-phase, as before: BLE writes go into a staged copy; a
- * submit validates the whole record; it takes effect only after SW1 is held
- * for BMS_CFG_CONFIRM_HOLD_S within BMS_CFG_CONFIRM_MS (a hold that started
- * before the submit does not count) while the central stays connected, so
- * nothing sent over the air changes
- * the pack without someone at it. An unconfirmed submit or an idle edit
- * expires and the live record is untouched.
+ * Changes are two-phase: BLE writes go into a staged copy; a submit (only in
+ * Standby, checked by bms_telemetry.c) validates the whole record; it is saved
+ * only while the state chart is in Configuration confirmation (state 5), which
+ * the chart enters from Standby only, within BMS_CFG_CONFIRM_MS while the
+ * central stays connected. With BMS_CFG_REQUIRE_SW1_CONFIRM 0 the chart wrapper
+ * confirms a pending change itself; with 1 a 3 s SW1 hold is needed. An
+ * unconfirmed submit or an idle edit expires and the live record is untouched.
  *
  * Stored in two alternating NV slots with a sequence number and CRC16; each
  * save is read back. A damaged or older-format record is ignored (defaults).
@@ -45,7 +45,7 @@ extern "C"
 #endif
 
 #ifndef BMS_CFG_REQUIRE_SW1_CONFIRM
-#define BMS_CFG_REQUIRE_SW1_CONFIRM (0) /* 0: submit commits directly; 1: require 3 s SW1 hold */
+#define BMS_CFG_REQUIRE_SW1_CONFIRM (0) /* 0: chart confirms in Standby itself; 1: needs a 3 s SW1 hold */
 #endif
 
 #define BMS_CFG_VERSION        (3u)
@@ -202,19 +202,21 @@ const BmsConfig *BmsConfig_View(bool staged);
 /** @brief Field write into the staged copy (starts editing). */
 BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *data, uint8_t len, uint32_t nowMs);
 
-/** @brief Submit (validate, then wait for SW1) or discard the staged copy. */
+/** @brief Submit (validate, then wait for Configuration confirmation) the staged copy. */
 BmsConfig_Answer BmsConfig_Submit(const BmsThresholds *t, uint32_t nowMs);
 /* End the edit session without committing staged fields. */
 void BmsConfig_Discard(void);
 
 /**
- * @brief BLE task, periodically: confirmation by SW1, expiry. A submitted
- *        change is dropped if the central disconnects (as the state chart).
+ * @brief BLE task, periodically: save in Configuration confirmation, expiry.
+ *        A submitted change is dropped if the central disconnects (as the
+ *        state chart) or is not confirmed within BMS_CFG_CONFIRM_MS.
+ * @param confirmWindow  True while the state chart is in Configuration confirmation (5).
  * @return true when a new record has just been applied (re-read consumers).
  */
-bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected);
+bool BmsConfig_Step(uint32_t nowMs, bool confirmWindow, bool connected);
 
-/** @brief True while a submitted change waits for SW1 (state chart input). */
+/** @brief True while a submitted change waits for Configuration confirmation (state chart input). */
 bool BmsConfig_Awaiting(void);
 
 /* Snapshot the live generation, CRC and remaining confirmation window for the GUI. */

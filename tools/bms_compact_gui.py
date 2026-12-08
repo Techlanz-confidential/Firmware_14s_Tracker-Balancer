@@ -25,7 +25,7 @@ class Monitor:
         self.button.grid(row=0, column=2)
         self.rows = {}
         for row, key in enumerate(("Connection", "AFE sampling", "Cells (mV)", "Pack", "SOC", "Battery chart state", "AFE sleep status", "Temperature", "Thermistors", "Peripheral faults", "AFE fault map", "Board UTC", "Usage counter",
-                                   "CC2 current", "CC1 · CC2 · CC3", "CC2 raw", "CC3 raw", "Partial cycles", "DIO23", "MCU uptime", "AFE cycles",
+                                   "CC2 current", "CC1 · CC2 · CC3", "CC2 raw", "CC3 raw", "Cycles", "Partial cycles", "DIO23", "MCU uptime", "AFE cycles",
                                    "Notification failures", "Last disconnect",
                                    "Reset register"), start=1):
             ttk.Label(panel, text=key).grid(row=row, column=0, sticky="nw", padx=(0, 12), pady=2)
@@ -258,6 +258,7 @@ class Monitor:
         elif data[0] == 0xAB:
             self.rows["AFE fault map"].set(s["afe_fault_map"])
         elif data[0] == 0xB1:
+            self.rows["Cycles"].set(f"{s['matlab_cycle_count']:g}")
             self.rows["Partial cycles"].set(f"{s['partial_cycles']:.3f}")
         elif data[0] == 0xB3:
             self.rows["CC2 current"].set(s["cc2_display"])

@@ -34,6 +34,7 @@ try:
     assert "-3104.2 µV" in monitor.rows["CC2 raw"].get()
     monitor.receive(None, struct.pack("<BBff4xIBB", 0xB1, 3, 1, 12.5, 100, 1, 1))
     assert monitor.rows["Partial cycles"].get() == "0.250"
+    assert monitor.rows["Cycles"].get() == "1"
     monitor.last_cycle = time.monotonic() - 9
     monitor.receive(None, health)
     monitor.refresh()

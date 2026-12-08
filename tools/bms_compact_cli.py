@@ -29,7 +29,8 @@ CHART_STATES = {0: "Standby", 2: "Discharge", 3: "Charge", 5: "Configuration con
 ERRORS = {0: "none", 1: "NACK", 2: "timeout", 3: "bus", 4: "device id", 5: "no echo", 6: "checksum",
           7: "CONFIG_UPDATE", 8: "verify mismatch", 9: "sealed", 10: "driver"}
 SOURCES = {0: "none", 1: "NVM", 2: "defaults", 3: "defaults (NOT stored)"}
-RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range", 4: "NVM write failed", 5: "unknown command"}
+RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range", 4: "NVM write failed", 5: "unknown command",
+           6: "disabled in this build", 7: "refused: the BMS is not in Standby"}
 
 
 def cc2_text(current_ma):
@@ -272,7 +273,8 @@ async def main():
             await client.write_gatt_char(UUID_CMD, payload, response=True)
             command, result = await asyncio.wait_for(acknowledgements.get(), timeout=5)
             if command != payload[0] or result != 0:
-                raise RuntimeError(f"Command {payload[0]:#04x} returned ACK {command:#04x}, result {result}")
+                raise RuntimeError(f"Command {payload[0]:#04x} returned ACK {command:#04x}, result {result} "
+                                   f"({RESULTS.get(result, 'unknown')})")
 
         if args.read_thresholds:
             await send_command(bytes([0x10, 0, 0, 0]))
@@ -281,6 +283,9 @@ async def main():
             await send_command(bytes([0x11, fid]) + struct.pack("<h" if value < 0 else "<H", value))
         if args.defaults:
             await send_command(bytes([0x12, 0, 0, 0]))
+        if args.set or args.defaults:
+            print("Staged. The board applies it in Configuration confirmation (Standby only, about 3 s); "
+                  "stay connected and watch the thresholds frame.", flush=True)
         start = time.monotonic()
         while client.is_connected and (args.seconds == 0 or time.monotonic() - start < args.seconds):
             await asyncio.sleep(1)

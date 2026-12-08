@@ -34,7 +34,7 @@ LOG_DEPTH = 100  # bms_fault_log.h; firmware up to 0.6.1 had 32 (the board repor
 
 ACK_RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range",
                4: "NVM write failed", 5: "unknown command", 6: "disabled in this build",
-               7: "not now (waiting for SW1, or nothing staged)"}
+               7: "refused: only allowed while the BMS is in Standby (or nothing staged)"}
 
 AFE_STATES = {0: "Idle", 1: "Probing", 2: "Writing settings", 3: "Verifying settings",
               4: "Measuring", 5: "Waiting for I2C recovery", 6: "Backing off after a failed step",
@@ -516,8 +516,8 @@ def advert(manufacturer_data: dict[int, bytes]) -> Optional[AdvertSummary]:
 
 # ----------------------------------------------------------------------------- configuration record (bms_config.h)
 
-CFG_STATES = {0: "No staged change", 1: "Editing", 2: "Waiting for a 3 s SW1 hold"}
-CFG_RESULTS = {0: "none", 1: "confirmed and stored", 2: "expired (no SW1 hold)", 3: "discarded",
+CFG_STATES = {0: "No staged change", 1: "Editing", 2: "Waiting for Configuration confirmation"}
+CFG_RESULTS = {0: "none", 1: "confirmed and stored", 2: "expired (no Configuration confirmation; is the BMS in Standby?)", 3: "discarded",
                4: "NV write failed (live record unchanged)", 5: "refused: record does not validate"}
 
 # (id, name, struct format of one element, count); order = BmsConfig_Field.

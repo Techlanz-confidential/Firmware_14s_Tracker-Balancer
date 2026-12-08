@@ -29,9 +29,12 @@ typedef struct
     uint8_t cycleChartState;
 } BmsModel_Result;
 
-/** @brief Any task: the state chart's app configuration request input
- *  (a submitted configuration waits for SW1; bms_config.c). */
-void BmsChart_SetConfigRequest(bool request);
+/** @brief BLE task: the state chart's app configuration request input (a
+ *  submitted configuration or threshold change is waiting to be saved).
+ *  With autoConfirm the wrapper confirms it for the chart in Standby, as a
+ *  3 s SW1 hold would, so the chart enters Configuration confirmation (5);
+ *  without it a real 3 s SW1 hold is needed. Saves happen only in state 5. */
+void BmsChart_SetConfigRequest(bool request, bool autoConfirm);
 
 /* Restore before starting the core. BLE task reads the total for NV checkpoints. */
 void BmsModels_RestoreCycles(uint32_t count);

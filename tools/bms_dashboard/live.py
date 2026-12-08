@@ -36,12 +36,12 @@ class LivePanel(tk.Frame):
             pack.body,
             [
                 "Stack voltage", "Cell delta (AFE)", "Cell sum (AFE)", "SOC", "Battery chart",
-                "MATLAB cycle count",
+                "Cycles",
                 "CC2 current", "CC1 · CC2 · CC3", "CC2 raw", "CC3 raw", "Partial cycles", "DIO23", "AFE sleep",
                 "AFE cycles",
             ],
-            multiline=("Cell delta (AFE)", "Battery chart", "MATLAB cycle count", "AFE sleep"),
-            mono=("Stack voltage", "Cell sum (AFE)", "SOC", "CC2 current", "CC1 · CC2 · CC3", "CC2 raw", "CC3 raw",
+            multiline=("Cell delta (AFE)", "Battery chart", "AFE sleep"),
+            mono=("Stack voltage", "Cell sum (AFE)", "SOC", "Cycles", "CC2 current", "CC1 · CC2 · CC3", "CC2 raw", "CC3 raw",
                   "Partial cycles", "AFE cycles"),
         )
 
@@ -242,8 +242,7 @@ class LivePanel(tk.Frame):
         elif kind == 0xB1:
             self.pack_values.set("Partial cycles", f"{s['partial_cycles']:.3f}")
             # V003 Vxx_asw_cycle_count: whole count restored at boot; partial progress is volatile.
-            self.pack_values.set("MATLAB cycle count",
-                                 f"{s['matlab_cycle_count']:g} · capacity sum {s['matlab_capacity_sum']:g} / 50")
+            self.pack_values.set("Cycles", f"{s['matlab_cycle_count']:g}")
     def _show_usage(self) -> None:
         if self.usage_seconds is None:
             return
