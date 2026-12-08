@@ -25,7 +25,7 @@ class Monitor:
         self.button.grid(row=0, column=2)
         self.rows = {}
         for row, key in enumerate(("Connection", "AFE sampling", "Cells (mV)", "Pack", "SOC", "Battery chart state", "AFE sleep status", "Temperature", "Thermistors", "Peripheral faults", "AFE fault map", "Board UTC", "Usage counter",
-                                   "CC3 current", "Partial cycles", "DIO23", "MCU uptime", "AFE cycles",
+                                   "Current (CC3)", "CC3 raw", "Cycles", "Partial cycles", "DIO23", "MCU uptime", "AFE cycles",
                                    "Notification failures", "Last disconnect",
                                    "Reset register"), start=1):
             ttk.Label(panel, text=key).grid(row=row, column=0, sticky="nw", padx=(0, 12), pady=2)
@@ -270,14 +270,20 @@ class Monitor:
             self.rows["AFE cycles"].set(str(s["cycles"]))
             self.rows["Notification failures"].set(str(s["notify_failures"]))
             if int.from_bytes(bytes(data[14:16]), "little", signed=True) != -32768:  # current every set
-                self.rows["CC3 current"].set(s["cc3_display"])
+                self.rows["Current (CC3)"].set(s["current_display"])
         elif data[0] == 0xAB:
             self.rows["AFE fault map"].set(s["afe_fault_map"])
         elif data[0] == 0xB1:
+            self.rows["Cycles"].set(f"{s['matlab_cycle_count']:g}")
             self.rows["Partial cycles"].set(f"{s['partial_cycles']:.3f}")
         elif data[0] == 0xB3:
-            self.rows["CC3 current"].set(s["cc3_display"])
+            if "current_display" in s:
+                self.rows["Current (CC3)"].set(s["current_display"])
             self.rows["DIO23"].set(s["dio23"])
+        elif data[0] == 0xB4:
+            if "current_display" in s:
+                self.rows["Current (CC3)"].set(s["current_display"])
+            self.rows["CC3 raw"].set(s["cc3_raw"])
         elif data[0] == 0xAA:
             self.rows["Peripheral faults"].set(s["peripheral_faults"])
             self.rows["Thermistors"].set(s["thermistors"])

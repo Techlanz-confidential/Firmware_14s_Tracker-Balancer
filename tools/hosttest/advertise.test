@@ -114,6 +114,18 @@ int main(void)
     assert((p[9] | (p[10] << 8)) == 3299 && (p[11] | (p[12] << 8)) == 3410); /* used cells only */
     assert(p[16] == 2u);
 
+    /* Pack current [5..6], signed 10 mA: only once CC3 has been read with a known scale. */
+    r.currentUnit = 2u; r.cc3Current = -1234;                     /* 1 mA userA: -1.234 A */
+    BmsAdv_Encode(p, &r, 0);
+    assert(p[5] == 0x00 && p[6] == 0x80);                         /* DASTATUS5 not read yet */
+    r.currentsCycle = 1u;
+    BmsAdv_Encode(p, &r, 0);
+    assert((int16_t)(p[5] | (p[6] << 8)) == -123);
+    r.currentUnit = 0u;
+    BmsAdv_Encode(p, &r, 0);
+    assert(p[5] == 0x00 && p[6] == 0x80);                         /* scale unknown (sealed) */
+    r.currentsCycle = 0u; r.cc3Current = 0;
+
     r.activeAfeFaults = (1u << 14) | (1u << 15);                 /* sealed and POR: states */
     BmsAdv_Encode(p, &r, 0);
     assert((p[1] & 0x10) == 0 && (p[13] | (p[14] << 8)) == 0xC000);

@@ -30,12 +30,24 @@ CHART_STATES = {0: "Standby", 2: "Discharge", 3: "Charge", 5: "Configuration con
 ERRORS = {0: "none", 1: "NACK", 2: "timeout", 3: "bus", 4: "device id", 5: "no echo", 6: "checksum",
           7: "CONFIG_UPDATE", 8: "verify mismatch", 9: "sealed", 10: "driver"}
 SOURCES = {0: "none", 1: "NVM", 2: "defaults", 3: "defaults (NOT stored)"}
-RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range", 4: "NVM write failed", 5: "unknown command"}
+RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range", 4: "NVM write failed", 5: "unknown command",
+           6: "disabled in this build", 7: "refused: the BMS is not in Standby"}
 
 
-def cc3_text(current_ma):
+def current_text(current_ma):
     """Pack current, + charging: amps from 1 A up, else mA."""
     return f"{current_ma / 1000:+.2f} A" if abs(current_ma) >= 1000 else f"{current_ma:+g} mA"
+
+
+# Raw coulomb counter LSB across SRP-SRN: VREF2 / (5 x 2^23), VREF2 ~1.24 V (TRM 4.3, 4.6).
+CC_COUNT_NV = 1.24 / (5 * 2**23) * 1e9  # ~29.56 nV
+
+
+def cc3_raw_text(state):
+    """0xB4 raw CC3 counts as shunt voltage and amps (no AFE gain applied)."""
+    shunt = state["shunt_uohm"] or 1
+    return (f"{state['cc3_counts']:+d} counts = {state['cc3_shunt_uv']:+.1f} µV = "
+            f"{state['cc3_counts_ma'] / 1000:+.2f} A at {shunt} µΩ")
 
 
 def dio23_text(high):
@@ -60,9 +72,26 @@ def decode(frame, state):
         gained, raw, unit, high = struct.unpack_from("<IhBB", frame, 2)
         current = raw * (0.1, 1, 10, 100)[unit - 1] if 1 <= unit <= 4 else None
         # CC3 Current: + charging; 10 mA userA after configuration (+-327 A, TRM Table 4-3).
-        display = cc3_text(current) if current is not None else f"{raw} counts (scale unknown)"
-        state.update(soc_gained_pct=gained, cc3_ma=current, cc3_display=display, dio23=dio23_text(bool(high)))
+        state.update(soc_gained_pct=gained, dio23=dio23_text(bool(high)))
+        if current is not None:
+            state.update(cc3_ma=current, current_display=current_text(current))
+        display = state["current_display"] if current is not None else "not read yet"
         return f"SOC gained {gained}% | CC3 {display} | DIO23 {state['dio23']}"
+    if kind == 0xB4:
+        # Pack current: CC3 (DASTATUS5) in userA and its raw counts.
+        cc3, cc3_counts, unit, shunt, age = struct.unpack_from("<hiBHB", frame, 2)
+        scale = (0.1, 1, 10, 100)[unit - 1] if 1 <= unit <= 4 else None
+        uv3 = cc3_counts * CC_COUNT_NV / 1000
+        divisor = shunt or 1  # uV / uOhm = A
+        state.update(cc3_counts=cc3_counts, cc3_shunt_uv=uv3, cc3_counts_ma=uv3 / divisor * 1000,
+                     shunt_uohm=shunt, currents_age=None if age == 0xFF else age)
+        if age == 0xFF:
+            state["cc3_raw"] = "not read yet"
+            return "CC3: DASTATUS5 not read yet"
+        if scale is not None:
+            state.update(cc3_ma=cc3 * scale, current_display=current_text(cc3 * scale))
+        state["cc3_raw"] = cc3_raw_text(state)
+        return f"CC3 {state.get('current_display', '—')} | {state['cc3_raw']}"
     if kind == 0xB1:
         # MATLAB V003 cycle_count chart: count, capacity sum (+0.25 per SOC % change, a cycle at 50).
         count, capacity, cycle, chart, flags = struct.unpack_from("<ff4xIBB", frame, 2)
@@ -139,8 +168,8 @@ def decode(frame, state):
         ms, cycles, current10, refused = struct.unpack_from("<II4xhI", frame, 2)
         state.update(uptime_ms=ms, cycles=cycles, notify_failures=refused)
         if current10 != -32768:
-            state.update(cc3_ma=current10 * 10, cc3_display=cc3_text(current10 * 10))
-        current = state["cc3_display"] if current10 != -32768 else "not measured yet"
+            state.update(cc3_ma=current10 * 10, current_display=current_text(current10 * 10))
+        current = state["current_display"] if current10 != -32768 else "not measured yet"
         return (f"MCU {ms} ms | completed AFE cycles {cycles} | current {current}"
                 f" | notification failures {refused}")
     if kind == 0xA1:
@@ -241,7 +270,8 @@ async def main():
             await client.write_gatt_char(UUID_CMD, payload, response=True)
             command, result = await asyncio.wait_for(acknowledgements.get(), timeout=5)
             if command != payload[0] or result != 0:
-                raise RuntimeError(f"Command {payload[0]:#04x} returned ACK {command:#04x}, result {result}")
+                raise RuntimeError(f"Command {payload[0]:#04x} returned ACK {command:#04x}, result {result} "
+                                   f"({RESULTS.get(result, 'unknown')})")
 
         if args.read_thresholds:
             await send_command(bytes([0x10, 0, 0, 0]))
@@ -253,6 +283,9 @@ async def main():
         if args.find:
             await send_command(bytes([0x1D, 1, 0, 0]))
             print("Find my battery: REG2 on and buzzer for 10 s.", flush=True)
+        if args.set or args.defaults:
+            print("Staged. The board applies it in Configuration confirmation (Standby only, about 3 s); "
+                  "stay connected and watch the thresholds frame.", flush=True)
         start = time.monotonic()
         while client.is_connected and (args.seconds == 0 or time.monotonic() - start < args.seconds):
             await asyncio.sleep(1)

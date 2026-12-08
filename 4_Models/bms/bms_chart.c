@@ -29,7 +29,7 @@
  */
 boolean_T rtVbx_asw_ble_conn;            /**< True while a BLE central is connected (exits Sleep).     */
 boolean_T rtVbx_bsw_act_bal_en;          /**< External active-balancing active flag (unused by chart).  */
-boolean_T rtVbx_bsw_app_config_request;  /**< Staged configuration awaits SW1 confirmation.            */
+boolean_T rtVbx_bsw_app_config_request;  /**< A submitted change waits for Configuration confirmation. */
 boolean_T rtVbx_bsw_ota_update;          /**< OTA update flag (not active on this image).              */
 boolean_T rtVbx_bsw_pas_bal_en;          /**< Standby levelling running (bms_core.c): holds Standby.   */
 boolean_T rtVbx_bsw_shipping_mode_input; /**< Shipping mode input (unused).                            */
@@ -39,6 +39,12 @@ real32_T rtVxx_bsw_max_cell_volt;        /**< Highest valid pack cell voltage in
 real32_T rtVxx_bsw_min_cell_volt;        /**< Lowest valid pack cell voltage in volts.                 */
 real32_T rtVxx_bsw_storage_mode_volt;    /**< Storage target cell voltage in volts.                    */
 boolean_T rtasw_batt_stt_machine_enable; /**< Enable port driving the 100 ms state chart step.         */
+
+/* Set by the BLE task, read in the SWI (one byte each). */
+static volatile bool bmsChart_autoConfirm; /* confirm a pending request in Standby, no SW1 */
+
+#define BMS_CHART_STANDBY        (0u) /* rtVnx_asw_batt_stt: STANDBY                        */
+#define BMS_CHART_CONFIRM_HOLD_S (3u) /* the chart's SW1 hold for Configuration confirmation */
 
 /**
  * @brief Query whether the current-based state chart is currently in Sleep (11) or Storage (12).
@@ -67,13 +73,16 @@ void BmsChart_SetPassiveBalancing(bool active)
 }
 
 /**
- * @brief Synchronize the chart's pending configuration flag for SW1 confirmation.
+ * @brief Forward a pending configuration change into the state chart.
  *
- * @param[in] request  true while a staged config waits for SW1 hold confirmation.
+ * @param[in] request      True while a submitted configuration or threshold change waits (bms_telemetry.c).
+ * @param[in] autoConfirm  True: confirm it for the chart in Standby without SW1 (see BmsChart_Step).
  */
-void BmsChart_SetConfigRequest(bool request)
+void BmsChart_SetConfigRequest(bool request, bool autoConfirm)
 {
-    rtVbx_bsw_app_config_request = request ? true : false;
+    /* Atomic 1-byte writes consumed on the next BmsChart_Step() in SWI context. */
+    bmsChart_autoConfirm = autoConfirm;
+    rtVbx_bsw_app_config_request = request; /* latched by the chart, cleared on disconnect */
 }
 
 /**
@@ -87,6 +96,16 @@ void BmsChart_SetConfigRequest(bool request)
  */
 void BmsChart_Step(uint16_t minMv, uint16_t maxMv, float currentA, bool connected, uint16_t buttonSeconds)
 {
+    /* A change waits and the chart is in Standby: confirm it as a 3 s SW1 hold would, so
+     * the chart enters Configuration confirmation (5), where the BLE task saves it. Only
+     * in Standby, where SW1 time just restarts the Sleep timer; any other state ignores it
+     * here and the change expires unsaved. */
+    if ((bmsChart_autoConfirm == true) && (rtVbx_bsw_app_config_request == true) && (connected == true) &&
+        (rtVnx_asw_batt_stt == BMS_CHART_STANDBY) && (buttonSeconds < BMS_CHART_CONFIRM_HOLD_S))
+    {
+        buttonSeconds = BMS_CHART_CONFIRM_HOLD_S;
+    }
+
     /* Populate voltage, current, connectivity, and button inputs in physical units. */
     rtVxx_bsw_min_cell_volt      = (real32_T)minMv / 1000.0F;
     rtVxx_bsw_max_cell_volt      = (real32_T)maxMv / 1000.0F;

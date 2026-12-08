@@ -1032,12 +1032,12 @@ static int32_t BmsCore_ReadingCurrentMa(const BmsAfe_Reading *pstReading)
 {
     static const int32_t s_i32UnitTenthMa[4] = { 1, 10, 100, 1000 };
 
-    if ((pstReading == NULL) || (pstReading->cc3Unit == 0u) || (pstReading->cc3Unit > 4u))
+    if ((pstReading == NULL) || (pstReading->currentUnit == 0u) || (pstReading->currentUnit > 4u))
     {
         return 0;
     }
 
-    return ((int32_t)pstReading->cc3Raw * s_i32UnitTenthMa[pstReading->cc3Unit - 1u]) / 10;
+    return ((int32_t)pstReading->cc3Current * s_i32UnitTenthMa[pstReading->currentUnit - 1u]) / 10;
 }
 
 /**

@@ -7,7 +7,7 @@ import tkinter as tk
 from concurrent.futures import Future
 from dataclasses import asdict
 from datetime import datetime
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 from typing import Callable, Optional
 
 from . import protocol as p
@@ -30,6 +30,7 @@ FONT_SMALL = ("Segoe UI", 9)
 FONT_TITLE = ("Segoe UI Semibold", 15)
 FONT_CARD = ("Segoe UI Semibold", 11)
 FONT_MONO = ("Consolas", 9)
+FONT_MONO_VALUE = ("Consolas", 10)
 
 
 def uptime_text(seconds: int) -> str:
@@ -54,28 +55,43 @@ class Card(tk.Frame):
 
 
 class KeyValues:
-    """Two-column label grid; values can be recolored."""
+    """Two-column label grid with pinned column widths so live updates never jiggle."""
 
-    def __init__(self, parent, keys: list[str]):
+    def __init__(self, parent, keys: list[str], multiline: tuple[str, ...] = (), mono: tuple[str, ...] = ()):
         self.values: dict[str, tk.Label] = {}
         self.keys: list[tk.Label] = []
         self._cache: dict[str, tuple[str, str]] = {}
+        self._last_wrap = 0
+        key_font = tkfont.Font(root=parent.winfo_toplevel(), font=FONT_SMALL)
+        self._key_width = max((key_font.measure(key) for key in keys), default=80) + 18
+        multiline_set = set(multiline)
+        mono_set = set(mono)
         for row, key in enumerate(keys):
-            label = tk.Label(parent, text=key, bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL, anchor="w")
+            label = tk.Label(parent, text=key, bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL, anchor="nw")
             label.grid(row=row, column=0, sticky="nw", padx=(0, 14), pady=1)
-            value = tk.Label(parent, text="—", bg=COLORS["card"], fg=COLORS["text"], font=FONT,
-                             anchor="w", justify="left")
-            value.grid(row=row, column=1, sticky="w", pady=1)
+            value = tk.Label(
+                parent, text="—", bg=COLORS["card"], fg=COLORS["text"],
+                font=FONT_MONO_VALUE if key in mono_set else FONT,
+                anchor="nw", justify="left",
+                height=2 if key in multiline_set else 1,
+            )
+            value.grid(row=row, column=1, sticky="new", pady=1)
             self.keys.append(label)
             self.values[key] = value
-        parent.columnconfigure(1, weight=1)
+        parent.columnconfigure(0, minsize=self._key_width)
+        parent.columnconfigure(1, weight=1, minsize=180)
         parent.bind("<Configure>", self._wrap, add="+")
 
     def _wrap(self, event) -> None:
-        """Wrap values to the card's current width."""
-        key_width = max(label.winfo_reqwidth() for label in self.keys) + 20
+        """Wrap values to the card's current width with hysteresis to avoid feedback jitter."""
+        if event.width < 120:
+            return
+        wrap = max(140, event.width - self._key_width - 8)
+        if abs(wrap - self._last_wrap) < 4:
+            return
+        self._last_wrap = wrap
         for value in self.values.values():
-            value.configure(wraplength=max(120, event.width - key_width))
+            value.configure(wraplength=wrap)
 
     def set(self, key: str, text: str, tone: str = "text") -> None:
         if self._cache.get(key) == (text, tone):
@@ -133,6 +149,7 @@ class Dashboard:
         self.device_info = None
         self.needs_history = False
         self.scan_rows: dict[str, str] = {}
+        self.scan_by_address: dict[str, str] = {}
         self._last_scan_ui = 0.0
         self._last_refresh_at = 0.0
         self.last_frame = 0.0
@@ -183,9 +200,10 @@ class Dashboard:
         tk.Label(header, text="VouwlBatt BMS", bg=COLORS["bg"], fg=COLORS["text"],
                  font=FONT_TITLE).pack(side="left")
         self.pill = tk.Label(header, text="  Not connected  ", bg=COLORS["chip_off"], fg=COLORS["muted"],
-                             font=FONT_SMALL, padx=6, pady=3)
+                             font=FONT_SMALL, width=22, padx=6, pady=3, anchor="center")
         self.pill.pack(side="right", padx=(10, 0))
         self.connect_button = self._button(header, "Connect", self.toggle_connection)
+        self.connect_button.configure(width=11)
         self.connect_button.pack(side="right", padx=4)
         self._button(header, "Scan", self.scan).pack(side="right", padx=4)
         self.device = ttk.Combobox(header, width=58, state="readonly", style="Dark.TCombobox")
@@ -194,21 +212,27 @@ class Dashboard:
         self.tabs = ttk.Notebook(root)
         self.tabs.pack(fill="both", expand=True, padx=18, pady=(0, 14))
         self.live = LivePanel(self.tabs, self.link, self.later)
+        tools_row = tk.Frame(self.live.actions, bg=COLORS["card"])
+        tools_row.pack(fill="x", anchor="w", pady=(6, 0))
+        self.csv_button = self._button(tools_row, "Start CSV", self.toggle_csv)
+        self.csv_button.pack(side="left", padx=(0, 6))
+        self.reset_cycles = self._button(tools_row, "Reset cycle count", self.arm_cycle_reset)
+        self.reset_cycles.pack(side="left")
         self.mos_buttons = []
         for level in (0, 1):
             label = "Allow charging (DIO23 High)" if level else "Cut off charging (DIO23 Low)"
-            button = self._button(self.live.actions, label, lambda value=level: self.set_mos(value))
+            mos_row = tk.Frame(self.live.actions, bg=COLORS["card"])
+            mos_row.pack(fill="x", anchor="w", pady=(6, 0))
+            button = self._button(mos_row, label, lambda value=level: self.set_mos(value))
             button.pack(side="left")
             self.mos_buttons.append(button)
-        self.reset_cycles = self._button(self.live.actions, "Reset cycle count", self.arm_cycle_reset)
-        self.reset_cycles.pack(side="left", padx=4)
-        self.csv_button = self._button(self.live.actions, "Start CSV", self.toggle_csv)
-        self.csv_button.pack(side="left", padx=6)
         grid = tk.Frame(self.tabs, bg=COLORS["bg"])
         self.configuration = ConfigPanel(self.tabs, self.link, self.later, self.log_event,
                                          current_ma=lambda: self.live.state.get("cc3_ma"))
         self.protection = ProtectionPanel(self.tabs, self.link, self.later, self.log_event)
-        for panel, title in ((self.live, "Live telemetry"), (grid, "Faults and recovery"),
+        self.faults_page = grid
+        for panel, title in ((self.live, "Live telemetry"), (self.live.cells_page, "Cells and temperatures"),
+                             (grid, "Faults and recovery"),
                              (self.configuration, "Configuration"), (self.protection, "Protection thresholds")):
             self.tabs.add(panel, text=title)
         self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
@@ -233,10 +257,16 @@ class Dashboard:
 
         recovery = Card(grid, "Recovery")
         recovery.grid(row=0, column=1, sticky="nsew", padx=(8, 0), pady=(0, 10))
-        self.recovery = KeyValues(recovery.body, [
-            "Telemetry", "AFE engine", "AFE measuring", "I2C driver reopened", "Failed AFE transactions",
-            "Notification failures", "Disconnects", "Stalled-link drops", "MCU uptime", "Reset register",
-            "Last self-reset", "Watchdog", "Fault log storage"])
+        self.recovery = KeyValues(
+            recovery.body,
+            [
+                "Telemetry", "AFE engine", "AFE measuring", "I2C driver reopened", "Failed AFE transactions",
+                "Notification failures", "Disconnects", "Stalled-link drops", "MCU uptime", "Reset register",
+                "Last self-reset", "Watchdog", "Fault log storage",
+            ],
+            multiline=("AFE engine", "Disconnects", "Stalled-link drops", "Fault log storage"),
+            mono=("I2C driver reopened", "Failed AFE transactions", "Notification failures", "MCU uptime"),
+        )
 
         bottom = tk.Frame(grid, bg=COLORS["bg"])
         bottom.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(10, 0))
@@ -246,7 +276,12 @@ class Dashboard:
 
         reg2 = Card(bottom, "REG2 supply")
         reg2.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        self.reg2 = KeyValues(reg2.body, ["Commanded", "Last request", "REG12 Config", "Last byte sent"])
+        self.reg2 = KeyValues(
+            reg2.body,
+            ["Commanded", "Last request", "REG12 Config", "Last byte sent"],
+            multiline=("Last request", "REG12 Config"),
+            mono=("Last byte sent",),
+        )
         buttons = tk.Frame(reg2.body, bg=COLORS["card"])
         buttons.grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
         self.reg2_on = self._button(buttons, "Switch on", lambda: self.request_reg2(True))
@@ -258,8 +293,11 @@ class Dashboard:
 
         board = Card(bottom, "Board configuration")
         board.grid(row=0, column=1, sticky="nsew", padx=8)
-        self.board = KeyValues(board.body, ["Firmware", "AFE", "Settings on the AFE", "Thresholds",
-                                            "Advertising", "Regulator OTP"])
+        self.board = KeyValues(
+            board.body,
+            ["Firmware", "AFE", "Settings on the AFE", "Thresholds", "Advertising", "Regulator OTP"],
+            multiline=("AFE", "Thresholds", "Advertising", "Regulator OTP"),
+        )
         self._button(board.body, "Read configuration", self.read_config).grid(
             row=len(self.board.values), column=0, columnspan=2, sticky="w", pady=(8, 0))
 
@@ -362,17 +400,19 @@ class Dashboard:
             text += f"  ·  {soc}  {summary.stack_v:.2f} V{flag}"
             if summary.build is not None:
                 text += f"  ·  {p.BUILD_VARIANTS.get(summary.build, f'build {summary.build}')}"
-        selected = self.scan_rows.get(self.device.get())
-        known = address in self.scan_rows.values()
-        self.scan_rows = {k: v for k, v in self.scan_rows.items() if v != address}
-        self.scan_rows[text] = address
+        known = address in self.scan_by_address
+        self.scan_by_address[address] = text
         now = time.monotonic()
-        # Avoid reconfiguring the Combobox on every advertisement burst for an already-listed board.
+        # Refresh scan_rows and the Combobox together so the displayed string is always selectable.
         if (not known) or (not self.device.get()) or ((now - self._last_scan_ui) >= 0.5):
             self._last_scan_ui = now
+            selected = self.scan_rows.get(self.device.get())
+            self.scan_rows = {label: addr for addr, label in self.scan_by_address.items()}
             self.device.configure(values=sorted(self.scan_rows))
-            if not self.device.get() or selected == address:
-                self.device.set(text)  # keep the choice when its line is refreshed
+            if not self.device.get():
+                self.device.set(text)
+            elif selected in self.scan_by_address:
+                self.device.set(self.scan_by_address[selected])  # keep the chosen board selected on refresh
 
     def link_changed(self, text: str, connected: bool) -> None:
         was = self.connected
@@ -409,7 +449,7 @@ class Dashboard:
             self._tab_changed()
 
     def _tab_changed(self, event=None):
-        if self.connected and self.needs_history and self.tabs.index("current") == 1:
+        if self.connected and self.needs_history and self.tabs.select() == str(self.faults_page):
             self.read_log_all()
 
     def frame(self, frame: p.Frame) -> None:
@@ -481,9 +521,10 @@ class Dashboard:
                 self.note("REG2: " + p.REG2_OUTCOMES.get(body.reg2_outcome, str(body.reg2_outcome)))
         self.fault_map = body
         self.afe_chips.show(body.active, body.latched)
-        self.fault_caption.configure(
-            text="Waiting for the first fault sample" if body.cycle == 0
-            else f"Sample {body.cycle} · red: active now · amber: seen since boot")
+        caption = ("Waiting for the first fault sample" if body.cycle == 0
+                   else f"Sample {body.cycle} · red: active now · amber: seen since boot")
+        if self.fault_caption.cget("text") != caption:
+            self.fault_caption.configure(text=caption)
         outcome = p.REG2_OUTCOMES.get(body.reg2_outcome, str(body.reg2_outcome))
         refused = body.reg2_outcome >= 4 and body.reg2_outcome != 9
         self.reg2.set("Commanded", p.REG2_LIVE.get(body.reg2_live, str(body.reg2_live)),
@@ -634,6 +675,16 @@ class Dashboard:
 
         self.later(self.link.send(bytes((0x1C,)) + b"ARM"), armed)
 
+    def request_reg2(self, on: bool) -> None:
+        verb = "on" if on else "off"
+        question = (f"Switch REG2 {verb}?\n\nThe board sends REG12_CONTROL only after checking the AFE: "
+                    "unsealed, not in CONFIG_UPDATE, REG1 on at 3.3 V and REG2 never at another voltage. "
+                    "It is not retried and an AFE reset returns REG2 to its power-up setting.")
+        if not self.confirm("REG2 supply", question):
+            return
+        self.note(f"REG2 {verb} requested")
+        self.later(self.link.send(p.reg2_command(on)), self._reg2_done)
+
     def find_battery(self) -> None:
         """0x1D 01: the board switches REG2 on and sounds the buzzer for 10 s (no confirmation needed)."""
         self.note("Find my battery requested")
@@ -648,16 +699,6 @@ class Dashboard:
                       else f"Find my battery refused: {p.ACK_RESULTS.get(ack.result, ack.result)}")
 
         self.later(self.link.send(p.find_command(True)), done)
-
-    def request_reg2(self, on: bool) -> None:
-        verb = "on" if on else "off"
-        question = (f"Switch REG2 {verb}?\n\nThe board sends REG12_CONTROL only after checking the AFE: "
-                    "unsealed, not in CONFIG_UPDATE, REG1 on at 3.3 V and REG2 never at another voltage. "
-                    "It is not retried and an AFE reset returns REG2 to its power-up setting.")
-        if not self.confirm("REG2 supply", question):
-            return
-        self.note(f"REG2 {verb} requested")
-        self.later(self.link.send(p.reg2_command(on)), self._reg2_done)
 
     def _reg2_done(self, done: Future) -> None:
         try:

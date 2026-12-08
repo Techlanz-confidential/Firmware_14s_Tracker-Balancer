@@ -158,9 +158,6 @@ static uint8_t cfg_source;          /* BmsThresholds_Source numbering          *
 static BmsConfig_State cfg_state;   /* IDLE / EDITING / AWAITING               */
 static BmsConfig_Result cfg_result; /* result of the last staged change        */
 static uint32_t cfg_since;          /* editing: last write; awaiting: submit time */
-#if BMS_CFG_REQUIRE_SW1_CONFIRM
-static bool cfg_released;           /* SW1 seen released since the submit */
-#endif
 
 /*============================================================================*/
 /*                                 HELPERS                                    */
@@ -793,7 +790,7 @@ static void Cfg_ApplyCurrentCalibration(BmsConfig *c)
 #endif
 
 /**
- * @brief Freeze staged copy and arm the 12 s physical SW1 hold confirmation window (cmd 0x1A 1).
+ * @brief Freeze staged copy and start the 12 s window for Configuration confirmation (cmd 0x1A 1, Standby only).
  *
  * @param[in] t      Live protection thresholds for cross-validation (storageMv > cuvTripMv).
  * @param[in] nowMs  Current millisecond timestamp starting the 12 s expiry clock.
@@ -823,9 +820,6 @@ BmsConfig_Answer BmsConfig_Submit(const BmsThresholds *t, uint32_t nowMs)
 
     cfg_state = BMS_CFG_AWAITING; /* now frozen: further writes refused */
     cfg_since = nowMs;            /* confirmation/commit window starts */
-#if BMS_CFG_REQUIRE_SW1_CONFIRM
-    cfg_released = false;         /* SW1 must be seen up first        */
-#endif
 
     return BMS_CFG_OK;
 }
@@ -843,19 +837,17 @@ void BmsConfig_Discard(void)
 }
 
 /**
- * @brief Step config confirmation state machine (100 ms BLE task): idle timeout, link drop, SW1 confirm.
+ * @brief Step config confirmation state machine (100 ms BLE task): idle timeout, link drop, save.
  *
  * @param[in] nowMs          Current millisecond uptime.
- * @param[in] buttonSeconds  Debounced SW1 hold duration in whole seconds (from bms_core.c).
+ * @param[in] confirmWindow  True while the state chart is in Configuration confirmation (state 5),
+ *                           entered from Standby only (bms_telemetry.c reads it from the reading snapshot).
  * @param[in] connected      True while BLE link remains open (link drop cancels AWAITING).
  *
  * @return true only when a submitted configuration was persisted, verified, and made live.
  */
-bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected)
+bool BmsConfig_Step(uint32_t nowMs, bool confirmWindow, bool connected)
 {
-#if !BMS_CFG_REQUIRE_SW1_CONFIRM
-    (void)buttonSeconds;
-#endif
     switch (cfg_state)
     {
         case BMS_CFG_EDITING:                                                /* writes coming in */
@@ -867,7 +859,7 @@ bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected)
 
             return false;
 
-        case BMS_CFG_AWAITING: /* submitted: waiting for SW1 hold if required, else commit directly */
+        case BMS_CFG_AWAITING: /* submitted: saved only in Configuration confirmation */
             /* As the state chart: a confirmation needs the link that asked for it. */
             if (connected == false)
             {
@@ -877,14 +869,7 @@ bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected)
                 return false;
             }
 
-#if BMS_CFG_REQUIRE_SW1_CONFIRM
-            if (buttonSeconds == 0u)
-            {
-                cfg_released = true; /* a hold must start after the submit */
-            }
-
-            if ((cfg_released == true) && (buttonSeconds >= BMS_CFG_CONFIRM_HOLD_S)) /* held 3 s: confirmed */
-#endif
+            if (confirmWindow == true) /* the chart is in Configuration confirmation */
             {
                 cfg_state = BMS_CFG_IDLE;
 
@@ -902,15 +887,13 @@ bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected)
                 return true; /* the caller re-applies the name */
             }
 
-#if BMS_CFG_REQUIRE_SW1_CONFIRM
-            if (Cfg_Reached(nowMs, cfg_since, BMS_CFG_CONFIRM_MS) == true) /* 12 s without the hold */
+            if (Cfg_Reached(nowMs, cfg_since, BMS_CFG_CONFIRM_MS) == true) /* never confirmed (left Standby) */
             {
                 cfg_state = BMS_CFG_IDLE;
                 cfg_result = BMS_CFG_R_EXPIRED;
             }
 
             return false;
-#endif
 
         case BMS_CFG_IDLE: /* nothing staged */
         default:
@@ -919,7 +902,7 @@ bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected)
 }
 
 /**
- * @brief Return true while staged configuration is submitted and awaiting physical SW1 confirmation.
+ * @brief Return true while a submitted configuration waits for Configuration confirmation.
  */
 bool BmsConfig_Awaiting(void)
 {

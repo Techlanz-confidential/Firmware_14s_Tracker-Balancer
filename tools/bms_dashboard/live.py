@@ -21,59 +21,82 @@ class LivePanel(tk.Frame):
     """Tk-thread-only view; receive() takes one unmodified notification."""
 
     def __init__(self, parent, link=None, later=None):
-        from .app import Card, COLORS, FONT, FONT_SMALL, KeyValues
+        from .app import Card, COLORS, FONT_MONO_VALUE, FONT_SMALL, KeyValues
 
         super().__init__(parent, bg=COLORS["bg"])
         self.link = link
         self.later = later
         self.connected = False
-        self.columnconfigure(0, weight=3)
-        self.columnconfigure(1, weight=2)
+        self.columnconfigure(0, weight=3, uniform="live_col")
+        self.columnconfigure(1, weight=2, uniform="live_col")
         self.rowconfigure(1, weight=1)
         pack = Card(self, "Pack")
         pack.grid(row=0, column=0, sticky="nsew", padx=(10, 4), pady=(10, 4))
-        self.pack_values = KeyValues(pack.body, [
-            "Stack voltage", "Cell delta (AFE)", "Cell sum (AFE)", "SOC", "Battery chart",
-            "MATLAB cycle count",
-            "CC3 current", "Partial cycles", "DIO23", "AFE sleep", "AFE cycles",
-        ])
+        self.pack_values = KeyValues(
+            pack.body,
+            [
+                "Stack voltage", "Cell delta (AFE)", "Cell sum (AFE)", "SOC", "Battery chart",
+                "Cycles",
+                "Current (CC3)", "CC3 raw", "Partial cycles", "DIO23", "AFE sleep",
+                "AFE cycles",
+            ],
+            multiline=("Cell delta (AFE)", "Battery chart", "AFE sleep"),
+            mono=("Stack voltage", "Cell sum (AFE)", "SOC", "Cycles", "Current (CC3)", "CC3 raw",
+                  "Partial cycles", "AFE cycles"),
+        )
 
         board = Card(self, "Board telemetry")
-        board.grid(row=0, column=1, rowspan=3, sticky="nsew", padx=(4, 10), pady=(10, 4))
-        self.board = KeyValues(board.body, [
-            "Firmware", "MCU uptime", "Notification failures",
-            "Usage", "Safety status", "Board clock",
-        ])
+        board.grid(row=0, column=1, sticky="nsew", padx=(4, 10), pady=(10, 4))
+        self.board = KeyValues(
+            board.body,
+            [
+                "Firmware", "MCU uptime", "Notification failures",
+                "Usage", "Safety status", "Board clock",
+            ],
+            multiline=("Usage",),
+            mono=("Firmware", "MCU uptime", "Notification failures", "Safety status", "Board clock"),
+        )
         actions = tk.Frame(board.body, bg=COLORS["card"])
         actions.grid(row=len(self.board.values), column=0, columnspan=2, sticky="w", pady=(8, 0))
         self.actions = actions
-        self.read_clock_button = self._button(actions, "Read clock", lambda: self.request_clock(False))
+        clock_row = tk.Frame(actions, bg=COLORS["card"])
+        clock_row.pack(fill="x", anchor="w")
+        self.read_clock_button = self._button(clock_row, "Read clock", lambda: self.request_clock(False))
         self.read_clock_button.pack(side="left", padx=(0, 6))
-        self.sync_clock_button = self._button(actions, "Sync to this PC", lambda: self.request_clock(True))
+        self.sync_clock_button = self._button(clock_row, "Sync to this PC", lambda: self.request_clock(True))
         self.sync_clock_button.pack(side="left")
 
-        cells = Card(self, "Cell voltages")
-        cells.grid(row=1, column=0, sticky="nsew", padx=(10, 4), pady=4)
+        # Cells and temperatures have their own page (the app adds cells_page as a tab): the Pack card is tall.
+        self.cells_page = tk.Frame(parent, bg=COLORS["bg"])
+        self.cells_page.columnconfigure(0, weight=1)
+        cells = Card(self.cells_page, "Cell voltages")
+        cells.grid(row=0, column=0, sticky="new", padx=10, pady=(10, 4))
         self.cell_values = []
         self._cell_cache = [None] * 14
         for i in range(14):
             row, col = divmod(i, 7)
             cells.body.columnconfigure(col, weight=1, uniform="cell")
             tk.Label(cells.body, text=f"Cell {i + 1}", bg=COLORS["card"], fg=COLORS["muted"],
-                     font=FONT_SMALL).grid(row=2 * row, column=col, pady=(3, 0))
-            value = tk.Label(cells.body, bg=COLORS["card"], fg=COLORS["text"], font=FONT)
-            value.grid(row=2 * row + 1, column=col, pady=(0, 4))
+                     font=FONT_SMALL).grid(row=2 * row, column=col, sticky="ew", pady=(3, 0))
+            value = tk.Label(cells.body, bg=COLORS["card"], fg=COLORS["text"], font=FONT_MONO_VALUE,
+                             width=8, anchor="center")
+            value.grid(row=2 * row + 1, column=col, sticky="ew", pady=(0, 4))
             self.cell_values.append(value)
         self.sample_age = tk.StringVar()
         self.sample_age_label = tk.Label(cells.body, textvariable=self.sample_age, bg=COLORS["card"],
                                          fg=COLORS["muted"], font=FONT_SMALL, anchor="w")
-        self.sample_age_label.grid(row=4, column=0, columnspan=7, sticky="w")
+        self.sample_age_label.grid(row=4, column=0, columnspan=7, sticky="ew")
         self.colors = COLORS
         self.stale = False
 
-        temp = Card(self, "Temperatures")
-        temp.grid(row=2, column=0, sticky="ew", padx=(10, 4), pady=4)
-        self.temperature = KeyValues(temp.body, ["AFE die", "Thermistors"])
+        temp = Card(self.cells_page, "Temperatures")
+        temp.grid(row=1, column=0, sticky="new", padx=10, pady=4)
+        self.temperature = KeyValues(
+            temp.body,
+            ["AFE die", "Thermistors"],
+            multiline=("Thermistors",),
+            mono=("AFE die",),
+        )
         self.reset()
         self.set_connected(False)
 
@@ -144,7 +167,7 @@ class LivePanel(tk.Frame):
         return self.colors["bad"] if mv == 0 else self.colors["text"]
 
     def receive(self, raw, received=None):
-        if len(raw) != 20 or raw[0] not in (0xA1, 0xA2, 0xA3, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAF, 0xB1, 0xB2, 0xB3):
+        if len(raw) != 20 or raw[0] not in (0xA1, 0xA2, 0xA3, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAF, 0xB1, 0xB2, 0xB3, 0xB4):
             return
         kind = raw[0]
         if received is None:
@@ -167,8 +190,9 @@ class LivePanel(tk.Frame):
                 if self._cell_cache[idx] != entry:
                     self._cell_cache[idx] = entry
                     value.configure(text=text, fg=fg)
-            self.stale = False
-            self.sample_age_label.configure(fg=self.colors["muted"])
+            if self.stale:
+                self.stale = False
+                self.sample_age_label.configure(fg=self.colors["muted"])
             self.pack_values.set("Stack voltage", f"{s['stack_mv'] / 1000:.2f} V")
             self.pack_values.set("AFE sleep", s["afe_sleep"])
             self.temperature.set("AFE die", f"{s['die_c']:.1f} °C")
@@ -188,7 +212,7 @@ class LivePanel(tk.Frame):
         elif kind == 0xA7:
             self.pack_values.set("AFE cycles", str(s["cycles"]))
             if int.from_bytes(raw[14:16], "little", signed=True) != -32768:  # current in every set (~2 s)
-                self.pack_values.set("CC3 current", s["cc3_display"])
+                self.pack_values.set("Current (CC3)", s["current_display"])
             ms = s["uptime_ms"]
             if self.uptime_seconds_sample is not None:
                 # A7 milliseconds wrap after 49.7 days. A3 supplies full uptime seconds.
@@ -206,15 +230,19 @@ class LivePanel(tk.Frame):
             self.usage_seconds = s["usage_seconds"]
             self._show_usage()
         elif kind == 0xB3:
-            self.pack_values.set("CC3 current", s["cc3_display"])
+            if "current_display" in s:
+                self.pack_values.set("Current (CC3)", s["current_display"])
             self.pack_values.set("DIO23", s["dio23"])
+        elif kind == 0xB4:
+            if "current_display" in s:
+                self.pack_values.set("Current (CC3)", s["current_display"])
+            self.pack_values.set("CC3 raw", s["cc3_raw"])
         elif kind == 0xAA:
             self.temperature.set("Thermistors", s["thermistors"])
         elif kind == 0xB1:
             self.pack_values.set("Partial cycles", f"{s['partial_cycles']:.3f}")
             # V003 Vxx_asw_cycle_count: whole count restored at boot; partial progress is volatile.
-            self.pack_values.set("MATLAB cycle count",
-                                 f"{s['matlab_cycle_count']:g} · capacity sum {s['matlab_capacity_sum']:g} / 50")
+            self.pack_values.set("Cycles", f"{s['matlab_cycle_count']:g}")
     def _show_usage(self) -> None:
         if self.usage_seconds is None:
             return
