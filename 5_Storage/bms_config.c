@@ -145,7 +145,9 @@ static uint8_t cfg_source;          /* BmsThresholds_Source numbering          *
 static BmsConfig_State cfg_state;   /* IDLE / EDITING / AWAITING               */
 static BmsConfig_Result cfg_result; /* result of the last staged change        */
 static uint32_t cfg_since;          /* editing: last write; awaiting: submit time */
+#if BMS_CFG_REQUIRE_SW1_CONFIRM
 static bool cfg_released;           /* SW1 seen released since the submit */
+#endif
 
 /*============================================================================*/
 /*                                 HELPERS                                    */
@@ -715,8 +717,10 @@ BmsConfig_Answer BmsConfig_Submit(const BmsThresholds *t, uint32_t nowMs)
     }
 
     cfg_state = BMS_CFG_AWAITING; /* now frozen: further writes refused */
-    cfg_since = nowMs;            /* 12 s confirmation window starts  */
+    cfg_since = nowMs;            /* confirmation/commit window starts */
+#if BMS_CFG_REQUIRE_SW1_CONFIRM
     cfg_released = false;         /* SW1 must be seen up first        */
+#endif
 
     return BMS_CFG_OK;
 }
@@ -744,6 +748,9 @@ void BmsConfig_Discard(void)
  */
 bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected)
 {
+#if !BMS_CFG_REQUIRE_SW1_CONFIRM
+    (void)buttonSeconds;
+#endif
     switch (cfg_state)
     {
         case BMS_CFG_EDITING:                                                /* writes coming in */
@@ -755,7 +762,7 @@ bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected)
 
             return false;
 
-        case BMS_CFG_AWAITING: /* submitted: waiting for the SW1 hold */
+        case BMS_CFG_AWAITING: /* submitted: waiting for SW1 hold if required, else commit directly */
             /* As the state chart: a confirmation needs the link that asked for it. */
             if (connected == false)
             {
@@ -765,12 +772,14 @@ bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected)
                 return false;
             }
 
+#if BMS_CFG_REQUIRE_SW1_CONFIRM
             if (buttonSeconds == 0u)
             {
                 cfg_released = true; /* a hold must start after the submit */
             }
 
             if ((cfg_released == true) && (buttonSeconds >= BMS_CFG_CONFIRM_HOLD_S)) /* held 3 s: confirmed */
+#endif
             {
                 cfg_state = BMS_CFG_IDLE;
 
@@ -788,6 +797,7 @@ bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected)
                 return true; /* the caller re-applies the name */
             }
 
+#if BMS_CFG_REQUIRE_SW1_CONFIRM
             if (Cfg_Reached(nowMs, cfg_since, BMS_CFG_CONFIRM_MS) == true) /* 12 s without the hold */
             {
                 cfg_state = BMS_CFG_IDLE;
@@ -795,6 +805,7 @@ bool BmsConfig_Step(uint32_t nowMs, uint16_t buttonSeconds, bool connected)
             }
 
             return false;
+#endif
 
         case BMS_CFG_IDLE: /* nothing staged */
         default:
