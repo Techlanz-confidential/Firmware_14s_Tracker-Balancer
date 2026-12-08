@@ -227,7 +227,8 @@ class Dashboard:
             button.pack(side="left")
             self.mos_buttons.append(button)
         grid = tk.Frame(self.tabs, bg=COLORS["bg"])
-        self.configuration = ConfigPanel(self.tabs, self.link, self.later, self.log_event)
+        self.configuration = ConfigPanel(self.tabs, self.link, self.later, self.log_event,
+                                         current_ma=lambda: self.live.state.get("cc3_ma"))
         self.protection = ProtectionPanel(self.tabs, self.link, self.later, self.log_event)
         self.faults_page = grid
         for panel, title in ((self.live, "Live telemetry"), (self.live.cells_page, "Cells and temperatures"),

@@ -161,6 +161,24 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
     /* [3..4] stack in 10 mV: 16 bits reach 655 V (14S max 61 V) */
     Adv_Put16(&out[3], (uint16_t)(((r->stackMv / 10u) > 0xFFFFu) ? 0xFFFFu : (r->stackMv / 10u)));
 
+    /* [5..6] pack current (CC3) in signed 10 mA units once read (leave 0x8000 if not yet or unscaled). */
+    if ((r->currentsCycle != 0u) && (r->currentUnit >= 1u) && (r->currentUnit <= 4u))
+    {
+        static const int32_t scale10mA_mul[4] = { 1, 1, 1, 10 };
+        static const int32_t scale10mA_div[4] = { 100, 10, 1, 1 };
+        int32_t i10mA = ((int32_t)r->cc3Current * scale10mA_mul[r->currentUnit - 1u]) / scale10mA_div[r->currentUnit - 1u];
+
+        if (i10mA > INT16_MAX)
+        {
+            i10mA = INT16_MAX;
+        }
+        else if (i10mA < (INT16_MIN + 1)) /* preserve 0x8000 as ADV_CURRENT_NONE sentinel */
+        {
+            i10mA = INT16_MIN + 1;
+        }
+        Adv_Put16(&out[5], (uint16_t)(int16_t)i10mA);
+    }
+
     if (r->ntcMeasured == true) /* NTC values valid */
     {
         /* Measured pins as telemetry 0xAA mask 0x3D: TS2 (index 1) is disabled. */

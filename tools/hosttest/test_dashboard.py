@@ -352,8 +352,22 @@ def test_dashboard_view():
         root.destroy()
 
 
+def test_current_calibration_pair():
+    from bms_dashboard.config_panel import calibration_pair
+    assert calibration_pair(40.6, [-22740] * 16) == (40600, 22740)   # discharge: magnitudes
+    assert calibration_pair(-20.0, [19900, 20100] * 8) == (20000, 20000)
+    for meter, samples in ((40.6, [None] * 16), (40.6, [22740, -22740] * 8), (40.6, [20000, 23000] * 8),
+                           (1.0, [1000] * 16), (40.6, [200000] * 16)):
+        try:
+            calibration_pair(meter, samples)
+        except ValueError:
+            continue
+        raise AssertionError((meter, samples))
+
+
 if __name__ == "__main__":
     test_layouts_match_firmware()
     test_commands_and_frames()
     test_dashboard_view()
+    test_current_calibration_pair()
     print("Dashboard protocol, layout cross-check and view tests passed")

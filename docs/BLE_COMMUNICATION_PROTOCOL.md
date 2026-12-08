@@ -1,4 +1,6 @@
-# BLE communication protocol (protocol 7, branch VWL_Vtg_1)
+# BLE communication protocol (protocol 7, branches VWL_Curr_1 and VWL_Vtg_1)
+
+Both builds speak this protocol. They differ only where marked **current build** (`VWL_Curr_1`, build variant 2: current-based SOC and state chart, hardware OCC/OCD, shunt calibration) or **voltage build** (`VWL_Vtg_1`, build variant 1: voltage-only SOC and state chart).
 
 Firmware: `3_BLE/bms_telemetry.c` (layouts are also the comment block in `3_BLE/bms_telemetry.h`).
 Dashboard: `tools/bms_dashboard/` (`protocol.py` + `tools/bms_compact_cli.py` `decode`).
@@ -54,14 +56,14 @@ A refused notification is retried with the same bytes on the next two passes, th
 | 0xA2 | CELLS_B | [2..13] cells 9..14 uint16 mV, [14..15] die temp int16 0.1 °C, [16..17] Battery Status, [18..19] Alarm Status |
 | 0xA3 | STATUS | [2..4] Safety Status A/B/C, [5] AFE engine state, [6] last error, [7] config flags (bit0 applied, bit1 verified), [8..9] applied thresholds CRC, [10..11] stored CRC, [12] thresholds source, [13] I2C reopens, [14..15] failed reads, [16..19] uptime s |
 | 0xA4 | THR_A | [2..19] threshold fields 0..8 |
-| 0xA5 | THR_B | [2..7] threshold fields 9..11 |
+| 0xA5 | THR_B | voltage build: [2..7] threshold fields 9..11; current build: [2..19] fields 9..17 (12..17 HW OCC/OCD1/OCD2) |
 | 0xA6 | ACK | [2] command, [3] result, [4..19] command-specific (below) |
-| 0xA7 | HEALTH | [2..5] uptime ms, [6..9] AFE cycles, [10..13] peak SWI µs, [14..15] pack current from AFE CC3 (~1 s average), int16 10 mA, + charging, 0x8000 not measured yet, [16..19] refused notifications |
+| 0xA7 | HEALTH | [2..5] uptime ms, [6..9] AFE cycles, [10..13] peak SWI µs, [14..15] pack current from AFE CC3 (read every 100 ms cycle on the current build, every 1 s on the voltage build), int16 10 mA, + charging, 0x8000 not measured yet, [16..19] refused notifications |
 | 0xAF | CELL_STATS | DASTATUS5 [2..3] max and [4..5] min int16 mV, [6..7] delta uint16 mV, [8..11] sum uint32 mV, [12..15] source cycle. Byte 16 flags mark an available AFE reading (bit 0), verified cell map (bit 1) and available valid-model-step count (bit 2). Bytes 17..19 carry that count modulo 2²⁴ for the current cell set. |
 | 0xB0 | MODEL INPUTS | Same cell snapshot as A1..A3. Little-endian binary32 [2..5] mean cell V, [6..9] median passed to V003 in V, [10..13] slope consumed by V002 in V/s. [14..15] chart voltage in 100 µV units, [16..17] interval between valid steps in 10 ms ticks (0 on first step, saturates at 65535). Byte 18 contains chart state in the low nibble, warm-up complete in bit 6 and valid inputs in bit 7. With bit 7 clear, ignore input values and interval. Byte 19 retains the most recent Charge → Standby cause since boot (0 none, 1 exit counter reached, 2 falling slope present at exit). |
 | 0xB1 | MODEL CYCLES | Slow page after 0xAB. Little-endian binary32 [2..5] MATLAB V003 `Vxx_asw_cycle_count` (starts at 1, held in RAM by the model, so it restarts at each boot), [6..9] its capacity sum (+0.25 per SOC % change; a cycle is counted at 2 × Ah = 50). [10..13] valid model steps since boot, [14..17] AFE cycle of the snapshot, [18] V003 cycle_count chart state (1 summing, 2 reset, 0 not yet run), [19] bit 0 most recent model step valid. |
 | 0xB3 | BENCH | [2..5] cumulative positive SOC points, [6..7] CC3 Current int16 userA, [8] userA unit (0 not read yet, 1..4 = 0.1, 1, 10, 100 mA), [9] DIO23 level |
-| 0xB4 | CURRENTS | Slow page after 0xB3 (diagnostics, protocol 7: CC3 only; CC1 and CC2 are no longer read). Little-endian: [2..3] CC3 Current int16 userA (DASTATUS5 0x0075 bytes 20..21, ~1 s average); [4..7] CC3 counts int32 (bytes 28..31, raw coulomb counter, no gain or offset, ~29.56 nV per count across SRP-SRN); [8] userA unit 1..4 = 0.1, 1, 10, 100 mA (0 unknown); [9..10] uint16 shunt in µΩ the firmware computed CC Gain from; [11] AFE cycles since DASTATUS5 was read (0xFF not yet); [12..19] zero. Amps from counts = counts × 0.02956 µV / shunt µΩ. |
+| 0xB4 | CURRENTS | Slow page after 0xB3 (diagnostics, protocol 7: CC3 only; CC1 and CC2 are no longer read). Little-endian: [2..3] CC3 Current int16 userA (DASTATUS5 0x0075 bytes 20..21); [4..7] CC3 counts int32 (bytes 28..31, raw coulomb counter, no gain or offset, ~29.56 nV per count across SRP-SRN); [8] userA unit 1..4 = 0.1, 1, 10, 100 mA (0 unknown); [9..10] uint16 shunt in µΩ the firmware computed CC Gain from (the calibrated shunt on the current build); [11] AFE cycles since DASTATUS5 was read (0xFF not yet); [12..19] zero. Amps from counts = counts × 0.02956 µV / shunt µΩ. |
 | 0xA8 | MEMORY | [2..5] free heap, [6..9] minimum free heap, [10..11] BLE task stack minimum free bytes, [12..13] disconnects since boot, [14] last GAP reason, [15] usage storage status, [16..19] PMCTL reset reason |
 | 0xA9 | MODEL | [2] SOC %, [3] estimator state, [4] chart state, [5] ready, [6..9] sample cycle, [10..13] ALERT edges, [14..15] SW1 held s, [16..19] usage s |
 | 0xAA | NTC | [2..13] six int16 0.1 °C (TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG), [14] measured mask (0x3D: all but TS2), [15] peripheral faults (low nibble active, high latched: AFE retry, I2C recovery, BLE notify error, usage storage), [16..19] sample cycle |
@@ -108,19 +110,21 @@ Advertising data (28 of 31 bytes): flags, 16-bit UUID 0xFFF0, manufacturer data 
 | [9..10], [11..12] | lowest and highest used cell, mV |
 | [13..14] | active AFE fault map bits 0..15 |
 | [15] | peripheral fault byte (as 0xAA [15]) |
-| [16] | **build variant**: 1 = voltage build (this branch, `BMS_BUILD_VARIANT_VOLTAGE`), 2 = current build (prod_currsense) |
+| [16] | **build variant**: 1 = voltage build (`VWL_Vtg_1`, `BMS_BUILD_VARIANT_VOLTAGE`), 2 = current build (`VWL_Curr_1`, prod_currsense) |
 
 Interval: 100 ms while awake, 1285 ms in low power (chart Sleep, no central). The board stays connectable in Sleep.
 
 ## Sleep, wake on connection and find my battery
 
-* **Sleep** is the chart's state 11: from Standby after 120 s with no central and no balancing. The core then runs in low power: AFE SLEEP allowed, one AFE reading every 2 s on a one-shot timer, ALERT parked, slow advertising, telemetry and scheduler at 2 s.
+* **Sleep** is the chart's state 11: from Standby after 120 s with no central and no balancing. The core then runs in low power: AFE SLEEP allowed, one AFE reading every 2 s on a one-shot timer, ALERT parked (voltage build) or armed for wake (current build), slow advertising, telemetry and scheduler at 2 s.
 * **Wake on connection**: a central connecting while in low power (no button needed) leaves low power at once (`BmsCore_SetConnected` posts the core SWI) and the telemetry/scheduler pacing goes back to 100 ms in the connection handler (`BmsTelemetry_LinkUp`), so the first frames arrive without waiting for the 2 s pace. The chart leaves Sleep on its next step (`ble_conn`).
 * **Find my battery**: that connection from low power also starts a find (source 2); while connected, command 0x1D starts or stops one (source 1). A find requests REG2 on and calls `BmsBuzzer_Start()` only once the AFE reports REG2 on; it ends after 10 s (`6_SOC_Indicator/bms_find.c`). REG2 also powers the SOC display, so with the display compiled in a find shares the display's 10 s REG2 session. The buzzer pattern (`6_SOC_Indicator/bms_buzzer.c`, DIO7 → Q4 → J14) is still an empty hook.
 
 ## Faults in Sleep
 
-The AFE's own protections keep running in its SLEEP mode (comparator protections at full speed, voltage and temperature every 5 s), and a fault takes the AFE out of SLEEP. The MCU, with ALERT parked, sees it at its next 2 s reading and acts in that cycle (DIO23 cut-off, fault log, advertising fault bits). A **new** charge-side fault (COV/COVL, OCC, OTC: the DIO23 set) also wakes the chart from Sleep to Standby once, like an SW1 press, so the advertising goes fast; with no other activity the chart's 120 s Standby timer returns it to Sleep even if the fault is still active. The same fault never wakes it again until it has cleared. Undervoltage and discharge faults never wake the board.
+**Current build:** ALERT stays armed in low power. The AFE's SRP/SRN wake comparator (500 mA) or a new protection alert pulls ALERT low, which wakes the MCU at once and the chart to Standby (as an SW1 press); the chart's own timer returns it to Sleep.
+
+**Voltage build:** the AFE's own protections keep running in its SLEEP mode (comparator protections at full speed, voltage and temperature every 5 s), and a fault takes the AFE out of SLEEP. The MCU, with ALERT parked, sees it at its next 2 s reading and acts in that cycle (DIO23 cut-off, fault log, advertising fault bits). A **new** charge-side fault (COV/COVL, OCC, OTC: the DIO23 set) also wakes the chart from Sleep to Standby once, like an SW1 press, so the advertising goes fast; with no other activity the chart's 120 s Standby timer returns it to Sleep even if the fault is still active. The same fault never wakes it again until it has cleared. Undervoltage and discharge faults never wake the board.
 
 ## Storage and passive balancing
 
