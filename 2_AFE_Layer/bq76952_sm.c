@@ -71,7 +71,7 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_SUB_SLEEP_DISABLE (0x009Au) /* AFE stays in NORMAL mode */
 #define AFE_SUB_REG12_CONTROL (0x0098u) /* 1 data byte, REG12 Config layout; RAM only */
 #define AFE_SUB_DASTATUS5     (0x0075u) /* 32 bytes; 4..5 max cell, 6..7 min cell, 8..9 sum (TRM Table 4-5) */
-#define AFE_DASTATUS5_LEN     (22u)     /* through signed CC3 current at bytes 20..21 */
+#define AFE_DASTATUS5_LEN     (32u)     /* the whole block: CC3 current 20..21, CC3 counts 28..31 */
 
 #define AFE_BATT_CFGUPDATE     (1u << 0)  /* in CONFIG_UPDATE mode */
 #define AFE_BATT_SLEEP_ALLOWED (1u << 2)  /* SLEEP_EN: the AFE may sleep */
@@ -477,6 +477,28 @@ static uint8_t afe_stackUnitMv = 10u; /* DA Configuration default (centivolts) *
 static uint16_t Afe_U16(const uint8_t *bytes)
 {
     return (uint16_t)((uint16_t)bytes[0] | ((uint16_t)bytes[1] << 8));
+}
+
+/**
+ * @brief Decode a raw coulomb counter value: 32-bit little-endian, 24 bits of data.
+ *
+ * The AFE sign-extends bit 23 into the top byte (TRM 4.3); this extends it
+ * again so the value does not depend on the top byte.
+ *
+ * @param[in] bytes  Pointer to 4-byte little-endian buffer from BQ76952.
+ *
+ * @return Signed ADC counts.
+ */
+static int32_t Afe_CcCounts(const uint8_t *bytes)
+{
+    uint32_t u32Raw = (uint32_t)Afe_U16(bytes) | ((uint32_t)bytes[2] << 16);
+
+    if ((u32Raw & 0x00800000u) != 0u) /* negative: discharge */
+    {
+        return -(int32_t)(0x01000000u - u32Raw);
+    }
+
+    return (int32_t)u32Raw;
 }
 
 /**
@@ -1329,7 +1351,7 @@ static bool Afe_ProbeOp(uint8_t index, Afe_Op *op)
             /* Stack voltage units; configuration cannot be read when SEALED. */
             if ((afe_work.batteryStatus & AFE_BATT_SEC_MASK) == AFE_BATT_SEC_SEALED) /* keep the default */
             {
-                afe_work.cc3Unit = 0u; /* userA scale unavailable */
+                afe_work.currentUnit = 0u; /* userA scale unavailable */
                 return false;
             }
 
@@ -2361,7 +2383,7 @@ static void Afe_Absorb(void)
             else /* DA Configuration: USER_VOLTS_CV picks 10 mV or 1 mV stack units */
             {
                 afe_daConfig = afe_rx[0];
-                afe_work.cc3Unit = 1u + (afe_rx[0] & 3u);
+                afe_work.currentUnit = 1u + (afe_rx[0] & 3u);
                 afe_stackUnitMv = ((afe_rx[0] & AFE_DA_USER_VOLTS_CV) != 0u) ? 10u : 1u;
             }
 
@@ -2401,12 +2423,18 @@ static void Afe_Absorb(void)
                 case 2u: /* stack voltage in user units */
                     afe_work.stackMv = (uint32_t)Afe_U16(afe_rx) * afe_stackUnitMv;
                     break; /* user-volts */
-                case 3u: /* DASTATUS5 bytes 4..9: max cell, min cell (mV), cell sum (user units) */
-                    afe_work.cc3Raw = (int16_t)Afe_U16(&afe_rx[20]);
+                case 3u: /* DASTATUS5 bytes 4..9: max/min cell (mV), cell sum; 20..21 CC3, 28..31 CC3 counts */
                     afe_work.afeMaxCellMv = (int16_t)Afe_U16(&afe_rx[4]);
                     afe_work.afeMinCellMv = (int16_t)Afe_U16(&afe_rx[6]);
                     afe_work.afeCellSumMv = (uint32_t)Afe_U16(&afe_rx[8]) * afe_stackUnitMv;
                     afe_work.cellStatsCycle = afe_work.cycles + 1u; /* the cycle being completed */
+
+                    if (afe_subLen >= 32u) /* the whole block came back (it is always 32 bytes) */
+                    {
+                        afe_work.cc3Current    = (int16_t)Afe_U16(&afe_rx[20]);
+                        afe_work.cc3Counts     = Afe_CcCounts(&afe_rx[28]);
+                        afe_work.currentsCycle = afe_work.cycles + 1u;
+                    }
                     break;
                 case 4u:   /* Alarm Status (cleared by op 8 if non-zero) */
                     afe_work.alarmStatus = Afe_U16(afe_rx);
@@ -2678,7 +2706,7 @@ static bool Afe_ScriptDone(uint32_t tick)
 /**
  * @brief Compare verified read-back DM bytes in afe_rx[] against staged target configuration.
  *
- * Also captures DA_CONFIG current scaling unit byte into @c afe_work.cc3Unit.
+ * Also captures DA_CONFIG current scaling unit byte into @c afe_work.currentUnit.
  *
  * @return true if all bytes match the expected written threshold value.
  */
@@ -2689,7 +2717,7 @@ static bool Afe_VerifyMatches(void)
 
     if (write->addr == AFE_DM_DA_CONFIG)
     {
-        afe_work.cc3Unit = 1u + (afe_rx[0] & 3u);
+        afe_work.currentUnit = 1u + (afe_rx[0] & 3u);
     }
 
     return memcmp(afe_rx, &expected, write->len) == 0; /* little-endian CC2340 */

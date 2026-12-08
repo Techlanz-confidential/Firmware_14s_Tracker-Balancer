@@ -178,7 +178,7 @@ typedef enum
  * SRP/SRN. The engine writes
  * CC Gain = 7.4768 / Rsense(mOhm) and Capacity Gain = CC Gain x 298261.6178 to
  * AFE RAM (TRM SLUUBY2B 13.2.2.1-2) and USER_AMPS = 10 mA, so CC3 Current
- * (cc3Raw x cc3Unit) is the real current up to +-327 A in 10 mA steps.
+ * (cc3Current x currentUnit) is the real current up to +-327 A in 10 mA steps.
  */
 #ifndef BMS_AFE_SHUNT_UOHM
 #define BMS_AFE_SHUNT_UOHM (110u)
@@ -193,8 +193,7 @@ typedef struct
     int16_t channelMv[BMS_AFE_CHANNELS]; /**< VC1..VC16, mV (raw, signed).           */
     uint16_t batteryStatus;              /**< Battery Status (0x12).                 */
     uint16_t alarmStatus;                /**< Alarm Status (0x62).                   */
-    int16_t cc3Raw;
-    uint8_t cc3Unit; /* 0 unknown, 1..4 = 0.1, 1, 10, 100 mA */
+    uint8_t currentUnit; /* userA scale: 0 unknown, 1..4 = 0.1, 1, 10, 100 mA */
     uint32_t stackMv;                    /**< Stack voltage, mV.                     */
     uint8_t safety[6];                   /**< Safety Alert/Status A, B, C (0x02..07). */
     int16_t ntcDc[6];                    /* TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG */
@@ -216,13 +215,21 @@ typedef struct
     uint8_t reg2Live;      /**< BmsAfe_Reg2Live.                       */
     uint8_t reg12Config;   /**< REG12 Config (0x9236) as last read.    */
     uint8_t reg12Sent;     /**< Last REG12_CONTROL byte sent, 0 = none. */
-    /* DASTATUS5 (0x0075, TRM Table 4-5), read on slow cycles (1 s awake, 5 s
-     * in low power). Max/min cover the inputs enabled in Vcell Mode, so they
+    /* DASTATUS5 (0x0075, TRM Table 4-5), read every cycle on this build (it
+     * carries the CC3 current the models use). Max/min cover the inputs enabled in Vcell Mode, so they
      * match the board's cells only when configFlags shows VERIFIED. */
     int16_t afeMaxCellMv;   /**< Max Cell Voltage, mV (AFE).                 */
     int16_t afeMinCellMv;   /**< Min Cell Voltage, mV (AFE).                 */
     uint32_t afeCellSumMv;  /**< Battery Voltage Sum, mV (AFE, user units).  */
     uint32_t cellStatsCycle; /**< Cycle these were read in, 0 = not yet.     */
+    /* The pack current, from the same DASTATUS5 block (TRM 4.3, 4.6, Table 4-5):
+     * CC3 (average of CC3 Samples CC2 conversions, the steadiest of the three
+     * filters) in userA (currentUnit), and its raw coulomb counter counts,
+     * 24-bit sign-extended, ~29.56 nV per count across SRP-SRN with no gain or
+     * offset applied. CC1 and CC2 are not read. */
+    int16_t cc3Current;     /**< CC3 Current, userA (+ charging).            */
+    int32_t cc3Counts;      /**< CC3 raw counts.                             */
+    uint32_t currentsCycle; /**< Cycle these were read in, 0 = not yet.     */
 } BmsAfe_Reading;
 
 /**

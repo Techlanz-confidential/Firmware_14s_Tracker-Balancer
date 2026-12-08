@@ -1,7 +1,11 @@
 # BMS BLE commands for the mobile app
 
 Firmware: 0.6.x, telemetry protocol 7 on `VWL_Curr_1` (protocol 6 plus command 0x1D and advertising format 3). `prod_currsense` and `feature/skyrc-charge-guard` are protocol 6: same commands without 0x1D, advertising format 2.
-Config record version 4 on `prod_currsense` (current calibration writable), version 3 on `feature/skyrc-charge-guard`.
+Config record version 4 on `prod_currsense` / `VWL_Curr_1` (current calibration writable), version 3 on `feature/skyrc-charge-guard` / `VWL_Vtg_1`.
+
+`VWL_Curr_1` (current build) and `VWL_Vtg_1` (voltage build) speak the same protocol. They differ only where noted: threshold fields 12..17 (hardware overcurrent) and current calibration exist on the current build only. Both measure pack current with the AFE's CC3 and send it in `0xA7`, `0xB3`, `0xB4` and the advertising data.
+
+**Settings change only in Standby.** On both builds, threshold writes (`0x11`, `0x12`), configuration writes (`0x19`) and the configuration submit (`1A 01`) are refused with ACK result 7 unless the battery is in Standby (battery state 0, not in Storage). An accepted change is staged; the board then enters Configuration confirmation (state 5) by itself, about 1 s later, and saves it there. It is dropped if the phone disconnects or the board leaves Standby before that (12 s window).
 
 All numbers are little endian. All offsets are byte offsets from 0.
 
@@ -51,7 +55,7 @@ Result codes:
 | 4 | NVM write failed |
 | 5 | unknown command |
 | 6 | field cannot be written in this build |
-| 7 | not now (waiting for save, or nothing staged) |
+| 7 | refused: not in Standby (or waiting for save, or nothing staged) |
 
 ## 3. Command list
 
@@ -119,7 +123,7 @@ Result codes:
 ## 4. Frames that stream on their own (no command needed)
 
 Regular set, about every 1.7 s: `0xA1`, `0xA2`, `0xA3`, `0xAF`, `0xA7`.
-Slow pages are inserted between sets: `0xA8`, `0xA9`, `0xAA`, `0xAB`, `0xB1`, `0xB3`.
+Slow pages are inserted between sets: `0xA8`, `0xA9`, `0xAA`, `0xAB`, `0xB1`, `0xB3`, `0xB4`.
 
 ### 0xA1 cells 1..8 and stack voltage
 
@@ -236,7 +240,19 @@ Fault bits (active, latched, and in fault log records):
 | 8 | uint8 | raw current unit: 1 = 0.1 mA, 2 = 1 mA, 3 = 10 mA, 4 = 100 mA (0 = unknown) |
 | 9 | uint8 | charge MOSFET (DIO23): 1 = on (charging allowed), 0 = off (cut off) |
 
-Current in mA = raw x unit (0.1, 1, 10 or 100).
+Current in mA = raw x unit (0.1, 1, 10 or 100). Unit 0 also means the CC3 current has not been read yet.
+
+### 0xB4 CC3 current and raw counts (after `0xB3`)
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 2 | int16 | CC3 current, raw (same unit as offset 8) |
+| 4 | int32 | CC3 raw coulomb counter counts, ~29.56 nV each across the shunt, no gain applied |
+| 8 | uint8 | unit: 1 = 0.1 mA, 2 = 1 mA, 3 = 10 mA, 4 = 100 mA (0 = unknown) |
+| 9 | uint16 | shunt, µΩ, that the AFE gain was computed from (calibrated value on the current build) |
+| 11 | uint8 | AFE cycles since CC3 was read (`0xFF` = not read yet) |
+
+CC3 is read every 100 ms cycle on the current build and every 1 s on the voltage build.
 
 ### 0xB1 cycles
 
@@ -277,7 +293,9 @@ Current in mA = raw x unit (0.1, 1, 10 or 100).
 
 Read: send `10 00 00 00`. After the ACK you get `0xA4` (fields 0..8 at offsets 2, 4, ... 18) and `0xA5` (fields 9..17 at offsets 2, 4, ... 18). Every field is 2 bytes.
 
-Write one field: `11 id lo hi`, value as uint16 (signed fields as their 16-bit pattern). The board checks the whole set; if the new value breaks a rule, the ACK result is 3 and nothing changes.
+Write one field: `11 id lo hi`, value as uint16 (signed fields as their 16-bit pattern). The board checks the whole set; if the new value breaks a rule, the ACK result is 3 and nothing changes. Outside Standby the ACK result is 7. ACK 0 means staged: the value is saved about 1 s later in Configuration confirmation, so read the thresholds again (`10 00 00 00`) after ~1 s to see it applied. `12 00 00 00` (defaults) works the same way.
+
+The voltage build has fields 0..11 only (`0xA5` carries 9..11; ACK result 2 for ids 12..17).
 
 | Id | Name | Unit | Allowed | Default |
 |---|---|---|---|---|
@@ -365,7 +383,8 @@ Text fields end with a 0 byte.
    - Text: `19 field offset len chars...`, at most 16 characters per command. Offset 0 clears the old text first. For longer text send a second command with `offset` = 16.
    - The first `0x19` starts an edit (state 1). Each ACK result tells you if that field value was accepted.
 2. Submit: `1A 01 00 00`.
-   - ACK result 0: accepted. The board saves it (state 2, then back to 0).
+   - ACK result 0: accepted. The board saves it in Configuration confirmation, about 1 s later (state 2, then back to 0).
+   - ACK result 7: the battery is not in Standby. Nothing is staged for saving.
    - ACK result 3: the record breaks a rule. Still editing: fix a field and submit again, or discard.
 3. Poll `18 FF 00 00` every ~400 ms until ACK data[4] (state) is 0. Then check data[5]: 1 = saved.
 4. Read the live record again (`18 00 00 00`).
@@ -380,7 +399,7 @@ Examples:
 - Device name "VouwlPack1": `19 0D 00 0A 56 6F 75 77 6C 50 61 63 6B 31`.
 - Protection recovery time 10 s (10000 = `0x2710`): `19 1C 00 02 10 27`.
 
-### Current calibration (prod_currsense only)
+### Current calibration (current build only: `prod_currsense`, `VWL_Curr_1`)
 
 Do this with a steady current of at least 2 A flowing (charge or discharge) and a clamp meter on the pack lead.
 
@@ -442,7 +461,7 @@ Manufacturer data, company id `0xFFFF`, 17 bytes (format 3; format 2 on older bu
 | 1 | uint8 | bits 0..3 battery state (same numbers as `0xA9`, 12 = storage, 15 = unknown), bit4 fault, bit5 REG2 on, bit6 AFE down, bit7 measured |
 | 2 | uint8 | SOC % (`0xFF` = unknown) |
 | 3 | uint16 | stack voltage, 10 mV |
-| 5 | int16 | pack current, 10 mA units, + = charging (`0x8000` = not measured) |
+| 5 | int16 | pack current (CC3), 10 mA units, + = charging (`0x8000` = not measured yet) |
 | 7 | int8 | coldest NTC, whole °C (`0x80` = unknown) |
 | 8 | int8 | hottest NTC, whole °C (`0x80` = unknown) |
 | 9 | uint16 | min cell, mV |

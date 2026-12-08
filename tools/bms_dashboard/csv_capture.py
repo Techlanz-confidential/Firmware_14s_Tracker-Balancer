@@ -7,14 +7,20 @@ import json
 from . import protocol as p
 
 
+# First after time and frame type, so they are easy to find: cells, then the current.
+# cc3_ma is the AFE's CC3 reading (DASTATUS5, ~1 s); cc3_counts its raw coulomb counter
+# counts, cc3_shunt_uv those counts across the shunt (29.56 nV each), and cc3_counts_ma
+# that voltage over shunt_uohm, with no AFE gain.
+CELL_FIELDS = tuple(f"cell_{n}_mv" for n in range(1, 15))
+CURRENT_FIELDS = "cc3_ma cc3_counts cc3_shunt_uv cc3_counts_ma shunt_uohm currents_age".split()
 LIVE_FIELDS = (
-    "cell_set_seq stack_mv die_c battery_status alarm_status afe_sleep "
+    "cell_set_seq die_c battery_status alarm_status afe_sleep "
     "matlab_cycle_count matlab_capacity_sum matlab_cycle_state matlab_cycle_valid "
     "matlab_cycle_afe_cycle "
     "afe_max_mv afe_min_mv afe_delta_mv afe_cell_sum_mv cell_stats_cycle cell_delta_valid "
     "soc battery_state chart_label model_ready model_cycle usage_seconds "
     "otp_mode otp_outcome otp_battery_status otp_reg0_before otp_reg12_before otp_reg0_after otp_reg12_after "
-    "otp_check otp_write otp_flags uptime_ms cycles partial_cycles cc3_ma dio23 notify_failures usage_status "
+    "otp_check otp_write otp_flags uptime_ms cycles partial_cycles dio23 notify_failures usage_status "
     "drops disconnect_reason reset_register epoch thermistors peripheral_faults ntc_mask ntc_cycle"
 ).split()
 NTC_PINS = ("TS1", "TS2", "TS3", "CFETOFF", "DFETOFF", "DCHG")
@@ -24,8 +30,8 @@ BODY_TYPES = (p.Status, p.Peripheral, p.FaultMap, p.AdvertisingStats)
 class CsvCapture:
     def __init__(self, file):
         self.file = file
-        names = ["received_utc", "device", "event", "frame_type", "frame_seq", "raw_hex", *LIVE_FIELDS]
-        names.extend(f"cell_{n}_mv" for n in range(1, 15))
+        names = ["received_utc", "device", "event", "frame_type", "frame_seq", "stack_mv", *CELL_FIELDS,
+                 *CURRENT_FIELDS, "raw_hex", *LIVE_FIELDS]
         names.extend(f"{pin}_deci_c" for pin in NTC_PINS)
         for cls in BODY_TYPES:
             names.extend(f"{cls.__name__}_{f.name}" for f in fields(cls))
@@ -48,7 +54,7 @@ class CsvCapture:
 
     @staticmethod
     def snapshot(live, bodies):
-        values = {key: live.state[key] for key in LIVE_FIELDS if key in live.state}
+        values = {key: live.state[key] for key in (*CURRENT_FIELDS, *LIVE_FIELDS) if key in live.state}
         values.update(live.published_cells)
         values.update(live.state.get("ntc_raw", {}))
         for body in bodies:

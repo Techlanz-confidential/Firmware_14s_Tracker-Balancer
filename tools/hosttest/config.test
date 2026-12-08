@@ -51,14 +51,13 @@ static BmsConfig_Answer text(uint8_t field, uint8_t offset, const char *s, uint3
     return BmsConfig_Write(field, offset, (const uint8_t *)s, (uint8_t)strlen(s), t);
 }
 
-/* Submit, then hold SW1: released first, then 3 s. */
+/* Submitted: nothing is saved in Standby; the chart then enters Configuration confirmation. */
 static bool confirm(uint32_t *t)
 {
     bool applied = false;
-    applied |= BmsConfig_Step(*t += 333, 0, true);
-    applied |= BmsConfig_Step(*t += 333, 1, true);
-    applied |= BmsConfig_Step(*t += 333, 2, true);
-    applied |= BmsConfig_Step(*t += 333, 3, true);
+    applied |= BmsConfig_Step(*t += 100, false, true);
+    assert(!applied && BmsConfig_Awaiting());
+    applied |= BmsConfig_Step(*t += 100, true, true);
     return applied;
 }
 
@@ -113,15 +112,10 @@ int main(void)
     BmsConfig_GetStatus(&st, t);
     assert(st.state == BMS_CFG_AWAITING && st.secondsLeft == 12);
 
-#if BMS_CFG_REQUIRE_SW1_CONFIRM
-    /* A hold already in progress at submit does not count. */
-    assert(!BmsConfig_Step(t += 100, 5, true) && !BmsConfig_Step(t += 100, 6, true));
-    assert(writes == 0);
+    /* Saved only in Configuration confirmation (state chart 5), never before it. */
+    assert(!BmsConfig_Step(t += 100, false, true) && !BmsConfig_Step(t += 100, false, true));
+    assert(writes == 0 && BmsConfig_Awaiting());
     assert(confirm(&t) && writes == 1);
-#else
-    /* Direct-save build commits immediately on the next BLE step with no SW1 hold. */
-    assert(BmsConfig_Step(t += 100, 0, true) && writes == 1);
-#endif
     BmsConfig_GetStatus(&st, t);
     assert(st.state == BMS_CFG_IDLE && st.result == BMS_CFG_R_CONFIRMED && st.sequence == 1);
     assert(BmsConfig_Live()->capacityMah == 42000 && BmsConfig_Live()->cellOffsetMv[3] == -7 &&
@@ -130,17 +124,16 @@ int main(void)
     /* Survives a restart. */
     assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->capacityMah == 42000);
 
-#if BMS_CFG_REQUIRE_SW1_CONFIRM
-    /* No hold in 12 s: expires, nothing written. */
+    /* Never in Configuration confirmation within 12 s (left Standby): expires, nothing written. */
     assert(put16(BMS_CFG_F_CAPACITY, 0, 1000, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
-    assert(!BmsConfig_Step(t += 11999, 0, true) && !BmsConfig_Step(t += 1, 0, true));
+    assert(!BmsConfig_Step(t += 11999, false, true) && !BmsConfig_Step(t += 1, false, true));
     BmsConfig_GetStatus(&st, t);
     assert(st.result == BMS_CFG_R_EXPIRED && BmsConfig_Live()->capacityMah == 42000 && writes == 1);
-#endif
+    assert(!BmsConfig_Step(t += 100, true, true) && writes == 1); /* a late window saves nothing */
 
     /* Link lost while waiting: dropped, nothing written. */
     assert(put16(BMS_CFG_F_CAPACITY, 0, 1000, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
-    assert(BmsConfig_Awaiting() && !BmsConfig_Step(t += 333, 0, false) && !BmsConfig_Awaiting());
+    assert(BmsConfig_Awaiting() && !BmsConfig_Step(t += 333, true, false) && !BmsConfig_Awaiting());
     BmsConfig_GetStatus(&st, t);
     assert(st.result == BMS_CFG_R_DISCARDED && writes == 1 && BmsConfig_Live()->capacityMah == 42000);
 
@@ -162,7 +155,7 @@ int main(void)
 
     /* Idle edit is dropped after 60 s. */
     assert(put16(BMS_CFG_F_CAPACITY, 0, 1000, t) == BMS_CFG_OK);
-    assert(!BmsConfig_Step(t += 60000, 0, true));
+    assert(!BmsConfig_Step(t += 60000, true, true));
     BmsConfig_GetStatus(&st, t);
     assert(st.state == BMS_CFG_IDLE && st.result == BMS_CFG_R_DISCARDED);
 

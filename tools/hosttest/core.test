@@ -162,12 +162,12 @@ int main(void)
     {
         BmsAfe_Reading out;
         BmsCore_SetCurrentLimits(20000u, 80000u, 30000u);
-        reading.cc3Unit = 3;
-        reading.cc3Raw  = 2500;
+        reading.currentUnit = 3;
+        reading.cc3Current  = 2500;
         for (unsigned k = 0; k < 12u; k++) { cycleDone = true; swiFn(0, 0); assert(mosHigh); }
         assert(modelCurrentMa == 25000);
         assert(BmsCore_GetReading(&out) && out.activeAfeFaults == 0u);
-        reading.cc3Raw = 0;
+        reading.cc3Current = 0;
     }
 
     /* Lost AFE communication (RECOVER) keeps DIO23 High so tracker bus faults never drop flight power. */

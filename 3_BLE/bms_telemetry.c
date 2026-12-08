@@ -75,6 +75,7 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 #define BMS_TLM_FRAME_CELL_STATS (0xAFu) /* AFE max/min cell, delta V, cell sum */
 #define BMS_TLM_FRAME_MODEL_CYC  (0xB1u) /* MATLAB V003 cycle count, capacity sum, steps     */
 #define BMS_TLM_FRAME_OTP        (0xB2u) /* regulator OTP provisioning report (provisioning images) */
+#define BMS_TLM_FRAME_CURRENTS   (0xB4u) /* CC3 current and its raw counts (after 0xB3) */
 #define BMS_TLM_SET_SLOTS        (5u)    /* CELLS_A, CELLS_B, STATUS, CELL_STATS, HEALTH */
 #define BMS_TLM_FRAME_ACK     (0xA6u) /* answer to one command               */
 
@@ -156,6 +157,18 @@ static gattAttribute_t bmsTlm_attrTbl[] = {
 
 static BmsThresholds bmsTlm_thresholds;     /* thresholds as stored (and applied)          */
 static BmsThresholds_Source bmsTlm_source;  /* where they came from                        */
+/* A threshold change (0x11/0x12) waits here for Configuration confirmation, like the
+ * configuration record: accepted only in Standby, saved and sent to the AFE only while
+ * the state chart is in Configuration confirmation (5). BLE task only. */
+static BmsThresholds bmsTlm_pendingThr;
+static bool bmsTlm_thrPending;
+static uint32_t bmsTlm_thrPendingMs;        /* uptime when the change was first staged     */
+
+#define BMS_TLM_CHART_STANDBY  (0u) /* model.batteryState: Standby                    */
+#define BMS_TLM_CHART_CONFIRM  (5u) /* model.batteryState: Configuration confirmation */
+#define BMS_TLM_CFG_WINDOW_NONE    (0u) /* writes refused                         */
+#define BMS_TLM_CFG_WINDOW_STANDBY (1u) /* writes staged; saved in confirmation   */
+#define BMS_TLM_CFG_WINDOW_CONFIRM (2u) /* writes staged and saved                */
 static uint16_t bmsTlm_storedCrc;           /* their CRC (0xA3 [10..11])                   */
 static uint8_t bmsTlm_slot;                 /* index in the regular telemetry rotation */
 static uint8_t bmsTlm_setSeq;               /* set sequence, byte 1 of every frame         */
@@ -172,6 +185,7 @@ static bool bmsTlm_modelDue;                /* 0xA9 next                        
 static bool bmsTlm_ntcDue;                  /* 0xAA next                                   */
 static bool bmsTlm_faultMapDue;             /* 0xAB next                                   */
 static bool bmsTlm_benchDue;
+static bool bmsTlm_currentsDue;             /* 0xB4 next (after 0xB3)                      */
 #if BMS_AFE_OTP_PROVISION
 static bool bmsTlm_otpDue;                  /* 0xB2 next (after 0xB3), provisioning images  */
 #endif
@@ -225,6 +239,7 @@ static void BmsTlm_ResetStream(void)
     bmsTlm_ntcDue = false;
     bmsTlm_faultMapDue = false;
     bmsTlm_benchDue = false;
+    bmsTlm_currentsDue = false;
     bmsTlm_modelCycDue = false;
 #if BMS_AFE_OTP_PROVISION
     bmsTlm_otpDue = false;
@@ -458,14 +473,15 @@ static void BmsTlm_BuildMemory(void)
 /* 0xA7: sent even before the first AFE reading (the board is alive). */
 static void BmsTlm_BuildHealth(const BmsAfe_Reading *r) /* r NULL: no AFE reading yet */
 {
-    static const int32_t unitTenthMa[4] = {1, 10, 100, 1000}; /* cc3Unit 1..4: 0.1, 1, 10, 100 mA */
+    static const int32_t unitTenthMa[4] = {1, 10, 100, 1000}; /* currentUnit 1..4: 0.1, 1, 10, 100 mA */
     uint32_t ms = BmsCore_UptimeMs();
     uint32_t cycles = (r != NULL) ? r->cycles : 0u;
     int32_t current10 = INT16_MIN; /* 0x8000: not measured */
 
-    if ((r != NULL) && (r->cc3Unit >= 1u) && (r->cc3Unit <= 4u))
+    /* CC3 once DASTATUS5 has been read (every cycle on the current-sense build). */
+    if ((r != NULL) && (r->currentsCycle != 0u) && (r->currentUnit >= 1u) && (r->currentUnit <= 4u))
     {
-        current10 = ((int32_t)r->cc3Raw * unitTenthMa[r->cc3Unit - 1u]) / 100; /* 10 mA units */
+        current10 = ((int32_t)r->cc3Current * unitTenthMa[r->currentUnit - 1u]) / 100; /* 10 mA units */
         current10 = (current10 > INT16_MAX) ? INT16_MAX : ((current10 < (INT16_MIN + 1)) ? (INT16_MIN + 1) : current10);
     }
 
@@ -562,6 +578,58 @@ static uint8_t BmsTlm_Apply(const BmsThresholds *candidate)
     bmsTlm_storedCrc = BmsThresholds_Crc(candidate);
     bmsTlm_source = BMS_THRESHOLDS_FROM_NVM;
     BmsAfe_RequestConfig(candidate); /* written in CONFIG_UPDATE and read back by the engine */
+
+    return BMS_TLM_OK;
+}
+
+/**
+ * @brief Where the state chart is, for configuration and threshold changes (fresh snapshot).
+ *
+ * Only a valid, ready reading counts; application Storage mode counts as not Standby.
+ *
+ * @return BMS_TLM_CFG_WINDOW_STANDBY, BMS_TLM_CFG_WINDOW_CONFIRM, or BMS_TLM_CFG_WINDOW_NONE.
+ */
+static uint8_t BmsTlm_ConfigWindow(void)
+{
+    /* Own copy: BmsTlm_stReading must stay the one reading a cell set (A1..A3) was built from. */
+    static BmsAfe_Reading stCfgReading;
+
+    if ((BmsCore_GetReading(&stCfgReading) == false) || (stCfgReading.model.sampleValid == false) ||
+        (stCfgReading.model.ready == 0u) || (stCfgReading.storageActive == true))
+    {
+        return BMS_TLM_CFG_WINDOW_NONE;
+    }
+
+    if (stCfgReading.model.batteryState == BMS_TLM_CHART_STANDBY)
+    {
+        return BMS_TLM_CFG_WINDOW_STANDBY;
+    }
+
+    return (stCfgReading.model.batteryState == BMS_TLM_CHART_CONFIRM) ? BMS_TLM_CFG_WINDOW_CONFIRM
+                                                                     : BMS_TLM_CFG_WINDOW_NONE;
+}
+
+/**
+ * @brief Stage a validated threshold change until Configuration confirmation (0x11/0x12).
+ *
+ * @param[in] candidate  Whole threshold set with the requested change.
+ *
+ * @return BMS_TLM_OK when staged, BMS_TLM_ERR_RANGE if the set is invalid.
+ */
+static uint8_t BmsTlm_StageThresholds(const BmsThresholds *candidate)
+{
+    if (BmsThresholds_Valid(candidate) == false) /* whole set checked, not just the changed field */
+    {
+        return BMS_TLM_ERR_RANGE;
+    }
+
+    if (bmsTlm_thrPending == false) /* the confirmation window runs from the first change */
+    {
+        bmsTlm_thrPendingMs = BmsCore_UptimeMs();
+    }
+
+    bmsTlm_pendingThr = *candidate;
+    bmsTlm_thrPending = true;
 
     return BMS_TLM_OK;
 }
@@ -675,6 +743,11 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
             return BMS_TLM_ERR_LENGTH;
         }
 
+        if (BmsTlm_ConfigWindow() == BMS_TLM_CFG_WINDOW_NONE) /* configuration only in Standby */
+        {
+            return (uint8_t)BMS_CFG_ERR_STATE;
+        }
+
         return (uint8_t)BmsConfig_Write(cmd[1], cmd[2], &cmd[4], cmd[3], BmsCore_UptimeMs());
     }
 
@@ -692,8 +765,8 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
 
             return BMS_TLM_OK;
 
-        case BMS_TLM_CMD_SET_THR: /* 0x11 id lo hi */
-            candidate = bmsTlm_thresholds;
+        case BMS_TLM_CMD_SET_THR: /* 0x11 id lo hi: staged, saved in Configuration confirmation */
+            candidate = (bmsTlm_thrPending == true) ? bmsTlm_pendingThr : bmsTlm_thresholds;
             field = BmsTlm_Field(&candidate, cmd[1]);
 
             if (field == NULL) /* id above 17 */
@@ -701,13 +774,23 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
                 return BMS_TLM_ERR_ID;
             }
 
-            *field = (uint16_t)((uint16_t)cmd[2] | ((uint16_t)cmd[3] << 8)); /* little endian value */
-            return BmsTlm_Apply(&candidate);
+            if (BmsTlm_ConfigWindow() == BMS_TLM_CFG_WINDOW_NONE) /* thresholds only in Standby */
+            {
+                return (uint8_t)BMS_CFG_ERR_STATE;
+            }
 
-        case BMS_TLM_CMD_DEFAULTS: /* 0x12: defaults, stored and applied */
+            *field = (uint16_t)((uint16_t)cmd[2] | ((uint16_t)cmd[3] << 8)); /* little endian value */
+            return BmsTlm_StageThresholds(&candidate);
+
+        case BMS_TLM_CMD_DEFAULTS: /* 0x12: defaults, staged like 0x11 */
+            if (BmsTlm_ConfigWindow() == BMS_TLM_CFG_WINDOW_NONE)
+            {
+                return (uint8_t)BMS_CFG_ERR_STATE;
+            }
+
             BmsThresholds_Defaults(&candidate);
 
-            return BmsTlm_Apply(&candidate);
+            return BmsTlm_StageThresholds(&candidate);
 
         case BMS_TLM_CMD_FAULT_LOG:
             /* 0x16 age 0 0: age 0 newest .. depth-1, or 0xFF for the summary only. */
@@ -753,11 +836,17 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
                 return BMS_TLM_ERR_RANGE;
             }
 
-            if (cmd[1] == 0u) /* discard */
+            if (cmd[1] == 0u) /* discard: the record and any staged thresholds */
             {
                 BmsConfig_Discard();
+                bmsTlm_thrPending = false;
 
                 return BMS_TLM_OK;
+            }
+
+            if (BmsTlm_ConfigWindow() == BMS_TLM_CFG_WINDOW_NONE) /* configuration only in Standby */
+            {
+                return (uint8_t)BMS_CFG_ERR_STATE;
             }
 
             return (uint8_t)BmsConfig_Submit(&bmsTlm_thresholds, BmsCore_UptimeMs());
@@ -770,24 +859,6 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
             }
 
             bmsTlm_infoDue = true; /* 0xAD follows the ACK */
-
-            return BMS_TLM_OK;
-
-        case BMS_TLM_CMD_FIND:
-            /* Exactly 0x1D 1|0 0 0: start (or restart) / stop the find window, any state. */
-            if ((cmd[1] > 1u) || (cmd[2] != 0u) || (cmd[3] != 0u))
-            {
-                return BMS_TLM_ERR_RANGE;
-            }
-
-            if (cmd[1] == 1u)
-            {
-                BmsFind_Start(BMS_FIND_SRC_COMMAND, BmsCore_UptimeMs());
-            }
-            else
-            {
-                BmsFind_Stop(BmsCore_UptimeMs());
-            }
 
             return BMS_TLM_OK;
 
@@ -811,6 +882,24 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
 #else
             BmsAfe_RequestReg2(cmd[1] == 1u);
 #endif
+
+            return BMS_TLM_OK;
+
+        case BMS_TLM_CMD_FIND:
+            /* Exactly 0x1D 1|0 0 0: start (or restart) / stop the find window, any state. */
+            if ((cmd[1] > 1u) || (cmd[2] != 0u) || (cmd[3] != 0u))
+            {
+                return BMS_TLM_ERR_RANGE;
+            }
+
+            if (cmd[1] == 1u)
+            {
+                BmsFind_Start(BMS_FIND_SRC_COMMAND, BmsCore_UptimeMs());
+            }
+            else
+            {
+                BmsFind_Stop(BmsCore_UptimeMs());
+            }
 
             return BMS_TLM_OK;
 
@@ -1161,17 +1250,37 @@ static void BmsTlm_BuildNextStreamFrame(void)
     }
 #endif
 
+    /* Priority 7a: Send the current-sense frame (0xB4), from the reading snapshot.
+     * [2..3] CC3 userA, [4..7] CC3 raw counts, [8] userA unit 1..4 (0 unknown),
+     * [9..10] shunt uOhm the gain was computed from, [11] cycles since DASTATUS5 was
+     * read (0xFF = not yet), [12..19] zero. */
+    if (bmsTlm_currentsDue == true)
+    {
+        uint32_t u32Age = BmsTlm_stReading.cycles - BmsTlm_stReading.currentsCycle;
+
+        bmsTlm_currentsDue = false;
+        BmsTlm_BeginFrame(BMS_TLM_FRAME_CURRENTS);
+        BmsTlm_Put16(&bmsTlm_dataValue[2], (uint16_t)BmsTlm_stReading.cc3Current);
+        BmsTlm_Put32(&bmsTlm_dataValue[4], (uint32_t)BmsTlm_stReading.cc3Counts);
+        bmsTlm_dataValue[8] = BmsTlm_stReading.currentUnit;
+        BmsTlm_Put16(&bmsTlm_dataValue[9], (uint16_t)((BmsConfig_View(false)->shuntUohmX10 + 5u) / 10u)); /* calibrated */
+        bmsTlm_dataValue[11] = (BmsTlm_stReading.currentsCycle == 0u) ? 0xFFu
+                             : ((u32Age > 254u) ? 254u : (uint8_t)u32Age);
+        return;
+    }
+
     /* Priority 7: Send bench coulomb-counter & CHG FET state debug frame (0xB3). */
     if (bmsTlm_benchDue == true)
     {
         bmsTlm_benchDue = false;
+        bmsTlm_currentsDue = true;
 #if BMS_AFE_OTP_PROVISION
         bmsTlm_otpDue = true;
 #endif
         BmsTlm_BeginFrame(0xB3u);
         BmsTlm_Put32(&bmsTlm_dataValue[2], BmsTlm_stReading.model.socGained);
-        BmsTlm_Put16(&bmsTlm_dataValue[6], (uint16_t)BmsTlm_stReading.cc3Raw);
-        bmsTlm_dataValue[8] = BmsTlm_stReading.cc3Unit;
+        BmsTlm_Put16(&bmsTlm_dataValue[6], (uint16_t)BmsTlm_stReading.cc3Current);
+        bmsTlm_dataValue[8] = (BmsTlm_stReading.currentsCycle != 0u) ? BmsTlm_stReading.currentUnit : 0u;
         bmsTlm_dataValue[9] = BmsCore_ChargeHigh();
         return;
     }
@@ -1366,18 +1475,43 @@ void BmsTelemetry_ServiceFaultLog(uint32_t u32NowMs)
  */
 void BmsTelemetry_ServiceConfig(uint32_t u32NowMs)
 {
+    uint32_t u32Now      = BmsCore_UptimeMs();
+    bool     bConnected  = (linkDB_NumActive() != 0u);
+    bool     bConfirming = (BmsTlm_ConfigWindow() == BMS_TLM_CFG_WINDOW_CONFIRM);
+
     (void)u32NowMs;
 
-    /* Apply staged config record once direct/SW1 confirmation completes. */
-    if (BmsConfig_Step(BmsCore_UptimeMs(), BmsCore_ButtonSeconds(), linkDB_NumActive() != 0u) == true)
+    /* Save the submitted config record only while the chart is in Configuration confirmation. */
+    if (BmsConfig_Step(u32Now, bConfirming, bConnected) == true)
     {
         BmsTlm_ApplyStorage();
         BmsTlm_ApplyName();
         BmsAfe_RequestConfig(&bmsTlm_thresholds); /* push updated timing and shunt to the AFE */
     }
 
-    /* Notify the battery chart so confirmation state stays synchronized. */
-    BmsChart_SetConfigRequest(BmsConfig_Awaiting());
+    /* Staged thresholds: saved and sent to the AFE in Configuration confirmation, else dropped
+     * on link loss or after the same window as the record (the chart left Standby). */
+    if (bmsTlm_thrPending == true)
+    {
+        if ((bConnected == false) || ((u32Now - bmsTlm_thrPendingMs) >= BMS_CFG_CONFIRM_MS))
+        {
+            bmsTlm_thrPending = false;
+        }
+        else if (bConfirming == true)
+        {
+            bmsTlm_thrPending = false;
+            (void)BmsTlm_Apply(&bmsTlm_pendingThr); /* stored, then applied; 0x10 reads it back */
+        }
+        else
+        {
+            /* Standby: the chart is asked below and enters Configuration confirmation. */
+        }
+    }
+
+    /* Ask the chart for Configuration confirmation while anything waits; without the SW1
+     * requirement the chart wrapper confirms it in Standby on our behalf. */
+    BmsChart_SetConfigRequest((BmsConfig_Awaiting() == true) || (bmsTlm_thrPending == true),
+                              BMS_CFG_REQUIRE_SW1_CONFIRM == 0);
 }
 
 /**
