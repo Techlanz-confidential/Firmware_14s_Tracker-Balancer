@@ -33,7 +33,7 @@ SOURCES = {0: "none", 1: "NVM", 2: "defaults", 3: "defaults (NOT stored)"}
 RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range", 4: "NVM write failed", 5: "unknown command"}
 
 
-def cc2_text(current_ma):
+def cc3_text(current_ma):
     """Pack current, + charging: amps from 1 A up, else mA."""
     return f"{current_ma / 1000:+.2f} A" if abs(current_ma) >= 1000 else f"{current_ma:+g} mA"
 
@@ -59,10 +59,10 @@ def decode(frame, state):
     if kind == 0xB3:
         gained, raw, unit, high = struct.unpack_from("<IhBB", frame, 2)
         current = raw * (0.1, 1, 10, 100)[unit - 1] if 1 <= unit <= 4 else None
-        # CC2 Current: + charging; 10 mA userA after configuration (+-327 A, TRM Table 4-3).
-        display = cc2_text(current) if current is not None else f"{raw} counts (scale unknown)"
-        state.update(soc_gained_pct=gained, cc2_ma=current, cc2_display=display, dio23=dio23_text(bool(high)))
-        return f"SOC gained {gained}% | CC2 {display} | DIO23 {state['dio23']}"
+        # CC3 Current: + charging; 10 mA userA after configuration (+-327 A, TRM Table 4-3).
+        display = cc3_text(current) if current is not None else f"{raw} counts (scale unknown)"
+        state.update(soc_gained_pct=gained, cc3_ma=current, cc3_display=display, dio23=dio23_text(bool(high)))
+        return f"SOC gained {gained}% | CC3 {display} | DIO23 {state['dio23']}"
     if kind == 0xB1:
         # MATLAB V003 cycle_count chart: count, capacity sum (+0.25 per SOC % change, a cycle at 50).
         count, capacity, cycle, chart, flags = struct.unpack_from("<ff4xIBB", frame, 2)
@@ -135,12 +135,12 @@ def decode(frame, state):
         last = f"0x{reason:02X}" if drops else "none"
         return f"Disconnects {drops}, last reason {last} | reset register 0x{reset:08X}"
     if kind == 0xA7:
-        # [14..15]: pack current (CC2), signed 10 mA, + charging; 0x8000 = not measured (every ~2 s set).
+        # [14..15]: pack current (CC3), signed 10 mA, + charging; 0x8000 = not measured (every ~2 s set).
         ms, cycles, current10, refused = struct.unpack_from("<II4xhI", frame, 2)
         state.update(uptime_ms=ms, cycles=cycles, notify_failures=refused)
         if current10 != -32768:
-            state.update(cc2_ma=current10 * 10, cc2_display=cc2_text(current10 * 10))
-        current = state["cc2_display"] if current10 != -32768 else "not measured yet"
+            state.update(cc3_ma=current10 * 10, cc3_display=cc3_text(current10 * 10))
+        current = state["cc3_display"] if current10 != -32768 else "not measured yet"
         return (f"MCU {ms} ms | completed AFE cycles {cycles} | current {current}"
                 f" | notification failures {refused}")
     if kind == 0xA1:

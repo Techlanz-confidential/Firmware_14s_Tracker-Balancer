@@ -37,10 +37,12 @@ typedef enum
 /*                                  STATE                                     */
 /*============================================================================*/
 
-static BmsAfe_Reading socd_reading; /* latest reading (copied each service pass)      */
-/* Message buffer: PROTOCOL_MAX_LENGTH = 58 bytes = a LOAD for 18 cells
- * (22 fixed bytes + 2 per cell); 14S needs 22 + 28 = 50. */
-static uint8_t socd_msg[PROTOCOL_MAX_LENGTH];
+/* All snapshot fields are consumed before encoding the UART frame. */
+static union
+{
+    BmsAfe_Reading reading;
+    uint8_t frame[PROTOCOL_MAX_LENGTH];
+} socd_buffer;
 static UART2_Handle socd_uart;  /* NULL while closed                              */
 static SocD_State socd_state;   /* OFF / BOOTING / READY                          */
 static uint32_t socd_since;     /* ms when REG2 came on (boot delay)              */
@@ -150,9 +152,9 @@ static int8_t SocD_DegC(int16_t dc)
 /* LOAD from the latest reading; 0 if there is none or the cell count is not
  * one the indicator accepts (6, 12, 14, 18). */
 /**
- * @brief Pack latest BmsAfe_Reading snapshot into a protocol v5 LOAD frame inside socd_msg.
+ * @brief Pack latest BmsAfe_Reading snapshot into a protocol v5 LOAD frame inside socd_buffer.frame.
  *
- * @param[in] haveReading  True if BmsCore_GetReading() populated socd_reading cleanly.
+ * @param[in] haveReading  True if BmsCore_GetReading() populated socd_buffer.reading cleanly.
  * @param[in] connected    True while BLE central is connected (sets status bit 1).
  * @param[in] counter      SW1 press screen counter (byte 3 of wire frame).
  *
@@ -161,7 +163,7 @@ static int8_t SocD_DegC(int16_t dc)
 static uint8_t SocD_BuildLoad(bool haveReading, bool connected, uint8_t counter)
 {
     protocol_load_t load;
-    const BmsAfe_Reading *r = &socd_reading;
+    const BmsAfe_Reading *r = &socd_buffer.reading;
     uint8_t channel;
     uint8_t cell = 0u;
     int16_t minMv = INT16_MAX;
@@ -221,7 +223,7 @@ static uint8_t SocD_BuildLoad(bool haveReading, bool connected, uint8_t counter)
     load.sw_version_major = (uint8_t)BMS_FW_VERSION_MAJOR;   /* [19]                     */
     load.sw_version_minor = (uint8_t)BMS_FW_VERSION_MINOR;   /* [20]                     */
 
-    return protocol_build_load(&load, counter, socd_msg); /* length (50 for 14S), 0 if refused */
+    return protocol_build_load(&load, counter, socd_buffer.frame); /* length (50 for 14S), 0 if refused */
 }
 
 /**
@@ -235,11 +237,11 @@ static bool SocD_Send(bool connected)
 {
     size_t written = 0u;
     /* Copy latest AFE snapshot safely via seqlock and serialize into protocol_load_t. */
-    uint8_t length = SocD_BuildLoad(BmsCore_GetReading(&socd_reading), connected, socd_counter);
+    uint8_t length = SocD_BuildLoad(BmsCore_GetReading(&socd_buffer.reading), connected, socd_counter);
     /* Open UART2 lazily only after REG2 has warmed up, then write entire message atomically. */
     if (length != 0u && SocD_Open())
     {
-        (void)UART2_write(socd_uart, socd_msg, length, &written);
+        (void)UART2_write(socd_uart, socd_buffer.frame, length, &written);
         if (written == length)
         {
             socd_sent++;

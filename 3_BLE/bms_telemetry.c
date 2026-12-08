@@ -458,14 +458,14 @@ static void BmsTlm_BuildMemory(void)
 /* 0xA7: sent even before the first AFE reading (the board is alive). */
 static void BmsTlm_BuildHealth(const BmsAfe_Reading *r) /* r NULL: no AFE reading yet */
 {
-    static const int32_t unitTenthMa[4] = {1, 10, 100, 1000}; /* cc2Unit 1..4: 0.1, 1, 10, 100 mA */
+    static const int32_t unitTenthMa[4] = {1, 10, 100, 1000}; /* cc3Unit 1..4: 0.1, 1, 10, 100 mA */
     uint32_t ms = BmsCore_UptimeMs();
     uint32_t cycles = (r != NULL) ? r->cycles : 0u;
     int32_t current10 = INT16_MIN; /* 0x8000: not measured */
 
-    if ((r != NULL) && (r->cc2Unit >= 1u) && (r->cc2Unit <= 4u))
+    if ((r != NULL) && (r->cc3Unit >= 1u) && (r->cc3Unit <= 4u))
     {
-        current10 = ((int32_t)r->cc2Raw * unitTenthMa[r->cc2Unit - 1u]) / 100; /* 10 mA units */
+        current10 = ((int32_t)r->cc3Raw * unitTenthMa[r->cc3Unit - 1u]) / 100; /* 10 mA units */
         current10 = (current10 > INT16_MAX) ? INT16_MAX : ((current10 < (INT16_MIN + 1)) ? (INT16_MIN + 1) : current10);
     }
 
@@ -474,7 +474,7 @@ static void BmsTlm_BuildHealth(const BmsAfe_Reading *r) /* r NULL: no AFE readin
     BmsTlm_Put32(&bmsTlm_dataValue[16], bmsTlm_notifyFails);  /* [16..19] refused notifications        */
     BmsTlm_Put32(&bmsTlm_dataValue[2], ms);                   /* [2..5] uptime ms                      */
     BmsTlm_Put32(&bmsTlm_dataValue[6], cycles);               /* [6..9] completed AFE cycles           */
-    /* [14..15] pack current (CC2), signed 10 mA, + charging; 0x8000 = not measured.
+    /* [14..15] pack current (CC3), signed 10 mA, + charging; 0x8000 = not measured.
      * In every regular set (~2 s), unlike 0xB3 on the slow pages. */
     BmsTlm_Put16(&bmsTlm_dataValue[14], (uint16_t)(int16_t)current10);
 }
@@ -1170,8 +1170,8 @@ static void BmsTlm_BuildNextStreamFrame(void)
 #endif
         BmsTlm_BeginFrame(0xB3u);
         BmsTlm_Put32(&bmsTlm_dataValue[2], BmsTlm_stReading.model.socGained);
-        BmsTlm_Put16(&bmsTlm_dataValue[6], (uint16_t)BmsTlm_stReading.cc2Raw);
-        bmsTlm_dataValue[8] = BmsTlm_stReading.cc2Unit;
+        BmsTlm_Put16(&bmsTlm_dataValue[6], (uint16_t)BmsTlm_stReading.cc3Raw);
+        bmsTlm_dataValue[8] = BmsTlm_stReading.cc3Unit;
         bmsTlm_dataValue[9] = BmsCore_ChargeHigh();
         return;
     }

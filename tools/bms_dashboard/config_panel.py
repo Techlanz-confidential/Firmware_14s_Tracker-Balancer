@@ -48,7 +48,7 @@ class ConfigPanel(ttk.Frame):
         super().__init__(parent, padding=10)
         self.link, self.later = link, later
         self.on_record = on_record
-        self.current_ma = current_ma  # callable: latest BMS (CC2) current in mA, or None
+        self.current_ma = current_ma  # callable: latest BMS (CC3) current in mA, or None
         self.sampling = False
         self.connected = self.busy = self.staged_view = False
         self.generation = 0

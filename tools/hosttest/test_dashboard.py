@@ -318,7 +318,7 @@ def test_dashboard_view():
             assert rows[0]["event"] == "recording_started" and rows[0]["device"] == "AA:BB"
             assert any(r["event"] == "device_info" for r in rows)
             assert rows[-1]["raw_hex"] == wire.hex() and rows[-1]["matlab_cycle_count"] == "3.0"
-            assert rows[-1]["FaultMap_reg12_config"] == "13" and rows[-1]["cc2_ma"] == "0"  # 0xA7 [14..15] = 0 mA
+            assert rows[-1]["FaultMap_reg12_config"] == "13" and rows[-1]["cc3_ma"] == "0"  # 0xA7 [14..15] = 0 mA
             assert abs(float(rows[-1]["matlab_capacity_sum"]) - 12.5) < 1e-6
 
         # Regulator OTP provisioning image: frame 0xB2 in Board configuration.

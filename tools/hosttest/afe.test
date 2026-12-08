@@ -500,6 +500,7 @@ int main(int argc, char **argv)
     memory[0x9303] = 0x10;
     /* DASTATUS5 (0x0075), 32 bytes: max cell 3745 mV, min 3730 mV, sum 52349 (1 mV user units). */
     length[0x0075] = 32;
+    memory[0x75 + 20] = 0x2E; memory[0x75 + 21] = 0xFB; /* signed CC3 = -1234 */
     memory[0x75 + 4] = 0xA1; memory[0x75 + 5] = 0x0E;
     memory[0x75 + 6] = 0x92; memory[0x75 + 7] = 0x0E;
     memory[0x75 + 8] = 0x7D; memory[0x75 + 9] = 0xCC;
@@ -528,6 +529,13 @@ int main(int argc, char **argv)
                 const BmsAfe_Reading *r = BmsAfe_Latest();
                 if (mode("storage")) {
 #if BMS_PASSIVE_BALANCER_ENABLED
+                    /* Eligible from the first cycle that has NTCs and a verified config; the
+                     * mask must follow after the 3-cycle (300 ms) settle on 100 ms fast cycles,
+                     * not on the 1 s slow cycles. */
+                    static unsigned eligibleCycle;
+                    if (eligibleCycle == 0u && r->ntcMeasured && (r->configFlags & BMS_AFE_CFG_VERIFIED))
+                        eligibleCycle = r->cycles;
+                    if (balWrites == 0 && eligibleCycle != 0u) assert(r->cycles <= eligibleCycle + 4u);
                     /* Awake: the mask is written (host balancing, AFE NORMAL mode, CB_SLEEP off). */
                     if (balWrites == 1) {
                         assert(memory[0x83] == 1 && memory[0x84] == 0x40 && !BmsAfe_LowPower());
@@ -598,7 +606,7 @@ int main(int argc, char **argv)
                         float cc = 74768.0F / (float)TEST_SHUNT_X10; /* 7.4768 / Rsense(mOhm) */
                         float cap = cc * 298261.6178F;
                         assert(memcmp(memory + 0x91A8, &cc, 4) == 0 && memcmp(memory + 0x91AC, &cap, 4) == 0);
-                        assert(memory[0x9303] == 0x12 && r->cc2Unit == 3);
+                        assert(memory[0x9303] == 0x12 && r->cc3Unit == 3);
                         assert(memory[0x9261] == 0x7Cu); /* CUV|COV|OCC|OCD1|OCD2 (no SCD) */
                         assert(memory[0x9262] == 0x10u); /* HW OTC on TS1 (0x07) */
                         assert(memory[0x929A] == 60u && memory[0x929B] == 10u && memory[0x929C] == 55u);
@@ -619,7 +627,7 @@ int main(int argc, char **argv)
                     if (mode("stuck")) assert(opens == 2 && clocks >= 9);
                     if (mode("timeout")) assert(cancels == 1);
                     if (mode("stuck")) assert(cancels == 2 && remux == 2);
-                    /* DASTATUS5 read on a slow cycle, at any security level. */
+                    assert(r->cc3Raw == -1234);
                     assert(r->cellStatsCycle != 0 && r->cellStatsCycle <= r->cycles);
                     /* Sum in user units: 1 mV after DA Configuration is read, the 10 mV default when sealed. */
                     assert(r->afeMaxCellMv == 3745 && r->afeMinCellMv == 3730);

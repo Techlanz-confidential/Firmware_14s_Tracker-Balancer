@@ -158,16 +158,16 @@ int main(void)
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
     reading.activeAfeFaults = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
-    /* Raw CC2 current without AFE Safety Status keeps DIO23 High and never injects SW faults. */
+    /* Raw CC3 current without AFE Safety Status keeps DIO23 High and never injects SW faults. */
     {
         BmsAfe_Reading out;
         BmsCore_SetCurrentLimits(20000u, 80000u, 30000u);
-        reading.cc2Unit = 3;
-        reading.cc2Raw  = 2500;
+        reading.cc3Unit = 3;
+        reading.cc3Raw  = 2500;
         for (unsigned k = 0; k < 12u; k++) { cycleDone = true; swiFn(0, 0); assert(mosHigh); }
         assert(modelCurrentMa == 25000);
         assert(BmsCore_GetReading(&out) && out.activeAfeFaults == 0u);
-        reading.cc2Raw = 0;
+        reading.cc3Raw = 0;
     }
 
     /* Lost AFE communication (RECOVER) keeps DIO23 High so tracker bus faults never drop flight power. */

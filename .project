@@ -29,11 +29,6 @@
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/health_toolkit/src/ble_sys_stat.c</locationURI>
 		</link>
 		<link>
-			<name>8_TI_SDK/HealthToolkit/debugInfo.c</name>
-			<type>1</type>
-			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/health_toolkit/src/debugInfo.c</locationURI>
-		</link>
-		<link>
 			<name>8_TI_SDK/HealthToolkit/inc/ble_sys_stat.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/health_toolkit/ble_sys_stat.h</locationURI>
@@ -47,11 +42,6 @@
 			<name>8_TI_SDK/HealthToolkit/inc/debugInfo_errno.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/stack_util/health_toolkit/debugInfo_errno.h</locationURI>
-		</link>
-		<link>
-			<name>8_TI_SDK/common/BLEAppUtil/bleapputil_init.c</name>
-			<type>1</type>
-			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/app_util/framework/src/bleapputil_init.c</locationURI>
 		</link>
 		<link>
 			<name>8_TI_SDK/common/BLEAppUtil/bleapputil_process.c</name>
@@ -347,11 +337,6 @@
 			<name>8_TI_SDK/common/Drivers/NV/nvocmp.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/common/nv/nvocmp.h</locationURI>
-		</link>
-		<link>
-			<name>8_TI_SDK/common/Services/dev_info/dev_info_service.c</name>
-			<type>1</type>
-			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/services/dev_info/src/dev_info_service.c</locationURI>
 		</link>
 		<link>
 			<name>8_TI_SDK/common/Services/dev_info/dev_info_service.h</name>

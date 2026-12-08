@@ -54,7 +54,8 @@ var idleStackSize = 0x00000130;
 var ble = scripting.addModule("/ti/ble/ble");
 ble.deviceRole = "PERIPHERAL_CFG";
 ble.basicBLE = true;
-ble.disDevBySerUuid = true;
+ble.disDevBySerUuid = false;
+ble.maxNumPrepareWrites = 0;
 ble.maxConnNum = 1;
 /* Public address (as the old firmware): the board keeps one fixed MAC, no RPA.
  * TI's default ADDRMODE_RP_WITH_PUBLIC_ID makes the advertised address change
@@ -62,6 +63,7 @@ ble.maxConnNum = 1;
 ble.addressMode = "ADDRMODE_PUBLIC";
 /* No pairing or bonding: the tracker streams open telemetry (as the old firmware). */
 ble.bondManager = false;
+ble.gattNoClient = true;
 /* Peripheral-only limits: minimize LL resolving/accept lists and PDU buffer count. */
 ble.maxRLSize = 1;
 ble.maxALSize = 1;

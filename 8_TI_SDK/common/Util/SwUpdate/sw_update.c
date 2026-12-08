@@ -60,7 +60,6 @@ Target Device: cc23xx
  * MACROS
  */
 
-#define SW_UPDATE_FLASH_PAGE(x,Ext)  Ext==0? FLASH_PAGE(x) :  EXT_FLASH_PAGE(x)
 
 /*********************************************************************
  * LOCAL VARIABLES
@@ -73,8 +72,6 @@ typedef struct
 {
     struct image_header primaryHdr;           //!< Store the existing Image Header inside flash
     struct image_header candidateImageHeader; //!< Store the candidate Image Header
-    uint16              pageSize;             //!< Flash page size
-    uint16              pageMask;             //!< Flash page mask
 } swUpdateModuleGlobalData_t;
 
 static swUpdateModuleGlobalData_t* pSwUpdateModuleGlobalData;
@@ -122,8 +119,6 @@ Status_t SwUpdate_Open(swUpdateSource_e source)
     }
 
     // This variable controls whether the OAD module uses internal or external flash memory
-    pSwUpdateModuleGlobalData->pageSize = hasExternalFlash()?EFL_PAGE_SIZE:INTFLASH_PAGE_SIZE;
-    pSwUpdateModuleGlobalData->pageMask = hasExternalFlash()?(~EXTFLASH_PAGE_MASK):(~INTFLASH_PAGE_MASK);
 
     status = flash_open();
     if(status != FLASH_OPEN)
@@ -167,12 +162,6 @@ int SwUpdate_CheckImageHeader(uint8 *imageHeader)
     }
     pSwUpdateModuleGlobalData->candidateImageHeader = *testHeader;
 
-    if(hasExternalFlash())//temporal solution until offchip OAD dosen't need padding.
-    {
-
-        candidateImageLength = OFFCHIP_SLOT_SIZE;
-    }
-    else
     {
         uint32 minLen = (uint32)testHeader->ih_hdr_size +
                         testHeader->ih_img_size +
@@ -196,54 +185,6 @@ int SwUpdate_CheckImageHeader(uint8 *imageHeader)
     }
 
     return (candidateImageLength);
-}
-
-/*********************************************************************
- * @fn      SwUpdate_RevokeImage
- *
- * @brief   This function receives an image slot as input
- *          and performs an invalidation for the header of that
- *          slot by changing the image version to 0.
- *
- * @param   imageSlot - For which slot to perform the operation
- *
- * @return  FLASH_SUCCESS or INVALIDPARAMETER
- */
-Status_t SwUpdate_RevokeImage(uint8 imageSlot)
-{
-    Status_t status = FLASH_SUCCESS;
-    struct image_header emptyHeader = {0};
-
-    status = flash_open();
-
-    if(INT_PRIMARY_SLOT == imageSlot)
-    {
-        writeFlash(HDR_OFFSET, (uint8_t *)&(emptyHeader),sizeof(pSwUpdateModuleGlobalData->primaryHdr));
-    }
-    flash_close();
-
-    return (status);
-}
-
-/*********************************************************************
- * @fn      SwUpdate_RevokeSecondaryImage
- *
- * @brief   This function invalidates the header of the secondary
- *          image slot.
- *
- * @return  FLASH_SUCCESS or FLASH_FAILURE
- */
-Status_t SwUpdate_RevokeSecondaryImage()
-{
-    Status_t status = FLASH_FAILURE;
-
-    if (flash_open() == true)
-    {
-        status = eraseFlashPg(0);
-        flash_close();
-    }
-
-    return (status);
 }
 
 /*********************************************************************
@@ -338,10 +279,10 @@ Status_t SwUpdate_EraseImageSlot(uint8 imageSlot)
                     ? pSwUpdateModuleGlobalData->candidateImageHeader._pad1
                     : (minLen + 512u);
     uint16 imgStartPage = 0;
-    uint16 numFlashPages = imgLen / (pSwUpdateModuleGlobalData->pageSize);
-    uint16 trailerPage = (uint16)((0x38000u / pSwUpdateModuleGlobalData->pageSize) - 1u);
+    uint16 numFlashPages = imgLen / (INTFLASH_PAGE_SIZE);
+    uint16 trailerPage = (uint16)((0x38000u / INTFLASH_PAGE_SIZE) - 1u);
 
-    if(0 != (imgLen % (pSwUpdateModuleGlobalData->pageSize)))
+    if(0 != (imgLen % (INTFLASH_PAGE_SIZE)))
     {
         numFlashPages += 1;
     }
@@ -407,13 +348,13 @@ Status_t SwUpdate_WriteBlock(uint32 blkStartAddr, uint16 len, uint8 *pValue)
     uint32 offset = 0;
     uint8 candidatePageToDelete = 0xFF;
 
-    page = SW_UPDATE_FLASH_PAGE(blkStartAddr,hasExternalFlash());
-    offset = blkStartAddr & (pSwUpdateModuleGlobalData->pageMask);
+    page = FLASH_PAGE(blkStartAddr);
+    offset = blkStartAddr & (~INTFLASH_PAGE_MASK);
     if(offset == 0)
     {
         candidatePageToDelete = page;
     }
-    if(offset+len>(pSwUpdateModuleGlobalData->pageSize))
+    if(offset+len>(INTFLASH_PAGE_SIZE))
     {
         candidatePageToDelete = page+1;
     }
