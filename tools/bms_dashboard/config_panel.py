@@ -1,4 +1,4 @@
-"""Read and stage the firmware's version-1 device configuration over BLE."""
+"""Read and stage the firmware's device configuration over BLE; one-point current calibration."""
 import struct
 import tkinter as tk
 from tkinter import ttk
@@ -20,11 +20,36 @@ LABELS = (
 )
 
 
+CAL_MIN_MA = 2000          # below this the shunt voltage is too small for a useful calibration
+CAL_SAMPLES = 16           # BMS current polls, one every CAL_POLL_MS (frames arrive about every 2 s)
+CAL_POLL_MS = 500
+CAL_MAX_SPREAD = 0.05      # the current must stay within 5 % while sampling
+
+
+def calibration_pair(meter_a: float, samples: list) -> tuple[int, int]:
+    """(meter mA, BMS mA) as magnitudes from a meter reading in A and BMS current samples in mA."""
+    if any(s is None for s in samples) or not samples:
+        raise ValueError("No BMS current reading yet. Wait for live telemetry.")
+    if not (all(s > 0 for s in samples) or all(s < 0 for s in samples)):
+        raise ValueError("The BMS current changed direction while sampling. Keep the current steady.")
+    mean = sum(samples) / len(samples)
+    if (max(samples) - min(samples)) > CAL_MAX_SPREAD * abs(mean):
+        raise ValueError("The BMS current moved more than 5 % while sampling. Keep the current steady.")
+    meter_ma, bms_ma = round(abs(meter_a) * 1000), round(abs(mean))
+    if meter_ma < CAL_MIN_MA or bms_ma < CAL_MIN_MA:
+        raise ValueError(f"Calibrate with at least {CAL_MIN_MA / 1000:g} A flowing.")
+    if not 0.25 < bms_ma / meter_ma < 4:
+        raise ValueError("The BMS and meter readings differ by more than 4x. Check the meter.")
+    return meter_ma, bms_ma
+
+
 class ConfigPanel(ttk.Frame):
-    def __init__(self, parent, link, later, on_record=None):
+    def __init__(self, parent, link, later, on_record=None, current_ma=None):
         super().__init__(parent, padding=10)
         self.link, self.later = link, later
         self.on_record = on_record
+        self.current_ma = current_ma  # callable: latest BMS (CC2) current in mA, or None
+        self.sampling = False
         self.connected = self.busy = self.staged_view = False
         self.generation = 0
         self.poll = None
@@ -62,6 +87,14 @@ class ConfigPanel(ttk.Frame):
         self.entry.pack(side="left", padx=6)
         self.stage = ttk.Button(edit, text="Stage field", command=self.stage_selected)
         self.stage.pack(side="left")
+        cal = ttk.Frame(self)
+        cal.pack(fill="x", pady=(0, 6))
+        ttk.Label(cal, text="Current calibration: clamp meter reading (A)").pack(side="left")
+        self.meter = tk.StringVar()
+        self.meter_entry = ttk.Entry(cal, textvariable=self.meter, width=10)
+        self.meter_entry.pack(side="left", padx=6)
+        self.calibrate = ttk.Button(cal, text="Calibrate current", command=self.start_calibration)
+        self.calibrate.pack(side="left")
         ttk.Label(self, textvariable=self.note, wraplength=680).pack(anchor="w")
         self.controls()
 
@@ -69,7 +102,7 @@ class ConfigPanel(ttk.Frame):
         if self.connected == connected:
             return
         self.generation += 1
-        self.connected, self.busy = connected, False
+        self.connected, self.busy, self.sampling = connected, False, False
         self._stop_poll()
         self.status, self.record = None, {}
         self.mode.set("Configuration")
@@ -158,7 +191,7 @@ class ConfigPanel(ttk.Frame):
         self.controls()
 
     def controls(self):
-        available = self.connected and not self.busy
+        available = self.connected and not self.busy and not self.sampling
         selection = self.table.selection()
         state = self.status.state if self.status else None
         # A live read during an edit may differ from the editable staged copy.
@@ -169,6 +202,49 @@ class ConfigPanel(ttk.Frame):
                                 (self.submit, available and state == 1 and self.staged_view),
                                 (self.discard, available and state in (1, 2))):
             button.configure(state="normal" if enabled else "disabled")
+        can_calibrate = bool(available and self.status and state == 0 and self.status.shunt_cal_enabled
+                             and self.current_ma is not None)
+        for widget in (self.calibrate, self.meter_entry):
+            widget.configure(state="normal" if can_calibrate else "disabled")
+
+    def start_calibration(self):
+        """Average the BMS current for ~8 s, then send the meter/BMS pair; the board computes the shunt."""
+        if self.calibrate.instate(["disabled"]):
+            return
+        try:
+            meter_a = float(self.meter.get())
+        except ValueError:
+            self.note.set("Enter the clamp meter reading in amperes, e.g. 20.5.")
+            return
+        self.sampling = True
+        self.controls()
+        generation, samples = self.generation, []
+        self.note.set("Sampling the BMS current for 8 s. Keep the current steady…")
+
+        def sample():
+            if generation != self.generation:
+                return
+            samples.append(self.current_ma())
+            if len(samples) < CAL_SAMPLES:
+                self.after(CAL_POLL_MS, sample)
+                return
+            self.sampling = False
+            try:
+                meter_ma, bms_ma = calibration_pair(meter_a, samples)
+            except ValueError as exc:
+                self.note.set(str(exc))
+                self.controls()
+                return
+            if (meter_ma, bms_ma) == (self.record["currentCalClampMa"], self.record["currentCalAfeMa"]):
+                self.note.set("Same readings as the stored calibration; nothing to change.")
+                self.controls()
+                return
+            shunt = round(self.record["shuntUohmX10"] * bms_ma / meter_ma)
+            self.note.set(f"Meter {meter_ma} mA, BMS {bms_ma} mA: shunt {self.record['shuntUohmX10']} -> "
+                          f"{shunt} (0.1 µΩ). Submitting…")
+            self._request(lambda: self.link.calibrate_current(meter_ma, bms_ma), lambda _: self._poll_status())
+
+        self.after(CAL_POLL_MS, sample)
 
     def stage_selected(self):
         selected = self.table.selection()

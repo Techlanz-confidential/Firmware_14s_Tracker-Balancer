@@ -20,11 +20,22 @@
  * Stored in two alternating NV slots with a sequence number and CRC16; each
  * save is read back. A damaged or older-format record is ignored (defaults).
  *
- * Written now: everything except the shunt/current calibration fields
- * (BMS_CFG_SHUNT_CAL_ENABLE 0) and the password (no login session yet: a
- * password that is not checked would only mislead). Used now: the device
- * name (GAP name and scan response), automatic storage delay, storage target,
- * and minimum bleed voltage.
+ * Written now: everything except the password (no login session yet: a
+ * password that is not checked would only mislead); the shunt/current
+ * calibration fields only when BMS_CFG_SHUNT_CAL_ENABLE is 1. Used now: the
+ * device name (GAP name and scan response), automatic storage delay, storage
+ * target, minimum bleed voltage, and the effective shunt (AFE CC Gain and the
+ * OCC/OCD1/OCD2 thresholds).
+ *
+ * Current calibration (one point): with a steady current flowing, the GUI
+ * stages currentCalClampMa (clamp meter, mA) and currentCalAfeMa (what the
+ * BMS reported at that moment, mA, both as magnitudes) and submits. When the
+ * pair differs from the live pair and shuntUohmX10 was not edited in the same
+ * submit, BmsConfig_Submit() folds it into the shunt:
+ *     shuntUohmX10 = live shuntUohmX10 x currentCalAfeMa / currentCalClampMa
+ * (the AFE reads V / R_used; the meter reads V / R_true). The pair stays in
+ * the record as the last calibration; the ratio must lie within 0.25..4 and
+ * the result within 10 uOhm..1 mOhm, or the submit is refused.
  */
 #ifndef BMS_CONFIG_H
 #define BMS_CONFIG_H
@@ -41,14 +52,17 @@ extern "C"
 #endif
 
 #ifndef BMS_CFG_SHUNT_CAL_ENABLE
-#define BMS_CFG_SHUNT_CAL_ENABLE (0) /* no shunt on this board: shunt/current calibration read-only */
+#define BMS_CFG_SHUNT_CAL_ENABLE (1) /* 1: shunt/current calibration writable over BLE; 0: read-only */
 #endif
+
+/** Default effective shunt, 0.1 uOhm: must equal BMS_AFE_SHUNT_UOHM x 10 (asserted in bms_telemetry.c). */
+#define BMS_CFG_SHUNT_DEFAULT_X10 (1100u)
 
 #ifndef BMS_CFG_REQUIRE_SW1_CONFIRM
 #define BMS_CFG_REQUIRE_SW1_CONFIRM (0) /* 0: submit commits directly; 1: require 3 s SW1 hold */
 #endif
 
-#define BMS_CFG_VERSION        (3u)
+#define BMS_CFG_VERSION        (4u) /* v4: shunt calibration live (v1..v3 shunt reset) */
 #define BMS_CFG_CELLS          (14u)
 #define BMS_CFG_NTCS           (6u)
 #define BMS_CFG_CHEMISTRY_LEN  (11u) /* buffers include the terminator */
@@ -64,12 +78,12 @@ extern "C"
 /** The record, little endian, natural alignment, no padding (asserted). */
 typedef struct
 {
-    uint32_t maxChargeCurrentMa; /**< Informational: no shunt here.      */
+    uint32_t maxChargeCurrentMa; /**< Charge current limit (mA).         */
     /* Informational discharge current limit in milliamperes on the voltage-only board. */
     uint32_t maxDischargeCurrentMa;
     uint32_t autoStorageMinutes; /**< 0 disables.                        */
     int32_t currentCalClampMa;   /**< Meter reading (shunt calibration). */
-    int32_t currentCalAfeMa;     /**< AFE reading at that point.         */
+    int32_t currentCalAfeMa;     /**< BMS reading at that point (mA).    */
     /* Configured pack capacity in milliampere-hours. */
     uint16_t capacityMah;
     uint16_t balStartMv; /**< Spread threshold for ordinary levelling (inactive).  */
@@ -86,7 +100,7 @@ typedef struct
     uint16_t lvl2LandingDv;
     int16_t cellOffsetMv[BMS_CFG_CELLS]; /**< Trim, +-10 mV.                     */
     int16_t packOffsetMv;                /**< Trim, +-10 mV.                     */
-    uint16_t shuntUohmX10;               /**< 0.1 uOhm.                          */
+    uint16_t shuntUohmX10;               /**< Effective shunt, 0.1 uOhm.         */
     uint16_t ntcNominalR[BMS_CFG_NTCS];  /**< R25, ohm.                          */
     /* Configured cell internal resistance in milliohms. */
     uint16_t cellIrMilliOhm;
