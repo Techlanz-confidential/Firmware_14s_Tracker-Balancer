@@ -8,7 +8,7 @@
 /* Three version components share the configuration-summary frame with the protocol revision. */
 #define BMS_FW_VERSION_MAJOR (0u)
 #define BMS_FW_VERSION_MINOR (6u) /* 0.6.0: stalled-link guard, legitimate-only resets, watchdog */
-#define BMS_FW_VERSION_PATCH (11u) /* 0.6.11: current sense 0.12 mOhm to 327 A, DIO23 boots Low, regulator OTP images */
+#define BMS_FW_VERSION_PATCH (15u) /* 0.6.15: skyrc voltage-only discharge/rebound guards, CC1/CC2/CC3 diagnostics (0xB4) */
 
 /* Bumped whenever a frame or command layout in bms_telemetry.h changes. */
 #define BMS_TLM_PROTOCOL (6u)
