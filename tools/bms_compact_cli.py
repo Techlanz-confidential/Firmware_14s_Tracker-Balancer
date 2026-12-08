@@ -20,6 +20,8 @@ UUID_CMD = "0000fff3-0000-1000-8000-00805f9b34fb"
 
 FIELDS = ["covTripMv", "covClearMv", "cuvTripMv", "cuvClearMv", "covDelayMs", "cuvDelayMs",
           "fullChargeMv", "otTripDc", "otClearDc", "utTripDc", "utClearDc", "cellMap"]
+CURRENT_FIELDS = ["occTrip10mA", "occDelayMs", "ocd1Trip10mA", "ocd1DelayMs", "ocd2Trip10mA", "ocd2DelayMs"]
+ALL_FIELDS = FIELDS + CURRENT_FIELDS
 SIGNED = {"otTripDc", "otClearDc", "utTripDc", "utClearDc"}
 STATES = {0: "IDLE", 1: "PROBE", 2: "CONFIG", 3: "VERIFY", 4: "RUN", 5: "RECOVER", 6: "BACKOFF", 7: "WAKE"}
 CHART_STATES = {0: "Standby", 2: "Discharge", 3: "Charge", 5: "Configuration confirmation",
@@ -85,7 +87,7 @@ def decode(frame, state):
         return f"Cell delta (AFE): {state['cell_delta']} · cell sum {state['cell_sum']} (cycle {cycle})"
     if kind == 0xAB:
         active, latched, cycle = struct.unpack_from("<III", frame, 2)
-        names = {0: "COV", 1: "CUV", 8: "die overtemperature", 9: "host watchdog",
+        names = {0: "COV", 1: "CUV", 2: "OCC", 3: "OCD", 8: "die overtemperature", 9: "host watchdog",
                  10: "VREF", 11: "VSS", 12: "TS protection", 13: "open-wire indication",
                  14: "sealed", 15: "power-on reset", 28: "other permanent failure"}
         def describe(mask):
@@ -178,9 +180,13 @@ def decode(frame, state):
         elif state.get("thr_seq") != seq:
             return None
         first = 0 if kind == 0xA4 else 9
-        count = 9 if kind == 0xA4 else 3
+        if kind == 0xA4:
+            count = 9
+        else:
+            extra = struct.unpack_from("<6H", frame, 8)
+            count = 9 if any(extra) else 3
         for i in range(count):
-            name = FIELDS[first + i]
+            name = ALL_FIELDS[first + i]
             fmt = "<h" if name in SIGNED else "<H"
             state.setdefault("thr", {})[name] = struct.unpack_from(fmt, frame, 2 + 2 * i)[0]
         if kind == 0xA5:

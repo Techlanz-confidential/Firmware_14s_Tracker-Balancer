@@ -106,7 +106,7 @@ _Static_assert(sizeof(BmsFaultLog_Record) == BMS_TLM_LOG_PARTS * 16u, "log recor
 #define BMS_TLM_ERR_NVM     (4u)
 #define BMS_TLM_ERR_COMMAND (5u)
 
-#define BMS_TLM_FIELDS (12u) /* threshold fields 0..11 */
+#define BMS_TLM_FIELDS (18u) /* threshold fields 0..17 */
 
 /*============================================================================*/
 /*                            GATT ATTRIBUTES                                 */
@@ -276,7 +276,7 @@ static void BmsTlm_Put16(uint8_t *out, uint16_t value)
 }
 
 /**
- * @brief Map protocol threshold ID (0..11) to its field inside @p t.
+ * @brief Map protocol threshold ID (0..17) to its field inside @p t.
  */
 static uint16_t *BmsTlm_Field(BmsThresholds *t, uint8_t id)
 {
@@ -306,6 +306,18 @@ static uint16_t *BmsTlm_Field(BmsThresholds *t, uint8_t id)
             return (uint16_t *)&t->utClearDc;
         case 11u:
             return &t->cellMap;
+        case 12u:
+            return &t->occTrip10mA;
+        case 13u:
+            return &t->occDelayMs;
+        case 14u:
+            return &t->ocd1Trip10mA;
+        case 15u:
+            return &t->ocd1DelayMs;
+        case 16u:
+            return &t->ocd2Trip10mA;
+        case 17u:
+            return &t->ocd2DelayMs;
         default: /* unknown id */
             return NULL;
     }
@@ -465,7 +477,7 @@ static void BmsTlm_BuildHealth(const BmsAfe_Reading *r) /* r NULL: no AFE readin
 }
 
 /**
- * @brief Pack protection threshold slice (fields 0..8 into 0xA4, fields 9..11 into 0xA5).
+ * @brief Pack protection threshold slice (fields 0..8 into 0xA4, fields 9..17 into 0xA5).
  */
 static void BmsTlm_BuildThresholds(uint8_t type, uint8_t *out)
 {
@@ -681,7 +693,7 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
             candidate = bmsTlm_thresholds;
             field = BmsTlm_Field(&candidate, cmd[1]);
 
-            if (field == NULL) /* id above 11 */
+            if (field == NULL) /* id above 17 */
             {
                 return BMS_TLM_ERR_ID;
             }

@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog
 
 from bleak import BleakClient, BleakScanner
-from bms_compact_cli import UUID_DATA, UUID_CMD, FIELDS, SIGNED, RESULTS, decode, dio23_text
+from bms_compact_cli import UUID_DATA, UUID_CMD, ALL_FIELDS, SIGNED, RESULTS, decode, dio23_text
 
 
 class Monitor:
@@ -34,7 +34,7 @@ class Monitor:
                 row=row, column=1, columnspan=2, sticky="w")
         settings = ttk.LabelFrame(panel, text="Protection settings", padding=6)
         settings.grid(row=len(self.rows) + 1, column=0, columnspan=3, sticky="ew")
-        self.field = ttk.Combobox(settings, values=FIELDS, state="readonly", width=16)
+        self.field = ttk.Combobox(settings, values=ALL_FIELDS, state="readonly", width=18)
         self.field.current(0)
         self.field.grid(row=0, column=0)
         self.field.bind("<<ComboboxSelected>>", lambda _: self.show_value())
@@ -145,14 +145,17 @@ class Monitor:
         try:
             if save:
                 name = self.field.get()
-                if len(self.state.get("thr", {})) != len(FIELDS):
+                if not self.state.get("thr"):
                     self.settings_status.set("Read the board settings first.")
+                    return
+                if name not in self.state["thr"]:
+                    self.settings_status.set("Current protections require a current-sense build.")
                     return
                 value = int(self.value.get(), 0)
                 if value == self.state["thr"][name]:
                     self.settings_status.set("Value already saved.")
                     return
-                payload = bytes((0x11, FIELDS.index(name))) + struct.pack("<h" if name in SIGNED else "<H", value)
+                payload = bytes((0x11, ALL_FIELDS.index(name))) + struct.pack("<h" if name in SIGNED else "<H", value)
                 await self.send_settings(payload)
             self.read_done = asyncio.get_running_loop().create_future()
             await self.send_settings(bytes((0x10, 0, 0, 0)))

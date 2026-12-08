@@ -58,6 +58,25 @@ def test_editor():
         view.read()
         board.future.set_exception(RuntimeError("Connection lost"))
         assert view.save_button.instate(["disabled"])
+        # Current-sense 18-field response and voltage-only 12-field lockout.
+        view.read()
+        board.future.set_result({**values, "occTrip10mA": 3500, "ocd2DelayMs": 7})
+        assert view.table.set("occTrip10mA", "value") == "3500"
+        view.table.selection_set("occTrip10mA")
+        view._select()
+        assert not view.save_button.instate(["disabled"])
+        view.entry.delete(0, tk.END)
+        view.entry.insert(0, "4000")
+        with patch("tkinter.messagebox.askyesno", return_value=True):
+            view.save()
+        assert board.saves[-1] == (12, 4000)
+        board.future.set_result({**values, "occTrip10mA": 4000, "ocd2DelayMs": 7})
+        view.read()
+        board.future.set_result(values)  # voltage-only build omits current fields
+        assert view.table.set("occTrip10mA", "value") == "N/A (voltage)"
+        view.table.selection_set("occTrip10mA")
+        view._select()
+        assert view.save_button.instate(["disabled"])
     finally:
         root.destroy()
 

@@ -40,6 +40,12 @@ typedef struct
     int16_t utTripDc;      /**< Undertemperature trip, 0.1 degC.                     */
     int16_t utClearDc;     /**< Undertemperature recovery, 0.1 degC.                 */
     uint16_t cellMap;      /**< BQ76952 Vcell Mode: one bit per used cell input.     */
+    uint16_t occTrip10mA;  /**< HW OCC trip target, 10 mA/LSB (500..32700 = 5..327 A). */
+    uint16_t occDelayMs;   /**< HW OCC delay, ms (3..419 ms, 3.3 ms hardware steps).   */
+    uint16_t ocd1Trip10mA; /**< HW OCD1 trip target, 10 mA/LSB (500..32700 = 5..327 A).*/
+    uint16_t ocd1DelayMs;  /**< HW OCD1 delay, ms (3..419 ms, 3.3 ms hardware steps).  */
+    uint16_t ocd2Trip10mA; /**< HW OCD2 fast trip target, 10 mA/LSB (>= ocd1Trip10mA).  */
+    uint16_t ocd2DelayMs;  /**< HW OCD2 fast delay, ms (3..419 ms, <= ocd1DelayMs).    */
 } BmsThresholds;
 
 /** Where the thresholds in use came from. */

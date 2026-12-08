@@ -148,14 +148,6 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_WAKE_COMP_CURR_MA  (500u)    /* Power:Sleep:Wake Comparator Current (SLUUBY2B minimum 0.5A) */
 #define AFE_DEFAULT_ALARM_WAKE (0xF801u) /* Safety A/B/C + PF + Masked alerts + WAKE (0x0001)          */
 
-/* Hardware current protection backstops in 2 mV/LSB steps across BMS_AFE_SHUNT_UOHM (NO SCD). */
-#define AFE_OCC_TARGET_MA    (35000u)
-#define AFE_OCC_DELAY_STEPS  (10u) /* ~33 ms hardware OCC debounce  */
-#define AFE_OCD1_TARGET_MA   (110000u)
-#define AFE_OCD1_DELAY_STEPS (15u) /* ~50 ms hardware OCD1 debounce */
-#define AFE_OCD2_TARGET_MA   (165000u)
-#define AFE_OCD2_DELAY_STEPS (2u)  /* ~6.6 ms hardware OCD2 fast    */
-
 /* Timing, in 10 ms ticks. */
 #define AFE_TICKS_IO_TIMEOUT   (5u)  /* one transaction: 50 ms */
 #define AFE_TICKS_CANCEL_GRACE (2u)  /* a cancel must call back by then */
@@ -269,11 +261,17 @@ enum
     AFE_COV_TRIP,     /* cell overvoltage threshold             */
     AFE_COV_DELAY,    /* cell overvoltage delay                 */
     AFE_COV_HYST,     /* cell overvoltage recovery hysteresis   */
+    AFE_OCC_TRIP,     /* charge overcurrent threshold           */
+    AFE_OCC_DELAY,    /* charge overcurrent delay               */
+    AFE_OCD1_TRIP,    /* discharge overcurrent 1 threshold      */
+    AFE_OCD1_DELAY,   /* discharge overcurrent 1 delay          */
+    AFE_OCD2_TRIP,    /* discharge overcurrent 2 threshold      */
+    AFE_OCD2_DELAY,   /* discharge overcurrent 2 delay          */
     AFE_SETTING_COUNT /* count, for the value array             */
 };
 
-/* The register sequence is identical for CONFIG and VERIFY. Only the seven
- * user-dependent values occupy RAM. */
+/* The register sequence is identical for CONFIG and VERIFY. Only the user-dependent
+ * values occupy RAM. */
 static const Afe_Write afe_writes[] = {
     /* Current sense (values from Afe_WriteValue): CC Gain and Capacity Gain for
      * BMS_AFE_SHUNT_UOHM, then USER_AMPS = 10 mA so CC2 Current reaches +-327 A. */
@@ -293,12 +291,12 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_COV_THRESHOLD, 1u, 0u, AFE_COV_TRIP},       /* user                         */
     {AFE_DM_COV_DELAY, 2u, 0u, AFE_COV_DELAY},          /* user                         */
     {AFE_DM_COV_HYST, 1u, 0u, AFE_COV_HYST},            /* user                         */
-    {AFE_DM_OCC_THRESHOLD, 1u, 0u, AFE_FIXED},          /* Charge OC threshold (2 mV)   */
-    {AFE_DM_OCC_DELAY, 1u, AFE_OCC_DELAY_STEPS, AFE_FIXED},
-    {AFE_DM_OCD1_THRESHOLD, 1u, 0u, AFE_FIXED},         /* Discharge OC1 threshold      */
-    {AFE_DM_OCD1_DELAY, 1u, AFE_OCD1_DELAY_STEPS, AFE_FIXED},
-    {AFE_DM_OCD2_THRESHOLD, 1u, 0u, AFE_FIXED},         /* Discharge OC2 threshold      */
-    {AFE_DM_OCD2_DELAY, 1u, AFE_OCD2_DELAY_STEPS, AFE_FIXED},
+    {AFE_DM_OCC_THRESHOLD, 1u, 0u, AFE_OCC_TRIP},   /* Charge OC threshold (2 mV/LSB)   */
+    {AFE_DM_OCC_DELAY, 1u, 0u, AFE_OCC_DELAY},      /* Charge OC delay (3.3 ms/LSB)     */
+    {AFE_DM_OCD1_THRESHOLD, 1u, 0u, AFE_OCD1_TRIP}, /* Discharge OC1 threshold (2 mV)   */
+    {AFE_DM_OCD1_DELAY, 1u, 0u, AFE_OCD1_DELAY},    /* Discharge OC1 delay (3.3 ms/LSB) */
+    {AFE_DM_OCD2_THRESHOLD, 1u, 0u, AFE_OCD2_TRIP}, /* Discharge OC2 threshold (2 mV)   */
+    {AFE_DM_OCD2_DELAY, 1u, 0u, AFE_OCD2_DELAY},    /* Discharge OC2 delay (3.3 ms/LSB) */
     {AFE_DM_SHUT_CELL_MV, 2u, 0u, AFE_FIXED},           /* no cell-voltage shutdown     */
     {AFE_DM_SHUT_STACK, 2u, 0u, AFE_FIXED},             /* no stack-voltage shutdown    */
     {AFE_DM_AUTO_SHUT_MIN, 1u, 0u, AFE_FIXED},          /* no automatic shutdown        */
@@ -625,26 +623,11 @@ static uint32_t Afe_WriteValue(const Afe_Write *write)
         return AFE_DEFAULT_ALARM_WAKE;
     }
 
-    if (write->addr == AFE_DM_OCC_THRESHOLD)
-    {
-        return Afe_Clamp((AFE_OCC_TARGET_MA * (uint32_t)BMS_AFE_SHUNT_UOHM + 1000000u) / 2000000u, 2u, 62u);
-    }
-
-    if (write->addr == AFE_DM_OCD1_THRESHOLD)
-    {
-        return Afe_Clamp((AFE_OCD1_TARGET_MA * (uint32_t)BMS_AFE_SHUNT_UOHM + 1000000u) / 2000000u, 2u, 100u);
-    }
-
-    if (write->addr == AFE_DM_OCD2_THRESHOLD)
-    {
-        return Afe_Clamp((AFE_OCD2_TARGET_MA * (uint32_t)BMS_AFE_SHUNT_UOHM + 1000000u) / 2000000u, 2u, 100u);
-    }
-
     return write->setting == AFE_FIXED ? write->defaultValue : afe_values[write->setting - 1u];
 }
 
 /**
- * @brief Convert BmsThresholds engineering limits (mV, ms) into BQ76952 data-memory codes.
+ * @brief Convert BmsThresholds engineering limits (mV, ms, 10 mA) into BQ76952 data-memory codes.
  *
  * @param[in] t  Validated threshold struct from BmsAfe_Open() or BmsAfe_RequestConfig().
  */
@@ -659,6 +642,13 @@ static void Afe_BuildWrites(const BmsThresholds *t)
     uint32_t covSteps = ((uint32_t)t->covDelayMs * 10u + 16u) / 33u;
     uint16_t cuvDelay = (uint16_t)((cuvSteps <= 3u) ? 1u : ((cuvSteps - 2u > 2047u) ? 2047u : (cuvSteps - 2u)));
     uint16_t covDelay = (uint16_t)((covSteps <= 3u) ? 1u : ((covSteps - 2u > 2047u) ? 2047u : (covSteps - 2u)));
+    /* BQ76952 Protections:OCC/OCD1/OCD2: 2 mV/LSB across BMS_AFE_SHUNT_UOHM and 3.3 ms/LSB (1..127). */
+    uint32_t occMa          = (uint32_t)t->occTrip10mA * 10u;
+    uint32_t ocd1Ma         = (uint32_t)t->ocd1Trip10mA * 10u;
+    uint32_t ocd2Ma         = (uint32_t)t->ocd2Trip10mA * 10u;
+    uint32_t occDelaySteps  = ((uint32_t)t->occDelayMs * 10u + 16u) / 33u;
+    uint32_t ocd1DelaySteps = ((uint32_t)t->ocd1DelayMs * 10u + 16u) / 33u;
+    uint32_t ocd2DelaySteps = ((uint32_t)t->ocd2DelayMs * 10u + 16u) / 33u;
 
     afe_work.cellMap = t->cellMap;                            /* reported with each reading          */
     afe_values[AFE_CELL_MAP - 1u] = t->cellMap;               /* Vcell Mode 0x9304                   */
@@ -668,6 +658,15 @@ static void Afe_BuildWrites(const BmsThresholds *t)
     afe_values[AFE_COV_TRIP - 1u] = Afe_Clamp(cov, 20u, 110u);   /* TRM range 20..110 (1.01..5.57 V)    */
     afe_values[AFE_COV_DELAY - 1u] = covDelay;
     afe_values[AFE_COV_HYST - 1u] = Afe_Clamp(covHyst, 2u, 20u);
+    afe_values[AFE_OCC_TRIP - 1u] =
+        Afe_Clamp((occMa * (uint32_t)BMS_AFE_SHUNT_UOHM + 1000000u) / 2000000u, 2u, 62u);
+    afe_values[AFE_OCC_DELAY - 1u] = Afe_Clamp(occDelaySteps, 1u, 127u);
+    afe_values[AFE_OCD1_TRIP - 1u] =
+        Afe_Clamp((ocd1Ma * (uint32_t)BMS_AFE_SHUNT_UOHM + 1000000u) / 2000000u, 2u, 100u);
+    afe_values[AFE_OCD1_DELAY - 1u] = Afe_Clamp(ocd1DelaySteps, 1u, 127u);
+    afe_values[AFE_OCD2_TRIP - 1u] =
+        Afe_Clamp((ocd2Ma * (uint32_t)BMS_AFE_SHUNT_UOHM + 1000000u) / 2000000u, 2u, 100u);
+    afe_values[AFE_OCD2_DELAY - 1u] = Afe_Clamp(ocd2DelaySteps, 1u, 127u);
     afe_work.ntcMeasured = false;         /* NTC values count only after this config is verified */
     afe_writesCrc = BmsThresholds_Crc(t); /* reported as "applied" after VERIFY            */
 }

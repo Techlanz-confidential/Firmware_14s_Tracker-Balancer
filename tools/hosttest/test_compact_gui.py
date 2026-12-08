@@ -64,8 +64,9 @@ try:
         monitor.receive(None, bytes([0xA3, 7]) + bytes(18))
         assert monitor.rows["AFE sleep status"].get() == label
     async def check_settings():
-        from bms_compact_cli import FIELDS, UUID_CMD
-        values = list(range(12))
+        from bms_compact_cli import ALL_FIELDS, FIELDS, UUID_CMD, decode
+        assert "OCC" in decode(struct.pack("<BBIIIBBBBH", 0xAB, 1, 0x4, 0xC, 10, 0, 0, 0x0D, 0, 0), {})
+        values = list(range(12)) + [0] * 6
         sent = []
         class Board:
             async def write_gatt_char(self, uuid, payload, response):
@@ -76,7 +77,7 @@ try:
                 monitor.receive(None, bytes((0xA6, 3, payload[0], 0)) + bytes(16))
                 if payload[0] == 0x10:
                     monitor.receive(None, struct.pack("<BB9H", 0xA4, 3, *values[:9]))
-                    monitor.receive(None, struct.pack("<BB3H12x", 0xA5, 3, *values[9:]))
+                    monitor.receive(None, struct.pack("<BB9H", 0xA5, 3, *values[9:]))
         monitor.client = Board()
         await monitor.settings_command(False)
         assert len(monitor.state["thr"]) == len(FIELDS)
@@ -87,6 +88,10 @@ try:
         await monitor.settings_command(True)
         assert sent == [0x10, 0x11, 0x10]
         assert monitor.value.get() == "4250"
+        # Current-sense firmware populates fields 12..17 cleanly.
+        values[12:] = [3500, 33, 11000, 50, 16500, 7]
+        await monitor.settings_command(False)
+        assert len(monitor.state["thr"]) == len(ALL_FIELDS) and monitor.state["thr"]["ocd2DelayMs"] == 7
     asyncio.run(check_settings())
 finally:
     root.destroy()
