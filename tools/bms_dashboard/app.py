@@ -206,7 +206,7 @@ class Dashboard:
         self.csv_button.pack(side="left", padx=6)
         grid = tk.Frame(self.tabs, bg=COLORS["bg"])
         self.configuration = ConfigPanel(self.tabs, self.link, self.later, self.log_event,
-                                         current_ma=lambda: self.live.state.get("cc2_ma"))
+                                         current_ma=lambda: self.live.state.get("cc3_ma"))
         self.protection = ProtectionPanel(self.tabs, self.link, self.later, self.log_event)
         for panel, title in ((self.live, "Live telemetry"), (grid, "Faults and recovery"),
                              (self.configuration, "Configuration"), (self.protection, "Protection thresholds")):

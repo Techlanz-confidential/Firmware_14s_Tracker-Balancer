@@ -33,15 +33,15 @@ def main():
         assert panel.temperature.get("AFE die") == "24.7 °C"
         panel.receive(struct.pack("<BBII4xhI", 0xA7, 0, 1000, 150, 221, 0))
         assert panel.pack_values.get("AFE cycles") == "150"
-        assert panel.pack_values.get("CC2 current") == "+2.21 A"  # 0xA7 [14..15]: 221 x 10 mA, every set
+        assert panel.pack_values.get("CC3 current") == "+2.21 A"  # 0xA7 [14..15]: 221 x 10 mA, every set
         panel.receive(struct.pack("<BBII4xhI", 0xA7, 0, 1000, 151, -10000, 0))
-        assert panel.pack_values.get("CC2 current") == "-100.00 A"
+        assert panel.pack_values.get("CC3 current") == "-100.00 A"
         panel.receive(struct.pack("<BBII4xhI", 0xA7, 0, 1000, 152, -32768, 0))  # 0x8000: not measured
-        assert panel.pack_values.get("CC2 current") == "-100.00 A"  # last value kept
+        assert panel.pack_values.get("CC3 current") == "-100.00 A"  # last value kept
         panel.receive(struct.pack("<BBIhBB10x", 0xB3, 0, 126, -221, 2, 1))
-        assert panel.pack_values.get("CC2 current") == "-221 mA"
+        assert panel.pack_values.get("CC3 current") == "-221 mA"
         panel.receive(struct.pack("<BBIhBB10x", 0xB3, 0, 126, -9500, 3, 1))  # -95 A discharging, 10 mA units
-        assert panel.pack_values.get("CC2 current") == "-95.00 A"
+        assert panel.pack_values.get("CC3 current") == "-95.00 A"
         assert panel.pack_values.get("Partial cycles") == "—"
         assert panel.pack_values.get("DIO23") == "High · charging allowed"
         assert panel.board.get("MCU uptime") == "1 s"

@@ -20,10 +20,10 @@
  *                   3 out of range, 4 NVM write failed, 5 unknown command)
  *  0xA7 HEALTH    : [2..5] tick uptime ms, [6..9] completed AFE cycles at the
  *                   start of this set, [10..13] reserved,
- *                   [14..15] pack current (AFE CC2), signed 10 mA, + charging,
+ *                   [14..15] pack current (AFE CC3), signed 10 mA, + charging,
  *                   0x8000 = not measured yet, [16..19] notification API failures.
  *  0xAF CELL_STATS: AFE cell extrema, delta and sum.
- *  0xB3 BENCH     : [2..5] cumulative positive SOC points, [6..7] signed CC2 raw,
+ *  0xB3 BENCH     : [2..5] cumulative positive SOC points, [6..7] signed CC3 raw,
  *                   [8] scale (0 unknown, 1..4 = 0.1/1/10/100 mA), [9] DIO23 level.
  *  0xB1 MODEL_CYC : slow page after 0xAB. [2..5] cycle count (binary32),
  *                   [6..9] capacity sum (binary32), [14..17] AFE cycle,

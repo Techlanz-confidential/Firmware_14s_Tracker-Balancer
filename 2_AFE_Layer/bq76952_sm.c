@@ -71,7 +71,7 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_SUB_SLEEP_DISABLE (0x009Au) /* AFE stays in NORMAL mode */
 #define AFE_SUB_REG12_CONTROL (0x0098u) /* 1 data byte, REG12 Config layout; RAM only */
 #define AFE_SUB_DASTATUS5     (0x0075u) /* 32 bytes; 4..5 max cell, 6..7 min cell, 8..9 sum (TRM Table 4-5) */
-#define AFE_DASTATUS5_LEN     (10u)     /* bytes used: VREG18, VSS, max, min, sum */
+#define AFE_DASTATUS5_LEN     (22u)     /* through signed CC3 current at bytes 20..21 */
 
 #define AFE_BATT_CFGUPDATE     (1u << 0)  /* in CONFIG_UPDATE mode */
 #define AFE_BATT_SLEEP_ALLOWED (1u << 2)  /* SLEEP_EN: the AFE may sleep */
@@ -125,7 +125,7 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 /*
  * Current sense, TRM SLUUBY2B. SRP-SRN is digitized over +-200 mV (4.3), so a
  * 0.12 mOhm shunt is linear far past 100 A (12 mV). The limit is the 16-bit
- * CC2 Current (0x3A) in userA: +-32.767 A at the default 1 mA, +-327.67 A at
+ * CC3 Current (DASTATUS5 bytes 20..21) in userA: +-32.767 A at the default 1 mA, +-327.67 A at
  * 10 mA (Table 4-3, DA Configuration USER_AMPS = 2, 13.3.2.18).
  * CC Gain = 7.4768 / Rsense(mOhm) (13.2.2.1, its default is the 1 mOhm value),
  * Capacity Gain = CC Gain x 298261.6178 (13.2.2.2); both IEEE-754 F4.
@@ -288,7 +288,7 @@ enum
  * values occupy RAM. */
 static const Afe_Write afe_writes[] = {
     /* Current sense (values from Afe_WriteValue): CC Gain and Capacity Gain for
-     * the effective shunt (BmsAfe_SetShunt), then USER_AMPS = 10 mA so CC2 reaches +-327 A. */
+     * the effective shunt (BmsAfe_SetShunt), then USER_AMPS = 10 mA so CC3 reaches +-327 A. */
     {AFE_DM_CC_GAIN, 4u, 0u, AFE_FIXED},
     {AFE_DM_CAP_GAIN, 4u, 0u, AFE_FIXED},
     {AFE_DM_DA_CONFIG, 1u, 0u, AFE_FIXED},
@@ -1329,7 +1329,7 @@ static bool Afe_ProbeOp(uint8_t index, Afe_Op *op)
             /* Stack voltage units; configuration cannot be read when SEALED. */
             if ((afe_work.batteryStatus & AFE_BATT_SEC_MASK) == AFE_BATT_SEC_SEALED) /* keep the default */
             {
-                afe_work.cc2Unit = 0u; /* userA scale unavailable */
+                afe_work.cc3Unit = 0u; /* userA scale unavailable */
                 return false;
             }
 
@@ -1585,9 +1585,10 @@ static bool Afe_BalanceOp(Afe_Op *pstOp)
 /**
  * @brief Sequence each I2C operation inside one measurement cycle (BMS_AFE_ST_RUN).
  *
- * Fast cycles (every 100 ms awake) read Battery Status, 16 cells, stack+CC2, Alarm Status,
- * and refresh passive balancing. Slow cycles (every 1 s / low power) also fetch Safety A/B/C,
- * die/NTC temperatures, PF Alert/Status, and DASTATUS5 max/min/sum statistics.
+ * Every cycle reads Battery Status, 16 cells, stack voltage, DASTATUS5 (max/min/sum and CC3
+ * current) and Alarm Status. Fast cycles (every 100 ms awake) then service passive balancing;
+ * slow cycles (every 1 s / low power) instead fetch Safety A/B/C, die/NTC temperatures and
+ * PF Alert/Status, acknowledge Alarm Status, and service balancing last.
  *
  * @param[in]  index  Zero-based operation index in current RUN pass (afe_seq).
  * @param[out] op     Populated Afe_Op descriptor for Afe_Begin() / Afe_RunOp().
@@ -1606,24 +1607,34 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
             Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_CELL1, 32u);
 
             return true;
-        case 2u: /* Stack voltage (0x34) through CC2 Current (0x3B): 8 bytes */
-            Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_STACK, 8u);
+        case 2u: /* Stack voltage (0x34): 2 bytes */
+            Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_STACK, 2u);
 
             return true;
-        case 3u: /* Alarm Status (0x62), 2 bytes */
+        case 3u:
+            /* DASTATUS5: the AFE's own max/min cell and cell sum, for delta V
+             * (every model cycle; readable when SEALED too). */
+            Afe_Set(op, AFE_OP_SUB_READ, AFE_SUB_DASTATUS5, AFE_DASTATUS5_LEN);
+
+            return true;
+        case 4u: /* Alarm Status (0x62), 2 bytes */
             Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_ALARM_STATUS, 2u);
 
             return true;
-        case 4u:
-            if (afe_slowCycle == true) /* Safety Alert/Status A, B, C (0x02..0x07): 6 bytes */
+        case 5u:
+            if (afe_slowCycle == false)
             {
-                Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_SAFETY_ALERT_A, 6u);
-
-                return true;
+                /* Fast cycle: the passive balance mask (0x0083) is written, refreshed or
+                 * stopped here, so the 3-cycle settle is 300 ms and a stop lands within
+                 * 100 ms. The fast cycle ends after it (case 6 returns false). */
+                return Afe_BalanceOp(op);
             }
 
-            return false; /* fast cycle ends after Alarm Status */
-        case 5u:
+            /* Safety Alert/Status A, B, C (0x02..0x07): 6 bytes */
+            Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_SAFETY_ALERT_A, 6u);
+
+            return true;
+        case 6u:
             if (afe_slowCycle == true) /* Int temp .. TS3 .. DCHG (0x68..0x79): 9 x 2 = 18 bytes */
             {
                 Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_INT_TEMP, 18u);
@@ -1632,17 +1643,9 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
             }
 
             return false;
-        case 6u:
+        case 7u:
             Afe_Set(op, AFE_OP_DIRECT_READ, 0x0Au, 8u); /* PF Alert/Status A..D */
             return true;                                /* reached only after the two slow-cycle reads */
-
-        case 7u:
-            /* DASTATUS5: the AFE's own max/min cell and cell sum, for delta V
-             * (slow cycles only; readable when SEALED too). */
-            Afe_Set(op, AFE_OP_SUB_READ, AFE_SUB_DASTATUS5, AFE_DASTATUS5_LEN);
-
-            return true;
-
         case 8u:
             /* Alarm Status latches (TRM 12.2: Safety/PF flags with the default
              * mask 0xF800) and holds ALERT low until cleared by writing 1s.
@@ -2358,13 +2361,31 @@ static void Afe_Absorb(void)
             else /* DA Configuration: USER_VOLTS_CV picks 10 mV or 1 mV stack units */
             {
                 afe_daConfig = afe_rx[0];
-                afe_work.cc2Unit = 1u + (afe_rx[0] & 3u);
+                afe_work.cc3Unit = 1u + (afe_rx[0] & 3u);
                 afe_stackUnitMv = ((afe_rx[0] & AFE_DA_USER_VOLTS_CV) != 0u) ? 10u : 1u;
             }
 
             break;
 
         case BMS_AFE_ST_RUN: /* afe_seq matches the Afe_CycleOp index */
+            /* The balance op (CB_ACTIVE_CELLS) runs at step 5 on fast cycles and 8/9 on
+             * slow ones, so it is recognised by its address, not its step. */
+            if (afe_op.addr == AFE_SUB_CB_ACTIVE_CELLS)
+            {
+                if (afe_op.kind == AFE_OP_SUB_READ)
+                {
+                    Afe_u16IssuedBalance = Afe_U16(afe_rx);
+                    Afe_bPassiveOff      = (Afe_u16IssuedBalance == 0u);
+                    Afe_bCheckPassiveOff = false;
+                }
+                else
+                {
+                    Afe_u16IssuedBalance = Afe_U16(afe_op.data);
+                }
+
+                break;
+            }
+
             switch (afe_seq)
             {
                 case 0u: /* Battery Status */
@@ -2378,17 +2399,22 @@ static void Afe_Absorb(void)
 
                     break;
                 case 2u: /* stack voltage in user units */
-                    /* Burst 0x34..0x3B ends with signed CC2 Current. */
-                    afe_work.cc2Raw = (int16_t)Afe_U16(&afe_rx[6]);
                     afe_work.stackMv = (uint32_t)Afe_U16(afe_rx) * afe_stackUnitMv;
                     break; /* user-volts */
-                case 3u:   /* Alarm Status (cleared by op 8 if non-zero) */
+                case 3u: /* DASTATUS5 bytes 4..9: max cell, min cell (mV), cell sum (user units) */
+                    afe_work.cc3Raw = (int16_t)Afe_U16(&afe_rx[20]);
+                    afe_work.afeMaxCellMv = (int16_t)Afe_U16(&afe_rx[4]);
+                    afe_work.afeMinCellMv = (int16_t)Afe_U16(&afe_rx[6]);
+                    afe_work.afeCellSumMv = (uint32_t)Afe_U16(&afe_rx[8]) * afe_stackUnitMv;
+                    afe_work.cellStatsCycle = afe_work.cycles + 1u; /* the cycle being completed */
+                    break;
+                case 4u:   /* Alarm Status (cleared by op 8 if non-zero) */
                     afe_work.alarmStatus = Afe_U16(afe_rx);
                     break;
-                case 4u: /* 6 bytes of Safety Alert/Status A..C, copied as read */
+                case 5u: /* 6 bytes of Safety Alert/Status A..C, copied as read */
                     (void)memcpy(afe_work.safety, afe_rx, sizeof(afe_work.safety));
                     break;
-                case 5u: /* 18 bytes of temperatures in 0.1 K */
+                case 6u: /* 18 bytes of temperatures in 0.1 K */
                 {
                     /* Direct registers 0x68..0x79, two bytes per pin. */
                     static const uint8_t offsets[] = {8u, 10u, 12u, 2u, 4u, 16u};
@@ -2404,30 +2430,8 @@ static void Afe_Absorb(void)
                     afe_work.ntcMeasured = (afe_work.configFlags & BMS_AFE_CFG_VERIFIED) != 0u; /* pins set up */
                     break;
                 }
-                case 6u: /* 8 bytes of PF Alert/Status A..D */
+                case 7u: /* 8 bytes of PF Alert/Status A..D */
                     Afe_UpdateFaultMap(afe_rx);
-                    break;
-                case 7u: /* DASTATUS5 bytes 4..9: max cell, min cell (mV), cell sum (user units) */
-                    afe_work.afeMaxCellMv = (int16_t)Afe_U16(&afe_rx[4]);
-                    afe_work.afeMinCellMv = (int16_t)Afe_U16(&afe_rx[6]);
-                    afe_work.afeCellSumMv = (uint32_t)Afe_U16(&afe_rx[8]) * afe_stackUnitMv;
-                    afe_work.cellStatsCycle = afe_work.cycles + 1u; /* the cycle being completed */
-                    break;
-                case 8u:
-                case 9u:
-                    if (afe_op.addr == AFE_SUB_CB_ACTIVE_CELLS)
-                    {
-                        if (afe_op.kind == AFE_OP_SUB_READ)
-                        {
-                            Afe_u16IssuedBalance = Afe_U16(afe_rx);
-                            Afe_bPassiveOff      = (Afe_u16IssuedBalance == 0u);
-                            Afe_bCheckPassiveOff = false;
-                        }
-                        else
-                        {
-                            Afe_u16IssuedBalance = Afe_U16(afe_op.data);
-                        }
-                    }
                     break;
                 default:
                     break;
@@ -2674,7 +2678,7 @@ static bool Afe_ScriptDone(uint32_t tick)
 /**
  * @brief Compare verified read-back DM bytes in afe_rx[] against staged target configuration.
  *
- * Also captures DA_CONFIG current scaling unit byte into @c afe_work.cc2Unit.
+ * Also captures DA_CONFIG current scaling unit byte into @c afe_work.cc3Unit.
  *
  * @return true if all bytes match the expected written threshold value.
  */
@@ -2685,7 +2689,7 @@ static bool Afe_VerifyMatches(void)
 
     if (write->addr == AFE_DM_DA_CONFIG)
     {
-        afe_work.cc2Unit = 1u + (afe_rx[0] & 3u);
+        afe_work.cc3Unit = 1u + (afe_rx[0] & 3u);
     }
 
     return memcmp(afe_rx, &expected, write->len) == 0; /* little-endian CC2340 */
@@ -3206,8 +3210,7 @@ bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
                         Afe_u32BalanceTick = tick;
                         afe_slowCount++;
                         /* Every low-power cycle reads everything (safety, temperatures). */
-                        afe_slowCycle = (afe_slowCount >= AFE_SLOW_EVERY) || afe_lowPower ||
-                                        ((Afe_u16RequestedBalance == 0u) && (Afe_u16IssuedBalance != 0u));
+                        afe_slowCycle = (afe_slowCount >= AFE_SLOW_EVERY) || afe_lowPower;
 
                         if (afe_slowCycle == true) /* restart the count to the next slow cycle */
                         {
@@ -3259,9 +3262,9 @@ bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
 
                 Afe_Absorb(); /* keep what was read */
 
-                /* Cells and Stack+CC2 just read: step the models now, at a fixed offset from the
+                /* Cells and CC3 just read: step the models now, at a fixed offset from the
                  * cycle start, before the slower temperature and status reads. */
-                if ((afe_state == BMS_AFE_ST_RUN) && (afe_seq == 2u) && (cellsReady != NULL))
+                if ((afe_state == BMS_AFE_ST_RUN) && (afe_seq == 3u) && (cellsReady != NULL))
                 {
                     cellsReady(&afe_work, tick);
                 }

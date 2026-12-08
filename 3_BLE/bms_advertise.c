@@ -162,11 +162,11 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
     Adv_Put16(&out[3], (uint16_t)(((r->stackMv / 10u) > 0xFFFFu) ? 0xFFFFu : (r->stackMv / 10u)));
 
     /* [5..6] pack current in signed 10 mA units when measured (leave 0x8000 if unscaled). */
-    if ((r->cc2Unit >= 1u) && (r->cc2Unit <= 4u))
+    if ((r->cc3Unit >= 1u) && (r->cc3Unit <= 4u))
     {
         static const int32_t scale10mA_mul[4] = { 1, 1, 1, 10 };
         static const int32_t scale10mA_div[4] = { 100, 10, 1, 1 };
-        int32_t i10mA = ((int32_t)r->cc2Raw * scale10mA_mul[r->cc2Unit - 1u]) / scale10mA_div[r->cc2Unit - 1u];
+        int32_t i10mA = ((int32_t)r->cc3Raw * scale10mA_mul[r->cc3Unit - 1u]) / scale10mA_div[r->cc3Unit - 1u];
 
         if (i10mA > INT16_MAX)
         {

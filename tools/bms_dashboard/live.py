@@ -35,7 +35,7 @@ class LivePanel(tk.Frame):
         self.pack_values = KeyValues(pack.body, [
             "Stack voltage", "Cell delta (AFE)", "Cell sum (AFE)", "SOC", "Battery chart",
             "MATLAB cycle count",
-            "CC2 current", "Partial cycles", "DIO23", "AFE sleep", "AFE cycles",
+            "CC3 current", "Partial cycles", "DIO23", "AFE sleep", "AFE cycles",
         ])
 
         board = Card(self, "Board telemetry")
@@ -188,7 +188,7 @@ class LivePanel(tk.Frame):
         elif kind == 0xA7:
             self.pack_values.set("AFE cycles", str(s["cycles"]))
             if int.from_bytes(raw[14:16], "little", signed=True) != -32768:  # current in every set (~2 s)
-                self.pack_values.set("CC2 current", s["cc2_display"])
+                self.pack_values.set("CC3 current", s["cc3_display"])
             ms = s["uptime_ms"]
             if self.uptime_seconds_sample is not None:
                 # A7 milliseconds wrap after 49.7 days. A3 supplies full uptime seconds.
@@ -206,7 +206,7 @@ class LivePanel(tk.Frame):
             self.usage_seconds = s["usage_seconds"]
             self._show_usage()
         elif kind == 0xB3:
-            self.pack_values.set("CC2 current", s["cc2_display"])
+            self.pack_values.set("CC3 current", s["cc3_display"])
             self.pack_values.set("DIO23", s["dio23"])
         elif kind == 0xAA:
             self.temperature.set("Thermistors", s["thermistors"])

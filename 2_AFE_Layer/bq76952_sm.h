@@ -177,8 +177,8 @@ typedef enum
  * since 38b49be. The value absorbs whatever loses signal between the shunt and
  * SRP/SRN. The engine writes
  * CC Gain = 7.4768 / Rsense(mOhm) and Capacity Gain = CC Gain x 298261.6178 to
- * AFE RAM (TRM SLUUBY2B 13.2.2.1-2) and USER_AMPS = 10 mA, so CC2 Current
- * (cc2Raw x cc2Unit) is the real current up to +-327 A in 10 mA steps.
+ * AFE RAM (TRM SLUUBY2B 13.2.2.1-2) and USER_AMPS = 10 mA, so CC3 Current
+ * (cc3Raw x cc3Unit) is the real current up to +-327 A in 10 mA steps.
  */
 #ifndef BMS_AFE_SHUNT_UOHM
 #define BMS_AFE_SHUNT_UOHM (110u)
@@ -193,8 +193,8 @@ typedef struct
     int16_t channelMv[BMS_AFE_CHANNELS]; /**< VC1..VC16, mV (raw, signed).           */
     uint16_t batteryStatus;              /**< Battery Status (0x12).                 */
     uint16_t alarmStatus;                /**< Alarm Status (0x62).                   */
-    int16_t cc2Raw;
-    uint8_t cc2Unit; /* 0 unknown, 1..4 = 0.1, 1, 10, 100 mA */
+    int16_t cc3Raw;
+    uint8_t cc3Unit; /* 0 unknown, 1..4 = 0.1, 1, 10, 100 mA */
     uint32_t stackMv;                    /**< Stack voltage, mV.                     */
     uint8_t safety[6];                   /**< Safety Alert/Status A, B, C (0x02..07). */
     int16_t ntcDc[6];                    /* TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG */
