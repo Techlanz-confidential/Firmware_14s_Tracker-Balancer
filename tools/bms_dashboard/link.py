@@ -275,6 +275,19 @@ class BmsLink:
                 self._check_client(client)
                 self._accepted(await self._send_locked(chunk))
 
+    def calibrate_current(self, meter_ma, bms_ma):
+        """Stage the meter/BMS current pair (fields 19, 20) and submit; the board folds it into the shunt."""
+        return self._submit(self._calibrate_current(self._client, meter_ma, bms_ma))
+
+    async def _calibrate_current(self, client, meter_ma, bms_ma):
+        async with self._command_lock:
+            for field, value in ((19, meter_ma), (20, bms_ma)):
+                for chunk in p.config_write(field, value):
+                    self._check_client(client)
+                    self._accepted(await self._send_locked(chunk))
+            self._check_client(client)
+            return self._accepted(await self._send_locked(p.config_submit()))
+
     def config_status(self):
         return self._submit(self._config_status(self._client))
 
