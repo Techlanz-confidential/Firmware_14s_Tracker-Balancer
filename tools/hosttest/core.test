@@ -426,5 +426,53 @@ int main(void)
     reading.activeAfeFaults = 1u << 0; cycle(); cycle();
     assert(!chartSleep);                         /* cleared, then a new fault: wakes again */
     reading.activeAfeFaults = 0; cycle();
+
+    /* Charger balance-lead skew (logs bms-20261205-*): adjacent cells read +E / -E around a
+     * shared sense wire. While charging, runs that cancel are set to their mean before
+     * anything reads them; a real one-signed high or low cell is never touched, and with no
+     * charge current nothing is. 14S map: cells 1..12 on VC1..12, cells 13..14 on VC15..16
+     * (VC13/14 shorted). */
+    {
+        static const int16_t scans[][14] = {
+            /* 10:59:50: cells 6..8 = +200 / -400 / +200 */
+            {3994, 3986, 4003, 3999, 3990, 4197, 3593, 4201, 3994, 4001, 3991, 3995, 3994, 3995},
+            /* 11:01:17: two runs, cells 2..7 and 9..12 */
+            {3973, 4238, 3638, 3862, 4166, 4182, 3793, 3976, 3933, 3788, 4197, 4082, 3976, 3976},
+            /* clean, one real high cell (+150, one-signed): untouched */
+            {3700, 3700, 3700, 3700, 3850, 3700, 3700, 3700, 3700, 3700, 3700, 3700, 3700, 3700},
+            /* skew across the shorted VC13/14 inputs: cell 12 (VC12) +200, cell 13 (VC15) -200 */
+            {3700, 3700, 3700, 3700, 3700, 3700, 3700, 3700, 3700, 3700, 3700, 3900, 3500, 3700},
+            /* a badly unbalanced pack, charging: two high cells side by side, one low: untouched */
+            {3800, 3800, 3800, 4000, 4000, 3800, 3800, 3800, 3800, 3550, 3800, 3800, 3800, 3800},
+            /* the first scan again, but no charge current (at rest): untouched */
+            {3994, 3986, 4003, 3999, 3990, 4197, 3593, 4201, 3994, 4001, 3991, 3995, 3994, 3995},
+        };
+        static const uint8_t ch[14] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15};
+        static const uint16_t masks[] = {0x00E0, 0x0F7E, 0x0000, 0x4800, 0x0000, 0x0000};
+        static const int16_t maxDelta[] = {20, 30, 150, 0, 450, 608};
+        static const int16_t current10mA[] = {1800, 1800, 1800, 1800, 1800, 0};
+        unsigned s, c;
+
+        reading.cellMap = 0xCFFF;
+        reading.currentsCycle = 1u;
+        reading.currentUnit = 3u; /* 10 mA */
+        for (s = 0; s < sizeof(scans) / sizeof(scans[0]); ++s) {
+            int16_t lo = INT16_MAX, hi = INT16_MIN;
+            int32_t before = 0, after = 0;
+            reading.cc3Current = current10mA[s];
+            memset(reading.channelMv, 0, sizeof(reading.channelMv));
+            for (c = 0; c < 14; ++c) { reading.channelMv[ch[c]] = scans[s][c]; before += scans[s][c]; }
+            cycle();
+            for (c = 0; c < 14; ++c) {
+                int16_t v = reading.channelMv[ch[c]];
+                after += v; lo = (v < lo) ? v : lo; hi = (v > hi) ? v : hi;
+            }
+            assert(reading.skewMask == masks[s]);
+            assert((hi - lo) <= maxDelta[s]);
+            assert((before - after) <= 7 && (after - before) <= 7); /* the pack total is kept */
+        }
+        reading.cellMap = 0xc003;
+        reading.currentsCycle = 0u; reading.cc3Current = 0;
+    }
     return 0;
 }

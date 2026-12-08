@@ -112,8 +112,11 @@ def decode(frame, state):
             state["cell_delta"] = f"{delta} mV (AFE cell map not verified: may include unused inputs)"
         else:
             state["cell_delta"] = f"{delta} mV · max {high / 1000:.3f} V · min {low / 1000:.3f} V"
+        if flags & 0x04:
+            state["cell_delta"] += " · charger balance-lead skew corrected"
         state["cell_sum"] = f"{total / 1000:.2f} V" if flags & 0x01 else "—"
         state["cell_delta_valid"] = (flags & 0x03) == 0x03
+        state["cell_skew_corrected"] = bool(flags & 0x04)
         return f"Cell delta (AFE): {state['cell_delta']} · cell sum {state['cell_sum']} (cycle {cycle})"
     if kind == 0xAB:
         active, latched, cycle = struct.unpack_from("<III", frame, 2)

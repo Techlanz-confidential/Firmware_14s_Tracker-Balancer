@@ -110,7 +110,10 @@ int main(void)
             BmsModels_Step(cells, 0xcfff, t += 10, 10, true, 0, &result);
         }
         assert(result.batteryState == 3);
-        for (unsigned n = 0; n < 200; n++) BmsModels_Step(cells, 0xcfff, t += 10, 10, true, 0, &result);
+        /* Flat in Charge: held for the 60 s rise window, then the chart's own 10 s exit. */
+        for (unsigned n = 0; n < 550; n++) BmsModels_Step(cells, 0xcfff, t += 10, 10, true, 0, &result);
+        assert(result.batteryState == 3);
+        for (unsigned n = 0; n < 250; n++) BmsModels_Step(cells, 0xcfff, t += 10, 10, true, 0, &result);
         assert(result.batteryState == 0 && result.lastChargeExit == 1);
     }
     /* The V003 cycle count reaches the result: starts at 1, and sweeping the
@@ -256,6 +259,44 @@ int main(void)
             assert(result.batteryState != 2u);
         }
         assert(result.batteryState == 0u);
+
+        /* Log bms-20261208-122725 at 07:06-07:09 (voltage only): plug-in +31 mV, a short
+         * +0.5 mV/s rise, then the plateau at ~0.03 mV/s with +-2 mV per-cell noise. The
+         * chart's own 10 s "flat" exit dropped Charge with the charger still on; it must
+         * now hold for 10 minutes. */
+        for (n = 0; n < 1200u; n++) { SET_NOISY(mv); BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result); }
+        assert(result.batteryState == 0u);
+        for (n = 0; n < 5u; n++) { mv += 6.2F; SET_NOISY(mv); BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result); }
+        for (n = 0; n < 300u; n++) { mv += 0.05F; SET_NOISY(mv); BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result); }
+        assert(result.batteryState == 3u);
+        for (n = 0; n < 6000u; n++) {
+            mv += 0.003F;
+            SET_NOISY(mv);
+            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);
+            assert(result.batteryState == 3u);
+        }
+        /* The charger holds a constant voltage (no rise, no drop): Charge ends within
+         * the 60 s window plus the chart's own 10 s, and never becomes Discharge. */
+        for (n = 0, k = 0; n < 1200u && result.batteryState == 3u; n++) {
+            SET_NOISY(mv);
+            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);
+            k = n + 1u;
+        }
+        assert(result.batteryState == 0u && k >= 600u && k <= 760u);
+        /* Charging again, then unplugged (-30 mV at once, relaxing): leaves Charge in seconds. */
+        for (n = 0; n < 5u; n++) { mv += 6.2F; SET_NOISY(mv); BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result); }
+        for (n = 0; n < 300u; n++) { mv += 0.05F; SET_NOISY(mv); BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result); }
+        for (n = 0; n < 1200u; n++) { mv += 0.003F; SET_NOISY(mv); BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result); }
+        assert(result.batteryState == 3u);
+        base = mv - 30.0F;
+        for (n = 0, k = 0; n < 1200u; n++) {
+            mv = base - 10.0F * (1.0F - expf(-(float)n / 100.0F));
+            SET_NOISY(mv);
+            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);
+            assert(result.batteryState != 2u);
+            if ((k == 0u) && (result.batteryState == 0u)) k = n + 1u;
+        }
+        assert(result.batteryState == 0u && k > 0u && k <= 80u);
 #undef SET_NOISY
     }
     {

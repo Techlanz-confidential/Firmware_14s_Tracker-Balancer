@@ -91,15 +91,35 @@ static float    fSleepAnchorV;
  *      (rebound is not charging); a charger is recognised after that.
  *   3. For 25 s after Charge ends, a falling slope is not passed on
  *      (relaxation is not a load).
+ *   4. In Charge (at or under the chart's 4.19 V CV limit): log
+ *      bms-20261208-122725 charged on the plateau at ~0.03 mV/s, under the
+ *      chart's 0.1 mV/s "flat" limit, so it dropped to Standby after 10 s
+ *      with the charger still on and could not re-enter (+0.5 mV/s). A flat
+ *      slope is held while the filtered voltage still rises 1 mV per minute;
+ *      a minute without that rise passes the flat slope on (chart: +10 s).
+ *      A fall of under 3 mV from the Charge peak (+-2 mV cell noise, or the
+ *      pause clamp in BmsModels_FilterVoltage letting go) is held up to 5 s;
+ *      a charger removed drops far more and still exits at once. Above
+ *      4.19 V the chart's own CV termination decides flat stretches.
  */
 #define BMS_MODELS_DSG_RISE_STEPS   (20u)      /* 2 s of rise before leaving Discharge        */
 #define BMS_MODELS_DSG_FLAT_STEPS   (150u)     /* 15 s flat hold (+10 s chart exit = 25 s)    */
 #define BMS_MODELS_DSG_HOLD_SLOPE   (-0.0002F) /* V/s: resets the chart's exit counter only   */
 #define BMS_MODELS_DSG_REBOUND_STEPS (600u)    /* 60 s: no Charge from post-load rebound      */
 #define BMS_MODELS_CHG_RELAX_STEPS  (250u)     /* 25 s: no Discharge from post-charge relaxing */
+#define BMS_MODELS_CHG_FLAT_STEPS   (600u)     /* 60 s window for a slow charge to rise ...   */
+#define BMS_MODELS_CHG_RISE_V       (0.001F)   /* ... 1 mV (0.017 mV/s) in filtered voltage   */
+#define BMS_MODELS_CHG_HOLD_SLOPE   (0.0002F)  /* V/s: resets the chart's exit counter only   */
+#define BMS_MODELS_CHG_CV_V         (4.19F)    /* the chart's own CV-termination voltage      */
+#define BMS_MODELS_CHG_DIP_V        (0.003F)   /* a fall under 3 mV from the peak is a dip ... */
+#define BMS_MODELS_CHG_FALL_STEPS   (50u)      /* ... held for at most 5 s                     */
 
 static uint8_t  u8DsgRiseSteps;    /* consecutive rising readings while in Discharge   */
 static uint8_t  u8DsgFlatSteps;    /* consecutive flat readings while in Discharge     */
+static uint16_t u16ChgFlatSteps;   /* flat readings in Charge since the last 1 mV rise */
+static float    fChgAnchorV;       /* filtered voltage at the last rise in Charge      */
+static float    fChgPeakV;         /* highest filtered voltage in this Charge          */
+static uint8_t  u8ChgFallSteps;    /* consecutive held falling readings in Charge      */
 static uint16_t u16ReboundSteps;   /* readings left in the post-discharge guard        */
 static uint16_t u16RelaxSteps;     /* readings left in the post-charge guard           */
 /* The SOC model's own slope output. It publishes rtVxx_asw_filtered_voltage_deri
@@ -109,6 +129,72 @@ static uint16_t u16RelaxSteps;     /* readings left in the post-charge guard    
 static float    fModelSlope;
 
 static float median(float a, float b, float c);
+
+/**
+ * @brief Restart the Charge guard at the present filtered voltage (outside Charge, or after a re-seed).
+ */
+static void BmsModels_ResetChargeGuard(void)
+{
+    u16ChgFlatSteps = 0u;
+    u8ChgFallSteps  = 0u;
+    fChgAnchorV     = rtVxx_asw_filtered_voltage;
+    fChgPeakV       = rtVxx_asw_filtered_voltage;
+}
+
+/**
+ * @brief Charge guard (item 4 above): hold slow plateau charging and small dips in Charge.
+ *
+ * - A falling slope (the chart's immediate exit) is held while the filtered voltage is less
+ *   than 3 mV under its Charge peak, for at most 5 s: noise, or a released pause clamp.
+ *   A charger removed drops the voltage by far more and still exits at once.
+ * - A flat slope is held while the filtered voltage still rises 1 mV per 60 s; after a
+ *   minute without that rise the chart sees at most a flat slope (it then exits in 10 s,
+ *   even through noise); a later 1 mV rise restarts the hold.
+ * - Above 4.19 V the chart's own CV termination decides flat stretches.
+ *
+ * @param[in] fSlope  The model's slope for this step, V/s.
+ *
+ * @return The slope the chart sees this step.
+ */
+static float BmsModels_GuardCharge(float fSlope)
+{
+    float fV   = rtVxx_asw_filtered_voltage;
+    float fOut = fSlope;
+
+    fChgPeakV = (fV > fChgPeakV) ? fV : fChgPeakV;
+
+    if (fSlope < -0.0005F) /* the chart would leave at once */
+    {
+        if (((fChgPeakV - fV) < BMS_MODELS_CHG_DIP_V) && (u8ChgFallSteps < BMS_MODELS_CHG_FALL_STEPS))
+        {
+            u8ChgFallSteps++;
+            fOut = BMS_MODELS_CHG_HOLD_SLOPE;
+        }
+
+        return fOut;
+    }
+
+    u8ChgFallSteps = 0u;
+
+    if ((fV >= (fChgAnchorV + BMS_MODELS_CHG_RISE_V)) || (fV > BMS_MODELS_CHG_CV_V))
+    {
+        u16ChgFlatSteps = 0u; /* 1 mV up within the window, or in CV: the chart decides */
+        fChgAnchorV     = fV;
+    }
+    else if (u16ChgFlatSteps < BMS_MODELS_CHG_FLAT_STEPS)
+    {
+        u16ChgFlatSteps++; /* no 1 mV rise yet: hold while the window runs */
+        fOut = (fSlope < BMS_MODELS_CHG_HOLD_SLOPE) ? BMS_MODELS_CHG_HOLD_SLOPE : fSlope;
+    }
+    else
+    {
+        /* A minute with no 1 mV rise: not charging. A noisy positive slope would keep
+         * resetting the chart's 10 s flat counter, so it sees at most a flat slope. */
+        fOut = (fSlope > 0.0F) ? 0.0F : fSlope;
+    }
+
+    return fOut;
+}
 
 /**
  * @brief Condition the chart's slope input against flat-discharge drop-outs and rebound/relaxation (see above).
@@ -130,8 +216,18 @@ static bool BmsModels_GuardSlope(uint32_t u32PeriodTicks, bool bReseeded)
         u8DsgFlatSteps  = 0u;
         u16ReboundSteps = 0u;
         u16RelaxSteps   = 0u;
+        BmsModels_ResetChargeGuard();
 
         return false; /* Sleep cadence keeps its own wake logic; a re-seed starts flat */
+    }
+
+    if (rtVnx_asw_batt_stt == 3u) /* CHARGE */
+    {
+        fSlope = BmsModels_GuardCharge(fSlope);
+    }
+    else
+    {
+        BmsModels_ResetChargeGuard(); /* Charge starts from the voltage it enters at */
     }
 
     if (rtVnx_asw_batt_stt == 2u) /* DISCHARGE */
