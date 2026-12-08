@@ -42,11 +42,11 @@ var needsDisplay = false;
 var needsButtons = false;
 var needsLeds = false;
 var needsNvs = true;
-var needsOad = false;
-/* Shared BLE/RTOS heap, 11.75 KiB (was 0x3700 / 0x4300). Combined with
- * maxRLSize=1, maxALSize=1, maxPDUNum=3, and gattNoClient=true reducing
- * dynamic BLE stack allocations, this frees 2 KiB SRAM cleanly. */
-var heapSize = 0x2F00;
+var needsOad = true;
+var oadMethod = "DUAL_IMAGE";
+/* Shared BLE/RTOS heap: 14 KiB (0x3800) leaves maximum SRAM free while
+ * covering OAD profile + 255-byte ATT MTU transfers cleanly. */
+var heapSize = 0x3800;
 var timerStackSize = 0x00000190;
 var idleStackSize = 0x00000130;
 
@@ -65,10 +65,10 @@ ble.bondManager = false;
 /* Peripheral-only limits: minimize LL resolving/accept lists and PDU buffer count. */
 ble.maxRLSize = 1;
 ble.maxALSize = 1;
-ble.maxPDUNum = 3;
+ble.maxPDUNum = needsOad ? 4 : 3;
 ble.deviceName = "VouwlBatt";
-/* 27-byte link packets: every BMS notification (20 bytes) is one packet. */
-ble.maxPDUSize = 27;
+/* OAD block transfers use 240-byte ATT payloads (MTU 247+); non-OAD uses 27 B. */
+ble.maxPDUSize = needsOad ? 255 : 27;
 ble.numOfAdvSets = 1;
 // Gap Advertising Flags
 ble.advSet1.advData1.GAP_ADTYPE_FLAGS = true;
@@ -181,8 +181,9 @@ var NVS = scripting.addModule("/ti/drivers/NVS");
 if (needsNvs)
 {
     var nvs = NVS.addInstance();
-    /* Main uses a fresh six-page store below both prior NV layouts. */
-    nvs.internalFlash.regionBase = 0x73000;
+    /* Main uses six flash pages below legacy stores; OAD shifts it to 0x76000
+     * so Primary (0x06000..0x3DFFF) and Secondary (0x3E000..0x75FFF) fit equal 0x38000 banks. */
+    nvs.internalFlash.regionBase = needsOad ? 0x76000 : 0x73000;
     nvs.internalFlash.regionSize = 0x3000;
     nvs.$name = "CONFIG_NVSINTERNAL";
 }
@@ -258,6 +259,14 @@ if(needsOad && !(lpName.match(/CC27\d\d/)))
     {
         ble.enableOad = true;
         ble.oadMethod = oadMethod;
+        if (oadMethod == "DUAL_IMAGE")
+        {
+            ble.dualImageAppHdrAddr  = 0x6000;
+            ble.dualImageAppSlotBase = 0x3E000;
+            ble.dualImageAppSlotSize = 0x38000;
+            ble.mcubootSignVersion1  = "0.6.11";
+            ble.mcubootSignVersion2  = "0.6.13";
+        }
     }
 }
 

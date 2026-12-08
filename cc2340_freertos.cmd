@@ -55,11 +55,6 @@
 #define NVS_SIZE                ti_utils_build_GenMap_NVS_CONFIG_NVSINTERNAL_SIZE
 #endif
 
-/* Preserve the former production and compact NV stores above this region. */
-#if !defined(NVS_BASE) || (NVS_BASE != 0x73000) || (NVS_SIZE != 6 * 0x800)
-#error Unexpected 14S-Traker-Main NV geometry
-#endif
-
 #if defined(ti_utils_build_GenMap_MS_OAD)
 #define MS_OAD                  ti_utils_build_GenMap_MS_OAD
 #endif
@@ -82,6 +77,17 @@
 
 #if defined(ti_utils_build_GenMap_APP_HDR_ADDR)
 #define APP_HDR_ADDR            ti_utils_build_GenMap_APP_HDR_ADDR
+#endif
+
+/* Preserve the former production and compact NV stores above this region. */
+#if defined(OAD_DUAL_IMAGE)
+#if !defined(NVS_BASE) || (NVS_BASE != 0x76000) || (NVS_SIZE != 6 * 0x800)
+#error Unexpected 14S-Traker-Main OAD NV geometry
+#endif
+#else
+#if !defined(NVS_BASE) || (NVS_BASE != 0x73000) || (NVS_SIZE != 6 * 0x800)
+#error Unexpected 14S-Traker-Main NV geometry
+#endif
 #endif
 
 #if defined(ti_utils_build_GenMap_FLASH0_BASE) && \

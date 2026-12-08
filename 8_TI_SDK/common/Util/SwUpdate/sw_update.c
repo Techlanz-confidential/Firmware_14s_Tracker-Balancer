@@ -1,0 +1,436 @@
+/******************************************************************************
+
+@file  sw_update.c
+
+ @brief ///////////
+
+Group: WCS, BTS
+Target Device: cc23xx
+
+******************************************************************************
+
+ Copyright (c) 2022-2026, Texas Instruments Incorporated
+ All rights reserved.
+
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions
+ are met:
+
+ *  Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+ *  Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+
+ *  Neither the name of Texas Instruments Incorporated nor the names of
+    its contributors may be used to endorse or promote products derived
+    from this software without specific prior written permission.
+
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+ THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+ CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+ EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+ PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
+ OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+ WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+ OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
+ EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+******************************************************************************
+
+
+*****************************************************************************/
+
+/*********************************************************************
+ * INCLUDES
+ */
+#include <string.h>
+
+#include "ti/ble/stack_util/comdef.h"
+#include "ti/ble/stack_util/comdef.h"
+#include "ti/ble/stack_util/icall/app/icall.h"
+#include "ti/ble/app_util/sw_update/sw_update.h"
+#include "bootutil/image.h"
+#include "flash_interface.h"
+
+/*********************************************************************
+ * MACROS
+ */
+
+#define SW_UPDATE_FLASH_PAGE(x,Ext)  Ext==0? FLASH_PAGE(x) :  EXT_FLASH_PAGE(x)
+
+/*********************************************************************
+ * LOCAL VARIABLES
+ */
+
+/*!
+ * This struct contains all the global information that the module needs
+ */
+typedef struct
+{
+    struct image_header primaryHdr;           //!< Store the existing Image Header inside flash
+    struct image_header candidateImageHeader; //!< Store the candidate Image Header
+    uint16              pageSize;             //!< Flash page size
+    uint16              pageMask;             //!< Flash page mask
+} swUpdateModuleGlobalData_t;
+
+static swUpdateModuleGlobalData_t* pSwUpdateModuleGlobalData;
+
+#define HDR_OFFSET 0X0
+#define FLASH_OPEN 1
+
+//temporal solution until offchip OAD dosen't need padding.
+#define INT_FLASH_SIZE (INTFLASH_PAGE_SIZE*MAX_ONCHIP_FLASH_PAGES)
+#define MCUBOOT_SIZE 0x6000
+#define NVS_SIZE 0x4000
+#define OFFCHIP_SLOT_SIZE (INT_FLASH_SIZE - MCUBOOT_SIZE - NVS_SIZE)
+//end of temporal
+
+/*********************************************************************
+ * LOCAL FUNCTIONS - Prototypes
+ */
+
+
+/*********************************************************************
+ * PUBLIC FUNCTIONS
+ */
+
+/*********************************************************************
+ * @fn      SwUpdate_Open
+ *
+ * @brief   Open software update module include init
+ *          global variable
+ *
+ * @param   source - From which source for example OAD
+ *
+ * @return  SUCCESS or INVALIDPARAMETER
+ */
+Status_t SwUpdate_Open(swUpdateSource_e source)
+{
+    Status_t status = SUCCESS;
+
+    if(NULL == pSwUpdateModuleGlobalData)
+    {
+        pSwUpdateModuleGlobalData = (swUpdateModuleGlobalData_t *)ICall_malloc(sizeof(swUpdateModuleGlobalData_t));
+        if(NULL == pSwUpdateModuleGlobalData)
+        {
+           return(FAILURE);
+        }
+    }
+
+    // This variable controls whether the OAD module uses internal or external flash memory
+    pSwUpdateModuleGlobalData->pageSize = hasExternalFlash()?EFL_PAGE_SIZE:INTFLASH_PAGE_SIZE;
+    pSwUpdateModuleGlobalData->pageMask = hasExternalFlash()?(~EXTFLASH_PAGE_MASK):(~INTFLASH_PAGE_MASK);
+
+    status = flash_open();
+    if(status != FLASH_OPEN)
+    {
+       return(NV_OPER_FAILED);
+    }
+
+    status = readFlash(HDR_OFFSET, (uint8_t *)&(pSwUpdateModuleGlobalData->primaryHdr),sizeof(pSwUpdateModuleGlobalData->primaryHdr));
+
+    return (status);
+}
+
+/*********************************************************************
+ * @fn      SwUpdate_Close
+ *
+ * @brief   Close software update module and free memory if allocated
+ *
+ */
+void SwUpdate_Close(void)
+{
+    flash_close();
+}
+
+/*********************************************************************
+ * @fn      SwUpdate_CheckImageHeader
+ *
+ * @brief   This function check if header is valid and return image size
+ *
+ * @param   image header
+ *
+ * @return  Image_len or INVALID_HEADER
+ */
+int SwUpdate_CheckImageHeader(uint8 *imageHeader)
+{
+    struct image_header *testHeader = (struct image_header *)(imageHeader);
+    uint32 candidateImageLength;
+
+    if (IMAGE_MAGIC != testHeader->ih_magic)
+    {
+        return(INVALID_HEADER);
+    }
+    pSwUpdateModuleGlobalData->candidateImageHeader = *testHeader;
+
+    if(hasExternalFlash())//temporal solution until offchip OAD dosen't need padding.
+    {
+
+        candidateImageLength = OFFCHIP_SLOT_SIZE;
+    }
+    else
+    {
+        uint32 minLen = (uint32)testHeader->ih_hdr_size +
+                        testHeader->ih_img_size +
+                        testHeader->ih_protect_tlv_size;
+        uint32 maxSlot = 0x38000u;
+
+        /* Use exact host-packed total size in _pad1 when valid; otherwise leave
+         * headroom for the unprotected SHA256/ECDSA TLVs after ih_img_size. */
+        if ((testHeader->_pad1 >= minLen) && (testHeader->_pad1 <= maxSlot))
+        {
+            candidateImageLength = testHeader->_pad1;
+        }
+        else
+        {
+            candidateImageLength = minLen + 512u;
+            if (candidateImageLength > (maxSlot - 0x40u))
+            {
+                candidateImageLength = maxSlot - 0x40u;
+            }
+        }
+    }
+
+    return (candidateImageLength);
+}
+
+/*********************************************************************
+ * @fn      SwUpdate_RevokeImage
+ *
+ * @brief   This function receives an image slot as input
+ *          and performs an invalidation for the header of that
+ *          slot by changing the image version to 0.
+ *
+ * @param   imageSlot - For which slot to perform the operation
+ *
+ * @return  FLASH_SUCCESS or INVALIDPARAMETER
+ */
+Status_t SwUpdate_RevokeImage(uint8 imageSlot)
+{
+    Status_t status = FLASH_SUCCESS;
+    struct image_header emptyHeader = {0};
+
+    status = flash_open();
+
+    if(INT_PRIMARY_SLOT == imageSlot)
+    {
+        writeFlash(HDR_OFFSET, (uint8_t *)&(emptyHeader),sizeof(pSwUpdateModuleGlobalData->primaryHdr));
+    }
+    flash_close();
+
+    return (status);
+}
+
+/*********************************************************************
+ * @fn      SwUpdate_RevokeSecondaryImage
+ *
+ * @brief   This function invalidates the header of the secondary
+ *          image slot.
+ *
+ * @return  FLASH_SUCCESS or FLASH_FAILURE
+ */
+Status_t SwUpdate_RevokeSecondaryImage()
+{
+    Status_t status = FLASH_FAILURE;
+
+    if (flash_open() == true)
+    {
+        status = eraseFlashPg(0);
+        flash_close();
+    }
+
+    return (status);
+}
+
+/*********************************************************************
+ * @fn      SwUpdate_IsVersionGreater
+ *
+ * @brief   Check if one version is greater than another version.
+ *          Comparison order: major > minor > revision > build_num
+ *
+ * @param   pImg1   - Input image version 1
+ * @param   pImg2   - Input image version 2
+ *
+ * @return  true if pImg1 > pImg2, false otherwise
+ */
+bool SwUpdate_IsVersionGreater(const struct image_version *pImg1, const struct image_version *pImg2)
+{
+    // Compare major version
+    if (pImg1->iv_major > pImg2->iv_major)
+    {
+        return true;
+    }
+    if (pImg1->iv_major < pImg2->iv_major)
+    {
+        return false;
+    }
+
+    // Major versions equal, compare minor version
+    if (pImg1->iv_minor > pImg2->iv_minor)
+    {
+        return true;
+    }
+    if (pImg1->iv_minor < pImg2->iv_minor)
+    {
+        return false;
+    }
+
+    // Minor versions equal, compare revision
+    if (pImg1->iv_revision > pImg2->iv_revision)
+    {
+        return true;
+    }
+    if (pImg1->iv_revision < pImg2->iv_revision)
+    {
+        return false;
+    }
+
+    // Revisions equal, compare build number
+    if (pImg1->iv_build_num > pImg2->iv_build_num)
+    {
+        return true;
+    }
+
+    // Image 2 version is not greater (equal or less)
+    return false;
+}
+
+/*********************************************************************
+ * @fn      SwUpdate_GetSWVersion
+ *
+ * @brief   This function extract sw version of MCU header from
+ *          a given address
+ *
+ * @param   hdrAdrr - Header address
+ *
+ * @return  Image version struct
+ */
+uint32* SwUpdate_GetSWVersion(uint32 hdrAdrr)
+{
+    struct image_header * img_hdr = (struct image_header*)hdrAdrr;
+
+    return ((uint32 *)&(img_hdr->ih_ver));
+}
+
+/*********************************************************************
+ * @fn      SwUpdate_EraseImageSlot
+ *
+ * @brief   This function erase flash by image slot
+ *
+ * @param   imageSlot
+ *
+ * @return  SUCCESS or INVALIDPARAMETER
+ *
+ */
+Status_t SwUpdate_EraseImageSlot(uint8 imageSlot)
+{
+    uint8 status = FLASH_SUCCESS;
+
+    (void)imageSlot;
+    uint32 minLen = (uint32)pSwUpdateModuleGlobalData->candidateImageHeader.ih_hdr_size +
+                    pSwUpdateModuleGlobalData->candidateImageHeader.ih_img_size +
+                    pSwUpdateModuleGlobalData->candidateImageHeader.ih_protect_tlv_size;
+    uint32 imgLen = (pSwUpdateModuleGlobalData->candidateImageHeader._pad1 >= minLen)
+                    ? pSwUpdateModuleGlobalData->candidateImageHeader._pad1
+                    : (minLen + 512u);
+    uint16 imgStartPage = 0;
+    uint16 numFlashPages = imgLen / (pSwUpdateModuleGlobalData->pageSize);
+    uint16 trailerPage = (uint16)((0x38000u / pSwUpdateModuleGlobalData->pageSize) - 1u);
+
+    if(0 != (imgLen % (pSwUpdateModuleGlobalData->pageSize)))
+    {
+        numFlashPages += 1;
+    }
+
+    // Erase the image pages plus any stale trailer in the last page of the slot
+    for(uint16 page = imgStartPage; page < (imgStartPage + numFlashPages); ++page)
+    {
+        status = eraseFlashPg((uint8)page);
+        if(FLASH_SUCCESS != status)
+        {
+            return (FLASH_FAILURE);
+        }
+    }
+
+    if ((uint16)(imgStartPage + numFlashPages) <= trailerPage)
+    {
+        status = eraseFlashPg((uint8)trailerPage);
+        if (FLASH_SUCCESS != status)
+        {
+            status = FLASH_FAILURE;
+        }
+    }
+
+    return (status);
+}
+
+/*********************************************************************
+ * @fn      SwUpdate_GetCandidateImageHeader
+ *
+ * @brief   Return a pointer to the candidate image header stored during
+ *          SwUpdate_CheckImageHeader(). Valid only after a successful call
+ *          to SwUpdate_CheckImageHeader().
+ *
+ * @return  Pointer to the stored candidate image header, or NULL if the
+ *          module has not been opened yet.
+ */
+const struct image_header *SwUpdate_GetCandidateImageHeader(void)
+{
+    if (NULL == pSwUpdateModuleGlobalData)
+    {
+        return (NULL);
+    }
+    return (&pSwUpdateModuleGlobalData->candidateImageHeader);
+}
+
+/*********************************************************************
+ * @fn      SwUpdate_WriteBlock
+ *
+ * @brief   Write image to flash block by block
+ *
+ * @param   blkStartAddr - Address to write new block
+ *          len - Block length, we assume that len can't be longer
+ *                than 1 page
+ *          pValue - Block data
+ *
+ * @return  SUCCESS or INVALIDPARAMETER
+ *
+ */
+Status_t SwUpdate_WriteBlock(uint32 blkStartAddr, uint16 len, uint8 *pValue)
+{
+    uint8 status = FLASH_SUCCESS;
+    uint8 page = 0xFF;
+    uint32 offset = 0;
+    uint8 candidatePageToDelete = 0xFF;
+
+    page = SW_UPDATE_FLASH_PAGE(blkStartAddr,hasExternalFlash());
+    offset = blkStartAddr & (pSwUpdateModuleGlobalData->pageMask);
+    if(offset == 0)
+    {
+        candidatePageToDelete = page;
+    }
+    if(offset+len>(pSwUpdateModuleGlobalData->pageSize))
+    {
+        candidatePageToDelete = page+1;
+    }
+    if(0xFF != candidatePageToDelete)
+    {
+        status = eraseFlashPg(candidatePageToDelete);
+        if(FLASH_SUCCESS != status)
+        {
+            return (FLASH_FAILURE);
+        }
+    }
+    // Write a block to Flash.
+    status = writeFlashPg(page,offset,pValue,len);
+    if(FLASH_SUCCESS != status)
+    {
+        return (FLASH_FAILURE);
+    }
+
+    return (status);
+}

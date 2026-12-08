@@ -58,6 +58,7 @@ extern void AssertHandler(uint8_t assertCause, uint8_t assertSubcause);
 #include "1_Init/bms_scheduler.h"
 #include "2_AFE_Layer/bms_core.h"
 #include "3_BLE/bms_telemetry.h"
+#include "3_BLE/Profiles/app_oad.h"
 #include "4_Models/bms/bms_models.h"
 #include "5_Storage/bms_config.h"
 #include "5_Storage/bms_fault_log.h"
@@ -147,6 +148,7 @@ static void App_TaskUsageAndClock(uint32_t u32NowMs)
 {
     (void)u32NowMs;
     BmsUsage_Update(RTCGet48BitTime8Us(), BmsModels_TotalCycles());
+    OAD_ProcessBootConfirmation();
 }
 
 /**
@@ -214,6 +216,10 @@ static void App_InitBleServices(const BmsThresholds *pstThresholds, BmsThreshold
     {
         BmsRecovery_Request(BMS_RECOVERY_STARTUP, APP_START_CONNECTION, (uint8_t)eStatus);
     }
+
+#ifdef OAD_CFG
+    (void)OAD_Start();
+#endif
 }
 
 /**

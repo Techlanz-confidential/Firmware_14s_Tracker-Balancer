@@ -657,8 +657,10 @@ class Dashboard:
         except Exception as exc:
             self.note(f"Configuration read failed: {exc}")
             return
-        self.board.set("Firmware", f"{info.firmware} · protocol {info.protocol}",
-                       "text" if info.protocol == p.PROTOCOL else "warn")
+        fw_text = f"{info.firmware} · protocol {info.protocol}"
+        fw_tone = "text" if info.protocol == p.PROTOCOL else "warn"
+        self.board.set("Firmware", fw_text, fw_tone)
+        self.live.board.set("Firmware", fw_text, fw_tone)
         self.log_event("device_info", asdict(info))
         self.device_info = info
         number = "not read yet" if info.device_number == 0 else f"BQ{info.device_number:04X}"

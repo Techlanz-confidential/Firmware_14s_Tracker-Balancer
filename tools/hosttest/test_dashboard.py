@@ -258,6 +258,7 @@ def test_dashboard_view():
         view.pump()
         assert view.connected and link.sent[0] == bytes((0x17, 0, 0, 0))
         assert bytes((0x14, 0, 0, 0)) in link.sent
+        assert view.live.board.get("Firmware") == "0.4.0 · protocol 2"
         assert view.live.board.get("Board clock") == "not synchronized"
         assert str(view.live.read_clock_button.cget("state")) == "normal"
         assert view.board.get("Settings on the AFE") == "applied, verified"
