@@ -28,4 +28,10 @@
 #define BMS_PASSIVE_BALANCER_ENABLED (1)
 #endif
 
+/* Standby levelling (passive bleed while the chart is in Standby). 0: never bleeds in
+ * Standby and never holds the chart there; Storage draining is unaffected. */
+#ifndef BMS_STANDBY_LEVELLING_ENABLED
+#define BMS_STANDBY_LEVELLING_ENABLED (0)
+#endif
+
 #endif /* BMS_FEATURES_H */
