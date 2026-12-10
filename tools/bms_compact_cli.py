@@ -287,8 +287,8 @@ async def main():
             await send_command(bytes([0x1D, 1, 0, 0]))
             print("Find my battery: REG2 on and buzzer for 10 s.", flush=True)
         if args.set or args.defaults:
-            print("Staged. The board applies it in Configuration confirmation (Standby only, about 3 s); "
-                  "stay connected and watch the thresholds frame.", flush=True)
+            print("Staged. Hold SW1 for 3 s within 12 s (production firmware; other builds save by themselves "
+                  "about 1 s later). Standby only; stay connected and watch the thresholds frame.", flush=True)
         start = time.monotonic()
         while client.is_connected and (args.seconds == 0 or time.monotonic() - start < args.seconds):
             await asyncio.sleep(1)
