@@ -294,7 +294,8 @@ class ConfigPanel(ttk.Frame):
     def _wait_confirm(self, status):
         self.status = status
         if status.state == 2:
-            self.note.set(f"Waiting for Configuration confirmation (Standby only). {status.seconds_left} s remaining.")
+            self.note.set(f"Hold SW1 for 3 s now (production firmware). Waiting for Configuration confirmation "
+                          f"(Standby only): {status.seconds_left} s remaining.")
             self.poll = self.after(400, self._poll_status)
         else:
             self.read(False, f"Board result: {p.CFG_RESULTS.get(status.result, 'unknown')}. Live values read back.")
