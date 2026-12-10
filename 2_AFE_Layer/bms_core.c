@@ -997,8 +997,9 @@ static void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstSample, uint32_t u3
 
     BmsCore_bStorageBleed = false;
 
-    /* Outside Storage: only awake in chart Standby, and only when every safety gate passes. */
-    if ((bSafe == false) || (BmsAfe_LowPower() == true) ||
+    /* Outside Storage: only awake in chart Standby, only when Standby levelling is built in,
+     * and only when every safety gate passes. */
+    if ((BMS_STANDBY_LEVELLING_ENABLED == 0) || (bSafe == false) || (BmsAfe_LowPower() == true) ||
         (pstSample->model.batteryState != BMS_CORE_CHART_STANDBY))
     {
         BmsCore_StopBalance();
