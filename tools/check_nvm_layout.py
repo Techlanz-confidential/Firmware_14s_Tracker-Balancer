@@ -99,6 +99,13 @@ def main():
     if reservations != [(nv_base, 0, COUNT * PAGE)]:
         raise ValueError(f"unexpected ELF NV reservation {reservations}")
 
+    flash_h = (ROOT / "5_Storage/bms_flash.h").read_text()
+    log_base, log_pages = (int(re.search(rf"^#define BMS_FLASH_LOG_{name}\s+\((0x[0-9a-fA-F]+|\d+)u\)", flash_h, re.M)[1], 0)
+                           for name in ("BASE", "PAGES"))
+    log_end = log_base + log_pages * PAGE
+    if log_base % PAGE or log_base < nv_base + COUNT * PAGE or log_end > FLASH_END:
+        raise ValueError(f"fault-log region {log_base:#x}..{log_end:#x} overlaps NV or leaves the flash")
+
     installed = check_image((build / "basic_ble.hex").read_text().splitlines(), flash_start, nv_base)
     if not args.objcopy:
         makefile = (build / "makefile").read_text()
@@ -116,7 +123,8 @@ def main():
     for index in range(COUNT):
         lo = nv_base + index * PAGE
         print(f"NV page {index}: 0x{lo:05X}..0x{lo+PAGE-1:05X}")
-    print("HEX contains no data in Main or either previous NV region.")
+    print(f"Fault log: 0x{log_base:05X}..0x{log_end - 1:05X} ({log_pages} pages, outside NVOCMP and both OAD slots)")
+    print("HEX contains no data in Main, either previous NV region or the fault log.")
 
 
 if __name__ == "__main__":
