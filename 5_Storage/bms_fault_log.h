@@ -1,18 +1,32 @@
 /**
  * @file  bms_fault_log.h
- * @brief Fault log in NV: one record per fault occurrence, BLE task only.
+ * @brief Fault log: one 80-byte record per fault, with every cell and thermistor
+ *        as they were when the fault rose (BLE task only).
  *
- * Storage: 100 CRC-protected 48-byte records in NVOCMP application subitems.
- * Existing 32- and 44-slot BLE customer records remain readable by sequence.
+ * Storage: a ring of BMS_FAULT_LOG_DEPTH (125) slots in its own five flash pages
+ * (bms_flash.h), 25 records per page. The oldest page is erased only when the ring
+ * comes round, so at least BMS_FAULT_LOG_MIN_KEPT (100) records are always kept.
+ * Records are read in place from flash (no RAM copy).
  *
- * Startup suppression: fault edges during the first BMS_FAULT_LOG_STARTUP_DELAY_S
- * (60 s) after boot are ignored so debugger/bench connection transients are not
- * recorded. Hardware and DIO23 charge protection remain active independently.
+ * State machine (BmsFaultLog_Step, every scheduler tick):
+ *   STARTUP    first 60 s after boot: fault edges are ignored (bench/debugger
+ *              transients); protection stays active independently.
+ *   IDLE       nothing pending. A fault edge captures the snapshot (cells, NTCs,
+ *              current, AFE status) into RAM -> WAIT_CLOCK.
+ *   WAIT_CLOCK the board clock is not set yet: nothing is written without a real
+ *              time. Later edges merge into the snapshot (newFaults ORed, merged++).
+ *              Lost on reset before the clock is set.
+ *   WAIT_SLOT  the clock is set: the record is written, stamped with the time the
+ *              fault rose (clock minus time since capture), once a write token is
+ *              free, writes are 10 s apart and no BLE read-out is in progress.
+ *              -> IDLE when written and verified; stays here after a failed write.
  *
- * Flash wear is bounded: a token bucket allows BMS_FAULT_LOG_BURST records,
- * then one per BMS_FAULT_LOG_REFILL_S, and records are at least
- * BMS_FAULT_LOG_SPACING_S apart. Faults that rise after startup meanwhile are
- * merged into the next record (newFaults is a mask, merged counts folded batches).
+ * Flash wear: a token bucket allows BMS_FAULT_LOG_BURST records, then one per
+ * BMS_FAULT_LOG_REFILL_S; a page is erased once per 25 records.
+ *
+ * Upgrade: records of firmware up to 0.6.31 (48-byte, NVOCMP) are copied once into
+ * the ring, oldest first, as format-1 records (the old record verbatim), so they
+ * stay readable. They are left in NVOCMP untouched.
  */
 #ifndef BMS_FAULT_LOG_H
 #define BMS_FAULT_LOG_H
@@ -28,14 +42,17 @@ extern "C"
 {
 #endif
 
-/** @brief Number of persistent fault-log ring slots in NVOCMP. */
-#define BMS_FAULT_LOG_DEPTH           (100u)
+/** @brief Ring slots (5 pages x 25 records). Ages 0 .. DEPTH - 1. */
+#define BMS_FAULT_LOG_DEPTH           (125u)
 
-/** @brief Legacy ring depth up to firmware 0.6.1 (slot = seq % 32). */
-#define BMS_FAULT_LOG_LEGACY_DEPTH    (32u)
+/** @brief Records always kept after the oldest page is erased (4 pages x 25). */
+#define BMS_FAULT_LOG_MIN_KEPT        (100u)
 
-/** @brief Fault-log record format version. */
-#define BMS_FAULT_LOG_VERSION         (1u)
+/** @brief Record format: the 48-byte record of firmware up to 0.6.31, verbatim. */
+#define BMS_FAULT_LOG_FORMAT_V1       (1u)
+
+/** @brief Record format: full snapshot (this firmware). */
+#define BMS_FAULT_LOG_FORMAT_FULL     (2u)
 
 /** @brief Maximum accumulated write tokens in the wear-limiting bucket. */
 #define BMS_FAULT_LOG_BURST           (8u)
@@ -46,114 +63,142 @@ extern "C"
 /** @brief Token refill interval in seconds. */
 #define BMS_FAULT_LOG_REFILL_S        (600u)
 
-/** @brief Minimum spacing between consecutive NVM fault-log writes in seconds. */
+/** @brief Minimum spacing between consecutive fault-log writes in seconds. */
 #define BMS_FAULT_LOG_SPACING_S       (10u)
 
 /** @brief Startup fault-log suppression window in seconds (protection stays active). */
 #define BMS_FAULT_LOG_STARTUP_DELAY_S (60u)
 
-/** @brief Summary status bit: at least one slot failed to read at startup. */
+/** @brief Summary status bit: an old (NVOCMP) record could not be read at startup. */
 #define BMS_FAULT_LOG_ST_READ_ERROR   (1u << 0)
 
-/** @brief Summary status bit: the most recent NVM write or read-back failed. */
+/** @brief Summary status bit: the most recent erase, write or read-back failed. */
 #define BMS_FAULT_LOG_ST_WRITE_ERROR  (1u << 1)
 
-/** @brief One persistent fault-log record (48 bytes, little endian, no padding). */
+/** @brief Summary status bit: a fault is captured and waits for the board clock. */
+#define BMS_FAULT_LOG_ST_WAIT_CLOCK   (1u << 2)
+
+/** @brief cellMv value of a VC channel that is not a cell. */
+#define BMS_FAULT_LOG_NO_CELL         (0xFFFFu)
+
+/** @brief currentCa value when the current was not measured. */
+#define BMS_FAULT_LOG_NO_CURRENT      (INT16_MIN)
+
+/** @brief format bits 3..0 of a FORMAT_FULL record. */
+#define BMS_FAULT_LOG_F_MEASURED      (1u << 0) /**< cells, stack, AFE fields valid  */
+#define BMS_FAULT_LOG_F_REG2_SHIFT    (1u)      /**< bits 2..1: REG2 live state      */
+#define BMS_FAULT_LOG_F_NTC           (1u << 3) /**< ntcDc valid                     */
+
+/** @brief One fault-log record (80 bytes, little endian, no padding, 5 x 16 on BLE). */
 typedef struct
 {
-    uint32_t seq;           /**<  0 Monotonic sequence 1.., never 0 in valid record. */
-    uint32_t epoch;         /**<  4 Unix seconds, 0 if clock unsynchronized.        */
-    uint32_t uptimeS;       /**<  8 Seconds since boot.                             */
-    uint32_t newFaults;     /**< 12 Fault bits that rose (merged batches ORed).     */
-    uint32_t activeFaults;  /**< 16 AFE fault map at capture.                       */
-    uint16_t batteryStatus; /**< 20 BQ76952 Battery Status word.                    */
-    uint16_t alarmStatus;   /**< 22 BQ76952 Alarm Status word.                      */
-    uint16_t minCellMv;     /**< 24 Lowest populated cell mV (0 if unmeasured).     */
-    uint16_t maxCellMv;     /**< 26 Highest populated cell mV.                      */
-    uint16_t stack10mV;     /**< 28 Stack voltage in 10 mV units.                   */
-    int16_t  dieTempDc;     /**< 30 AFE internal die temperature in 0.1 degC.       */
-    int16_t  minNtcDc;      /**< 32 Coldest measured thermistor in 0.1 degC.        */
-    int16_t  maxNtcDc;      /**< 34 Hottest measured thermistor in 0.1 degC.        */
-    uint8_t  safety[3];     /**< 36 Safety Status A, B, C.                          */
-    uint8_t  afeState;      /**< 39 BmsAfe_State.                                   */
-    uint8_t  lastError;     /**< 40 BmsAfe_Error.                                   */
-    uint8_t  periphFaults;  /**< 41 Peripheral fault byte (telemetry 0xAA[15]).     */
-    uint8_t  busRecoveries; /**< 42 I2C driver reopen count.                        */
-    uint8_t  merged;        /**< 43 Extra fault batches folded into this record.    */
-    uint8_t  version;       /**< 44 BMS_FAULT_LOG_VERSION.                          */
-    uint8_t  flags;         /**< 45 bit0 measured, bits 2..1 REG2 live state.       */
-    uint16_t crc;           /**< 46 CRC16-CCITT over bytes 0..45.                   */
+    uint32_t seq;           /**<  0 Sequence 1.., never 0 or 0xFFFFFFFF in a valid record. */
+    uint32_t epoch;         /**<  4 Unix seconds when the fault rose (never 0 in FULL).   */
+    uint32_t newFaults;     /**<  8 Fault bits that rose (merged batches ORed).            */
+    uint32_t activeFaults;  /**< 12 AFE fault map at capture.                              */
+    uint16_t cellMv[BMS_AFE_CHANNELS]; /**< 16 VC1..VC16 mV, BMS_FAULT_LOG_NO_CELL if no cell. */
+    int16_t  ntcDc[6];      /**< 48 TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG, 0.1 degC.       */
+    int16_t  currentCa;     /**< 60 Pack current, 10 mA (+ charging), NO_CURRENT unknown.  */
+    uint16_t stack10mV;     /**< 62 Stack voltage, 10 mV.                                  */
+    uint16_t batteryStatus; /**< 64 BQ76952 Battery Status.                                */
+    uint16_t alarmStatus;   /**< 66 BQ76952 Alarm Status.                                  */
+    int16_t  dieTempDc;     /**< 68 AFE die temperature, 0.1 degC.                         */
+    uint8_t  safety[3];     /**< 70 Safety Status A, B, C.                                 */
+    uint8_t  afeState;      /**< 73 BmsAfe_State.                                          */
+    uint8_t  lastError;     /**< 74 BmsAfe_Error.                                          */
+    uint8_t  periphFaults;  /**< 75 Peripheral fault byte (telemetry 0xAA[15]).            */
+    uint8_t  merged;        /**< 76 Extra fault batches folded into this record.           */
+    uint8_t  format;        /**< 77 bits 7..4 BMS_FAULT_LOG_FORMAT_*, 3..0 F_* flags.      */
+    uint16_t crc;           /**< 78 CRC16-CCITT over bytes 0..77.                          */
 } BmsFaultLog_Record;
 
-/** @brief Fault-log runtime counters and wear-bucket status. */
+/** @brief Record of firmware up to 0.6.31 (48 bytes); a FORMAT_V1 record holds one
+ *         verbatim in its first 48 bytes (bytes 48..76 are 0xFF). */
 typedef struct
 {
-    uint32_t lastSeq;       /**< Newest persisted record sequence (0 if empty).     */
-    uint32_t pendingFaults; /**< Fault bits waiting for the next allowed NV write.  */
-    uint16_t writeFailures; /**< Saturating NV write/verify failure count.          */
-    uint16_t mergedTotal;   /**< Saturating count of merged fault batches.          */
-    uint8_t  stored;        /**< Valid records present in NV (up to DEPTH).         */
-    uint8_t  tokens;        /**< Write tokens currently available.                  */
-    uint8_t  status;        /**< BMS_FAULT_LOG_ST_* status bitmask.                 */
+    uint32_t seq;
+    uint32_t epoch;         /**< 0 if the clock was not set.                         */
+    uint32_t uptimeS;
+    uint32_t newFaults;
+    uint32_t activeFaults;
+    uint16_t batteryStatus;
+    uint16_t alarmStatus;
+    uint16_t minCellMv;
+    uint16_t maxCellMv;
+    uint16_t stack10mV;
+    int16_t  dieTempDc;
+    int16_t  minNtcDc;
+    int16_t  maxNtcDc;
+    uint8_t  safety[3];
+    uint8_t  afeState;
+    uint8_t  lastError;
+    uint8_t  periphFaults;
+    uint8_t  busRecoveries;
+    uint8_t  merged;
+    uint8_t  version;       /**< 1                                                   */
+    uint8_t  flags;
+    uint16_t crc;           /**< CRC16-CCITT over bytes 0..45.                       */
+} BmsFaultLog_V1Record;
+
+/** @brief BmsFaultLog_Step states. */
+typedef enum
+{
+    BMS_FAULT_LOG_STARTUP    = 0,
+    BMS_FAULT_LOG_IDLE       = 1,
+    BMS_FAULT_LOG_WAIT_CLOCK = 2,
+    BMS_FAULT_LOG_WAIT_SLOT  = 3
+} BmsFaultLog_State;
+
+/** @brief Fault-log counters and state. */
+typedef struct
+{
+    uint32_t lastSeq;       /**< Newest stored record sequence (0 if empty).         */
+    uint32_t pendingFaults; /**< Fault bits captured and not written yet.            */
+    uint16_t writeFailures; /**< Saturating erase/write/verify failure count.        */
+    uint16_t mergedTotal;   /**< Saturating count of merged fault batches.           */
+    uint8_t  stored;        /**< Valid records in the ring (up to DEPTH).            */
+    uint8_t  tokens;        /**< Write tokens currently available.                   */
+    uint8_t  status;        /**< BMS_FAULT_LOG_ST_* bits.                            */
+    uint8_t  state;         /**< BmsFaultLog_State.                                  */
 } BmsFaultLog_Summary;
 
 /**
- * @brief Initialize the fault log at boot and arm the 60 s startup suppression window.
+ * @brief Boot: find the newest record, copy old NVOCMP records once, enter STARTUP.
  *
  * @param[in] u32NowS  Current uptime in seconds.
  */
 void BmsFaultLog_Init(uint32_t u32NowS);
 
 /**
- * @brief Record newly risen fault edges unless still inside the 60 s startup window.
+ * @brief Advance the state machine (scheduler tick).
  *
- * @param[in] u32RisenFaults  Bitmask of newly risen fault edges (0 = none).
- * @param[in] u32NowS         Current uptime in seconds.
+ * @param[in] u32Risen    Fault bits that rose since the last step (0 = none).
+ * @param[in] pstReading  AFE snapshot for a capture (NULL: none valid yet; only
+ *                        read when @p u32Risen is not 0).
+ * @param[in] u64Epoch    Board clock, Unix seconds (0 = not set).
+ * @param[in] u32NowS     Uptime in seconds.
+ * @param[in] u8Periph    Peripheral fault byte.
+ * @param[in] bMayWrite   false keeps flash untouched this step (BLE timing).
  */
-void BmsFaultLog_Note(uint32_t u32RisenFaults, uint32_t u32NowS);
+void BmsFaultLog_Step(uint32_t u32Risen, const BmsAfe_Reading *pstReading, uint64_t u64Epoch, uint32_t u32NowS,
+                      uint8_t u8Periph, bool bMayWrite);
 
 /**
- * @brief Check whether a pending fault record may be written to NVM at @p u32NowS.
+ * @brief Record by age from newest (0 = newest), read in place from flash.
  *
- * @param[in] u32NowS  Current uptime in seconds.
+ * Holds the ring (no erase or write) until BmsFaultLog_Release().
  *
- * @return true when startup suppression has elapsed, faults are pending, read buffer
- *         is unheld, a write token is available, and spacing has elapsed.
- */
-bool BmsFaultLog_Due(uint32_t u32NowS);
-
-/**
- * @brief Write the pending fault-log record to NVM and verify by read-back.
- *
- * @param[in] pstReading     Latest AFE snapshot (NULL if no valid sample exists yet).
- * @param[in] u64Epoch       Current Unix epoch seconds (0 if unsynchronized).
- * @param[in] u32NowS        Current uptime in seconds.
- * @param[in] u8PeriphFaults Peripheral fault flags byte.
- *
- * @return true when written and verified intact; false otherwise.
- */
-bool BmsFaultLog_Write(const BmsAfe_Reading *pstReading, uint64_t u64Epoch, uint32_t u32NowS, uint8_t u8PeriphFaults);
-
-/**
- * @brief Read a persisted fault record by age from newest (0 = newest).
- *
- * Holds the shared record buffer against writes until BmsFaultLog_Release().
- *
- * @param[in] u8Age  Record age index (0 .. BMS_FAULT_LOG_DEPTH - 1).
- *
- * @return Pointer to the read record, or NULL if missing/corrupt/out of range.
+ * @return The record, or NULL past the oldest.
  */
 const BmsFaultLog_Record *BmsFaultLog_Read(uint8_t u8Age);
 
 /**
- * @brief Release the shared read buffer after BLE readout completes or disconnects.
+ * @brief Release the hold after a BLE read-out completes or disconnects.
  */
 void BmsFaultLog_Release(void);
 
 /**
- * @brief Copy current fault-log counters and token state without reading flash.
- *
- * @param[out] pstOut  Destination summary structure.
+ * @brief Copy counters and state without touching flash.
  */
 void BmsFaultLog_GetSummary(BmsFaultLog_Summary *pstOut);
 

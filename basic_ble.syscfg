@@ -266,8 +266,8 @@ if(needsOad && !(lpName.match(/CC27\d\d/)))
             ble.dualImageAppHdrAddr  = 0x6000;
             ble.dualImageAppSlotBase = 0x3E000;
             ble.dualImageAppSlotSize = 0x38000;
-            ble.mcubootSignVersion1  = "0.6.30";
-            ble.mcubootSignVersion2  = "0.6.31";
+            ble.mcubootSignVersion1  = "0.6.32";
+            ble.mcubootSignVersion2  = "0.6.33";
         }
     }
 }
