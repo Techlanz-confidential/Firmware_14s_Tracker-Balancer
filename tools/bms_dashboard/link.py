@@ -28,9 +28,9 @@ from bleak.exc import BleakError
 from . import protocol as p
 
 ACK_TIMEOUT_S = 5.0       # the board answers on its next 100 ms tick
-LOG_PART_TIMEOUT_S = 4.0  # three frames after the ACK
+LOG_PART_TIMEOUT_S = 4.0  # five frames after the ACK (three before protocol 9)
 CONNECT_TIMEOUT_S = 20.0
-THRESHOLD_CONFIRM_TIMEOUT_S = 8.0  # firmware drops a staged threshold after 12 s (BMS_CFG_CONFIRM_MS)
+THRESHOLD_CONFIRM_TIMEOUT_S = 13.0  # firmware drops a staged threshold after 12 s (BMS_CFG_CONFIRM_MS)
 
 
 class CommandError(Exception):
@@ -312,8 +312,9 @@ class BmsLink:
                 fmt = "<h" if 7 <= field <= 10 else "<H"
                 payload = bytes((0x11, field)) + struct.pack(fmt, value)
                 self._accepted(await self._send_locked(payload))
-            # The board stages the value and applies it only in Configuration confirmation
-            # (entered from Standby about one second later), so poll the readback until it lands.
+            # The board stages the value and applies it only in Configuration confirmation: after a
+            # 3 s SW1 hold on production firmware, else by itself about 1 s later (Standby only, 12 s
+            # window). Poll the readback until it lands.
             deadline = self._loop.time() + THRESHOLD_CONFIRM_TIMEOUT_S
             while True:
                 _, data = await self._read_pages(client, p.command(p.CMD_READ_THRESHOLDS), 2)
@@ -321,6 +322,7 @@ class BmsLink:
                 if field is None or values.get(p.ALL_THRESHOLD_FIELDS[field]) == value:
                     return values
                 if self._loop.time() >= deadline:
-                    raise CommandError("The board did not apply the threshold (Configuration confirmation "
-                                       "runs only in Standby); the table shows the board values")
+                    raise CommandError("The board did not apply the threshold (hold SW1 for 3 s within 12 s; "
+                                       "Configuration confirmation runs only in Standby); the table shows the "
+                                       "board values")
                 await asyncio.sleep(0.5)

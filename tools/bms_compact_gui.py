@@ -177,7 +177,8 @@ class Monitor:
             await self.send_settings(bytes((0x10, 0, 0, 0)))
             await asyncio.wait_for(self.read_done, 5)
             self.show_value()
-            self.settings_status.set("Settings read back from board.")
+            self.settings_status.set("Staged: hold SW1 for 3 s within 12 s (production firmware), then press Read."
+                                     if save else "Settings read back from board.")
         except (ValueError, struct.error):
             self.settings_status.set("Enter a valid integer for this field.")
         except asyncio.TimeoutError:
