@@ -184,6 +184,15 @@ typedef enum
 #define BMS_AFE_SHUNT_UOHM (110u)
 #endif
 
+/* Six thermistors, in ntcDc order: TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG (schematic
+ * ADC_IN1..6). A reading at or below OPEN is an open circuit (pin pulled to REG18),
+ * at or above SHORT a short to ground; neither is a temperature (same limits as the
+ * dashboard). */
+#define BMS_AFE_NTC_COUNT    (6u)
+#define BMS_AFE_NTC_ALL_MASK (0x3Fu)
+#define BMS_AFE_NTC_OPEN_DC  (-450) /* -45.0 degC */
+#define BMS_AFE_NTC_SHORT_DC (1400) /* 140.0 degC */
+
 /** One finished measurement cycle (published by bms_core.c). */
 typedef struct
 {
