@@ -97,7 +97,8 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 _Static_assert(BMS_TLM_CMD_MAX == 4u + BMS_CFG_WRITE_MAX, "config write fits one command");
 #define BMS_TLM_FRAME_INFO  (0xADu) /* advertising counters after 0x17 */
 #define BMS_TLM_FRAME_LOG   (0xACu) /* fault log record part             */
-#define BMS_TLM_LOG_PARTS   (3u)    /* 48-byte record, 16 bytes per frame */
+#define BMS_TLM_LOG_PARTS   (5u)    /* 80-byte record, 16 bytes per frame */
+#define BMS_TLM_LOG_PART_ID (0x50u) /* part byte: 0x50 | part (5 parts; protocol 8 sent 0..2 of 3) */
 #define BMS_TLM_LOG_NONE    (0x80u) /* part byte: record missing or damaged */
 #define BMS_TLM_LOG_SUMMARY (0xFFu) /* age: summary in the ACK only */
 _Static_assert(sizeof(BmsFaultLog_Record) == BMS_TLM_LOG_PARTS * 16u, "log record frames");
@@ -816,7 +817,7 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
 
             BmsTlm_StopLog(); /* a newer request replaces a read-out in progress */
 
-            if (cmd[1] != BMS_TLM_LOG_SUMMARY) /* a record: three 0xAC frames follow the ACK */
+            if (cmd[1] != BMS_TLM_LOG_SUMMARY) /* a record: five 0xAC frames follow the ACK */
             {
                 bmsTlm_logAge = cmd[1];
                 bmsTlm_logPart = 0u;
@@ -1200,7 +1201,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
         return;
     }
 
-    /* Priority 4: Transmit 3 x 16 B slices (0xAC) of a requested fault log record. */
+    /* Priority 4: Transmit 5 x 16 B slices (0xAC) of a requested fault log record. */
     if (bmsTlm_logSending == true)
     {
         BmsTlm_BeginFrame(BMS_TLM_FRAME_LOG);
@@ -1213,7 +1214,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
             return;
         }
 
-        bmsTlm_dataValue[3] = bmsTlm_logPart;
+        bmsTlm_dataValue[3] = (uint8_t)(BMS_TLM_LOG_PART_ID | bmsTlm_logPart);
         (void)memcpy(&bmsTlm_dataValue[4], (const uint8_t *)bmsTlm_logRecord + (16u * bmsTlm_logPart), 16u);
         bmsTlm_logPart++;
         if (bmsTlm_logPart >= BMS_TLM_LOG_PARTS)
@@ -1476,19 +1477,20 @@ void BmsTelemetry_SyncPowerMode(uint32_t u32NowMs)
 void BmsTelemetry_ServiceFaultLog(uint32_t u32NowMs)
 {
     uint32_t u32UptimeS = BmsCore_UptimeSeconds();
+    uint32_t u32Risen   = BmsAfe_TakeFaultEdges();
+    bool     bHave      = false;
 
     (void)u32NowMs;
 
-    /* Drain risen AFE fault edges; BmsFaultLog_Note drops edges during the first 60 s. */
-    BmsFaultLog_Note(BmsAfe_TakeFaultEdges(), u32UptimeS);
-
-    /* Write one persisted NV fault record only on slot-0 boundaries when due. */
-    if ((bmsTlm_slot == 0u) && (BmsFaultLog_Due(u32UptimeS) == true))
+    /* Snapshot the pack only when a fault rose: the log captures it as it was then. */
+    if (u32Risen != 0u)
     {
-        bool bHave = BmsCore_GetReading(&BmsTlm_stReading);
-        (void)BmsFaultLog_Write(bHave ? &BmsTlm_stReading : NULL, BmsUsage_Epoch(), u32UptimeS,
-                                (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()));
+        bHave = BmsCore_GetReading(&BmsTlm_stReading);
     }
+
+    /* Fault-log state machine: capture, wait for the board clock, write on slot 0. */
+    BmsFaultLog_Step(u32Risen, bHave ? &BmsTlm_stReading : NULL, BmsUsage_Epoch(), u32UptimeS,
+                     (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()), (bmsTlm_slot == 0u));
 }
 
 /**

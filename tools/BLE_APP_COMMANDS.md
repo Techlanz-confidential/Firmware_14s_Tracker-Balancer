@@ -5,7 +5,7 @@ Config record version 4 on `prod_currsense` / `VWL_Curr_1` (current calibration 
 
 `VWL_Curr_1` (current build) and `VWL_Vtg_1` (voltage build) speak the same protocol. They differ only where noted: threshold fields 12..17 (hardware overcurrent) and current calibration exist on the current build only. Both measure pack current with the AFE's CC3 and send it in `0xA7`, `0xB3`, `0xB4` and the advertising data.
 
-`VWL_Vtg_1` 0.6.30 (production build) is telemetry protocol 8: protocol 7 plus the DIO23 cut-off causes and thermistor open/short/OT/UT masks in `0xB3` bytes 10..14, and all six thermistors measured (`0xAA` mask `0x3F`).
+`VWL_Vtg_1` 0.6.30 (production build) is telemetry protocol 8: protocol 7 plus the DIO23 cut-off causes and thermistor open/short/OT/UT masks in `0xB3` bytes 10..14, and all six thermistors measured (`0xAA` mask `0x3F`). 0.6.32 is protocol 9: fault log records of 80 bytes with every cell and thermistor, written only once the board clock is set (section 7).
 
 **Settings change only in Standby.** On both builds, threshold writes (`0x11`, `0x12`), configuration writes (`0x19`) and the configuration submit (`1A 01`) are refused with ACK result 7 unless the battery is in Standby (battery state 0, not in Storage). An accepted change is staged and waits for confirmation on the pack:
 
@@ -74,7 +74,7 @@ Result codes:
 | 0x13 | `13` + 8-byte Unix seconds | Set the board clock (UTC) | ACK, data [4..11] = clock as uint64 |
 | 0x14 | `14 00 00 00` | Read the board clock | ACK, data [4..11] = clock as uint64 (0 = never set) |
 | 0x15 | `15 01 00 00` on, `15 00 00 00` off | SOC display / REG2 power on or off | ACK |
-| 0x16 | `16 age 00 00` | Read one fault log record (age 0 = newest .. 99), or `16 FF 00 00` for the summary only | ACK (summary), then 3 frames `0xAC` |
+| 0x16 | `16 age 00 00` | Read one fault log record (age 0 = newest .. 124; .. 99 before 0.6.32), or `16 FF 00 00` for the summary only | ACK (summary), then 5 frames `0xAC` (3 before protocol 9) |
 | 0x17 | `17 00 00 00` | Device info (firmware version, cell map, CRCs) | ACK with info, then frame `0xAD` |
 | 0x18 | `18 00 00 00` live, `18 01 00 00` staged, `18 FF 00 00` status only | Read the configuration record | ACK with status, then 10 frames `0xAE` (none for `FF`) |
 | 0x19 | `19 field index len data...` | Stage one configuration field | ACK |
@@ -104,11 +104,11 @@ Result codes:
 |---|---|---|
 | 4 | 4 | newest record sequence number |
 | 8 | 1 | records stored |
-| 9 | 1 | log depth (100) |
+| 9 | 1 | log depth (125 slots from 0.6.32, at least 100 kept; 100 before) |
 | 10 | 2 | write failures |
 | 12 | 2 | merged events |
 | 14 | 1 | write tokens |
-| 15 | 1 | status (bit0 slot unreadable at boot, bit1 last write failed) |
+| 15 | 1 | status (bit0 an old record was unreadable at boot, bit1 last write failed, bit2 a fault waits for the board clock) |
 | 16 | 4 | fault bits waiting to be logged |
 
 ### ACK data for 0x18 (configuration status)
@@ -434,16 +434,47 @@ If the same two numbers as the stored calibration are sent, nothing changes. To 
 
 ## 7. Fault log (command 0x16)
 
+**How it works (firmware 0.6.32, protocol 9).** When a fault rises (any new bit in the section 4 fault table), the board takes a snapshot of the pack at that moment: every cell voltage, all six thermistors, the pack current, stack voltage and the AFE status. It writes that snapshot as one 80-byte record, but **only once the board clock is set** (command `0x13`). Until then the record waits in RAM (summary status bit2) and further faults are merged into it. A reset before the clock is set loses it. The record carries the real time the fault rose: the clock minus the time since the snapshot. **Set the clock on every connection** (`13` + Unix seconds); the desktop dashboard does this by itself when the board's clock reads 0.
+
+- The first 60 s after a reset are not logged (bench and debugger transients). Protection is not affected.
+- A fault that rises while a record is waiting is merged into it: its bit is ORed into "new fault bits" and "merged" counts up; the snapshot stays the one of the first fault.
+- Flash wear is bounded: 2 records right after boot, then up to 8 in a burst and one per 10 minutes, at least 10 s apart.
+- Storage: 125 slots in five flash pages of their own (0x79000..0x7B7FF), outside the settings NV and both OTA slots, so an OTA update keeps the log. When the log is full the oldest page (25 records) is erased, so at least 100 records are always kept.
+- Upgrading from 0.6.31 or older: the first boot copies the old records (up to the newest 100) into the new log as format-1 records. They stay readable until new records push them out.
+
 1. Send `16 FF 00 00`: summary in the ACK (section 3).
-2. Send `16 age 00 00` (age 0 = newest). After the ACK you get 3 frames `0xAC`:
+2. Send `16 age 00 00` (age 0 = newest). After the ACK you get 5 frames `0xAC`:
 
 | Offset | Meaning |
 |---|---|
 | 2 | age |
-| 3 | part 0..2, or `0x80` = record missing or damaged (only one frame then) |
+| 3 | `0x50` + part (`0x50`..`0x54`), or `0x80` = no record at this age (only one frame then). Protocol 8 and older: part `0`..`2` of a 48-byte record |
 | 4..19 | 16 bytes of the record |
 
-Join parts 0, 1, 2 into a 48-byte record:
+Join parts 0..4 into an 80-byte record. Byte 77 bits 7..4 give its format: **2** = snapshot (table below); **1** = a record copied from older firmware: bytes 0..47 hold the 48-byte record (second table) and bytes 48..76 are `0xFF`. Check the CRC in bytes 78..79 in both cases.
+
+| Offset | Type | Meaning (format 2) |
+|---|---|---|
+| 0 | uint32 | sequence |
+| 4 | uint32 | Unix time the fault rose (never 0) |
+| 8 | uint32 | new fault bits (section 4 fault table) |
+| 12 | uint32 | active fault bits |
+| 16 | 16 x uint16 | VC1..VC16, mV; `0xFFFF` = the channel is not a cell (cells in channel order) |
+| 48 | 6 x int16 | TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG, 0.1 °C (≤ −45.0 °C open, ≥ 140.0 °C short); valid when byte 77 bit3 is set |
+| 60 | int16 | pack current, 10 mA (+ charging); `-32768` = not measured |
+| 62 | uint16 | stack, 10 mV |
+| 64 | uint16 | Battery Status |
+| 66 | uint16 | Alarm Status |
+| 68 | int16 | AFE die temperature, 0.1 °C |
+| 70 | 3 bytes | Safety Status A, B, C |
+| 73 | uint8 | AFE state |
+| 74 | uint8 | last error |
+| 75 | uint8 | board faults |
+| 76 | uint8 | merged events |
+| 77 | uint8 | bits 7..4 format (2); bit0 cells/stack/AFE fields measured, bits 2..1 REG2 state, bit3 thermistors measured |
+| 78 | uint16 | CRC16-CCITT (init 0xFFFF, poly 0x1021) over bytes 0..77 |
+
+48-byte record (format 1, and protocol 8 or older in 3 frames):
 
 | Offset | Type | Meaning |
 |---|---|---|
@@ -466,7 +497,7 @@ Join parts 0, 1, 2 into a 48-byte record:
 | 41 | uint8 | board faults |
 | 42 | uint8 | I2C recoveries |
 | 43 | uint8 | merged events |
-| 44 | uint8 | record version |
+| 44 | uint8 | record version (1) |
 | 45 | uint8 | flags (bit0 measured) |
 | 46 | uint16 | CRC16-CCITT (init 0xFFFF, poly 0x1021) over bytes 0..45 |
 
