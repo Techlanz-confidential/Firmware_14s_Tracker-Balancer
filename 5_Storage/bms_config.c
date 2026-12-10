@@ -347,7 +347,7 @@ void BmsConfig_Defaults(BmsConfig *out)
         out->ntcNominalR[i] = 10000u;
     }
 
-    out->ntcEnabledMask = 0x3Du; /* TS2 not fitted (AFE pin disabled), as telemetry 0xAA */
+    out->ntcEnabledMask = 0x3Fu; /* all six measured (TS2 included), as telemetry 0xAA */
 }
 
 /**

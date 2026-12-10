@@ -323,6 +323,26 @@ int main(void)
             BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);
             assert(result.batteryState == 0u); /* no request: no confirmation */
         }
+        /* Production (BMS_CFG_REQUIRE_SW1_CONFIRM 1): a 2 s SW1 hold is not enough, 3 s confirms. */
+        BmsChart_SetConfigRequest(true, false);
+        for (n = 0; n < 20u; n++) {
+            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 2, &result);
+            assert(result.batteryState == 0u);
+        }
+        for (n = 0; n < 5u && result.batteryState != 5u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 3, &result);
+        assert(result.batteryState == 5u);
+        BmsChart_SetConfigRequest(false, false); /* saved */
+        for (n = 0; n < 40u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);
+        assert(result.batteryState == 0u);
+        /* ... and the hold only counts while connected (the change waits for the app). */
+        BmsChart_SetConfigRequest(true, false);
+        for (n = 0; n < 20u; n++) {
+            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, false, 3, &result);
+            assert(result.batteryState != 5u);
+        }
+        BmsChart_SetConfigRequest(false, false);
+        for (n = 0; n < 400u && result.batteryState != 0u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);
+        assert(result.batteryState == 0u);
         /* A load: Discharge. A change asked for now never reaches Configuration confirmation. */
         for (n = 0; n < 400u && result.batteryState != 2u; n++) {
             mv -= 0.1F;

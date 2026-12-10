@@ -181,18 +181,21 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
 
     if (r->ntcMeasured == true) /* NTC values valid */
     {
-        /* Measured pins as telemetry 0xAA mask 0x3D: TS2 (index 1) is disabled. */
+        /* All six pins (telemetry 0xAA mask 0x3F); an open or shorted one is not a temperature. */
         for (channel = 0u; channel < (uint8_t)(sizeof(r->ntcDc) / sizeof(r->ntcDc[0])); channel++)
         {
-            if (channel != 1u) /* skip TS2 */
+            if ((r->ntcDc[channel] > BMS_AFE_NTC_OPEN_DC) && (r->ntcDc[channel] < BMS_AFE_NTC_SHORT_DC))
             {
                 minDc = (r->ntcDc[channel] < minDc) ? r->ntcDc[channel] : minDc;
                 maxDc = (r->ntcDc[channel] > maxDc) ? r->ntcDc[channel] : maxDc;
             }
         }
 
-        out[7] = Adv_Degrees(minDc); /* [7] whole degC, signed */
-        out[8] = Adv_Degrees(maxDc); /* [8] */
+        if (minDc <= maxDc) /* at least one real temperature; else both stay unknown */
+        {
+            out[7] = Adv_Degrees(minDc); /* [7] whole degC, signed */
+            out[8] = Adv_Degrees(maxDc); /* [8] */
+        }
     }
 
     for (channel = 0u; channel < BMS_AFE_CHANNELS; channel++) /* lowest/highest of the used cells */

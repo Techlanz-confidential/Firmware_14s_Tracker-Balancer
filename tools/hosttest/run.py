@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([socd], check=True)
     print("SOC display UART message, boot, refresh, timeout and regulator tests passed")
     config = Path(tmp) / "config.exe"
-    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here), "-I", str(root),
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DBMS_CFG_REQUIRE_SW1_CONFIRM=0", "-I", str(here), "-I", str(root),
                     "-x", "c", str(here / "config.test"), str(root / "5_Storage/bms_config.c"),
                     str(root / "5_Storage/bms_thresholds.c"), "-o", str(config)], check=True)
     subprocess.run([config], check=True)
