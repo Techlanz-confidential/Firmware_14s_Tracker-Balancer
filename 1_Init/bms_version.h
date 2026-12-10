@@ -8,7 +8,7 @@
 /* Three version components share the configuration-summary frame with the protocol revision. */
 #define BMS_FW_VERSION_MAJOR (0u)
 #define BMS_FW_VERSION_MINOR (6u) /* 0.6.0: stalled-link guard, legitimate-only resets, watchdog */
-#define BMS_FW_VERSION_PATCH (18u) /* 0.6.18: slow-plateau Charge hold, charger balance-lead skew correction (0xAF bit 2) */
+#define BMS_FW_VERSION_PATCH (21u) /* 0.6.21: slow-plateau Charge hold, charger balance-lead skew correction (0xAF bit 2) */
 
 /* Bumped whenever a frame or command layout in bms_telemetry.h changes.
  * 7: CC3-only currents (0xB4), find-my-battery command 0x1D, advertising format 3. */
