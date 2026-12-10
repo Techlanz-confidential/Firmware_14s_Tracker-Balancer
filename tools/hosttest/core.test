@@ -143,13 +143,14 @@ int main(void)
     reading.safety[1] = 0; reading.activeAfeFaults = 0;
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
-    /* Discharge faults (CUV, OCD1/2, OCDL/SCDL/OCD3, OTD/UTD) and AFE peripheral/chip faults
-     * (PF, VREF/VSS, WDT, Die OT, HWDF, PTOS) keep DIO23 High; HW OTC/COVL/COV drop DIO23 Low. */
+    /* CUV, discharge faults, and AFE peripheral faults (PF, VREF/VSS, WDT, Die OT, HWDF, PTOS)
+     * keep DIO23 High; HW COVL/COV and OCC drop DIO23 Low. The AFE's TS1 OTC alarm (0x10 in SSB) no
+     * longer cuts: a shorted TS1 trips it, and the thermistor check below covers all six. */
     reading.activeAfeFaults = (1u << 1); cycleDone = true; swiFn(0, 0); assert(mosHigh);
     reading.safety[1] = 0x64; cycleDone = true; swiFn(0, 0); assert(mosHigh); /* CUV | OCD1 | OCD2 */
     reading.safety[1] = 0;
-    reading.safety[3] = 0xE7; cycleDone = true; swiFn(0, 0); assert(mosHigh); /* OTD | UTD | OTINT | OTF | UTC | UTINT */
-    reading.safety[3] = 0x10; cycleDone = true; swiFn(0, 0); assert(!mosHigh); /* HW OTC */
+    reading.safety[3] = 0xE7; cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    reading.safety[3] = 0x10; cycleDone = true; swiFn(0, 0); assert(mosHigh);
     reading.safety[3] = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
     reading.safety[5] = 0xEE; cycleDone = true; swiFn(0, 0); assert(mosHigh); /* OCDL | SCDL | OCD3 | HWDF | PTOS */
     reading.safety[5] = 0x10; cycleDone = true; swiFn(0, 0); assert(!mosHigh); /* HW COVL */
@@ -175,6 +176,79 @@ int main(void)
     swiFn(0, 0); assert(mosHigh);
     afeState = BMS_AFE_ST_RUN;
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
+
+    /* Charge temperature on all six thermistors (defaults: OT >= 60.0 C, clears <= 55.0 C;
+     * UT <= 0.0 C, clears >= 5.0 C; 10 s delay both ways). */
+    {
+        BmsCore_ChargeStatus cs;
+
+        for (unsigned i = 0; i < 6; ++i) reading.ntcDc[i] = 250;
+        cycle(); assert(mosHigh);
+        BmsCore_GetChargeStatus(&cs);
+        assert(!cs.cutReasons && !cs.openMask && !cs.shortMask && !cs.overMask && !cs.underMask);
+
+        /* OT on DFETOFF (index 4): cut only after 10 s, held until <= 55.0 C for 10 s. */
+        reading.ntcDc[4] = 600; cycle(); assert(mosHigh);
+        nowUs += 9900000; cycle(); assert(mosHigh);
+        nowUs += 200000; cycle(); assert(!mosHigh);
+        BmsCore_GetChargeStatus(&cs);
+        assert(cs.overMask == 0x10 && !cs.underMask && cs.cutReasons == BMS_CORE_CUT_OVER_T);
+        BmsCore_RequestCharge(true); assert(!mosHigh);             /* the app cannot override it */
+        reading.ntcDc[4] = 560; nowUs += 20000000; cycle(); assert(!mosHigh); /* above 55.0 C */
+        reading.ntcDc[4] = 550; cycle(); assert(!mosHigh);
+        nowUs += 5000000; reading.ntcDc[4] = 580; cycle();          /* warmed again: delay restarts */
+        reading.ntcDc[4] = 540; cycle(); nowUs += 9900000; cycle(); assert(!mosHigh);
+        nowUs += 200000; cycle(); assert(mosHigh);
+        BmsCore_GetChargeStatus(&cs); assert(!cs.overMask && !cs.cutReasons);
+
+        /* A short blip over the trip never cuts. */
+        reading.ntcDc[2] = 650; cycle(); nowUs += 5000000; cycle();
+        reading.ntcDc[2] = 300; cycle(); nowUs += 20000000; cycle(); assert(mosHigh);
+
+        /* UT (charging below 0.0 C) on TS2 (index 1), the pin enabled in this build. */
+        reading.ntcDc[1] = 0; cycle(); nowUs += 10100000; cycle(); assert(!mosHigh);
+        BmsCore_GetChargeStatus(&cs);
+        assert(cs.underMask == 0x02 && cs.cutReasons == BMS_CORE_CUT_UNDER_T);
+        reading.ntcDc[1] = 40; nowUs += 20000000; cycle(); assert(!mosHigh); /* below 5.0 C */
+        reading.ntcDc[1] = 50; cycle(); nowUs += 10100000; cycle(); assert(mosHigh);
+
+        /* Open (<= -45.0 C) and short (>= 140.0 C) never cut, however long they last. */
+        reading.ntcDc[0] = BMS_AFE_NTC_OPEN_DC; reading.ntcDc[3] = BMS_AFE_NTC_SHORT_DC;
+        reading.ntcDc[5] = -900;                                   /* far below: still open */
+        cycle(); nowUs += 60000000; cycle(); assert(mosHigh);
+        BmsCore_GetChargeStatus(&cs);
+        assert(cs.openMask == 0x21 && cs.shortMask == 0x08 && !cs.overMask && !cs.underMask && !cs.cutReasons);
+
+        /* A trip that is already active holds if that thermistor then reads open or short. */
+        reading.ntcDc[2] = 700; cycle(); nowUs += 10100000; cycle(); assert(!mosHigh);
+        reading.ntcDc[2] = BMS_AFE_NTC_SHORT_DC; nowUs += 60000000; cycle(); assert(!mosHigh);
+        BmsCore_GetChargeStatus(&cs); assert(cs.overMask == 0x04 && (cs.shortMask & 0x04));
+        reading.ntcDc[2] = 500; cycle(); nowUs += 10100000; cycle(); assert(mosHigh);
+
+        /* Not measured yet (AFE pins not verified): nothing changes. */
+        reading.ntcMeasured = false; reading.ntcDc[2] = 900;
+        cycle(); nowUs += 20000000; cycle(); assert(mosHigh);
+        reading.ntcMeasured = true;
+
+        /* Thresholds and delay from the app apply to all six. */
+        reading.ntcDc[2] = 450;
+        {
+            BmsThresholds tt = t;
+            tt.otTripDc = 450; tt.otClearDc = 400;
+            BmsCore_SetTempLimits(&tt);
+        }
+        BmsCore_SetTempDelay(0u); cycle(); assert(!mosHigh);       /* no delay: first reading */
+        BmsCore_SetTempLimits(&t); cycle(); assert(mosHigh);       /* back under 55.0 C */
+        BmsCore_SetTempDelay(10000u);
+
+        /* The app cut-off is reported as its own cause. */
+        BmsCore_RequestCharge(false); cycle();
+        BmsCore_GetChargeStatus(&cs); assert(cs.cutReasons == BMS_CORE_CUT_APP && !mosHigh);
+        BmsCore_RequestCharge(true); assert(mosHigh);
+
+        for (unsigned i = 0; i < 6; ++i) reading.ntcDc[i] = 250;
+        cycle(); assert(mosHigh);
+    }
     reading.activeAfeFaults = 0;
 
     /* Awake: a 10 ms tick, uptime from system time. */

@@ -601,6 +601,7 @@ static uint8_t BmsTlm_Apply(const BmsThresholds *candidate)
     bmsTlm_storedCrc = BmsThresholds_Crc(candidate);
     bmsTlm_source = BMS_THRESHOLDS_FROM_NVM;
     BmsAfe_RequestConfig(candidate); /* written in CONFIG_UPDATE and read back by the engine */
+    BmsCore_SetTempLimits(candidate); /* the DIO23 charge temperature window on all six NTCs */
 
     return BMS_TLM_OK;
 }
@@ -1061,6 +1062,7 @@ static void BmsTlm_ApplyStorage(void)
     BmsCore_SetCurrentLimits(pstCfg->maxChargeCurrentMa, pstCfg->maxDischargeCurrentMa, pstCfg->capacityMah);
     BmsAfe_SetTiming(pstCfg->protRecoveryMs, pstCfg->otDelayMs);
     BmsAfe_SetShunt(pstCfg->shuntUohmX10); /* calibrated shunt: CC Gain + OCC/OCD codes */
+    BmsCore_SetTempDelay(pstCfg->otDelayMs); /* same delay for the NTC OT/UT cut-off */
 }
 
 /**
@@ -1305,6 +1307,17 @@ static void BmsTlm_BuildNextStreamFrame(void)
         BmsTlm_Put16(&bmsTlm_dataValue[6], (uint16_t)BmsTlm_stReading.cc3Current);
         bmsTlm_dataValue[8] = (BmsTlm_stReading.currentsCycle != 0u) ? BmsTlm_stReading.currentUnit : 0u;
         bmsTlm_dataValue[9] = BmsCore_ChargeHigh();
+        {
+            BmsCore_ChargeStatus stCharge;
+
+            BmsCore_GetChargeStatus(&stCharge);
+            bmsTlm_dataValue[10] = stCharge.cutReasons; /* BMS_CORE_CUT_*: why DIO23 is Low */
+            bmsTlm_dataValue[11] = stCharge.openMask;   /* bit n = NTC n (TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG) */
+            bmsTlm_dataValue[12] = stCharge.shortMask;
+            bmsTlm_dataValue[13] = stCharge.overMask;
+            bmsTlm_dataValue[14] = stCharge.underMask;
+            (void)memset(&bmsTlm_dataValue[15], 0, BMS_TLM_FRAME_LEN - 15u);
+        }
         return;
     }
 
@@ -1353,7 +1366,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
         {
             BmsTlm_Put16(&bmsTlm_dataValue[2u + (2u * u8Pin)], (uint16_t)BmsTlm_stReading.ntcDc[u8Pin]);
         }
-        bmsTlm_dataValue[14] = BmsTlm_stReading.ntcMeasured ? 0x3Du : 0u;
+        bmsTlm_dataValue[14] = BmsTlm_stReading.ntcMeasured ? BMS_AFE_NTC_ALL_MASK : 0u;
         bmsTlm_dataValue[15] = bmsTlm_faults | BmsAfe_FaultBits();
         BmsTlm_Put32(&bmsTlm_dataValue[16], BmsTlm_stReading.cycles);
         return;

@@ -5,7 +5,14 @@ Config record version 4 on `prod_currsense` / `VWL_Curr_1` (current calibration 
 
 `VWL_Curr_1` (current build) and `VWL_Vtg_1` (voltage build) speak the same protocol. They differ only where noted: threshold fields 12..17 (hardware overcurrent) and current calibration exist on the current build only. Both measure pack current with the AFE's CC3 and send it in `0xA7`, `0xB3`, `0xB4` and the advertising data.
 
-**Settings change only in Standby.** On both builds, threshold writes (`0x11`, `0x12`), configuration writes (`0x19`) and the configuration submit (`1A 01`) are refused with ACK result 7 unless the battery is in Standby (battery state 0, not in Storage). An accepted change is staged; the board then enters Configuration confirmation (state 5) by itself, about 1 s later, and saves it there. It is dropped if the phone disconnects or the board leaves Standby before that (12 s window).
+`VWL_Vtg_1` 0.6.30 (production build) is telemetry protocol 8: protocol 7 plus the DIO23 cut-off causes and thermistor open/short/OT/UT masks in `0xB3` bytes 10..14, and all six thermistors measured (`0xAA` mask `0x3F`).
+
+**Settings change only in Standby.** On both builds, threshold writes (`0x11`, `0x12`), configuration writes (`0x19`) and the configuration submit (`1A 01`) are refused with ACK result 7 unless the battery is in Standby (battery state 0, not in Storage). An accepted change is staged and waits for confirmation on the pack:
+
+- **Production build (`VWL_Vtg_1` 0.6.30 on, `BMS_CFG_REQUIRE_SW1_CONFIRM 1`):** within 12 s of the ACK, hold SW1 for 3 s while the phone stays connected. The board then enters Configuration confirmation (state 5) and saves the change to NVM. A shorter hold, a disconnect, leaving Standby or no hold within 12 s drops the change; nothing is saved. Tell the user to "hold the button for 3 seconds" after each submit.
+- **Builds with `BMS_CFG_REQUIRE_SW1_CONFIRM 0`:** the board confirms by itself about 1 s later.
+
+A saved change survives power cycles: thresholds and the configuration record are each kept in two alternating NVM slots with a sequence number and CRC, read back after every write, and loaded at boot.
 
 All numbers are little endian. All offsets are byte offsets from 0.
 
@@ -200,8 +207,8 @@ Pack current in A = value / 100.
 
 | Offset | Type | Meaning |
 |---|---|---|
-| 2..13 | 6 x int16 | NTC 1..6, 0.1 °C |
-| 14 | uint8 | measured mask (0 = not measured yet) |
+| 2..13 | 6 x int16 | NTC 1..6 (TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG), 0.1 °C. ≤ −45.0 °C = open, ≥ 140.0 °C = short |
+| 14 | uint8 | measured mask (0 = not measured yet): `0x3F` all six on the production build (TS2 included), `0x3D` before |
 | 15 | uint8 | board faults: low 4 bits active, high 4 bits latched (bit0 AFE retry, bit1 I2C recovery, bit2 BLE notify error, bit3 usage storage) |
 | 16 | uint32 | measurement cycle |
 
@@ -245,6 +252,12 @@ Fault bits (active, latched, and in fault log records):
 | 6 | int16 | raw current |
 | 8 | uint8 | raw current unit: 1 = 0.1 mA, 2 = 1 mA, 3 = 10 mA, 4 = 100 mA (0 = unknown) |
 | 9 | uint8 | charge MOSFET (DIO23): 1 = on (charging allowed), 0 = off (cut off) |
+| 10 | uint8 | DIO23 cut-off causes, 0 = not cut: bit0 cell overvoltage (AFE COV/COV latch), bit1 charge overcurrent (AFE OCC), bit2 charge over-temperature (a thermistor), bit3 charge under-temperature (a thermistor), bit4 app command `1B 00` (protocol 8) |
+| 11 | uint8 | thermistors reading open (≤ −45.0 °C), bit n = NTC n+1 (TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG) (protocol 8) |
+| 12 | uint8 | thermistors reading short (≥ 140.0 °C), same bits (protocol 8) |
+| 13 | uint8 | thermistors in charge over-temperature, same bits (protocol 8) |
+| 14 | uint8 | thermistors in charge under-temperature, same bits (protocol 8) |
+| 15..19 | | 0 |
 
 Current in mA = raw x unit (0.1, 1, 10 or 100). Unit 0 also means the CC3 current has not been read yet.
 
@@ -299,7 +312,7 @@ CC3 is read every 100 ms cycle on the current build and every 1 s on the voltage
 
 Read: send `10 00 00 00`. After the ACK you get `0xA4` (fields 0..8 at offsets 2, 4, ... 18) and `0xA5` (fields 9..17 at offsets 2, 4, ... 18). Every field is 2 bytes.
 
-Write one field: `11 id lo hi`, value as uint16 (signed fields as their 16-bit pattern). The board checks the whole set; if the new value breaks a rule, the ACK result is 3 and nothing changes. Outside Standby the ACK result is 7. ACK 0 means staged: the value is saved about 1 s later in Configuration confirmation, so read the thresholds again (`10 00 00 00`) after ~1 s to see it applied. `12 00 00 00` (defaults) works the same way.
+Write one field: `11 id lo hi`, value as uint16 (signed fields as their 16-bit pattern). The board checks the whole set; if the new value breaks a rule, the ACK result is 3 and nothing changes. Outside Standby the ACK result is 7. ACK 0 means staged: the value is saved in Configuration confirmation, after the 3 s SW1 hold on production builds (about 1 s later by itself where SW1 confirmation is off), so read the thresholds again (`10 00 00 00`) after that to see it applied. `12 00 00 00` (defaults) works the same way.
 
 The voltage build has fields 0..11 only (`0xA5` carries 9..11; ACK result 2 for ids 12..17).
 
@@ -480,10 +493,16 @@ Interval: 100 ms while awake, 1285 ms in Sleep. The board stays connectable in S
 
 ## 9. Charge MOSFET (DIO23) behaviour
 
-- `1B 01 00 00` asks for charging, `1B 00 00 00` cuts it off.
-- The firmware forces it off while the AFE reports cell overvoltage (COV/COV latch), charge overcurrent (OCC) or charge over-temperature (OTC), and turns it back on after the AFE recovers (recovery time = config field 28, default 10 s).
-- Discharge faults (undervoltage, discharge overcurrent) never cut it.
-- The live level is in frame `0xB3` byte 9.
+- `1B 01 00 00` asks for charging, `1B 00 00 00` cuts it off. Not saved: after a reset DIO23 starts High.
+- The firmware forces it off while any of these is active, whatever the app asked:
+  - cell overvoltage reported by the AFE (COV/COV latch; defaults ≥ 4250 mV for 6.7 s, back on ≤ 4210 mV);
+  - charge overcurrent reported by the AFE (OCC; not enabled in the AFE on this board);
+  - charge over-temperature on any of the six thermistors: ≥ OT trip (threshold field, default 60.0 °C) for the OT delay (config field `otDelayMs`, default 10 s), back on once that thermistor has been ≤ OT recovery (default 55.0 °C) for the same delay (production build);
+  - charge under-temperature on any of the six thermistors: ≤ UT trip (default 0.0 °C) for the OT delay, back on once ≥ UT recovery (default 5.0 °C) for the same delay (production build).
+- A thermistor reading open (≤ −45.0 °C) or short (≥ 140.0 °C) is not a temperature: it never cuts DIO23 (and never clears a cut it already caused). It is reported in `0xB3` bytes 11 and 12.
+- The AFE's own TS1 over-temperature alarm (fault map bit 12) no longer cuts DIO23 on its own: a shorted TS1 raises it.
+- Never cut by: undervoltage, discharge faults, AFE peripheral faults, open-wire, lost I2C to the AFE (DIO23 keeps its last level).
+- The live level is in frame `0xB3` byte 9, the causes in byte 10.
 
 ## 10. Sleep, wake and find my battery
 

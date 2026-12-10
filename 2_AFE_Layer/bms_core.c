@@ -4,12 +4,13 @@
  *        DIO23 charge protection state machine, and Storage/Passive balancing.
  *
  * Non-blocking state machines run in a priority-0 SwiP. DIO23 (CONFIG_GPIO_MOS_SW)
- * starts High to allow charging and is driven Low only on charge-safety / thermal faults:
- * cell overvoltage (>= 4250 mV, recovers <= 4210 mV), charge overcurrent (OCC HW/SW),
- * and TS1 overtemperature (>= 60.0 C, recovers <= 50.0 C). Discharge, cold, open-wire,
- * AFE peripheral, and I2C lost faults never drop DIO23 so drone flight power stays safe.
- * In low power ALERT stays armed: the AFE wake comparator (current) or a new protection
- * alert wakes the chart to Standby once; the chart's own timer returns it to Sleep.
+ * starts High to allow charging and is driven Low only on charge-side faults: AFE cell
+ * overvoltage (COV/COVL, default >= 4250 mV, recovers <= 4210 mV), AFE OCC, or charge
+ * over/undertemperature on any of the six thermistors (defaults >= 60.0 C recovers
+ * <= 55.0 C, <= 0.0 C recovers >= 5.0 C, each held for the OT delay, default 10 s), or
+ * the app's 0x1B 0. An open (<= -45 C) or shorted (>= 140 C) thermistor never cuts it.
+ * Discharge, open-wire, AFE peripheral, and I2C lost faults keep DIO23 High for drone
+ * flight safety.
  * Passive cell balancing follows BQ76952 TRM Section 10.1 and TI SLUAA81: only
  * non-adjacent populated cells bleed (at most 2 in Standby, 4 in Storage), a bleeding
  * cell keeps its slot unless another is 10 mV higher, and all of it stops at once on
@@ -47,12 +48,10 @@
 #define BMS_CORE_BTN_DEBOUNCE_TK  (3u)
 #define BMS_CORE_WAKE_FAST_TICKS  (100u)
 
-#define BMS_CORE_AFE_SSA_COV_BIT     (0x08u)
-#define BMS_CORE_AFE_SSA_OCC_BIT     (0x10u)
-#define BMS_CORE_AFE_SSB_OTC_BIT     (0x10u) /* Safety Status B OTC only                     */
-#define BMS_CORE_AFE_SSC_COVL_BIT    (0x10u) /* Safety Status C COVL only                    */
-#define BMS_CORE_AFE_FAULT_BLOCK_MASK \
-    ((1u << 0) | (1u << BMS_AFE_FAULT_OCC_BIT)) /* COV/COVL | OCC only (no peripheral/disch)  */
+#define BMS_CORE_AFE_SSA_COV_BIT  (0x08u)
+#define BMS_CORE_AFE_SSA_OCC_BIT  (0x10u)
+#define BMS_CORE_AFE_SSC_COVL_BIT (0x10u) /* Safety Status C COVL only                    */
+#define BMS_CORE_AFE_FAULT_BLOCK_MASK (1u << 0) /* COV/COVL only (no peripheral/discharge) */
 
 #define BMS_CORE_BAL_MIN_TEMP_DC  (100)
 #define BMS_CORE_BAL_MAX_TEMP_DC  (600)
@@ -139,7 +138,23 @@ static volatile bool          BmsCore_bHaveReading;
 static bool                   BmsCore_bChargeBlocked;
 static bool                   BmsCore_bChargeRequested = true;
 static volatile bool          BmsCore_bChargeHigh      = true;
-static bool                   BmsCore_bFaultAfeHw;
+static bool                   BmsCore_bFaultCharge;   /* any charge-side fault: AFE or thermistor */
+static uint8_t                BmsCore_u8CutAfe;       /* BMS_CORE_CUT_CELL_OV / _OCC from the AFE */
+static volatile uint8_t       BmsCore_u8CutReasons;   /* BMS_CORE_CUT_* while DIO23 is Low        */
+
+/* Charge temperature window on all six thermistors (SWI reads, the BLE task writes with
+ * interrupts off). Defaults match BmsThresholds_Defaults and the AFE OTC delay. */
+static int16_t                BmsCore_s16OtTripDc  = 600;
+static int16_t                BmsCore_s16OtClearDc = 550;
+static int16_t                BmsCore_s16UtTripDc  = 0;
+static int16_t                BmsCore_s16UtClearDc = 50;
+static uint32_t               BmsCore_u32TempDelayTicks = 10000u / BMS_CORE_TICK_MS;
+static volatile uint8_t       BmsCore_u8NtcOpen;      /* bit n: ntcDc[n] open circuit             */
+static volatile uint8_t       BmsCore_u8NtcShort;     /* bit n: ntcDc[n] short circuit            */
+static volatile uint8_t       BmsCore_u8NtcOver;      /* bit n: ntcDc[n] charge overtemperature   */
+static volatile uint8_t       BmsCore_u8NtcUnder;     /* bit n: ntcDc[n] charge undertemperature  */
+static uint8_t                BmsCore_au8NtcPending[BMS_AFE_NTC_COUNT]; /* state it is heading to */
+static uint32_t               BmsCore_au32NtcSince[BMS_AFE_NTC_COUNT];  /* tick it started heading */
 
 /* Storage and cell-balancing state machine variables. */
 static uint32_t               BmsCore_u32StorageDelayTicks;
@@ -1024,10 +1039,31 @@ static void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstSample, uint32_t u3
  */
 static void BmsCore_ApplyCharge(void)
 {
-    BmsCore_bChargeBlocked = BmsCore_bFaultAfeHw;
-    BmsCore_bChargeHigh = (BmsCore_bChargeRequested == true) && (BmsCore_bChargeBlocked == false);
+    uint8_t u8Cut = BmsCore_u8CutAfe;
+
+    if (BmsCore_u8NtcOver != 0u)
+    {
+        u8Cut |= BMS_CORE_CUT_OVER_T;
+    }
+    if (BmsCore_u8NtcUnder != 0u)
+    {
+        u8Cut |= BMS_CORE_CUT_UNDER_T;
+    }
+    BmsCore_bChargeBlocked = (u8Cut != 0u);
+    if (BmsCore_bChargeRequested == false)
+    {
+        u8Cut |= BMS_CORE_CUT_APP;
+    }
+
+    BmsCore_u8CutReasons = u8Cut;
+    BmsCore_bChargeHigh  = (u8Cut == 0u);
     GPIO_write(CONFIG_GPIO_MOS_SW, BmsCore_bChargeHigh ? 1u : 0u);
 }
+
+/* Per-thermistor charge temperature state (BmsCore_au8NtcPending). */
+#define BMS_CORE_NTC_OK    (0u)
+#define BMS_CORE_NTC_OVER  (1u)
+#define BMS_CORE_NTC_UNDER (2u)
 
 /**
  * @brief Convert BQ76952 CC3 reading and DA Configuration userA scale into signed milliamps.
@@ -1049,27 +1085,163 @@ static int32_t BmsCore_ReadingCurrentMa(const BmsAfe_Reading *pstReading)
 }
 
 /**
- * @brief Update DIO23 cutoff strictly from BQ76952 HW charge protections (COV/COVL, OCC, OTC).
+ * @brief Where one thermistor's state is heading from @p u8Now at @p s16Dc (a real reading).
  *
- * Intentionally ignores discharge faults (CUV, OCD1/2/L/3, OTD, UTD), cold ambient (UTC),
- * open-wire tap glitches, AFE peripheral faults (WDT, VREF, VSS, HWDF, PTOS, PF, Die OT), and I2C loss
- * so tracker faults or drone flight transients never drop DIO23 unexpectedly.
+ * Trips at >= otTrip / <= utTrip; an active trip holds until <= otClear / >= utClear.
+ */
+static uint8_t BmsCore_NtcTarget(uint8_t u8Now, int16_t s16Dc)
+{
+    uint8_t u8Free = (s16Dc >= BmsCore_s16OtTripDc)   ? BMS_CORE_NTC_OVER
+                     : (s16Dc <= BmsCore_s16UtTripDc) ? BMS_CORE_NTC_UNDER
+                                                      : BMS_CORE_NTC_OK;
+
+    if ((u8Now == BMS_CORE_NTC_OVER) && (s16Dc > BmsCore_s16OtClearDc))
+    {
+        return BMS_CORE_NTC_OVER; /* not cooled to the recovery limit yet */
+    }
+    if ((u8Now == BMS_CORE_NTC_UNDER) && (s16Dc < BmsCore_s16UtClearDc))
+    {
+        return BMS_CORE_NTC_UNDER; /* not warmed to the recovery limit yet */
+    }
+    return u8Free;
+}
+
+/**
+ * @brief Step the charge over/undertemperature check on all six thermistors.
+ *
+ * A thermistor reading open (<= -45.0 degC) or short (>= 140.0 degC) is not a temperature:
+ * it is flagged and never trips or clears anything (a trip it already had holds). Every
+ * other one must sit past a trip, or back inside a recovery limit, for the temperature
+ * delay before its state changes. Readings that are not measured yet change nothing.
  *
  * @param[in] pstReading  Latest completed AFE reading snapshot.
+ * @param[in] u32Tick     Current 10 ms tick.
  */
-static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading)
+static void BmsCore_StepNtc(const BmsAfe_Reading *pstReading, uint32_t u32Tick)
+{
+    uint8_t u8Ch;
+    uint8_t u8Open  = 0u;
+    uint8_t u8Short = 0u;
+    uint8_t u8Over  = BmsCore_u8NtcOver;
+    uint8_t u8Under = BmsCore_u8NtcUnder;
+
+    if (pstReading->ntcMeasured == false) /* AFE pins not configured and verified yet */
+    {
+        return;
+    }
+
+    for (u8Ch = 0u; u8Ch < BMS_AFE_NTC_COUNT; u8Ch++)
+    {
+        uint8_t u8Bit  = (uint8_t)(1u << u8Ch);
+        int16_t s16Dc  = pstReading->ntcDc[u8Ch];
+        uint8_t u8Now  = ((u8Over & u8Bit) != 0u)    ? BMS_CORE_NTC_OVER
+                         : ((u8Under & u8Bit) != 0u) ? BMS_CORE_NTC_UNDER
+                                                     : BMS_CORE_NTC_OK;
+        uint8_t u8Want = u8Now;
+
+        if (s16Dc <= BMS_AFE_NTC_OPEN_DC)
+        {
+            u8Open |= u8Bit;
+        }
+        else if (s16Dc >= BMS_AFE_NTC_SHORT_DC)
+        {
+            u8Short |= u8Bit;
+        }
+        else
+        {
+            u8Want = BmsCore_NtcTarget(u8Now, s16Dc);
+        }
+
+        if (u8Want == u8Now)
+        {
+            BmsCore_au8NtcPending[u8Ch] = u8Now; /* nothing pending: a new excursion starts fresh */
+            continue;
+        }
+        if (BmsCore_au8NtcPending[u8Ch] != u8Want)
+        {
+            BmsCore_au8NtcPending[u8Ch] = u8Want; /* start (or restart) the delay */
+            BmsCore_au32NtcSince[u8Ch]  = u32Tick;
+        }
+        if ((u32Tick - BmsCore_au32NtcSince[u8Ch]) >= BmsCore_u32TempDelayTicks)
+        {
+            u8Over  = (uint8_t)((u8Over & (uint8_t)~u8Bit) | ((u8Want == BMS_CORE_NTC_OVER) ? u8Bit : 0u));
+            u8Under = (uint8_t)((u8Under & (uint8_t)~u8Bit) | ((u8Want == BMS_CORE_NTC_UNDER) ? u8Bit : 0u));
+        }
+    }
+
+    BmsCore_u8NtcOpen  = u8Open;
+    BmsCore_u8NtcShort = u8Short;
+    BmsCore_u8NtcOver  = u8Over;
+    BmsCore_u8NtcUnder = u8Under;
+}
+
+/**
+ * @brief Update DIO23 from the charge-side faults: AFE COV/COVL and OCC, and the charge
+ *        over/undertemperature on all six thermistors (BmsCore_StepNtc).
+ *
+ * Intentionally ignores discharge faults (CUV, OCD/SCD, OTD/UTD), open-wire tap glitches,
+ * open or shorted thermistors, AFE peripheral faults (WDT, VREF, VSS, HWDF, PTOS, PF, Die OT),
+ * the AFE's own TS1 OTC alarm (a shorted TS1 trips it), and AFE I2C loss, so tracker faults
+ * or drone flight transients never drop DIO23.
+ *
+ * @param[in] pstReading  Latest completed AFE reading snapshot.
+ * @param[in] u32Tick     Current 10 ms tick.
+ */
+static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading, uint32_t u32Tick)
 {
     bool bOpenWire = ((pstReading->activeAfeFaults & (1u << 13)) != 0u) ||
                      ((pstReading->safety[1] & 0x0Cu) == 0x0Cu);
+    uint8_t u8Cut = 0u;
 
-    /* Block charging strictly on BQ76952 HW charge protections: OCC, COV/COVL, or OTC. */
-    BmsCore_bFaultAfeHw = (bOpenWire == false) &&
-                          (((pstReading->safety[1] & (BMS_CORE_AFE_SSA_COV_BIT | BMS_CORE_AFE_SSA_OCC_BIT)) != 0u) ||
-                           ((pstReading->safety[3] & BMS_CORE_AFE_SSB_OTC_BIT) != 0u) ||
-                           ((pstReading->safety[5] & BMS_CORE_AFE_SSC_COVL_BIT) != 0u) ||
-                           ((pstReading->activeAfeFaults & BMS_CORE_AFE_FAULT_BLOCK_MASK) != 0u));
+    if (bOpenWire == false)
+    {
+        if (((pstReading->safety[1] & BMS_CORE_AFE_SSA_COV_BIT) != 0u) ||
+            ((pstReading->safety[5] & BMS_CORE_AFE_SSC_COVL_BIT) != 0u) ||
+            ((pstReading->activeAfeFaults & BMS_CORE_AFE_FAULT_BLOCK_MASK) != 0u))
+        {
+            u8Cut |= BMS_CORE_CUT_CELL_OV;
+        }
+        if (((pstReading->safety[1] & BMS_CORE_AFE_SSA_OCC_BIT) != 0u) ||
+            ((pstReading->activeAfeFaults & (1u << BMS_AFE_FAULT_OCC_BIT)) != 0u)) /* HW or SW OCC */
+        {
+            u8Cut |= BMS_CORE_CUT_OCC;
+        }
+    }
+    BmsCore_u8CutAfe = u8Cut;
+    BmsCore_StepNtc(pstReading, u32Tick);
 
+    BmsCore_bFaultCharge = (u8Cut != 0u) || (BmsCore_u8NtcOver != 0u) || (BmsCore_u8NtcUnder != 0u);
     BmsCore_ApplyCharge();
+}
+
+/**
+ * @brief Charge-side fault wake: a new COV/COVL, OCC or thermistor OT/UT fault (the DIO23 set) seen in
+ *        chart Sleep wakes the chart to Standby once, as an SW1 press does (button_time 1).
+ *        The fault never holds the board awake: with no other activity the chart's own 120 s
+ *        Standby timer returns it to Sleep, fault or not. Re-armed only once the fault clears.
+ *        Undervoltage and discharge faults never wake (staying awake would drain the pack).
+ *
+ * @param[in] u32Tick  Current 10 ms tick.
+ */
+static void BmsCore_UpdateFaultWake(uint32_t u32Tick)
+{
+    if (BmsCore_bFaultCharge == false)
+    {
+        BmsCore_bFaultSeen = false;
+        return;
+    }
+
+    if (BmsCore_bFaultSeen == true)
+    {
+        return; /* same fault still active: already handled */
+    }
+
+    BmsCore_bFaultSeen = true;
+    if (BmsChart_InSleep() == true)
+    {
+        BmsCore_bWakePending = true; /* next chart step sees button_time 1: Sleep -> Standby */
+        BmsCore_u32WakeTick  = u32Tick;
+    }
 }
 
 /*============================================================================*/
@@ -1242,7 +1414,8 @@ static void BmsCore_SwiHandler(uintptr_t uArg0, uintptr_t uArg1)
         const BmsAfe_Reading *pstLatest = BmsAfe_Latest();
 
         BmsCore_bHaveReading = true;
-        BmsCore_CheckCharge(pstLatest);
+        BmsCore_CheckCharge(pstLatest, BmsCore_u32Tick);
+        BmsCore_UpdateFaultWake(BmsCore_u32Tick);
         BmsCore_UpdateBalanceSm(pstLatest, BmsCore_u32Tick);
 
         /* Enter 2 s low-power polling only in chart Sleep with BLE disconnected, no recent wake,
@@ -1295,6 +1468,12 @@ bool BmsCore_Start(const BmsThresholds *pstThresholds)
     if (BmsCore_bRunning == true)
     {
         return true;
+    }
+
+    /* The stored charge temperature window applies from the first reading. */
+    if (pstThresholds != NULL)
+    {
+        BmsCore_SetTempLimits(pstThresholds);
     }
 
     /* Derive integer ClockP ticks per 10 ms core tick from DPL timer resolution. */
@@ -1431,6 +1610,58 @@ void BmsCore_RequestCharge(bool bAllow)
 bool BmsCore_ChargeHigh(void)
 {
     return BmsCore_bChargeHigh;
+}
+
+/**
+ * @brief Read the DIO23 cut-off causes and the per-thermistor open/short/OT/UT state.
+ */
+void BmsCore_GetChargeStatus(BmsCore_ChargeStatus *pstStatus)
+{
+    uintptr_t uKey;
+
+    if (pstStatus == NULL)
+    {
+        return;
+    }
+
+    uKey = HwiP_disable(); /* one consistent SWI cycle */
+    pstStatus->cutReasons = BmsCore_u8CutReasons;
+    pstStatus->openMask   = BmsCore_u8NtcOpen;
+    pstStatus->shortMask  = BmsCore_u8NtcShort;
+    pstStatus->overMask   = BmsCore_u8NtcOver;
+    pstStatus->underMask  = BmsCore_u8NtcUnder;
+    HwiP_restore(uKey);
+}
+
+/**
+ * @brief Set the charge temperature window every thermistor is held to.
+ */
+void BmsCore_SetTempLimits(const BmsThresholds *pstThresholds)
+{
+    uintptr_t uKey;
+
+    if (pstThresholds == NULL)
+    {
+        return;
+    }
+
+    uKey = HwiP_disable(); /* the SWI never sees half a window */
+    BmsCore_s16OtTripDc  = pstThresholds->otTripDc;
+    BmsCore_s16OtClearDc = pstThresholds->otClearDc;
+    BmsCore_s16UtTripDc  = pstThresholds->utTripDc;
+    BmsCore_s16UtClearDc = pstThresholds->utClearDc;
+    HwiP_restore(uKey);
+}
+
+/**
+ * @brief Set how long a thermistor must stay past a trip or recovery limit.
+ */
+void BmsCore_SetTempDelay(uint16_t u16DelayMs)
+{
+    uintptr_t uKey = HwiP_disable();
+
+    BmsCore_u32TempDelayTicks = (uint32_t)u16DelayMs / BMS_CORE_TICK_MS;
+    HwiP_restore(uKey);
 }
 
 /**
