@@ -147,6 +147,48 @@ void BmsCore_RequestCharge(bool bAllow);
  */
 bool BmsCore_ChargeHigh(void);
 
+/** DIO23 cut-off causes (BmsCore_ChargeStatus.cutReasons); 0 = DIO23 High. */
+#define BMS_CORE_CUT_CELL_OV  (0x01u) /**< AFE cell overvoltage (COV / COV latch). */
+#define BMS_CORE_CUT_OCC      (0x02u) /**< AFE charge overcurrent.                 */
+#define BMS_CORE_CUT_OVER_T   (0x04u) /**< A thermistor over the OT trip.          */
+#define BMS_CORE_CUT_UNDER_T  (0x08u) /**< A thermistor under the UT trip.         */
+#define BMS_CORE_CUT_APP      (0x10u) /**< App command 0x1B 0.                     */
+
+/** DIO23 state and the six thermistors, bit n = ntcDc[n] (TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG). */
+typedef struct
+{
+    uint8_t cutReasons; /**< BMS_CORE_CUT_* bits.                                       */
+    uint8_t openMask;   /**< Reads <= -45.0 degC: open circuit, never trips or recovers. */
+    uint8_t shortMask;  /**< Reads >= 140.0 degC: short circuit, never trips or recovers. */
+    uint8_t overMask;   /**< Charge overtemperature active on this thermistor.          */
+    uint8_t underMask;  /**< Charge undertemperature active on this thermistor.         */
+} BmsCore_ChargeStatus;
+
+/**
+ * @brief Read the DIO23 cut-off causes and the per-thermistor open/short/OT/UT state.
+ *
+ * @param[out] pstStatus  Snapshot, taken with interrupts off.
+ */
+void BmsCore_GetChargeStatus(BmsCore_ChargeStatus *pstStatus);
+
+/**
+ * @brief Set the charge temperature window every thermistor is held to.
+ *
+ * DIO23 is cut while any thermistor that reads a real temperature has been >= otTripDc
+ * (or <= utTripDc) for the temperature delay, and restored once it has been <= otClearDc
+ * (>= utClearDc) for the same delay. Open or shorted thermistors are ignored.
+ *
+ * @param[in] pstThresholds  Validated thresholds (otTripDc, otClearDc, utTripDc, utClearDc).
+ */
+void BmsCore_SetTempLimits(const BmsThresholds *pstThresholds);
+
+/**
+ * @brief Set how long a thermistor must stay past a trip or recovery limit (config otDelayMs).
+ *
+ * @param[in] u16DelayMs  Delay in milliseconds (0 = act on the first reading).
+ */
+void BmsCore_SetTempDelay(uint16_t u16DelayMs);
+
 /**
  * @brief Return MCU uptime in milliseconds (10 ms resolution, wraps at 49.7 days).
  *

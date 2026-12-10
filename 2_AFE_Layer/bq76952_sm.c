@@ -273,7 +273,7 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_DA_CONFIG, 1u, 0u, AFE_FIXED},
     {AFE_DM_VCELL_MODE, 2u, 0u, AFE_CELL_MAP},          /* used cells                   */
     {AFE_DM_PROT_A, 1u, AFE_PROT_A_COV_CUV, AFE_FIXED}, /* COV and CUV only             */
-    {AFE_DM_PROT_B, 1u, AFE_PROT_B_OTC, AFE_FIXED},     /* OTC on TS1 (0x07); ignore open */
+    {AFE_DM_PROT_B, 1u, AFE_PROT_B_OTC, AFE_FIXED},     /* OTC on TS1 (0x07): alarm only, DIO23 uses all six NTCs (bms_core.c) */
     {AFE_DM_PROT_C, 1u, 0u, AFE_FIXED},                 /* none                         */
     {AFE_DM_CUV_THRESHOLD, 1u, 0u, AFE_CUV_TRIP},       /* user                         */
     {AFE_DM_CUV_DELAY, 2u, 0u, AFE_CUV_DELAY},          /* user                         */
@@ -292,7 +292,7 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_BALANCE_INTERVAL, 1u, 20u, AFE_FIXED},   /* stop bleeding after 20 s without host refresh */
     {0x92FCu, 1u, 0x82u, AFE_FIXED},                    /* ALERT open drain, active low */
     {0x92FDu, 1u, 0x07u, AFE_FIXED},                    /* TS1 */
-    {0x92FEu, 1u, 0x00u, AFE_FIXED},                    /* TS2 disabled */
+    {0x92FEu, 1u, 0x0Bu, AFE_FIXED},                    /* TS2 thermistor, as TS3 (measured, no AFE protection) */
     {0x92FFu, 1u, 0x0Bu, AFE_FIXED},                    /* TS3 */
     {0x92FAu, 1u, 0x0Bu, AFE_FIXED},                    /* CFETOFF */
     {0x92FBu, 1u, 0x0Bu, AFE_FIXED},                    /* DFETOFF */

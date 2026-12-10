@@ -45,7 +45,7 @@ extern "C"
 #endif
 
 #ifndef BMS_CFG_REQUIRE_SW1_CONFIRM
-#define BMS_CFG_REQUIRE_SW1_CONFIRM (0) /* 0: chart confirms in Standby itself; 1: needs a 3 s SW1 hold */
+#define BMS_CFG_REQUIRE_SW1_CONFIRM (1) /* 0: chart confirms in Standby itself; 1: needs a 3 s SW1 hold */
 #endif
 
 #define BMS_CFG_VERSION        (3u)

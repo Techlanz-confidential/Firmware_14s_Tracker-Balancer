@@ -110,7 +110,17 @@ int main(void)
 
     BmsAdv_Encode(p, &r, 0);
     assert(p[1] == (3 | 0x80) && p[2] == 57 && p[3] == (1001 & 255) && p[4] == (1001 >> 8));
-    assert((int8_t)p[7] == -6 && (int8_t)p[8] == 26);            /* TS2 ignored, rounded */
+    assert((int8_t)p[7] == -40 && (int8_t)p[8] == 26);           /* all six NTCs, TS2 included, rounded */
+    r.ntcDc[1] = BMS_AFE_NTC_OPEN_DC; r.ntcDc[3] = BMS_AFE_NTC_SHORT_DC; /* open TS2, shorted CFETOFF */
+    BmsAdv_Encode(p, &r, 0);
+    assert((int8_t)p[7] == -6 && (int8_t)p[8] == 26);            /* open and shorted pins are not temperatures */
+    r.ntcDc[3] = 800; BmsAdv_Encode(p, &r, 0);
+    assert((int8_t)p[8] == 80);                                  /* a real 80 C still counts */
+    for (unsigned n = 0; n < 6; ++n) r.ntcDc[n] = (n & 1u) ? BMS_AFE_NTC_OPEN_DC : BMS_AFE_NTC_SHORT_DC;
+    BmsAdv_Encode(p, &r, 0);
+    assert(p[7] == 0x80 && p[8] == 0x80);                        /* none real: unknown */
+    r = reading();
+    BmsAdv_Encode(p, &r, 0);
     assert((p[9] | (p[10] << 8)) == 3299 && (p[11] | (p[12] << 8)) == 3410); /* used cells only */
     assert(p[16] == 1u);
 
