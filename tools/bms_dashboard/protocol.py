@@ -31,7 +31,8 @@ CMD_CFG_WRITE = 0x19
 CMD_CFG_COMMIT = 0x1A
 CFG_SUMMARY_ONLY = 0xFF
 LOG_SUMMARY_ONLY = 0xFF
-LOG_DEPTH = 100  # bms_fault_log.h; firmware up to 0.6.1 had 32 (the board reports its own in the summary)
+LOG_DEPTH = 125  # bms_fault_log.h from 0.6.32 (100 before, 32 up to 0.6.1); the board reports its own
+LOG_AGE_MAX = 0xFE  # any age the command can carry; the board answers "none" past its oldest
 
 ACK_RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range",
                4: "NVM write failed", 5: "unknown command", 6: "disabled in this build",
@@ -186,8 +187,8 @@ def find_command(start: bool = True) -> bytes:
 
 
 def log_command(age: int) -> bytes:
-    if age != LOG_SUMMARY_ONLY and not 0 <= age < LOG_DEPTH:
-        raise ValueError(f"fault log age is 0..{LOG_DEPTH - 1} or 0xFF")
+    if isinstance(age, bool) or not isinstance(age, int) or (age != LOG_SUMMARY_ONLY and not 0 <= age <= LOG_AGE_MAX):
+        raise ValueError(f"fault log age is 0..{LOG_AGE_MAX} or 0xFF")
     return command(CMD_FAULT_LOG, age)
 
 
@@ -291,8 +292,9 @@ class Ack:               # 0xA6
 @dataclass
 class LogPart:           # 0xAC
     age: int
-    part: int            # 0..2, or None when the record is missing
+    part: Optional[int]  # 0.., or None when the record is missing
     data: bytes
+    total: int = 3       # parts in the record: 3 (48-byte, protocol <= 8) or 5 (80-byte, protocol 9)
 
 
 @dataclass
@@ -343,7 +345,8 @@ def decode(frame: bytes) -> Optional[Frame]:
     elif kind == 0xA6:
         body = Ack(frame[2], frame[3], bytes(frame[4:]))
     elif kind == 0xAC:
-        body = LogPart(frame[2], None if frame[3] == 0x80 else frame[3], bytes(frame[4:]))
+        tag = frame[3]  # 0x80 none; 0..2 of 3 (protocol <= 8); 0x50 | part of 5 (protocol 9)
+        body = LogPart(frame[2], None if tag == 0x80 else tag & 0x0F, bytes(frame[4:]), (tag >> 4) or 3)
     elif kind == 0xAD:
         published, refused, reenabled, status, attached = struct.unpack_from("<HHHBB", frame, 2)
         drops = struct.unpack_from("<H", frame, 12)[0]
@@ -369,12 +372,18 @@ class LogSummary:
     status: int
     pending: int
 
+    @property
+    def waiting_for_clock(self) -> bool:
+        return bool(self.status & 4)
+
     def status_text(self) -> str:
         parts = []
         if self.status & 1:
             parts.append("a slot was unreadable at start")
         if self.status & 2:
             parts.append("last write failed")
+        if self.status & 4:
+            parts.append("a fault waits for the board clock")
         return ", ".join(parts) if parts else "healthy"
 
 
@@ -437,10 +446,20 @@ class LogRecord:
     flags: int
     crc: int
     crc_ok: bool = field(default=True)
+    # Full snapshot records (firmware 0.6.32+); empty / None in 48-byte records.
+    full: bool = False
+    cells_mv: tuple = ()        # VC1..VC16 mV, None where the channel is not a cell
+    ntc_dc: tuple = ()          # TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG, 0.1 degC (empty: not measured)
+    current_ca: Optional[int] = None  # pack current, 10 mA (+ charging)
 
     @property
     def measured(self) -> bool:
         return bool(self.flags & 1)
+
+    @property
+    def cells(self) -> list[int]:
+        """Cell voltages in cell order (populated channels only)."""
+        return [mv for mv in self.cells_mv if mv is not None]
 
     @property
     def reg2_live(self) -> int:
@@ -456,22 +475,58 @@ def crc16_ccitt(data: bytes) -> int:
     return crc
 
 
+FULL_FMT = "<IIII16H6hhHHHh3sBBBBBH"
+assert struct.calcsize(FULL_FMT) == 80
+NTC_NAMES = ("TS1", "TS2", "TS3", "CFETOFF", "DFETOFF", "DCHG")
+NTC_OPEN_DC, NTC_SHORT_DC = -450, 1400  # bq76952_sm.h: at or past these a thermistor is open / shorted
+NO_CELL, NO_CURRENT = 0xFFFF, -32768
+
+
+def _full_record(raw: bytes) -> LogRecord:
+    v = struct.unpack(FULL_FMT, raw)
+    seq, epoch, new, active = v[0:4]
+    cells = tuple(None if mv == NO_CELL else mv for mv in v[4:20])
+    ntcs = v[20:26]
+    current, stack, battery, alarm, die, safety, afe, error, periph, merged, fmt, crc = v[26:38]
+    flags = fmt & 0x0F
+    measured_ntc = bool(flags & 8)
+    present = [mv for mv in cells if mv is not None]
+    valid_ntc = [dc for dc in ntcs if NTC_OPEN_DC < dc < NTC_SHORT_DC] if measured_ntc else []
+    return LogRecord(seq, epoch, 0, new, active, battery, alarm,
+                     min(present) if present else 0, max(present) if present else 0, stack, die,
+                     min(valid_ntc) if valid_ntc else 0, max(valid_ntc) if valid_ntc else 0,
+                     safety, afe, error, periph, 0, merged, fmt >> 4, flags & 7, crc,
+                     full=True, cells_mv=cells, ntc_dc=tuple(ntcs) if measured_ntc else (),
+                     current_ca=None if current == NO_CURRENT else current)
+
+
 def log_record(raw: bytes) -> LogRecord:
-    if len(raw) != 48:
-        raise ValueError("a fault log record is 48 bytes")
-    values = struct.unpack(LOG_FMT, raw)
-    record = LogRecord(*values)
-    record.crc_ok = crc16_ccitt(raw[:46]) == record.crc
+    """A 48-byte record (protocol <= 8) or an 80-byte one (protocol 9: format 2 full
+    snapshot, or format 1 holding a 48-byte record copied from older firmware)."""
+    if len(raw) == 48:
+        record = LogRecord(*struct.unpack(LOG_FMT, raw))
+        record.crc_ok = crc16_ccitt(raw[:46]) == record.crc
+        return record
+    if len(raw) != 80:
+        raise ValueError("a fault log record is 48 or 80 bytes")
+    outer_ok = crc16_ccitt(raw[:78]) == struct.unpack_from("<H", raw, 78)[0]
+    if raw[77] >> 4 == 1:
+        record = log_record(raw[:48])
+        record.crc_ok = record.crc_ok and outer_ok
+        return record
+    record = _full_record(raw)
+    record.crc_ok = outer_ok and raw[77] >> 4 == 2
     return record
 
 
 class LogAssembler:
-    """Collects the three 0xAC parts of one record; rejects mixed or missing parts."""
+    """Collects the 0xAC parts of one record (3 or 5); rejects mixed or missing parts."""
 
     def __init__(self, age: int):
         self.age = age
         self.parts: dict[int, bytes] = {}
         self.missing = False
+        self.total = 3
 
     def add(self, part: LogPart) -> bool:
         """True when finished (complete or reported missing)."""
@@ -480,14 +535,17 @@ class LogAssembler:
         if part.part is None:
             self.missing = True
             return True
-        if part.part in (0, 1, 2):
+        if part.total not in (3, 5) or (self.parts and part.total != self.total):
+            return False
+        self.total = part.total
+        if 0 <= part.part < part.total:
             self.parts[part.part] = part.data
-        return len(self.parts) == 3
+        return len(self.parts) == self.total
 
     def record(self) -> Optional[LogRecord]:
-        if self.missing or len(self.parts) != 3:
+        if self.missing or len(self.parts) != self.total:
             return None
-        return log_record(self.parts[0] + self.parts[1] + self.parts[2])
+        return log_record(b"".join(self.parts[i] for i in range(self.total)))
 
 
 # ----------------------------------------------------------------------------- advertising

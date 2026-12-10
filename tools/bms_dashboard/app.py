@@ -10,6 +10,7 @@ from datetime import datetime
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 from typing import Callable, Optional
 
+from . import fault_export
 from . import protocol as p
 from .live import LivePanel
 from .csv_capture import CsvCapture
@@ -136,8 +137,11 @@ class Chips:
 
 
 class Dashboard:
-    def __init__(self, root: tk.Tk, link, confirm: Callable[[str, str], bool] = messagebox.askyesno):
+    def __init__(self, root: tk.Tk, link, confirm: Callable[[str, str], bool] = messagebox.askyesno,
+                 opener: Callable = fault_export.open_file, export_path: Callable = fault_export.default_path):
         self.root = root
+        self.opener = opener
+        self.export_path = export_path
         self.link = link
         self.confirm = confirm
         self.callbacks: "queue.Queue[tuple[Callable, Future]]" = queue.Queue()
@@ -161,7 +165,10 @@ class Dashboard:
         self.memory: Optional[p.Memory] = None
         self.log_seq16: Optional[int] = None
         self.log_rows: dict[int, str] = {}
+        self.log_records: dict[int, p.LogRecord] = {}  # kept after a disconnect for export
+        self.log_summary: Optional[p.LogSummary] = None
         self.log_busy = False
+        self.export_pending = False
         self._build()
 
     # ------------------------------------------------------------------ layout
@@ -306,6 +313,8 @@ class Dashboard:
         bar = tk.Frame(log.body, bg=COLORS["card"])
         bar.pack(fill="x", pady=(0, 6))
         self._button(bar, "Read all", self.read_log_all).pack(side="left", padx=(0, 6))
+        self.export_button = self._button(bar, "Export to Excel", self.export_log)
+        self.export_button.pack(side="left", padx=(0, 6))
         self.log_caption = tk.Label(bar, text="Connect to read the log", bg=COLORS["card"], fg=COLORS["muted"],
                                     font=FONT_SMALL, anchor="w")
         self.log_caption.pack(side="left", fill="x", expand=True)
@@ -424,8 +433,12 @@ class Dashboard:
             self.device_info = None
             self.cycles = self.log_seq16 = None
             self.log_busy = False
+            self.export_pending = False
             self.needs_history = connected
             self.log_rows.clear()
+            if connected:  # a new board session: what was read before belongs to the last one
+                self.log_records.clear()
+                self.log_summary = None
             self.log_table.delete(*self.log_table.get_children())
             for group in (self.board, self.reg2, self.recovery):
                 for key in group.values:
@@ -445,7 +458,7 @@ class Dashboard:
         if connected and not was:
             self.last_frame = time.monotonic()
             self.read_config()
-            self.live.request_clock(False)
+            self.live.request_clock(False, set_if_unset=True)  # faults are logged only with a set clock
             self._tab_changed()
 
     def _tab_changed(self, event=None):
@@ -747,17 +760,22 @@ class Dashboard:
             summary = p.log_summary(done.result())
         except Exception as exc:
             self.log_busy = False
+            self._export_stopped(exc)
             self.note(f"Fault log summary failed: {exc}")
             return
         self.show_summary(summary)
-        self._read_ages(list(range(min(summary.stored, summary.newest_seq, summary.depth or p.LOG_DEPTH, p.LOG_DEPTH))))
+        count = min(summary.stored, summary.newest_seq, summary.depth or p.LOG_DEPTH, p.LOG_AGE_MAX + 1)
+        self._read_ages(list(range(count)))
 
     def show_summary(self, summary: p.LogSummary) -> None:
+        self.log_summary = summary
         self.log_event("fault_log_summary", asdict(summary))
         tone = "text" if summary.status == 0 and summary.write_failures == 0 else "warn"
         self.recovery.set("Fault log storage", f"{summary.stored}/{summary.depth} records · "
                           f"{summary.status_text()} · {summary.write_failures} write failures", tone)
         pending = f" · waiting: {p.describe_mask(summary.pending)}" if summary.pending else ""
+        if summary.waiting_for_clock:
+            pending += " (until the board clock is set)"
         self.log_caption.configure(text=f"{summary.newest_seq} records written ever · {summary.merged} "
                                         f"batches merged · {summary.tokens} writes available now{pending}")
 
@@ -768,6 +786,9 @@ class Dashboard:
     def _read_ages(self, ages: list[int]) -> None:
         if not ages:
             self.log_busy = False
+            if self.export_pending:
+                self.export_pending = False
+                self._export_now()
             return
         age = ages[0]
         self.later(self.link.read_log(age), lambda done: self._record_done(done, ages[1:]))
@@ -777,6 +798,7 @@ class Dashboard:
             ack, record = done.result()
         except Exception as exc:
             self.log_busy = False
+            self._export_stopped(exc)
             self.note(f"Fault log read stopped: {exc}")
             return
         self.show_summary(p.log_summary(ack))
@@ -785,6 +807,7 @@ class Dashboard:
         self._read_ages(remaining)
 
     def add_record(self, record: p.LogRecord) -> None:
+        self.log_records[record.seq] = record
         self.log_event("fault_log_record", asdict(record))
         cells = f"{record.min_cell_mv}–{record.max_cell_mv}" if record.measured else "—"
         stack = f"{record.stack_10mv / 100:.2f}" if record.measured else "—"
@@ -809,6 +832,44 @@ class Dashboard:
                 break
             position = index + 1
         self.log_rows[record.seq] = self.log_table.insert("", position, values=values)
+
+    # ------------------------------------------------------------------ Excel export
+
+    def export_log(self) -> None:
+        """Read the whole log from the board (when connected), then write and open a workbook."""
+        if self.connected:
+            if self.log_busy or self.export_pending:
+                self.note("The fault log is being read; press Export again in a moment")
+                return
+            self.export_pending = True
+            self.read_log_all()
+            return
+        self._export_now()
+
+    def _export_stopped(self, exc: Exception) -> None:
+        if self.export_pending:
+            self.export_pending = False
+            self.note(f"Excel export stopped: {exc}")
+
+    def _export_now(self) -> None:
+        if not self.log_records:
+            self.note("No fault records to export" if self.connected else "Connect to a board to export its fault log")
+            return
+        device = self.device.get().split("  ")[0] if self.device.get() else self.address
+        try:
+            path = fault_export.export_fault_log(self.log_records.values(), self.export_path(device),
+                                                 self.log_summary, self.device_info, device)
+        except ImportError:
+            self.note("Excel export needs openpyxl: python -m pip install openpyxl")
+            return
+        except OSError as exc:
+            self.note(f"Excel export failed: {exc}")
+            return
+        self.note(f"Fault log exported ({len(self.log_records)} records): {path}")
+        try:
+            self.opener(path)
+        except OSError as exc:
+            self.note(f"Could not open {path.name}: {exc}")
 
 
 def dpi_aware() -> None:

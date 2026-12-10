@@ -263,14 +263,18 @@ class LivePanel(tk.Frame):
         stamp = datetime.fromtimestamp(epoch, timezone.utc).isoformat()
         self.board.set("Board clock", stamp)
 
-    def request_clock(self, sync: bool) -> None:
-        """Read the board clock, or set it from this PC. Runs the answer on the Tk thread."""
+    def request_clock(self, sync: bool, set_if_unset: bool = False) -> None:
+        """Read the board clock, or set it from this PC. Runs the answer on the Tk thread.
+
+        set_if_unset: after a read that finds the clock not set, set it from this PC (the
+        board writes no fault record without a real time, from firmware 0.6.32)."""
         if self.link is None or self.later is None or not self.connected:
             return
         payload = p.clock_set_command(int(time.time())) if sync else p.clock_read_command()
-        self.later(self.link.send(payload), self._clock_done)
+        follow = set_if_unset and not sync
+        self.later(self.link.send(payload), lambda done: self._clock_done(done, follow))
 
-    def _clock_done(self, done) -> None:
+    def _clock_done(self, done, set_if_unset: bool = False) -> None:
         try:
             ack = done.result()
         except Exception as exc:
@@ -280,6 +284,10 @@ class LivePanel(tk.Frame):
             self.board.set("Board clock", p.ACK_RESULTS.get(ack.result, str(ack.result)), "bad")
             return
         try:
-            self._show_clock(p.clock_epoch(ack))
+            epoch = p.clock_epoch(ack)
         except (ValueError, struct.error) as exc:
             self.board.set("Board clock", f"bad answer: {exc}", "bad")
+            return
+        self._show_clock(epoch)
+        if set_if_unset and epoch == 0:
+            self.request_clock(True)
