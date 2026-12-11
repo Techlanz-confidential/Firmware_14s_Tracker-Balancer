@@ -1344,12 +1344,17 @@ static void BmsTlm_BuildNextStreamFrame(void)
         bmsTlm_faultMapDue = false;
         bmsTlm_modelCycDue = true;
         BmsTlm_BeginFrame(0xABu);
+       
         BmsTlm_Put32(&bmsTlm_dataValue[2], BmsTlm_stReading.activeAfeFaults);
         BmsTlm_Put32(&bmsTlm_dataValue[6], BmsTlm_stReading.latchedAfeFaults);
+       
         BmsTlm_Put32(&bmsTlm_dataValue[10], BmsTlm_stReading.faultSampleCycle);
         bmsTlm_dataValue[14] = BmsTlm_stReading.reg2Outcome;
+       
         bmsTlm_dataValue[15] = BmsTlm_stReading.reg2Live;
+       
         bmsTlm_dataValue[16] = BmsTlm_stReading.reg12Config;
+       
         bmsTlm_dataValue[17] = BmsTlm_stReading.reg12Sent;
         BmsFaultLog_GetSummary(&stSummary);
         BmsTlm_Put16(&bmsTlm_dataValue[18], (uint16_t)stSummary.lastSeq);
@@ -1361,6 +1366,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
     {
         uint8_t u8Pin;
         bmsTlm_ntcDue      = false;
+       
         bmsTlm_faultMapDue = true;
         BmsTlm_BeginFrame(BMS_TLM_FRAME_NTC);
         for (u8Pin = 0u; u8Pin < 6u; u8Pin++)
@@ -1368,6 +1374,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
             BmsTlm_Put16(&bmsTlm_dataValue[2u + (2u * u8Pin)], (uint16_t)BmsTlm_stReading.ntcDc[u8Pin]);
         }
         bmsTlm_dataValue[14] = BmsTlm_stReading.ntcMeasured ? BMS_AFE_NTC_ALL_MASK : 0u;
+       
         bmsTlm_dataValue[15] = bmsTlm_faults | BmsAfe_FaultBits();
         BmsTlm_Put32(&bmsTlm_dataValue[16], BmsTlm_stReading.cycles);
         return;
@@ -1380,8 +1387,10 @@ static void BmsTlm_BuildNextStreamFrame(void)
         bmsTlm_ntcDue   = true;
         BmsTlm_BeginFrame(BMS_TLM_FRAME_MODEL);
         bmsTlm_dataValue[2] = BmsTlm_stReading.model.socPercent;
+        
         bmsTlm_dataValue[4] = BmsTlm_stReading.storageActive ? 12u : BmsTlm_stReading.model.batteryState;
         bmsTlm_dataValue[5] = BmsTlm_stReading.model.ready;
+        
         BmsTlm_Put32(&bmsTlm_dataValue[6], BmsTlm_stReading.cycles);
         BmsTlm_Put32(&bmsTlm_dataValue[16], BmsUsage_Seconds());
         return;
@@ -1402,7 +1411,9 @@ static void BmsTlm_BuildNextStreamFrame(void)
         if (bmsTlm_liveStatusNext == true)
         {
             BmsAfe_LiveStatus(&BmsTlm_stReading);
+           
             BmsTlm_BeginFrame(BMS_TLM_FRAME_STATUS);
+           
             BmsTlm_BuildReading(BMS_TLM_FRAME_STATUS, &BmsTlm_stReading, bmsTlm_dataValue);
         }
         else
@@ -1418,7 +1429,9 @@ static void BmsTlm_BuildNextStreamFrame(void)
     if (bmsTlm_slot == (BMS_TLM_SET_SLOTS - 1u))
     {
         BmsTlm_BuildHealth(&BmsTlm_stReading);
+       
         bmsTlm_healthCount++;
+       
         bmsTlm_slot = 0u;
         return;
     }
@@ -1442,6 +1455,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
     }
 
     BmsTlm_BeginFrame(u8Type);
+   
     BmsTlm_BuildReading(u8Type, &BmsTlm_stReading, bmsTlm_dataValue);
     bmsTlm_slot = (uint8_t)((bmsTlm_slot + 1u) % BMS_TLM_SET_SLOTS);
 }
@@ -1477,6 +1491,7 @@ void BmsTelemetry_SyncPowerMode(uint32_t u32NowMs)
 
     /* Scale advertising interval, scheduler standby wake delay, and BLE telemetry rate. */
     bmsTlm_lowPower = bLowPower;
+    
     BmsAdv_SetSlow(bLowPower);
     BmsSched_SetLowPower(bLowPower);
 
@@ -1523,7 +1538,9 @@ void BmsTelemetry_ServiceConfig(uint32_t u32NowMs)
     if (BmsConfig_Step(u32Now, bConfirming, bConnected) == true)
     {
         BmsTlm_ApplyStorage();
+       
         BmsTlm_ApplyName();
+       
         BmsAfe_RequestConfig(&bmsTlm_thresholds); /* push updated timing and shunt to the AFE */
     }
 
@@ -1639,6 +1656,7 @@ void BmsTelemetry_ServiceBle(uint32_t u32NowMs)
     /* Build one fresh 20-byte frame (ACK > slow metadata > cells/stats/health) and transmit. */
     bmsTlm_txAttemptsLeft = BMS_TLM_TX_ATTEMPTS;
     (void)memset(bmsTlm_dataValue, 0, sizeof(bmsTlm_dataValue));
+   
     BmsTlm_BuildNextStreamFrame();
     BmsTlm_Notify();
 }
@@ -1704,7 +1722,9 @@ uint8_t BmsTelemetry_Start(const BmsThresholds *pstThresholds, BmsThresholds_Sou
 
     /* Cache thresholds, CRC, and initialize stalled-link recovery monitor. */
     bmsTlm_thresholds = *pstThresholds;
+   
     bmsTlm_source     = eSource;
+   
     bmsTlm_storedCrc  = BmsThresholds_Crc(pstThresholds);
     BmsLinkGuard_Init(&bmsTlm_guard);
 
