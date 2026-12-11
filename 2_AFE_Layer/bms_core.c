@@ -129,6 +129,8 @@ static volatile uint16_t      BmsCore_u16HoldSeconds; /* SW1 held, s, for any pr
 static bool                   BmsCore_bRawPressed;
 static bool                   BmsCore_bWakePending;
 static volatile bool          BmsCore_bAlertWakeIrq;
+/* Charge-side fault wake (SWI only): a new fault wakes the chart from Sleep once. */
+static bool                   BmsCore_bFaultSeen;
 
 /* Seqlock snapshot protection. */
 static volatile uint32_t      BmsCore_u32Seq;
