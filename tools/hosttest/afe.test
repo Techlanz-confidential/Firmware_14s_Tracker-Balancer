@@ -41,6 +41,23 @@ static bool otpCheckOk;
 static uint8_t otp12, otp0;
 
 static bool mode(const char *name) { return strcmp(name, scenario) == 0; }
+static unsigned wakeCalls;
+static void countWake(void) { wakeCalls++; }
+static void assertShuntApplied(const BmsThresholds *t, uint16_t shuntX10)
+{
+    float cc = 74768.0F / (float)shuntX10; /* 7.4768 / Rsense(mOhm) */
+    float cap = cc * 298261.6178F;
+    assert(memcmp(memory + 0x91A8, &cc, 4) == 0 && memcmp(memory + 0x91AC, &cap, 4) == 0);
+    uint32_t expOcc = ((uint32_t)t->occTrip10mA * shuntX10 + 1000000u) / 2000000u;
+    uint32_t expOcd1 = ((uint32_t)t->ocd1Trip10mA * shuntX10 + 1000000u) / 2000000u;
+    uint32_t expOcd2 = ((uint32_t)t->ocd2Trip10mA * shuntX10 + 1000000u) / 2000000u;
+    if (expOcc < 2u) { expOcc = 2u; } else if (expOcc > 62u) { expOcc = 62u; }
+    if (expOcd1 < 2u) { expOcd1 = 2u; } else if (expOcd1 > 100u) { expOcd1 = 100u; }
+    if (expOcd2 < 2u) { expOcd2 = 2u; } else if (expOcd2 > 100u) { expOcd2 = 100u; }
+    assert(memory[0x9280] == expOcc && memory[0x9281] == 127u);
+    assert(memory[0x9282] == expOcd1 && memory[0x9283] == 127u);
+    assert(memory[0x9284] == expOcd2 && memory[0x9285] == 2u);
+}
 static unsigned respLen(void) { return selected >= 0x9000u ? 32u : length[selected]; }
 static bool reg2(void) { return strncmp(scenario, "reg2", 4) == 0; }
 static bool stuckLike(void) { return mode("stuck") || mode("reg2_expire"); }
@@ -526,7 +543,15 @@ int main(int argc, char **argv)
     BmsAfe_SetShunt(TEST_SHUNT_X10); /* calibrated shunt from the config record */
     BmsAfe_SetShunt(0);              /* out of range: ignored, no divide by zero */
     BmsAfe_SetShunt(10001);
+    BmsAfe_SetWakeFn(countWake);
     assert(BmsAfe_Open(0, &thresholds));
+    if (mode("timing")) {
+        /* Saved NVM timings & calibrated shunt arrive in Stage 3 after Stage 2 BmsAfe_Open
+         * while PROBE is still in flight; they must land in the very first CONFIG pass. */
+        BmsAfe_SetTiming(5000u, 7000u);
+        BmsAfe_SetShunt(900u);
+        assert(wakeCalls == 2u);
+    }
     for (tick = 0; tick < 15000; tick++) {
         nowTick = tick;
         for (wake = 0; wake < 24; wake++) {
@@ -582,6 +607,28 @@ int main(int argc, char **argv)
                     thresholds.fullChargeMv--;
                     BmsAfe_RequestConfig(&thresholds);
                 }
+                if (mode("timing")) {
+                    if (r->cycles == 2u) {
+                        assert(configEntries == 1u && r->configFlags == 3u);
+                        assert(memory[0x92AF] == 5u && memory[0x929B] == 7u);
+                        assertShuntApplied(&thresholds, 900u);
+                        /* Re-applying the same values is a no-op; new values trigger a reconfig. */
+                        unsigned prevWakes = wakeCalls;
+                        BmsAfe_SetTiming(5000u, 7000u);
+                        BmsAfe_SetShunt(900u);
+                        assert(wakeCalls == prevWakes);
+                        BmsAfe_SetTiming(3000u, 4000u);
+                        BmsAfe_SetShunt(TEST_SHUNT_X10);
+                        assert(wakeCalls == prevWakes + 2u);
+                    }
+                    if (r->cycles >= 4u) {
+                        assert(configEntries == 2u && r->configFlags == 3u);
+                        assert(memory[0x92AF] == 3u && memory[0x929B] == 4u);
+                        assertShuntApplied(&thresholds, TEST_SHUNT_X10);
+                        return 0;
+                    }
+                    continue;
+                }
                 if (mode("por") && !injected) { battery |= 0x800c; injected = true; }
                 if (r->cycles >= 12) {
                     bool retried = mode("por") || mode("sealed") || mode("wake_nack") || mode("wake_ignored");
@@ -608,23 +655,12 @@ int main(int argc, char **argv)
                     else assert(r->configFlags == 3 && r->appliedCrc == BmsThresholds_Crc(&thresholds));
                     if (r->configFlags == 3)
                     {
-                        float cc = 74768.0F / (float)TEST_SHUNT_X10; /* 7.4768 / Rsense(mOhm) */
-                        float cap = cc * 298261.6178F;
-                        assert(memcmp(memory + 0x91A8, &cc, 4) == 0 && memcmp(memory + 0x91AC, &cap, 4) == 0);
+                        assertShuntApplied(&thresholds, TEST_SHUNT_X10);
                         assert(memory[0x9303] == 0x12 && r->currentUnit == 3);
                         assert(memory[0x9261] == 0x7Cu); /* CUV|COV|OCC|OCD1|OCD2 (no SCD) */
                         assert(memory[0x9262] == 0x10u); /* HW OTC on TS1 (0x07) */
                         assert(memory[0x929A] == 60u && memory[0x929B] == 10u && memory[0x929C] == 55u);
                         assert(memory[0x92AF] == 10u);   /* 10 s global HW recovery time */
-                        uint32_t expOcc = ((uint32_t)thresholds.occTrip10mA * TEST_SHUNT_X10 + 1000000u) / 2000000u;
-                        uint32_t expOcd1 = ((uint32_t)thresholds.ocd1Trip10mA * TEST_SHUNT_X10 + 1000000u) / 2000000u;
-                        uint32_t expOcd2 = ((uint32_t)thresholds.ocd2Trip10mA * TEST_SHUNT_X10 + 1000000u) / 2000000u;
-                        if (expOcc < 2u) { expOcc = 2u; } else if (expOcc > 62u) { expOcc = 62u; }
-                        if (expOcd1 < 2u) { expOcd1 = 2u; } else if (expOcd1 > 100u) { expOcd1 = 100u; }
-                        if (expOcd2 < 2u) { expOcd2 = 2u; } else if (expOcd2 > 100u) { expOcd2 = 100u; }
-                        assert(memory[0x9280] == expOcc && memory[0x9281] == 127u);
-                        assert(memory[0x9282] == expOcd1 && memory[0x9283] == 127u);
-                        assert(memory[0x9284] == expOcd2 && memory[0x9285] == 2u);
                         assert((memory[0x926Du] | (memory[0x926Eu] << 8)) == 0xF801u); /* Default Alarm + WAKE */
                         assert((memory[0x924Bu] | (memory[0x924Cu] << 8)) == 500u);    /* Wake Comparator Current */
                     }
