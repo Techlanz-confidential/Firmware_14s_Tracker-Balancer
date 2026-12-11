@@ -737,10 +737,25 @@ static void Afe_BuildWrites(const BmsThresholds *t)
 }
 
 /**
+ * @brief Wake the AFE SWI engine after the BLE task changes a staged setting.
+ */
+static void Afe_NotifyStagedChange(bool bChanged)
+{
+    if ((bChanged == true) && (afe_wakeFn != NULL))
+    {
+        afe_wakeFn();
+    }
+}
+
+/**
  * @brief Store the effective current-sense shunt (0.1 uOhm); out-of-range values are ignored.
+ *
+ * BmsAfe_Open built the initial register table before saved NVM config arrives in
+ * BmsTelemetry_Start, so a changed shunt marks afe_stagedPending to rebuild before CONFIG.
  */
 void BmsAfe_SetShunt(uint16_t shuntUohmX10)
 {
+    bool bChanged = false;
     uintptr_t key;
 
     if ((shuntUohmX10 < BMS_AFE_SHUNT_X10_MIN) || (shuntUohmX10 > BMS_AFE_SHUNT_X10_MAX))
@@ -749,19 +764,39 @@ void BmsAfe_SetShunt(uint16_t shuntUohmX10)
     }
 
     key = HwiP_disable();
-    afe_shuntX10 = shuntUohmX10;
+
+    if (shuntUohmX10 != afe_shuntX10)
+    {
+        afe_shuntX10      = shuntUohmX10;
+        afe_stagedPending = true;
+        bChanged          = true;
+    }
+
     HwiP_restore(key);
+    Afe_NotifyStagedChange(bChanged);
 }
 
 /**
  * @brief Store global hardware recovery time (0x92AF, ms) and OTC delay (0x929B, ms).
+ *
+ * BmsAfe_Open built the initial register table from defaults before saved NVM config
+ * arrives in BmsTelemetry_Start, so changed timings rebuild before the first CONFIG pass.
  */
 void BmsAfe_SetTiming(uint16_t recoveryMs, uint16_t otDelayMs)
 {
+    bool bChanged = false;
     uintptr_t key = HwiP_disable();
-    afe_recoveryMs = recoveryMs;
-    afe_otDelayMs  = otDelayMs;
+
+    if ((recoveryMs != afe_recoveryMs) || (otDelayMs != afe_otDelayMs))
+    {
+        afe_recoveryMs    = recoveryMs;
+        afe_otDelayMs     = otDelayMs;
+        afe_stagedPending = true;
+        bChanged          = true;
+    }
+
     HwiP_restore(key);
+    Afe_NotifyStagedChange(bChanged);
 }
 
 /*============================================================================*/
@@ -2585,6 +2620,11 @@ static bool Afe_ScriptDone(uint32_t tick)
             }
             else /* unsealed: configure it */
             {
+                if (afe_stagedPending == true) /* settings changed since Open: write the new ones */
+                {
+                    Afe_TakeStaged();
+                }
+
                 Afe_Enter(BMS_AFE_ST_CONFIG);
             }
 #endif
@@ -2755,6 +2795,8 @@ bool BmsAfe_Open(uint_least8_t i2cIndex, const BmsThresholds *thresholds)
 
     /* Capture SysConfig I2C handle index and precompute BQ76952 DM register table. */
     afe_i2cIndex = i2cIndex;
+    afe_staged = *thresholds; /* base for a rebuild when timing or shunt changes */
+    afe_stagedPending = false;
     Afe_BuildWrites(thresholds);
 
     /* Clock 9 SCL pulses if the AFE holds SDA low across an MCU-only reset. */
