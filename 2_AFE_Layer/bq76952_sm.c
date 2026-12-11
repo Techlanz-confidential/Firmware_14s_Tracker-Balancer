@@ -671,13 +671,30 @@ static void Afe_BuildWrites(const BmsThresholds *t)
 
 /**
  * @brief Store global hardware recovery time (0x92AF, ms) and OTC delay (0x929B, ms).
+ *
+ * BmsAfe_Open built the settings from defaults; the saved configuration arrives
+ * afterwards (BmsTelemetry_Start), so a changed value queues a rebuild from the
+ * last thresholds (afe_staged), taken before the first CONFIG pass if still pending.
  */
 void BmsAfe_SetTiming(uint16_t recoveryMs, uint16_t otDelayMs)
 {
+    bool bChanged = false;
     uintptr_t key = HwiP_disable();
-    afe_recoveryMs = recoveryMs;
-    afe_otDelayMs  = otDelayMs;
+
+    if ((recoveryMs != afe_recoveryMs) || (otDelayMs != afe_otDelayMs))
+    {
+        afe_recoveryMs    = recoveryMs;
+        afe_otDelayMs     = otDelayMs;
+        afe_stagedPending = true;
+        bChanged          = true;
+    }
+
     HwiP_restore(key);
+
+    if ((bChanged == true) && (afe_wakeFn != NULL))
+    {
+        afe_wakeFn();
+    }
 }
 
 /*============================================================================*/
@@ -2493,6 +2510,11 @@ static bool Afe_ScriptDone(uint32_t tick)
             }
             else /* unsealed: configure it */
             {
+                if (afe_stagedPending == true) /* settings changed since Open: write the new ones */
+                {
+                    Afe_TakeStaged();
+                }
+
                 Afe_Enter(BMS_AFE_ST_CONFIG);
             }
 #endif
@@ -2663,6 +2685,8 @@ bool BmsAfe_Open(uint_least8_t i2cIndex, const BmsThresholds *thresholds)
 
     /* Capture SysConfig I2C handle index and precompute BQ76952 DM register table. */
     afe_i2cIndex = i2cIndex;
+    afe_staged = *thresholds; /* base for a rebuild when the timing (or shunt) changes */
+    afe_stagedPending = false;
     Afe_BuildWrites(thresholds);
 
     /* Clock 9 SCL pulses if the AFE holds SDA low across an MCU-only reset. */
