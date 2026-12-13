@@ -68,6 +68,7 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 #define BMS_TLM_FRAME_STATUS  (0xA3u) /* safety, engine, config, uptime      */
 #define BMS_TLM_FRAME_THR_A   (0xA4u) /* threshold fields 0..8               */
 #define BMS_TLM_FRAME_THR_B   (0xA5u) /* threshold fields 9..11              */
+#define BMS_TLM_FRAME_THR_C   (0xB5u) /* threshold fields 18..23 (Pack OV/UV) */
 #define BMS_TLM_FRAME_NTC     (0xAAu) /* thermistors + peripheral faults     */
 #define BMS_TLM_FRAME_MODEL   (0xA9u) /* SOC, chart, ALERT, SW1, usage       */
 #define BMS_TLM_FRAME_MEMORY  (0xA8u) /* heap, stack, disconnects, reset     */
@@ -173,8 +174,8 @@ static uint32_t bmsTlm_thrPendingMs;        /* uptime when the change was first 
 static uint16_t bmsTlm_storedCrc;           /* their CRC (0xA3 [10..11])                   */
 static uint8_t bmsTlm_slot;                 /* index in the regular telemetry rotation */
 static uint8_t bmsTlm_setSeq;               /* set sequence, byte 1 of every frame         */
-static bool bmsTlm_sendThr;                 /* THR_A/THR_B requested by 0x10               */
-static bool bmsTlm_thrSecond;               /* THR_A sent, THR_B next */
+static bool bmsTlm_sendThr;                 /* THR_A/THR_B/THR_C requested by 0x10        */
+static uint8_t bmsTlm_thrIndex;             /* next threshold frame 0..2                  */
 static volatile bool bmsTlm_commandPending; /* a command waits (GATT callback -> timer)     */
 static uint16_t bmsTlm_commandOwner;        /* connection that wrote it                    */
 static uint32_t bmsTlm_notifyFails;         /* refused notifications (0xA7 [16..19])       */
@@ -266,7 +267,7 @@ void BmsTelemetry_LinkTerminated(uint16_t handle, uint8_t reason)
     {
         bmsTlm_commandPending = false;
         bmsTlm_sendThr = false;
-        bmsTlm_thrSecond = false;
+        bmsTlm_thrIndex = 0u;
     }
 
     HwiP_restore(key);
@@ -325,7 +326,19 @@ static uint16_t *BmsTlm_Field(BmsThresholds *t, uint8_t id)
             return (uint16_t *)&t->utClearDc;
         case 11u:
             return &t->cellMap;
-        default: /* unknown id */
+        case 18u:
+            return &t->packOvTrip10mV;
+        case 19u:
+            return &t->packOvClear10mV;
+        case 20u:
+            return &t->packUvTrip10mV;
+        case 21u:
+            return &t->packUvClear10mV;
+        case 22u:
+            return &t->packOvDelayMs;
+        case 23u:
+            return &t->packUvDelayMs;
+        default: /* unknown id (12..17 reserved for current build) */
             return NULL;
     }
 }
@@ -508,17 +521,26 @@ static void BmsTlm_BuildHealth(const BmsAfe_Reading *r) /* r NULL: no AFE readin
 }
 
 /**
- * @brief Pack protection threshold slice (fields 0..8 into 0xA4, fields 9..11 into 0xA5).
+ * @brief Pack protection threshold slice (0..8 in 0xA4, 9..11 in 0xA5, 18..23 in 0xB5).
  */
 static void BmsTlm_BuildThresholds(uint8_t type, uint8_t *out)
 {
-    uint8_t first = (type == BMS_TLM_FRAME_THR_A) ? 0u : 9u;            /* first field id in this frame */
-    uint8_t last = (type == BMS_TLM_FRAME_THR_A) ? 9u : BMS_TLM_FIELDS; /* one past the last            */
+    uint8_t first = (type == BMS_TLM_FRAME_THR_A) ? 0u
+                  : (type == BMS_TLM_FRAME_THR_B) ? 9u
+                                                  : 18u;
+    uint8_t last  = (type == BMS_TLM_FRAME_THR_A) ? 9u
+                  : (type == BMS_TLM_FRAME_THR_B) ? BMS_TLM_FIELDS
+                                                  : 24u;
     uint8_t id;
 
     for (id = first; id < last; id++) /* 2 bytes each, little endian */
     {
-        BmsTlm_Put16(&out[2u + 2u * (id - first)], *BmsTlm_Field(&bmsTlm_thresholds, id));
+        uint16_t *field = BmsTlm_Field(&bmsTlm_thresholds, id);
+
+        if (field != NULL)
+        {
+            BmsTlm_Put16(&out[2u + 2u * (id - first)], *field);
+        }
     }
 }
 
@@ -591,6 +613,7 @@ static uint8_t BmsTlm_Apply(const BmsThresholds *candidate)
     bmsTlm_source = BMS_THRESHOLDS_FROM_NVM;
     BmsAfe_RequestConfig(candidate); /* written in CONFIG_UPDATE and read back by the engine */
     BmsCore_SetTempLimits(candidate); /* the DIO23 charge temperature window on all six NTCs */
+    BmsCore_SetPackLimits(candidate); /* firmware Pack OV / Pack UV stack limits & delays    */
 
     return BMS_TLM_OK;
 }
@@ -620,6 +643,52 @@ static uint8_t BmsTlm_ConfigWindow(void)
 
     return (stCfgReading.model.batteryState == BMS_TLM_CHART_CONFIRM) ? BMS_TLM_CFG_WINDOW_CONFIRM
                                                                      : BMS_TLM_CFG_WINDOW_NONE;
+}
+
+/**
+ * @brief Count series cells enabled in @p u16CellMap (for COV/CUV -> Pack OV/UV scaling).
+ */
+static uint8_t BmsTlm_CellCount(uint16_t u16CellMap)
+{
+    uint8_t u8Count = 0u;
+
+    while (u16CellMap != 0u)
+    {
+        u8Count    = (uint8_t)(u8Count + (uint8_t)(u16CellMap & 1u));
+        u16CellMap = (uint16_t)(u16CellMap >> 1);
+    }
+
+    return u8Count;
+}
+
+static uint16_t BmsTlm_ScaledPack10mV(uint16_t u16CellMv, uint8_t u8Cells)
+{
+    return (uint16_t)((((uint32_t)u16CellMv * u8Cells) + 5u) / 10u);
+}
+
+/**
+ * @brief Derive Pack OV/UV limits as (cell limit x active cells) whenever cell OV/UV or cellMap changes.
+ */
+static void BmsTlm_SyncPackForField(BmsThresholds *pstThr, uint8_t u8Id)
+{
+    uint8_t u8Cells = BmsTlm_CellCount(pstThr->cellMap);
+
+    if ((u8Id == 0u) || (u8Id == 11u))
+    {
+        pstThr->packOvTrip10mV = BmsTlm_ScaledPack10mV(pstThr->covTripMv, u8Cells);
+    }
+    if ((u8Id == 1u) || (u8Id == 11u))
+    {
+        pstThr->packOvClear10mV = BmsTlm_ScaledPack10mV(pstThr->covClearMv, u8Cells);
+    }
+    if ((u8Id == 2u) || (u8Id == 11u))
+    {
+        pstThr->packUvTrip10mV = BmsTlm_ScaledPack10mV(pstThr->cuvTripMv, u8Cells);
+    }
+    if ((u8Id == 3u) || (u8Id == 11u))
+    {
+        pstThr->packUvClear10mV = BmsTlm_ScaledPack10mV(pstThr->cuvClearMv, u8Cells);
+    }
 }
 
 /**
@@ -775,8 +844,9 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
     {
         case BMS_TLM_READ_TIME: /* the clock goes out in the ACK */
             return BMS_TLM_OK;
-        case BMS_TLM_CMD_READ_THR: /* 0xA4 and 0xA5 follow the ACK */
-            bmsTlm_sendThr = true;
+        case BMS_TLM_CMD_READ_THR: /* 0xA4, 0xA5, and 0xB5 follow the ACK */
+            bmsTlm_sendThr  = true;
+            bmsTlm_thrIndex = 0u;
 
             return BMS_TLM_OK;
 
@@ -784,7 +854,7 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
             candidate = (bmsTlm_thrPending == true) ? bmsTlm_pendingThr : bmsTlm_thresholds;
             field = BmsTlm_Field(&candidate, cmd[1]);
 
-            if (field == NULL) /* id above 11 */
+            if (field == NULL) /* id above 23 or reserved 12..17 */
             {
                 return BMS_TLM_ERR_ID;
             }
@@ -795,6 +865,7 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
             }
 
             *field = (uint16_t)((uint16_t)cmd[2] | ((uint16_t)cmd[3] << 8)); /* little endian value */
+            BmsTlm_SyncPackForField(&candidate, cmd[1]);
             return BmsTlm_StageThresholds(&candidate);
 
         case BMS_TLM_CMD_DEFAULTS: /* 0x12: defaults, staged like 0x11 */
@@ -1090,6 +1161,10 @@ static void BmsTlm_BuildAckFrame(void)
         bmsTlm_dataValue[15] = stSummary.status;
         BmsTlm_Put32(&bmsTlm_dataValue[16], stSummary.pendingFaults);
     }
+    else if ((u8Cmd == BMS_TLM_CMD_READ_THR) && (u8Status == BMS_TLM_OK))
+    {
+        bmsTlm_dataValue[4] = 3u; /* 0xA4, 0xA5, and 0xB5 follow */
+    }
     else if (u8Cmd == BMS_TLM_CMD_CFG_READ)
     {
         /* Query live configuration record state, sequence, CRC16, and confirmation countdown. */
@@ -1224,14 +1299,21 @@ static void BmsTlm_BuildNextStreamFrame(void)
         return;
     }
 
-    /* Priority 5: Transmit thresholds pair (0xA4 then 0xA5) requested by cmd 0x10. */
+    /* Priority 5: Transmit thresholds group (0xA4, 0xA5, then 0xB5) requested by cmd 0x10. */
     if (bmsTlm_sendThr == true)
     {
-        u8Type = (bmsTlm_thrSecond == true) ? BMS_TLM_FRAME_THR_B : BMS_TLM_FRAME_THR_A;
+        static const uint8_t au8ThrFrames[3] = {
+            BMS_TLM_FRAME_THR_A, BMS_TLM_FRAME_THR_B, BMS_TLM_FRAME_THR_C
+        };
+        u8Type = au8ThrFrames[bmsTlm_thrIndex];
         BmsTlm_BeginFrame(u8Type);
         BmsTlm_BuildThresholds(u8Type, bmsTlm_dataValue);
-        bmsTlm_thrSecond = (bmsTlm_thrSecond == false);
-        bmsTlm_sendThr    = bmsTlm_thrSecond;
+        bmsTlm_thrIndex++;
+        if (bmsTlm_thrIndex >= 3u)
+        {
+            bmsTlm_thrIndex = 0u;
+            bmsTlm_sendThr  = false;
+        }
         return;
     }
 
@@ -1477,7 +1559,7 @@ void BmsTelemetry_SyncPowerMode(uint32_t u32NowMs)
 void BmsTelemetry_ServiceFaultLog(uint32_t u32NowMs)
 {
     uint32_t u32UptimeS = BmsCore_UptimeSeconds();
-    uint32_t u32Risen   = BmsAfe_TakeFaultEdges();
+    uint32_t u32Risen   = BmsAfe_TakeFaultEdges() | BmsCore_TakePackFaultEdges();
     bool     bHave      = false;
 
     (void)u32NowMs;

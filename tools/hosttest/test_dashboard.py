@@ -52,7 +52,7 @@ bStatus_t GapAdv_disable(uint8_t h) { (void)h; return 0; }
 bStatus_t GapAdv_setParam(uint8_t h, int id, void *v) { (void)h; (void)id; (void)v; return 0; }
 int main(void)
 {
-    BmsAfe_Reading r; uint8_t adv[17]; unsigned i;
+    BmsAfe_Reading r; uint8_t adv[18]; unsigned i;
     memset(&r, 0, sizeof(r));
     r.cellMap = 0x0003; r.channelMv[0] = 3321; r.channelMv[1] = 3456; r.stackMv = 6777;
     r.activeAfeFaults = 0x00000102u; r.batteryStatus = 0x0208; r.alarmStatus = 0xA55A;
@@ -77,7 +77,7 @@ int main(void)
     for (i = 80; i < 160; i++) printf("%02x", flash[i]);
     printf("\n");
     BmsAdv_Encode(adv, &r, 0x12);
-    for (i = 0; i < 17; i++) printf("%02x", adv[i]);
+    for (i = 0; i < 18; i++) printf("%02x", adv[i]);
     printf("\n");
     {
         BmsConfig c;
@@ -155,10 +155,16 @@ def test_layouts_match_firmware():
     assert summary is not None and summary.soc == 42 and summary.state == 2 and summary.measured
     assert summary.fault and not summary.reg2_on and not summary.afe_down
     assert abs(summary.stack_v - 6.77) < 1e-9 and (summary.min_cell_mv, summary.max_cell_mv) == (3321, 3456)
-    assert summary.faults == 0x102 and summary.peripheral == 0x12 and summary.build == 1
+    assert summary.faults == 0x102 and summary.peripheral == 0x12 and summary.build == 1 and summary.product_id == 1
     assert p.advert({0x1234: adv_bytes}) is None and p.advert({p.COMPANY_ID: adv_bytes[:16]}) is None
+    for pid, name in ((1, "IBIS"), (2, "Falcon"), (3, "Merlin")):
+        f4 = bytes((4,)) + adv_bytes[1:17] + bytes((pid,))
+        s4 = p.advert({p.COMPANY_ID: f4})
+        assert s4 is not None and s4.product_id == pid and p.PRODUCT_IDS[s4.product_id] == name and s4.build == 1
+    f3 = p.advert({p.COMPANY_ID: bytes((3,)) + adv_bytes[1:17]})  # format 3 boards still decode
+    assert f3 is not None and f3.build == 1 and f3.product_id is None
     old = p.advert({p.COMPANY_ID: bytes((2,)) + adv_bytes[1:16]})  # format 2 boards still decode
-    assert old is not None and old.build is None and old.soc == 42
+    assert old is not None and old.build is None and old.product_id is None and old.soc == 42
 
 
 def test_commands_and_frames():
@@ -201,8 +207,12 @@ def test_commands_and_frames():
     assert (body.active, body.latched, body.cycle, body.reg2_outcome, body.reg2_live) == (0x8002, 0x8003, 55, 2, 1)
     assert (body.reg12_config, body.reg12_sent, body.log_seq16) == (0x0D, 0xDD, 0x1234)
     assert p.FAULT_BITS[2] == "Charge overcurrent" and p.FAULT_BITS[3] == "Discharge overcurrent"
+    assert p.FAULT_BITS[4] == "Pack overvoltage" and p.FAULT_BITS[5] == "Pack undervoltage"
     thr_voltage = p.decode_thresholds(struct.pack("<7H4hH12x", 4250, 4210, 2800, 3000, 250, 250, 4200, 600, 550, 0, 50, 0xCFFF))
     assert len(thr_voltage) == 12 and "occTrip10mA" not in thr_voltage
+    thr_vtg_pack = p.decode_thresholds(struct.pack("<7H4hH12x6H12x", 4250, 4210, 2800, 3000, 6700, 6700, 4200,
+                                                   600, 550, 0, 50, 0xCFFF, 5950, 5894, 3920, 4200, 6700, 6700))
+    assert len(thr_vtg_pack) == 18 and thr_vtg_pack["packOvTrip10mV"] == 5950 and thr_vtg_pack["packUvDelayMs"] == 6700
     thr_current = p.decode_thresholds(struct.pack("<7H4h7H", 4250, 4210, 2800, 3000, 250, 250, 4200, 600, 550, 0, 50, 0xCFFF,
                                                   3500, 33, 11000, 50, 16500, 7))
     assert len(thr_current) == 18 and thr_current["occTrip10mA"] == 3500 and thr_current["ocd2DelayMs"] == 7

@@ -16,8 +16,8 @@
 /* Advertising data budget (legacy advertising: 31 bytes at most):
  *   flags AD          3 bytes  [len 0x02, type 0x01, value]
  *   16-bit UUID AD    4 bytes  [len 0x03, type 0x02, 0xF0, 0xFF]
- *   manufacturer AD  21 bytes  [len 0x14, type 0xFF, company lo, hi, 17-byte payload]
- *   total            28 bytes, 3 spare (filling all 31 made an older build fail). */
+ *   manufacturer AD  22 bytes  [len 0x15, type 0xFF, company lo, hi, 18-byte payload]
+ *   total            29 bytes, 2 spare (filling all 31 made an older build fail). */
 #define ADV_HEADER_LEN   (7u)                       /* flags 3 + UUID 4, as SysConfig advData1 */
 #define ADV_MANUF_LEN    (4u + BMS_ADV_PAYLOAD_LEN) /* length, type, company (2) + payload   */
 #define ADV_PAYLOAD_AT   (ADV_HEADER_LEN + 4u)      /* payload offset in adv_live: 11        */
@@ -46,8 +46,10 @@
 /* Fault map bits that are states, not faults: SEALED (14) and POR (15). */
 #define ADV_FAULT_MASK (~((1u << 14) | (1u << 15)))
 
-_Static_assert(ADV_HEADER_LEN + ADV_MANUF_LEN == BMS_ADV_DATA_LEN, "advertising data length"); /* 7 + 21 = 28 */
+_Static_assert(ADV_HEADER_LEN + ADV_MANUF_LEN == BMS_ADV_DATA_LEN, "advertising data length"); /* 7 + 22 = 29 */
 _Static_assert(BMS_BUILD_VARIANT <= 0xFFu, "build variant is one byte");
+_Static_assert((BMS_PRODUCT_ID >= BMS_PRODUCT_IBIS) && (BMS_PRODUCT_ID <= BMS_PRODUCT_MERLIN),
+               "product ID must be IBIS (1), Falcon (2), or Merlin (3)");
 _Static_assert(BMS_ADV_DATA_LEN <= 31u, "legacy advertising data is 31 bytes at most");
 
 /*============================================================================*/
@@ -63,11 +65,11 @@ static uint8_t adv_live[BMS_ADV_DATA_LEN] = {
     GAP_ADTYPE_16BIT_MORE,                                                      /* [4]  0x02 incomplete 16-bit    */
     (uint8_t)(ADV_SERVICE_UUID & 0xFFu),                                        /* [5]  0xF0                      */
     (uint8_t)(ADV_SERVICE_UUID >> 8),                                           /* [6]  0xFF                      */
-    (uint8_t)(ADV_MANUF_LEN - 1u),                                              /* [7]  20: type + company + 17   */
+    (uint8_t)(ADV_MANUF_LEN - 1u),                                              /* [7]  21: type + company + 18   */
     GAP_ADTYPE_MANUFACTURER_SPECIFIC,                                           /* [8]  0xFF                      */
     (uint8_t)(BMS_ADV_COMPANY_ID & 0xFFu),                                      /* [9]  company id low            */
     (uint8_t)(BMS_ADV_COMPANY_ID >> 8),                                         /* [10] company id high           */
-    /* [11..27] the 17-byte payload, written by Adv_Publish */
+    /* [11..28] the 18-byte payload, written by Adv_Publish */
 };
 static uint8_t adv_stage[BMS_ADV_PAYLOAD_LEN]; /* next payload, compared with adv_live before publishing */
 
@@ -132,15 +134,16 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
     int16_t minDc = INT16_MAX; /* coldest measured NTC, 0.1 degC    */
     int16_t maxDc = INT16_MIN; /* hottest measured NTC, 0.1 degC    */
 
-    /* 17-byte payload (bms_advertise.h), little endian. Defaults first: */
+    /* 18-byte payload (bms_advertise.h), little endian. Defaults first: */
     (void)memset(out, 0, BMS_ADV_PAYLOAD_LEN);
-    out[0] = BMS_ADV_FORMAT_VERSION;      /* [0] format 3                          */
+    out[0] = BMS_ADV_FORMAT_VERSION;      /* [0] format 4                          */
     out[2] = ADV_SOC_UNKNOWN;             /* [2] SOC unknown until ready           */
     Adv_Put16(&out[5], ADV_CURRENT_NONE); /* [5..6] current not measured           */
     out[7] = ADV_TEMP_UNKNOWN;            /* [7] coldest NTC unknown               */
     out[8] = ADV_TEMP_UNKNOWN;            /* [8] hottest NTC unknown               */
     out[15] = periphFaults;               /* [15] peripheral fault byte (0xAA[15]) */
     out[16] = (uint8_t)BMS_BUILD_VARIANT; /* [16] 1 voltage build, 2 current build */
+    out[17] = (uint8_t)BMS_PRODUCT_ID;    /* [17] 1 IBIS, 2 Falcon, 3 Merlin       */
 
     if (r == NULL) /* no reading yet: state unknown, AFE not measuring */
     {
