@@ -72,9 +72,11 @@ try:
         monitor.receive(None, bytes([0xA3, 7]) + bytes(18))
         assert monitor.rows["AFE sleep status"].get() == label
     async def check_settings():
-        from bms_compact_cli import ALL_FIELDS, FIELDS, UUID_CMD, decode
+        from bms_compact_cli import ALL_FIELDS, CURRENT_FIELDS, FIELDS, PACK_FIELDS, UUID_CMD, decode
         assert "OCC" in decode(struct.pack("<BBIIIBBBBH", 0xAB, 1, 0x4, 0xC, 10, 0, 0, 0x0D, 0, 0), {})
-        values = list(range(12)) + [0] * 6
+        assert "Pack OV" in decode(struct.pack("<BBIIIBBBBH", 0xAB, 1, 0x10, 0x10, 10, 0, 0, 0x0D, 0, 0), {})
+        values = list(range(12)) + [0] * 12
+        send_pack = [False]
         sent = []
         class Board:
             async def write_gatt_char(self, uuid, payload, response):
@@ -82,10 +84,13 @@ try:
                 sent.append(payload[0])
                 if payload[0] == 0x11:
                     values[payload[1]] = int.from_bytes(payload[2:], "little")
-                monitor.receive(None, bytes((0xA6, 3, payload[0], 0)) + bytes(16))
+                ack_extra = bytes((3,)) + bytes(15) if (payload[0] == 0x10 and send_pack[0]) else bytes(16)
+                monitor.receive(None, bytes((0xA6, 3, payload[0], 0)) + ack_extra)
                 if payload[0] == 0x10:
                     monitor.receive(None, struct.pack("<BB9H", 0xA4, 3, *values[:9]))
-                    monitor.receive(None, struct.pack("<BB9H", 0xA5, 3, *values[9:]))
+                    monitor.receive(None, struct.pack("<BB9H", 0xA5, 3, *values[9:18]))
+                    if send_pack[0]:
+                        monitor.receive(None, struct.pack("<BB6H6x", 0xB5, 3, *values[18:24]))
         monitor.client = Board()
         await monitor.settings_command(False)
         assert len(monitor.state["thr"]) == len(FIELDS)
@@ -97,9 +102,15 @@ try:
         assert sent == [0x10, 0x11, 0x10]
         assert monitor.value.get() == "4250"
         # Current-sense firmware populates fields 12..17 cleanly.
-        values[12:] = [3500, 33, 11000, 50, 16500, 7]
+        values[12:18] = [3500, 33, 11000, 50, 16500, 7]
         await monitor.settings_command(False)
-        assert len(monitor.state["thr"]) == len(ALL_FIELDS) and monitor.state["thr"]["ocd2DelayMs"] == 7
+        assert len(monitor.state["thr"]) == len(FIELDS) + len(CURRENT_FIELDS) and monitor.state["thr"]["ocd2DelayMs"] == 7
+        # Protocol 10+ 0xB5 frame populates Pack OV/UV fields 18..23 cleanly.
+        send_pack[0] = True
+        values[18:24] = [5950, 5894, 3920, 4200, 6700, 6700]
+        await monitor.settings_command(False)
+        assert len(monitor.state["thr"]) == len(ALL_FIELDS) and len(PACK_FIELDS) == 6
+        assert monitor.state["thr"]["packOvTrip10mV"] == 5950 and monitor.state["thr"]["packUvDelayMs"] == 6700
     asyncio.run(check_settings())
 finally:
     root.destroy()

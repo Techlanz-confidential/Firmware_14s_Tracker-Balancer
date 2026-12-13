@@ -407,6 +407,8 @@ class Dashboard:
             soc = "SOC —" if summary.soc is None else f"SOC {summary.soc}%"
             flag = "  FAULT" if summary.fault else ""
             text += f"  ·  {soc}  {summary.stack_v:.2f} V{flag}"
+            if summary.product_id is not None:
+                text += f"  ·  {p.PRODUCT_IDS.get(summary.product_id, f'product {summary.product_id}')}"
             if summary.build is not None:
                 text += f"  ·  {p.BUILD_VARIANTS.get(summary.build, f'build {summary.build}')}"
         known = address in self.scan_by_address

@@ -20,7 +20,9 @@ THRESHOLD_FIELDS = ("covTripMv", "covClearMv", "cuvTripMv", "cuvClearMv", "covDe
                     "fullChargeMv", "otTripDc", "otClearDc", "utTripDc", "utClearDc", "cellMap")
 CURRENT_THRESHOLD_FIELDS = ("occTrip10mA", "occDelayMs", "ocd1Trip10mA", "ocd1DelayMs",
                             "ocd2Trip10mA", "ocd2DelayMs")
-ALL_THRESHOLD_FIELDS = THRESHOLD_FIELDS + CURRENT_THRESHOLD_FIELDS
+PACK_VOLTAGE_THRESHOLD_FIELDS = ("packOvTrip10mV", "packOvClear10mV", "packUvTrip10mV",
+                                 "packUvClear10mV", "packOvDelayMs", "packUvDelayMs")
+ALL_THRESHOLD_FIELDS = THRESHOLD_FIELDS + CURRENT_THRESHOLD_FIELDS + PACK_VOLTAGE_THRESHOLD_FIELDS
 CMD_READ_THRESHOLDS = 0x10
 CMD_REG2 = 0x15
 CMD_FIND = 0x1D  # find-my-battery: 1 start (REG2 + buzzer, 10 s), 0 stop
@@ -82,10 +84,11 @@ THRESHOLD_SOURCES = {0: "none", 1: "NVM", 2: "defaults", 3: "defaults (NOT store
 
 # AFE fault map, production bit numbering (bq76952_sm.c Afe_UpdateFaultMap).
 FAULT_BITS = {0: "Cell overvoltage", 1: "Cell undervoltage", 2: "Charge overcurrent",
-              3: "Discharge overcurrent", 8: "AFE die overtemperature",
-              9: "AFE host watchdog", 10: "VREF fault", 11: "VSS fault",
-              12: "Thermistor protection", 13: "Open-wire indication", 14: "AFE sealed",
-              15: "AFE power-on reset", 28: "Permanent failure", 31: "I2C driver reopened"}
+              3: "Discharge overcurrent", 4: "Pack overvoltage", 5: "Pack undervoltage",
+              8: "AFE die overtemperature", 9: "AFE host watchdog", 10: "VREF fault",
+              11: "VSS fault", 12: "Thermistor protection", 13: "Open-wire indication",
+              14: "AFE sealed", 15: "AFE power-on reset", 28: "Permanent failure",
+              31: "I2C driver reopened"}
 STATE_BITS = (14, 15)  # states rather than faults
 PERIPHERAL_BITS = {0: "AFE retry", 1: "I2C recovery", 2: "BLE notify error", 3: "Usage storage"}
 
@@ -220,13 +223,15 @@ def clock_epoch(ack: Ack) -> int:
 
 
 def decode_thresholds(data: bytes) -> dict[str, int]:
-    """Decode concatenated 0xA4[2..19] + 0xA5[2..19] payloads (12 voltage or 18 current fields)."""
+    """Decode concatenated 0xA4 + 0xA5 (+ optional 0xB5 Pack OV/UV) payloads."""
     if len(data) < 36:
-        raise ValueError("threshold payload must be 36 bytes (0xA4 + 0xA5)")
+        raise ValueError("threshold payload must be at least 36 bytes (0xA4 + 0xA5)")
     values = dict(zip(THRESHOLD_FIELDS, struct.unpack_from("<7H4hH", data, 0)))
     extra = struct.unpack_from("<6H", data, 24)
     if any(extra):
         values.update(zip(CURRENT_THRESHOLD_FIELDS, extra))
+    if len(data) >= 48:
+        values.update(zip(PACK_VOLTAGE_THRESHOLD_FIELDS, struct.unpack_from("<6H", data, 36)))
     return values
 
 
@@ -563,22 +568,26 @@ class AdvertSummary:
     max_cell_mv: int
     faults: int
     peripheral: int
-    build: Optional[int] = None  # format 3: 1 voltage build, 2 current build; None on format 2
+    build: Optional[int] = None       # format 3+: 1 voltage build, 2 current build; None on format 2
+    product_id: Optional[int] = None  # format 4+: 1 IBIS, 2 Falcon, 3 Merlin
 
 
 BUILD_VARIANTS = {1: "voltage build", 2: "current build"}
+PRODUCT_IDS = {1: "IBIS", 2: "Falcon", 3: "Merlin"}
 
 
 def advert(manufacturer_data: dict[int, bytes]) -> Optional[AdvertSummary]:
-    """The board's manufacturer record (bms_advertise.h, format 2 or 3), or None."""
+    """The board's manufacturer record (bms_advertise.h, format 2, 3, or 4), or None."""
     data = manufacturer_data.get(COMPANY_ID)
-    if data is None or (len(data), data[0]) not in ((16, 2), (17, 3)):
+    if data is None or (len(data), data[0]) not in ((16, 2), (17, 3), (18, 4)):
         return None
     flags = data[1]
     stack, _current, _cold, _hot, low, high, faults, peripheral = struct.unpack_from("<HhbbHHHB", data, 3)
     return AdvertSummary(flags & 0x0F, bool(flags & 0x10), bool(flags & 0x20), bool(flags & 0x40),
                          bool(flags & 0x80), None if data[2] == 0xFF else data[2], stack / 100,
-                         low, high, faults, peripheral, data[16] if data[0] == 3 else None)
+                         low, high, faults, peripheral,
+                         data[16] if data[0] >= 3 else None,
+                         data[17] if data[0] >= 4 else None)
 
 
 # ----------------------------------------------------------------------------- configuration record (bms_config.h)

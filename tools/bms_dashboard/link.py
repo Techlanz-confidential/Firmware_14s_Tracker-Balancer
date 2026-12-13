@@ -167,7 +167,7 @@ class BmsLink:
             assembler, future = self._log_waiter
             if assembler.add(frame.body) and not future.done():
                 future.set_result(assembler)
-        if self._pages is not None and frame.kind in (0xA6, 0xAE, 0xA4, 0xA5):
+        if self._pages is not None and frame.kind in (0xA6, 0xAE, 0xA4, 0xA5, 0xB5):
             self._pages.put_nowait(bytes(data))
         self.events.put(("frame", frame))
 
@@ -240,19 +240,24 @@ class BmsLink:
                     raise CommandError("Unsupported configuration record format")
             parts = {}
             seq = None
+            target = count
             deadline = self._loop.time() + 12
-            while len(parts) < count:
+            while len(parts) < target:
                 raw = await asyncio.wait_for(pages.get(), deadline - self._loop.time())
                 if raw is None:
                     raise CommandError("Disconnected during read")
                 if raw[0] == 0xA6 and raw[2] == cmd[0]:
                     seq = raw[1]
+                    if cmd[0] == p.CMD_READ_THRESHOLDS and raw[4] >= 2:
+                        target = raw[4]
                 elif raw[1] == seq:
-                    if status is not None and raw[0] == 0xAE and raw[2] == cmd[1] and raw[3] < count:
+                    if status is not None and raw[0] == 0xAE and raw[2] == cmd[1] and raw[3] < target:
                         parts[raw[3]] = raw[4:]
                     elif status is None and raw[0] in (0xA4, 0xA5):
                         parts[raw[0] - 0xA4] = raw[2:]
-            return status, b"".join(parts[i] for i in range(count))
+                    elif status is None and raw[0] == 0xB5:
+                        parts[2] = raw[2:]
+            return status, b"".join(parts[i] for i in range(target))
         except asyncio.TimeoutError as exc:
             raise CommandError("Incomplete board response; read again.") from exc
         finally:
