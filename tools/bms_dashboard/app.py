@@ -222,6 +222,11 @@ class Dashboard:
         self.device = ttk.Combobox(header, width=58, state="readonly", style="Dark.TCombobox")
         self.device.pack(side="right", padx=4)
 
+        self.sw1_bar = None
+        if features.ENABLE_GUI_TEST_CONTROLS:
+            self.sw1_bar = Sw1ConfirmBar(root, self.link, self.later, self.note)
+            self.sw1_bar.pack(side="bottom", fill="x", padx=18, pady=(0, 8))
+
         self.tabs = ttk.Notebook(root)
         self.tabs.pack(fill="both", expand=True, padx=18, pady=(0, 8))
         self.live = LivePanel(self.tabs, self.link, self.later)
@@ -244,7 +249,6 @@ class Dashboard:
         self.soc_test_page = None
         self.fault_inject_page = None
         self.storage_test_page = None
-        self.sw1_bar = None
         self.configuration = ConfigPanel(
             self.tabs, self.link, self.later, self.log_event,
             current_ma=lambda: self.live.state.get("cc3_ma"),
@@ -277,9 +281,6 @@ class Dashboard:
                 on_saved=lambda: self.configuration.read(False, "Calibration saved. Live record refreshed."),
             )
             self.tabs.add(self.calibration_page, text="Current Calibration")
-        if features.ENABLE_GUI_TEST_CONTROLS:
-            self.sw1_bar = Sw1ConfirmBar(root, self.link, self.later, self.note)
-            self.sw1_bar.pack(fill="x", padx=18, pady=(0, 8))
         self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
         grid.columnconfigure(0, weight=1, uniform="col")
         grid.columnconfigure(1, weight=1, uniform="col")

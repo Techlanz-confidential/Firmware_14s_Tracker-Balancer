@@ -111,6 +111,10 @@ def test_gui_pages_enabled():
     try:
         link = TestLink()
         view = Dashboard(root, link)
+        root.update_idletasks()
+        assert view.sw1_bar is not None and view.sw1_bar.winfo_reqheight() >= 20
+        packed = [str(w) for w in root.pack_slaves()]
+        assert packed.index(str(view.sw1_bar)) < packed.index(str(view.tabs))
         titles = [view.tabs.tab(i, "text") for i in range(view.tabs.index("end"))]
         assert titles == [
             "Live telemetry", "Cells and temperatures", "Faults and recovery",
