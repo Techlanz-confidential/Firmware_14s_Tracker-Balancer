@@ -14,8 +14,10 @@
  * 7: CC3-only currents (0xB4), find-my-battery command 0x1D, advertising format 3.
  * 8: 0xB3 [10..14] DIO23 cut-off causes and NTC open/short/OT/UT masks, 0xAA mask 0x3F.
  * 9: fault log record 80 bytes in five 0xAC frames (part byte 0x50..0x54), depth 125,
- *    summary status bit2 = waiting for the board clock. */
-#define BMS_TLM_PROTOCOL (9u)
+ *    summary status bit2 = waiting for the board clock.
+ * 10: advertising format 4 adds Product ID [17] (1=IBIS, 2=Falcon, 3=Merlin);
+ *     thresholds frame 0xB5 adds Pack OV/UV fields 18..23 (0x10 ACK[4]=3); fault bits 4/5. */
+#define BMS_TLM_PROTOCOL (10u)
 
 /* Build variant, advertised in manufacturer payload byte [16] so a scanner can tell the
  * firmware families apart before connecting. Each branch family sets its own value:
@@ -24,5 +26,14 @@
 #define BMS_BUILD_VARIANT_VOLTAGE (1u)
 #define BMS_BUILD_VARIANT_CURRENT (2u)
 #define BMS_BUILD_VARIANT         BMS_BUILD_VARIANT_VOLTAGE
+
+/* Permanent product identifier, advertised in manufacturer payload byte [17].
+ * Override -DBMS_PRODUCT_ID=... per product build variant; defaults to IBIS (1). */
+#define BMS_PRODUCT_IBIS          (1u)
+#define BMS_PRODUCT_FALCON        (2u)
+#define BMS_PRODUCT_MERLIN        (3u)
+#ifndef BMS_PRODUCT_ID
+#define BMS_PRODUCT_ID            BMS_PRODUCT_IBIS
+#endif
 
 #endif /* BMS_VERSION_H */
