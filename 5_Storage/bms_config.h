@@ -34,6 +34,7 @@
 #include <stdint.h>
 
 #include "bms_thresholds.h"
+#include "6_SOC_Indicator/bms_features.h"
 
 #ifdef __cplusplus
 extern "C"
@@ -41,7 +42,7 @@ extern "C"
 #endif
 
 #ifndef BMS_CFG_SHUNT_CAL_ENABLE
-#define BMS_CFG_SHUNT_CAL_ENABLE (0) /* no shunt on this board: shunt/current calibration read-only */
+#define BMS_CFG_SHUNT_CAL_ENABLE (ENABLE_CURRENT_CALIBRATION) /* 1: calibration writable; 0: read-only, stored shunt still applied */
 #endif
 
 #ifndef BMS_CFG_REQUIRE_SW1_CONFIRM

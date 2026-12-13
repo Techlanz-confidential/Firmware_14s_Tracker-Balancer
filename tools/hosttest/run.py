@@ -54,12 +54,35 @@ with tempfile.TemporaryDirectory() as tmp:
                     str(root / "5_Storage/bms_fault_log.c"), "-o", str(faultlog)], check=True)
     subprocess.run([faultlog], check=True)
     print("Fault log wear, merge, wrap, reboot and damage tests passed")
-    advertise = Path(tmp) / "advertise.exe"
-    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here),
-                    "-I", str(root), "-x", "c", str(here / "advertise.test"),
-                    str(root / "3_BLE/bms_advertise.c"), "-o", str(advertise)], check=True)
-    subprocess.run([advertise], check=True)
-    print("Advertising payload and prepare/load protocol tests passed")
+    # Disabled-flags builds: dummy fault code must compile out completely, while SOC display & core build cleanly.
+    fl_dis_obj = Path(tmp) / "faultlog_dis.o"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DENABLE_DUMMY_FAULT_INJECTION=0",
+                    "-I", str(here), "-I", str(root), "-c", str(root / "5_Storage/bms_fault_log.c"),
+                    "-o", str(fl_dis_obj)], check=True)
+    fl_syms = subprocess.run(["nm", str(fl_dis_obj)], check=True, capture_output=True, text=True).stdout
+    assert "injectdummy" not in fl_syms.lower(), "Dummy fault injection compiled in when disabled"
+    socd_dis_obj = Path(tmp) / "socdisplay_dis.o"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DENABLE_GUI_TEST_CONTROLS=0",
+                    "-DBMS_SOC_DISPLAY_UART=1", "-DCONFIG_UART2_SOC=0", "-DCONFIG_GPIO_UART2_SOC_TX=20",
+                    "-I", str(here), "-I", str(root), "-c", str(root / "6_SOC_Indicator/bms_soc_display.c"),
+                    "-o", str(socd_dis_obj)], check=True)
+    socd_syms = subprocess.run(["nm", str(socd_dis_obj)], check=True, capture_output=True, text=True).stdout
+    assert "triggertest" not in socd_syms.lower(), "SOC test trigger compiled in when disabled"
+    core_dis_obj = Path(tmp) / "core_dis.o"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DENABLE_GUI_TEST_CONTROLS=0",
+                    "-I", str(here), "-I", str(root), "-c", str(root / "2_AFE_Layer/bms_core.c"),
+                    "-o", str(core_dis_obj)], check=True)
+    core_syms = subprocess.run(["nm", str(core_dis_obj)], check=True, capture_output=True, text=True).stdout
+    assert "triggersw1confirm" not in core_syms.lower(), "SW1 GUI confirm compiled in when disabled"
+    assert "requeststorage" not in core_syms.lower(), "Storage test request compiled in when disabled"
+    print("Disabled-flag build checks (fault injection and GUI test controls omitted) passed")
+    for pid, pname in ((1, "IBIS"), (2, "Falcon"), (3, "Merlin")):
+        advertise = Path(tmp) / f"advertise_{pid}.exe"
+        subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", f"-DBMS_PRODUCT_ID={pid}",
+                        "-I", str(here), "-I", str(root), "-x", "c", str(here / "advertise.test"),
+                        str(root / "3_BLE/bms_advertise.c"), "-o", str(advertise)], check=True)
+        subprocess.run([advertise], check=True)
+    print("Advertising payload (format 4, all 3 Product IDs) and prepare/load protocol tests passed")
     socd = Path(tmp) / "socdisplay.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here), "-I", str(root),
                     "-DBMS_SOC_DISPLAY_UART=1", "-DCONFIG_UART2_SOC=0", "-DCONFIG_GPIO_UART2_SOC_TX=20",
@@ -123,3 +146,4 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([sys.executable, str(here / "test_dashboard_live.py")], check=True)
     subprocess.run([sys.executable, str(here / "test_dashboard_protection.py")], check=True)
     subprocess.run([sys.executable, str(here / "test_compact_gui.py")], check=True)
+    subprocess.run([sys.executable, str(here / "test_dashboard_testing.py")], check=True)

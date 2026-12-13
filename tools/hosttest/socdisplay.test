@@ -162,5 +162,18 @@ int main(void)
     rail = BMS_AFE_REG2_LIVE_POWER_UP; /* AFE reset during active display */
     service(false, ++t);
     assert(!port.open && offRequests == 8);
+
+#if (ENABLE_GUI_TEST_CONTROLS == 1)
+    /* Separate SOC display test trigger drives REG2 + UART LOAD without incrementing SW1 presses. */
+    {
+        uint32_t prevPresses = presses;
+        uint32_t prevWrites = writes;
+        assert(BmsSocDisplay_TriggerTest(t += 100));
+        rail = BMS_AFE_REG2_LIVE_ON;
+        service(true, ++t);
+        service(true, t += BMS_SOCD_BOOT_MS);
+        assert(writes == prevWrites + 1u && presses == prevPresses);
+    }
+#endif
     return 0;
 }

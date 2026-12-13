@@ -16,6 +16,7 @@
  *                   [14..15] failed reads (saturating), [16..19] uptime s
  *  0xA4 THR_A     : [2..19] thresholds fields 0..8 (uint16/int16 each)
  *  0xA5 THR_B     : [2..7] thresholds fields 9..11
+ *  0xB5 THR_C     : [2..13] Pack OV/UV threshold fields 18..23 (0x10 ACK[4]=3)
  *  0xA6 ACK       : [2] command, [3] result (0 ok, 1 bad length, 2 bad id,
  *                   3 out of range, 4 NVM write failed, 5 unknown command)
  *  0xA7 HEALTH    : [2..5] tick uptime ms, [6..9] completed AFE cycles at the
@@ -35,7 +36,8 @@
  *  0xA8 MEMORY    : [12..13] disconnect count, [14] last GAP reason,
  *                   [15] usage storage status, [16..19] raw PMCTL reset reason.
  *  0xA9 MODEL     : [2] SOC percent, [4] chart state, [5] ready,
- *                   [6..9] sample cycle, [16..19] usage seconds.
+ *                   [6..9] sample cycle, [10..11] passive balance mask (0x0083),
+ *                   [12..13] storage target mV, [16..19] usage seconds.
  *  0xAA NTC       : [2..13] six signed deci-Celsius values, [14] measured mask,
  *                   [15] peripheral faults, [16..19] sample cycle.
  *  0xAB FAULT_MAP : active [2..5], latched [6..9], cycle [10..13], REG2 [14..17],

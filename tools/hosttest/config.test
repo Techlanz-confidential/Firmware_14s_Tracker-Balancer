@@ -60,6 +60,7 @@ int main(void)
     BmsConfig_Status st;
     uint32_t t = 0;
     uint8_t four[4] = { 0, 0, 0, 0 };
+    uint32_t calClamp = 12000u, calAfe = 10000u;
 
     BmsThresholds_Defaults(&thr);
     BmsConfig_Defaults(&d);
@@ -78,8 +79,17 @@ int main(void)
     assert(BmsConfig_Write(BMS_CFG_F_CAPACITY, 0, four, 1, t) == BMS_CFG_ERR_LENGTH);
     assert(put16(BMS_CFG_F_CELL_OFFSET, 14, 1, t) == BMS_CFG_ERR_ID);
     assert(put16(BMS_CFG_F_CELL_OFFSET, 13, (uint16_t)-11, t) == BMS_CFG_ERR_RANGE);
+#if (BMS_CFG_SHUNT_CAL_ENABLE == 1)
+    assert(put16(BMS_CFG_F_SHUNT, 0, 1300, t) == BMS_CFG_OK);
+    assert(BmsConfig_Write(BMS_CFG_F_CAL_CLAMP, 0, (const uint8_t *)&calClamp, 4, t) == BMS_CFG_OK);
+    assert(BmsConfig_Write(BMS_CFG_F_CAL_AFE, 0, (const uint8_t *)&calAfe, 4, t) == BMS_CFG_OK);
+    BmsConfig_Discard();
+#else
+    (void)calClamp;
+    (void)calAfe;
     assert(put16(BMS_CFG_F_SHUNT, 0, 1300, t) == BMS_CFG_ERR_DISABLED);
     assert(BmsConfig_Write(BMS_CFG_F_CAL_CLAMP, 0, four, 4, t) == BMS_CFG_ERR_DISABLED);
+#endif
     assert(text(BMS_CFG_F_PASSWORD, 0, "secret", t) == BMS_CFG_ERR_DISABLED);
     assert(text(BMS_CFG_F_NAME, 5, "1234567890123456", t) == BMS_CFG_ERR_LENGTH); /* 5 + 16 > 20 */
     assert(BmsConfig_Write(BMS_CFG_F_NAME, 0, four, 17, t) == BMS_CFG_ERR_LENGTH);
@@ -180,5 +190,33 @@ int main(void)
     assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->capacityMah == 43000);
     slot[1][40] ^= 1;
     assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_DEFAULTS && BmsConfig_Live()->capacityMah == 30000);
+
+    /* Shunt calibration NVM persistence across enabled and disabled builds. */
+    present[0] = present[1] = 0;
+#if (BMS_CFG_SHUNT_CAL_ENABLE == 1)
+    assert(BmsConfig_Write(BMS_CFG_F_CAL_CLAMP, 0, (const uint8_t *)&calClamp, 4, t) == BMS_CFG_OK);
+    assert(BmsConfig_Write(BMS_CFG_F_CAL_AFE, 0, (const uint8_t *)&calAfe, 4, t) == BMS_CFG_OK);
+    assert(BmsConfig_Submit(&thr, t) == BMS_CFG_OK && confirm(&t));
+    assert(BmsConfig_Live()->shuntUohmX10 == (uint16_t)((1100u * 10000u + 6000u) / 12000u));
+    assert(put16(BMS_CFG_F_SHUNT, 0, 850u, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK && confirm(&t));
+    assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->shuntUohmX10 == 850u);
+#else
+    /* Disabling ENABLE_CURRENT_CALIBRATION must preserve an existing calibrated shunt in NVM! */
+    {
+        uint32_t seqPatch = 99u;
+        uint16_t calShunt = 850u;
+        uint16_t crc = 0xFFFFu;
+        slot[0][40] ^= 1; /* undo corruption in the synthetic image */
+        memcpy(slot[0] + 4, &seqPatch, 4);
+        memcpy(slot[0] + 8 + offsetof(BmsConfig, shuntUohmX10), &calShunt, 2);
+        for (size_t i = 0; i < 166u; i++) {
+            crc ^= (uint16_t)slot[0][i] << 8;
+            for (int b = 0; b < 8; b++) crc = (crc & 0x8000u) ? (uint16_t)((crc << 1) ^ 0x1021u) : (uint16_t)(crc << 1);
+        }
+        memcpy(slot[0] + 166, &crc, 2);
+        present[0] = 1;
+        assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->shuntUohmX10 == 850u);
+    }
+#endif
     return 0;
 }

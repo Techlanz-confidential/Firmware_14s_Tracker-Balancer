@@ -383,6 +383,20 @@ uint32_t BmsSocDisplay_Sent(void)
     return socd_sent;
 }
 
+#if (ENABLE_GUI_TEST_CONTROLS == 1)
+/**
+ * @brief Trigger the existing SOC indicator display sequence without simulating SW1.
+ */
+bool BmsSocDisplay_TriggerTest(uint32_t nowMs)
+{
+    BmsSocDisplay_RequestPower(true, nowMs);
+    socd_counter = socd_show ? (uint8_t)(socd_counter + 1u) : 0u;
+    socd_show = true;
+    socd_dirty = true;
+    return true;
+}
+#endif
+
 /**
  * @brief Return count of failed display build/UART transmission attempts.
  */

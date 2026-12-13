@@ -1,6 +1,6 @@
 # BMS BLE commands for the mobile app
 
-Firmware: 0.6.x, telemetry protocol 7 on `VWL_Curr_1` (protocol 6 plus command 0x1D and advertising format 3). `prod_currsense` and `feature/skyrc-charge-guard` are protocol 6: same commands without 0x1D, advertising format 2.
+Firmware: 0.6.x, telemetry protocol 10 (advertising format 4 with Product ID, threshold frame `0xB5` for Pack OV/UV, fault bits 4..5, `0x1D`). Protocol 9 had fault log depth 125 without format 4 or `0xB5`; protocol 7 had format 3 without Pack OV/UV; `prod_currsense` and `feature/skyrc-charge-guard` are protocol 6.
 Config record version 4 on `prod_currsense` / `VWL_Curr_1` (current calibration writable), version 3 on `feature/skyrc-charge-guard` / `VWL_Vtg_1`.
 
 `VWL_Curr_1` (current build) and `VWL_Vtg_1` (voltage build) speak the same protocol. They differ only where noted: threshold fields 12..17 (hardware overcurrent) and current calibration exist on the current build only. Both measure pack current with the AFE's CC3 and send it in `0xA7`, `0xB3`, `0xB4` and the advertising data.
@@ -61,13 +61,13 @@ Result codes:
 
 | Id | Bytes to write (hex) | What it does | What comes back |
 |---|---|---|---|
-| 0x10 | `10 00 00 00` | Read protection thresholds | ACK, then frames `0xA4` and `0xA5` |
+| 0x10 | `10 00 00 00` | Read protection thresholds | ACK (`ACK[4] = 3` on protocol 10+), then frames `0xA4`, `0xA5`, and `0xB5` |
 | 0x11 | `11 id lo hi` | Set one threshold field (saved to NVM and written to the AFE) | ACK |
 | 0x12 | `12 00 00 00` | Reset all thresholds to defaults (saved and applied) | ACK |
 | 0x13 | `13` + 8-byte Unix seconds | Set the board clock (UTC) | ACK, data [4..11] = clock as uint64 |
 | 0x14 | `14 00 00 00` | Read the board clock | ACK, data [4..11] = clock as uint64 (0 = never set) |
 | 0x15 | `15 01 00 00` on, `15 00 00 00` off | SOC display / REG2 power on or off | ACK |
-| 0x16 | `16 age 00 00` | Read one fault log record (age 0 = newest .. 99), or `16 FF 00 00` for the summary only | ACK (summary), then 3 frames `0xAC` |
+| 0x16 | `16 age 00 00` | Read one fault log record (age 0 = newest .. 124), or `16 FF 00 00` for the summary only | ACK (summary), then 5 frames `0xAC` (protocol 9+) |
 | 0x17 | `17 00 00 00` | Device info (firmware version, cell map, CRCs) | ACK with info, then frame `0xAD` |
 | 0x18 | `18 00 00 00` live, `18 01 00 00` staged, `18 FF 00 00` status only | Read the configuration record | ACK with status, then 10 frames `0xAE` (none for `FF`) |
 | 0x19 | `19 field index len data...` | Stage one configuration field | ACK |
@@ -81,7 +81,7 @@ Result codes:
 | ACK offset | Size | Meaning |
 |---|---|---|
 | 4, 5, 6 | 1 each | firmware major, minor, patch |
-| 7 | 1 | protocol version (7; 6 on `prod_currsense`) |
+| 7 | 1 | protocol version (10; earlier builds report 6..9) |
 | 8 | 2 | AFE device number |
 | 10 | 2 | cell map (bit n = VC channel n used; 14S = `0xCFFF`) |
 | 12 | 1 | AFE config flags (bit0 applied, bit1 verified) |
@@ -97,12 +97,22 @@ Result codes:
 |---|---|---|
 | 4 | 4 | newest record sequence number |
 | 8 | 1 | records stored |
-| 9 | 1 | log depth (100) |
+| 9 | 1 | log depth (125 on protocol 9+; 100 on earlier) |
 | 10 | 2 | write failures |
 | 12 | 2 | merged events |
 | 14 | 1 | write tokens |
-| 15 | 1 | status (bit0 slot unreadable at boot, bit1 last write failed) |
+| 15 | 1 | status (bit0 NV unreadable at boot, bit1 last write failed, bit2 fault captured & waiting for board clock `0x13`) |
 | 16 | 4 | fault bits waiting to be logged |
+
+### Clock sync from the mobile / Flutter app (commands 0x13, 0x14)
+
+The BMS stores the synchronized Unix time in **RAM only**, so it resets to `0` on every reboot/power cycle.
+
+1. Right after connecting and enabling notifications on `0xFFF4`, compute current UTC Unix **seconds** (not milliseconds): `epochSec = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000` (valid range `1 .. 253402300799`).
+2. Write **9 bytes** to `0xFFF3`: byte `0 = 0x13`, bytes `1..8 = epochSec` as little-endian `uint64`.
+   - Example: epoch `1734092400` (`0x00000000675C3470`) -> `13 70 34 5C 67 00 00 00 00`.
+3. Wait for ACK `0xA6` (`cmd = 0x13`, `result = 0`); ACK bytes `[4..11]` echo the 64-bit Unix time. (To check whether the BMS already has time, send `14 00 00 00` and inspect ACK `[4..11]`; `0` means unsynced.)
+4. **Why it matters:** faults rising after the 60 s startup delay (including Pack OV bit `4` and Pack UV bit `5`) are captured in RAM (`WAIT_CLOCK`, status bit 2) and are written to the flash fault log ring with their back-calculated real timestamp only once `0x13` sets a non-zero clock.
 
 ### ACK data for 0x18 (configuration status)
 
@@ -226,6 +236,8 @@ Fault bits (active, latched, and in fault log records):
 | 1 | cell undervoltage (CUV) |
 | 2 | charge overcurrent (OCC) |
 | 3 | discharge overcurrent (OCD1 / OCD2) |
+| 4 | pack overvoltage (Pack OV, firmware stack monitoring, cuts DIO23) |
+| 5 | pack undervoltage (Pack UV, firmware stack monitoring, report + blocks balancing only) |
 | 8 | AFE die over-temperature |
 | 9 | AFE host watchdog |
 | 10 | VREF fault |
@@ -245,6 +257,7 @@ Fault bits (active, latched, and in fault log records):
 | 6 | int16 | raw current |
 | 8 | uint8 | raw current unit: 1 = 0.1 mA, 2 = 1 mA, 3 = 10 mA, 4 = 100 mA (0 = unknown) |
 | 9 | uint8 | charge MOSFET (DIO23): 1 = on (charging allowed), 0 = off (cut off) |
+| 10 | uint8 | cut reasons bitmask: bit 0 cell OV, bit 1 OCC, bit 2 over-temp, bit 3 under-temp, bit 4 app `0x1B 0`, bit 5 pack OV (`0x20`) |
 
 Current in mA = raw x unit (0.1, 1, 10 or 100). Unit 0 also means the CC3 current has not been read yet.
 
@@ -297,11 +310,11 @@ CC3 is read every 100 ms cycle on the current build and every 1 s on the voltage
 
 ## 5. Protection thresholds (commands 0x10, 0x11, 0x12)
 
-Read: send `10 00 00 00`. After the ACK you get `0xA4` (fields 0..8 at offsets 2, 4, ... 18) and `0xA5` (fields 9..17 at offsets 2, 4, ... 18). Every field is 2 bytes.
+Read: send `10 00 00 00`. On protocol 10+, ACK byte 4 is `3` and three threshold frames follow: `0xA4` (fields 0..8 at offsets 2..18), `0xA5` (fields 9..17 at offsets 2..18), and `0xB5` (fields 18..23 Pack OV/UV at offsets 2..12). Older firmware returns ACK byte 4 = `0` and sends only `0xA4` and `0xA5`. Every field is 2 bytes.
 
-Write one field: `11 id lo hi`, value as uint16 (signed fields as their 16-bit pattern). The board checks the whole set; if the new value breaks a rule, the ACK result is 3 and nothing changes. Outside Standby the ACK result is 7. ACK 0 means staged: the value is saved about 1 s later in Configuration confirmation, so read the thresholds again (`10 00 00 00`) after ~1 s to see it applied. `12 00 00 00` (defaults) works the same way.
+Write one field: `11 id lo hi`, value as uint16 (signed fields as their 16-bit pattern). The board checks the whole set; if the new value breaks a rule, the ACK result is 3 and nothing changes. Outside Standby the ACK result is 7. ACK 0 means staged: the value is saved about 1 s later in Configuration confirmation, so read the thresholds again (`10 00 00 00`) after ~1 s to see it applied. `12 00 00 00` (defaults) works the same way. Once saved, thresholds persist across reboots in dual-slot NVM (`BMS_NV_THRESHOLDS_A/B`, V3 42-byte records; installed V1/V2 30-byte records migrate automatically with the 14S Pack OV/UV defaults).
 
-The voltage build has fields 0..11 only (`0xA5` carries 9..11; ACK result 2 for ids 12..17).
+The voltage build uses fields `0..11` (cell/temp/cellMap) and `18..23` (Pack OV/UV); ids `12..17` (hardware OCC/OCD1/OCD2) exist on the current build only and return ACK result 2 on the voltage build. Note: the BQ76952 AFE has no hardware Pack OV/UV protection registers (`Shutdown Stack Voltage 0x9241` powers down REG1 and stays disabled), so Pack OV/UV is monitored by firmware from the AFE's `Stack Voltage (0x34)` reading (`10 mV` units).
 
 | Id | Name | Unit | Allowed | Default |
 |---|---|---|---|---|
@@ -323,8 +336,14 @@ The voltage build has fields 0..11 only (`0xA5` carries 9..11; ACK result 2 for 
 | 15 | ocd1DelayMs | ms | 3..419 | 419 |
 | 16 | ocd2Trip10mA (discharge overcurrent 2, fast) | 10 mA | 500..32700, at least OCD1 | 16500 (165 A) |
 | 17 | ocd2DelayMs | ms | 3..419, at most OCD1 delay | 7 |
+| 18 | packOvTrip10mV (Pack OV trip, FW) | 10 mV | 1200..7200 (12.00..72.00 V) | 5950 (59.50 V) |
+| 19 | packOvClear10mV (Pack OV recovery, FW) | 10 mV | below trip, at most 1500 below (`> packUvClear`) | 5894 (58.94 V) |
+| 20 | packUvTrip10mV (Pack UV trip, FW) | 10 mV | 750..5500 (7.50..55.00 V) | 3920 (39.20 V) |
+| 21 | packUvClear10mV (Pack UV recovery, FW) | 10 mV | above trip, at most 1500 above, below `packOvClear` | 4200 (42.00 V) |
+| 22 | packOvDelayMs (Pack OV trip/recovery hold, FW) | ms | 10..60000 | 6700 |
+| 23 | packUvDelayMs (Pack UV trip/recovery hold, FW) | ms | 10..60000 | 6700 |
 
-Note: a board that already has thresholds saved keeps them. To get the defaults above (for example the 6.7 s voltage detection time), send `12 00 00 00`, or set fields 4 and 5 to 6700.
+Note: a board that already has thresholds saved keeps them (installed V1/V2 NVM records migrate with the 14S Pack OV/UV defaults). Editing cell OV/UV (`0..3`) or `cellMap` (`11`) via `0x11` automatically recalculates `packOvTrip10mV`, `packOvClear10mV`, `packUvTrip10mV`, and `packUvClear10mV` as `round(cellMv * activeCells / 10)`; writing IDs `18..23` afterwards overrides Pack OV/UV independently. To reload all factory defaults (including 6.7 s delays), send `12 00 00 00`.
 
 Example: set overvoltage trip to 4.30 V (4300 = `0x10CC`): write `11 00 CC 10`.
 
@@ -419,52 +438,54 @@ Example: meter 40.6 A, BMS 22.74 A: `19 13 00 04 98 9E 00 00`, `19 14 00 04 D4 5
 
 If the same two numbers as the stored calibration are sent, nothing changes. To set the shunt directly instead, stage field 18 (`shuntUohmX10`); a shunt written in the same submit wins over the pair.
 
-## 7. Fault log (command 0x16)
+## 7. Fault log (command 0x16, 80-byte protocol 9+ flash ring)
 
 1. Send `16 FF 00 00`: summary in the ACK (section 3).
-2. Send `16 age 00 00` (age 0 = newest). After the ACK you get 3 frames `0xAC`:
+2. Send `16 age 00 00` (age `0` = newest .. `124`). After the ACK you get **5 frames `0xAC`** (older protocol <= 8 firmware sends 3 frames `0..2` into a 48-byte record):
 
 | Offset | Meaning |
 |---|---|
 | 2 | age |
-| 3 | part 0..2, or `0x80` = record missing or damaged (only one frame then) |
+| 3 | `0x50..0x54` (`0x50 | part`, 5 parts of 16 bytes -> 80 bytes), or `0x00..0x02` (3 parts, <= 0.6.31), or `0x80` = record missing/damaged (single frame) |
 | 4..19 | 16 bytes of the record |
 
-Join parts 0, 1, 2 into a 48-byte record:
+Join parts `0..4` (`tag & 0x0F`) in order into an **80-byte** record (`BmsFaultLog_Record`). Faults are stored in a 5-page raw flash ring (`0x79000..0x7B7FF`, `125` slots, at least `100` kept on wrap). All fault bits in section 4 — including **Pack OV (bit 4)** and **Pack UV (bit 5)** — are logged automatically once active after the 60 s boot delay and once the board clock (`0x13`) is set.
+
+Verify `CRC16-CCITT` (init `0xFFFF`, poly `0x1021`) over bytes `0..77` matches uint16 at `78..79`.
+Check `version = bytes[77] >> 4`:
+- `version == 2` (`FORMAT_FULL`, firmware `0.6.32+`): full 80-byte snapshot below (`flags = bytes[77] & 0x0F`: bit 0 = AFE measured, bits 2..1 = REG2 live state, bit 3 = NTCs valid):
 
 | Offset | Type | Meaning |
 |---|---|---|
-| 0 | uint32 | sequence |
-| 4 | uint32 | Unix time (0 if the clock was never set) |
-| 8 | uint32 | uptime, s |
-| 12 | uint32 | new fault bits (section 4 fault table) |
-| 16 | uint32 | active fault bits |
-| 20 | uint16 | Battery Status |
-| 22 | uint16 | Alarm Status |
-| 24 | uint16 | min cell, mV |
-| 26 | uint16 | max cell, mV |
-| 28 | uint16 | stack, 10 mV |
-| 30 | int16 | die temperature, 0.1 °C |
-| 32 | int16 | min NTC, 0.1 °C |
-| 34 | int16 | max NTC, 0.1 °C |
-| 36 | 3 bytes | Safety Status A, B, C |
-| 39 | uint8 | AFE state |
-| 40 | uint8 | last error |
-| 41 | uint8 | board faults |
-| 42 | uint8 | I2C recoveries |
-| 43 | uint8 | merged events |
-| 44 | uint8 | record version |
-| 45 | uint8 | flags (bit0 measured) |
-| 46 | uint16 | CRC16-CCITT (init 0xFFFF, poly 0x1021) over bytes 0..45 |
+| 0 | uint32 | sequence (`1..`, never `0` or `0xFFFFFFFF`) |
+| 4 | uint32 | Unix UTC seconds when fault rose (set via `0x13`) |
+| 8 | uint32 | new fault bits that rose (section 4 fault table: bit 4 = Pack OV, bit 5 = Pack UV) |
+| 12 | uint32 | active fault map at capture |
+| 16..47 | 16 x uint16 | VC1..VC16 cell voltages, mV (`0xFFFF` = unused channel) |
+| 48..59 | 6 x int16 | NTC 1..6 (`TS1`, `TS2`, `TS3`, `CFETOFF`, `DFETOFF`, `DCHG`), `0.1 °C` |
+| 60 | int16 | pack current, `10 mA` units, `+ = charging` (`0x8000` / `-32768` = not measured) |
+| 62 | uint16 | stack voltage, `10 mV` units |
+| 64 | uint16 | BQ76952 Battery Status (`0x12`) |
+| 66 | uint16 | BQ76952 Alarm Status (`0x62`) |
+| 68 | int16 | AFE die temperature, `0.1 °C` |
+| 70..72 | 3 x uint8 | Safety Status A, B, C |
+| 73 | uint8 | AFE engine state |
+| 74 | uint8 | last AFE error |
+| 75 | uint8 | peripheral fault byte (`0xAA[15]`) |
+| 76 | uint8 | merged extra fault batches while waiting to write |
+| 77 | uint8 | high nibble format (`2` full, `1` legacy copied), low nibble flags |
+| 78 | uint16 | CRC16-CCITT (`0xFFFF`, `0x1021`) over bytes `0..77` |
+
+- `version == 1` (`FORMAT_V1`, copied from <= `0.6.31`): bytes `0..47` hold the original 48-byte record verbatim (layout: `uint32 seq, uint32 epoch, uint32 uptimeS, uint32 newFaults, uint32 activeFaults, uint16 batteryStatus, uint16 alarmStatus, uint16 minCellMv, uint16 maxCellMv, uint16 stack10mV, int16 dieDc, int16 minNtcDc, int16 maxNtcDc, uint8 safety[3], uint8 afeState, uint8 lastError, uint8 periphFaults, uint8 busRecoveries, uint8 merged, uint8 version, uint8 flags, uint16 crc46`), bytes `48..76` are `0xFF`, and bytes `78..79` carry the outer 80-byte CRC.
 
 ## 8. Advertising data (without connecting)
 
-Manufacturer data, company id `0xFFFF`, 17 bytes (format 3; format 2 on older builds is the same without byte 16):
+Manufacturer data, company id `0xFFFF`, 18 bytes in a 29-byte legacy advertising packet (format 4; format 3 omitted byte 17 and format 2 omitted bytes 16..17):
 
 | Offset | Type | Meaning |
 |---|---|---|
-| 0 | uint8 | format (3) |
-| 1 | uint8 | bits 0..3 battery state (same numbers as `0xA9`, 12 = storage, 15 = unknown), bit4 fault, bit5 REG2 on, bit6 AFE down, bit7 measured |
+| 0 | uint8 | format (4) |
+| 1 | uint8 | bits 0..3 battery state (same numbers as `0xA9`, 12 = storage, 15 = unknown), bit4 fault (includes Pack OV/UV), bit5 REG2 on, bit6 AFE down, bit7 measured |
 | 2 | uint8 | SOC % (`0xFF` = unknown) |
 | 3 | uint16 | stack voltage, 10 mV |
 | 5 | int16 | pack current (CC3), 10 mA units, + = charging (`0x8000` = not measured yet) |
@@ -472,17 +493,18 @@ Manufacturer data, company id `0xFFFF`, 17 bytes (format 3; format 2 on older bu
 | 8 | int8 | hottest NTC, whole °C (`0x80` = unknown) |
 | 9 | uint16 | min cell, mV |
 | 11 | uint16 | max cell, mV |
-| 13 | uint16 | fault bits |
+| 13 | uint16 | fault bits (bits 0..15; bit 4 Pack OV, bit 5 Pack UV) |
 | 15 | uint8 | board faults |
 | 16 | uint8 | build variant: 1 = voltage build (`VWL_Vtg_1`), 2 = current build (`VWL_Curr_1`) |
+| 17 | uint8 | product ID (`BMS_PRODUCT_ID`): 1 = `IBIS`, 2 = `Falcon`, 3 = `Merlin` |
 
 Interval: 100 ms while awake, 1285 ms in Sleep. The board stays connectable in Sleep.
 
 ## 9. Charge MOSFET (DIO23) behaviour
 
 - `1B 01 00 00` asks for charging, `1B 00 00 00` cuts it off.
-- The firmware forces it off while the AFE reports cell overvoltage (COV/COV latch), charge overcurrent (OCC) or charge over-temperature (OTC), and turns it back on after the AFE recovers (recovery time = config field 28, default 10 s).
-- Discharge faults (undervoltage, discharge overcurrent) never cut it.
+- The firmware forces it off while the AFE reports cell overvoltage (COV/COV latch), charge overcurrent (OCC), charge over/under-temperature, or firmware Pack overvoltage (Pack OV), and turns it back on after the fault clears (AFE recovery time = config field 28, default 10 s; Pack OV recovers below `packOvClear10mV` for `packOvDelayMs`).
+- Undervoltage faults (cell CUV and Pack UV) never cut DIO23 (and never wake Sleep), while still logging faults and inhibiting balancing.
 - The live level is in frame `0xB3` byte 9.
 
 ## 10. Sleep, wake and find my battery

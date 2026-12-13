@@ -11,11 +11,17 @@ from tkinter import filedialog, font as tkfont, messagebox, ttk
 from typing import Callable, Optional
 
 from . import fault_export
+from . import features
 from . import protocol as p
 from .live import LivePanel
 from .csv_capture import CsvCapture
 from .config_panel import ConfigPanel
 from .protection import ProtectionPanel
+
+if features.ENABLE_CURRENT_CALIBRATION:
+    from .calibration_panel import CalibrationPanel
+if features.ENABLE_GUI_TEST_CONTROLS or features.ENABLE_DUMMY_FAULT_INJECTION:
+    from .test_pages import FaultInjectionPage, SocTestPage, StorageTestPage, Sw1ConfirmBar
 
 STALE_FRAME_S = 5.0
 STALE_CYCLES_S = 8.0  # Normally ~1.7 s between HEALTH pages, ~3.7 s across slow pages + retries.
@@ -217,7 +223,7 @@ class Dashboard:
         self.device.pack(side="right", padx=4)
 
         self.tabs = ttk.Notebook(root)
-        self.tabs.pack(fill="both", expand=True, padx=18, pady=(0, 14))
+        self.tabs.pack(fill="both", expand=True, padx=18, pady=(0, 8))
         self.live = LivePanel(self.tabs, self.link, self.later)
         tools_row = tk.Frame(self.live.actions, bg=COLORS["card"])
         tools_row.pack(fill="x", anchor="w", pady=(6, 0))
@@ -234,14 +240,46 @@ class Dashboard:
             button.pack(side="left")
             self.mos_buttons.append(button)
         grid = tk.Frame(self.tabs, bg=COLORS["bg"])
-        self.configuration = ConfigPanel(self.tabs, self.link, self.later, self.log_event,
-                                         current_ma=lambda: self.live.state.get("cc3_ma"))
+        self.calibration_page = None
+        self.soc_test_page = None
+        self.fault_inject_page = None
+        self.storage_test_page = None
+        self.sw1_bar = None
+        self.configuration = ConfigPanel(
+            self.tabs, self.link, self.later, self.log_event,
+            current_ma=lambda: self.live.state.get("cc3_ma"),
+            on_loaded=self._on_config_loaded,
+        )
         self.protection = ProtectionPanel(self.tabs, self.link, self.later, self.log_event)
         self.faults_page = grid
         for panel, title in ((self.live, "Live telemetry"), (self.live.cells_page, "Cells and temperatures"),
                              (grid, "Faults and recovery"),
                              (self.configuration, "Configuration"), (self.protection, "Protection thresholds")):
             self.tabs.add(panel, text=title)
+        if features.ENABLE_GUI_TEST_CONTROLS:
+            self.soc_test_page = SocTestPage(self.tabs, self.link, self.later, self.note)
+            self.tabs.add(self.soc_test_page, text="SOC Testing")
+        if features.ENABLE_DUMMY_FAULT_INJECTION:
+            self.fault_inject_page = FaultInjectionPage(
+                self.tabs, self.link, self.later, self.note, self.show_summary, self.read_log_all,
+            )
+            self.tabs.add(self.fault_inject_page, text="Fault Log Testing")
+        if features.ENABLE_GUI_TEST_CONTROLS:
+            self.storage_test_page = StorageTestPage(self.tabs, self.link, self.later, self.note)
+            self.tabs.add(self.storage_test_page, text="Storage Mode Testing")
+        if features.ENABLE_CURRENT_CALIBRATION:
+            self.calibration_page = CalibrationPanel(
+                self.tabs,
+                self.link,
+                self.later,
+                current_ma=lambda: self.live.state.get("cc3_ma"),
+                on_note=self.note,
+                on_saved=lambda: self.configuration.read(False, "Calibration saved. Live record refreshed."),
+            )
+            self.tabs.add(self.calibration_page, text="Current Calibration")
+        if features.ENABLE_GUI_TEST_CONTROLS:
+            self.sw1_bar = Sw1ConfirmBar(root, self.link, self.later, self.note)
+            self.sw1_bar.pack(fill="x", padx=18, pady=(0, 8))
         self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
         grid.columnconfigure(0, weight=1, uniform="col")
         grid.columnconfigure(1, weight=1, uniform="col")
@@ -407,6 +445,8 @@ class Dashboard:
             soc = "SOC —" if summary.soc is None else f"SOC {summary.soc}%"
             flag = "  FAULT" if summary.fault else ""
             text += f"  ·  {soc}  {summary.stack_v:.2f} V{flag}"
+            if summary.product_id is not None:
+                text += f"  ·  {p.PRODUCT_IDS.get(summary.product_id, f'product {summary.product_id}')}"
             if summary.build is not None:
                 text += f"  ·  {p.BUILD_VARIANTS.get(summary.build, f'build {summary.build}')}"
         known = address in self.scan_by_address
@@ -451,6 +491,10 @@ class Dashboard:
             self.live.set_connected(connected)
             self.configuration.set_connected(connected)
             self.protection.set_connected(connected)
+            for panel in (self.soc_test_page, self.fault_inject_page, self.storage_test_page,
+                          self.calibration_page, self.sw1_bar):
+                if panel is not None:
+                    panel.set_connected(connected)
         self.pill.configure(text=f"  {text}  ", bg=COLORS["chip_off"] if not connected else "#12301c",
                             fg=COLORS["ok"] if connected else COLORS["muted"])
         self.note(text)
@@ -465,10 +509,20 @@ class Dashboard:
         if self.connected and self.needs_history and self.tabs.select() == str(self.faults_page):
             self.read_log_all()
 
+    def _on_config_loaded(self, record: dict, status: p.ConfigStatus) -> None:
+        if self.calibration_page is not None:
+            self.calibration_page.on_config_loaded(record, status.shunt_cal_enabled)
+
     def frame(self, frame: p.Frame) -> None:
         self.last_frame = frame.received_monotonic if frame.received_monotonic is not None else time.monotonic()
         if frame.raw:
             self.live.receive(frame.raw, self.last_frame)
+            if self.soc_test_page is not None and frame.kind in (0xA9, 0xB1):
+                self.soc_test_page.update_state(self.live.state)
+            if self.storage_test_page is not None and frame.kind in (0xA9, 0xAF):
+                self.storage_test_page.update_state(self.live.state)
+            if self.calibration_page is not None and frame.kind in (0xA7, 0xB3, 0xB4):
+                self.calibration_page.set_live_current(self.live.state.get("cc3_ma"))
         if len(frame.raw) == p.FRAME_LEN and frame.raw[0] == 0xB2:  # regulator OTP provisioning image
             text = p.otp_text(frame.raw)
             outcome = frame.raw[3]
@@ -517,6 +571,13 @@ class Dashboard:
                                   "warn" if body.self_reset[0] else "text")
                 self.recovery.set("Watchdog", "armed (20 s)" if body.watchdog else "NOT armed",
                                   "text" if body.watchdog else "bad")
+                if self.fault_inject_page is not None:
+                    self.fault_inject_page.set_firmware_enabled(body.dummy_fault_enabled)
+                if self.calibration_page is not None:
+                    self.calibration_page.set_board_capabilities(body.current_cal_enabled)
+                for panel in (self.soc_test_page, self.storage_test_page, self.sw1_bar):
+                    if panel is not None:
+                        panel.set_firmware_enabled(body.gui_test_enabled)
 
         if self.capture is not None:
             self.log_event("notification", frame=frame)
@@ -769,6 +830,8 @@ class Dashboard:
 
     def show_summary(self, summary: p.LogSummary) -> None:
         self.log_summary = summary
+        if self.fault_inject_page is not None:
+            self.fault_inject_page.update_summary(summary)
         self.log_event("fault_log_summary", asdict(summary))
         tone = "text" if summary.status == 0 and summary.write_failures == 0 else "warn"
         self.recovery.set("Fault log storage", f"{summary.stored}/{summary.depth} records · "

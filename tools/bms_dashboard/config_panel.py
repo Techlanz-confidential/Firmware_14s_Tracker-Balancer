@@ -3,6 +3,7 @@ import struct
 import tkinter as tk
 from tkinter import ttk
 
+from . import features
 from . import protocol as p
 
 
@@ -44,11 +45,13 @@ def calibration_pair(meter_a: float, samples: list) -> tuple[int, int]:
 
 
 class ConfigPanel(ttk.Frame):
-    def __init__(self, parent, link, later, on_record=None, current_ma=None):
+    def __init__(self, parent, link, later, on_record=None, current_ma=None, on_loaded=None, show_inline_cal=False):
         super().__init__(parent, padding=10)
         self.link, self.later = link, later
         self.on_record = on_record
+        self.on_loaded = on_loaded
         self.current_ma = current_ma  # callable: latest BMS (CC3) current in mA, or None
+        self.show_inline_cal = bool(features.ENABLE_CURRENT_CALIBRATION and show_inline_cal)
         self.sampling = False
         self.connected = self.busy = self.staged_view = False
         self.generation = 0
@@ -87,14 +90,17 @@ class ConfigPanel(ttk.Frame):
         self.entry.pack(side="left", padx=6)
         self.stage = ttk.Button(edit, text="Stage field", command=self.stage_selected)
         self.stage.pack(side="left")
-        cal = ttk.Frame(self)
-        cal.pack(fill="x", pady=(0, 6))
-        ttk.Label(cal, text="Current calibration: clamp meter reading (A)").pack(side="left")
+        self.calibrate = None
+        self.meter_entry = None
         self.meter = tk.StringVar()
-        self.meter_entry = ttk.Entry(cal, textvariable=self.meter, width=10)
-        self.meter_entry.pack(side="left", padx=6)
-        self.calibrate = ttk.Button(cal, text="Calibrate current", command=self.start_calibration)
-        self.calibrate.pack(side="left")
+        if self.show_inline_cal:
+            cal = ttk.Frame(self)
+            cal.pack(fill="x", pady=(0, 6))
+            ttk.Label(cal, text="Current calibration: clamp meter reading (A)").pack(side="left")
+            self.meter_entry = ttk.Entry(cal, textvariable=self.meter, width=10)
+            self.meter_entry.pack(side="left", padx=6)
+            self.calibrate = ttk.Button(cal, text="Calibrate current", command=self.start_calibration)
+            self.calibrate.pack(side="left")
         ttk.Label(self, textvariable=self.note, wraplength=680).pack(anchor="w")
         self.controls()
 
@@ -154,6 +160,8 @@ class ConfigPanel(ttk.Frame):
             self.staged_view = staged
             if self.on_record:
                 self.on_record("staged_configuration" if staged else "live_configuration", self.record)
+            if not staged and self.on_loaded:
+                self.on_loaded(self.record, self.status)
             self.mode.set(f"{'Staged' if staged else 'Live'} configuration · NV generation {self.status.sequence}")
             self.populate()
             self.note.set(message or p.CFG_STATES.get(self.status.state, "Unknown edit state"))
@@ -202,10 +210,11 @@ class ConfigPanel(ttk.Frame):
                                 (self.submit, available and state == 1 and self.staged_view),
                                 (self.discard, available and state in (1, 2))):
             button.configure(state="normal" if enabled else "disabled")
-        can_calibrate = bool(available and self.status and state == 0 and self.status.shunt_cal_enabled
-                             and self.current_ma is not None)
-        for widget in (self.calibrate, self.meter_entry):
-            widget.configure(state="normal" if can_calibrate else "disabled")
+        if self.calibrate is not None and self.meter_entry is not None:
+            can_calibrate = bool(available and self.status and state == 0 and self.status.shunt_cal_enabled
+                                 and self.current_ma is not None)
+            for widget in (self.calibrate, self.meter_entry):
+                widget.configure(state="normal" if can_calibrate else "disabled")
 
     def start_calibration(self):
         """Average the BMS current for ~8 s, then send the meter/BMS pair; the board computes the shunt."""

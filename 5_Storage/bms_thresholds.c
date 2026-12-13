@@ -33,16 +33,25 @@
 #define BMS_THR_UT_MIN_DC       (-200)
 #define BMS_THR_UT_MAX_DC       (100)
 #define BMS_THR_UT_CLEAR_MAX_DC (150)
+/* Pack OV / UV (firmware stack voltage monitoring via BQ76952 Stack Voltage 0x34, 10 mV units). */
+#define BMS_THR_PACK_OV_MIN_10MV   (1200u)  /* 12.00 V (3S x 4.00 V)                 */
+#define BMS_THR_PACK_OV_MAX_10MV   (7200u)  /* 72.00 V (> 16S x 4.40 V = 70.40 V)    */
+#define BMS_THR_PACK_UV_MIN_10MV   (750u)   /* 7.50 V  (3S x 2.50 V)                 */
+#define BMS_THR_PACK_UV_MAX_10MV   (5500u)  /* 55.00 V (< OV up to 16S)              */
+#define BMS_THR_PACK_HYST_MAX_10MV (1500u)  /* <= 15.00 V hysteresis                 */
+#define BMS_THR_PACK_DELAY_MAX_MS  (60000u) /* 10..60000 ms                          */
 /* VC1, VC2 and VC16 always carry a cell on the BQ76952. */
 #define BMS_THR_CELL_MAP_REQUIRED (0x8003u)
+
+#define BMS_THR_V1_SIZE (24u) /* legacy V1/V2 BmsThresholds payload size (12 x 2 bytes) */
 
 typedef struct
 {
     uint16_t version;
-    uint16_t length; /**< sizeof(BmsThresholds) when written. */
-    BmsThresholds values;
-    uint16_t crc; /**< BmsThresholds_Crc(values). */
-} Bms_ThrRecord;
+    uint16_t length; /**< 24 bytes in V1 records. */
+    uint8_t  values[BMS_THR_V1_SIZE];
+    uint16_t crc;
+} Bms_ThrRecordV1;
 
 /*============================================================================*/
 /*                                 HELPERS                                    */
@@ -101,6 +110,13 @@ void BmsThresholds_Defaults(BmsThresholds *out)
     out->utTripDc = 0;
     out->utClearDc = 50;
     out->cellMap = BMS_THRESHOLDS_CELL_MAP_14S;
+    /* 14S pack OV/UV equivalents of cell COV/CUV defaults (4250/4210/2800/3000 mV x 14, 10 mV units). */
+    out->packOvTrip10mV = 5950u;
+    out->packOvClear10mV = 5894u;
+    out->packUvTrip10mV = 3920u;
+    out->packUvClear10mV = 4200u;
+    out->packOvDelayMs = 6700u;
+    out->packUvDelayMs = 6700u;
 }
 
 /**
@@ -149,6 +165,28 @@ bool BmsThresholds_Valid(const BmsThresholds *t)
         (t->otClearDc < BMS_THR_OT_CLEAR_MIN_DC) || (t->otClearDc >= t->otTripDc) ||
         (t->utTripDc < BMS_THR_UT_MIN_DC) || (t->utTripDc > BMS_THR_UT_MAX_DC) ||
         (t->utClearDc > BMS_THR_UT_CLEAR_MAX_DC) || (t->utClearDc <= t->utTripDc))
+    {
+        return false;
+    }
+
+    /* Pack OV/UV trips, non-overlapping recovery windows, and delays (ms). */
+    if ((t->packOvTrip10mV < BMS_THR_PACK_OV_MIN_10MV) || (t->packOvTrip10mV > BMS_THR_PACK_OV_MAX_10MV) ||
+        (t->packUvTrip10mV < BMS_THR_PACK_UV_MIN_10MV) || (t->packUvTrip10mV > BMS_THR_PACK_UV_MAX_10MV))
+    {
+        return false;
+    }
+
+    if ((t->packOvClear10mV >= t->packOvTrip10mV) ||
+        ((uint32_t)t->packOvTrip10mV - t->packOvClear10mV > BMS_THR_PACK_HYST_MAX_10MV) ||
+        (t->packUvClear10mV <= t->packUvTrip10mV) ||
+        ((uint32_t)t->packUvClear10mV - t->packUvTrip10mV > BMS_THR_PACK_HYST_MAX_10MV) ||
+        (t->packUvClear10mV >= t->packOvClear10mV))
+    {
+        return false;
+    }
+
+    if ((t->packOvDelayMs < BMS_THR_DELAY_MIN_MS) || (t->packOvDelayMs > BMS_THR_PACK_DELAY_MAX_MS) ||
+        (t->packUvDelayMs < BMS_THR_DELAY_MIN_MS) || (t->packUvDelayMs > BMS_THR_PACK_DELAY_MAX_MS))
     {
         return false;
     }
@@ -206,14 +244,22 @@ uint16_t BmsThresholds_Crc(const BmsThresholds *t)
     return BmsCrc16(t, sizeof(*t));
 }
 
-_Static_assert(sizeof(BmsThresholds) == 24u, "threshold record payload");
-_Static_assert(sizeof(Bms_ThrRecord) == 30u, "version 1 record layout");
+_Static_assert(sizeof(BmsThresholds) == 36u, "threshold record payload");
+_Static_assert(sizeof(Bms_ThrRecordV1) == 30u, "version 1 record layout");
 
 /* Keep ID +0 readable for installed V1 images; +1 is the usage record. */
 #define SLOT_FIRST   BMS_NV_THRESHOLDS_A
 #define SLOT_COUNT   2u
-#define SLOT_VERSION 2u
+#define SLOT_VERSION 3u
 _Static_assert(SLOT_FIRST + SLOT_COUNT - 1u <= BLE_NVID_CUST_END, "threshold NV IDs");
+
+typedef struct
+{
+    uint16_t version;
+    uint16_t sequence;
+    uint8_t  values[BMS_THR_V1_SIZE];
+    uint16_t crc;
+} ThresholdSlotV2;
 
 typedef struct
 {
@@ -223,19 +269,35 @@ typedef struct
     uint16_t crc;
 } ThresholdSlot;
 
-_Static_assert(sizeof(ThresholdSlot) == 30u && offsetof(ThresholdSlot, crc) == 28u, "threshold slot ABI");
+_Static_assert(sizeof(ThresholdSlotV2) == 30u && offsetof(ThresholdSlotV2, crc) == 28u, "threshold v2 slot ABI");
+_Static_assert(sizeof(ThresholdSlot) == 42u && offsetof(ThresholdSlot, crc) == 40u, "threshold v3 slot ABI");
 
 typedef struct
 {
     ThresholdSlot latest;
     uint8_t next;
     bool valid;
+    bool upgraded;
     bool readError;
     uint8_t damaged;
 } SlotSelection;
 
+static void Thr_FillPackDefaults(BmsThresholds *t)
+{
+    BmsThresholds def;
+    BmsThresholds_Defaults(&def);
+    t->packOvTrip10mV  = def.packOvTrip10mV;
+    t->packOvClear10mV = def.packOvClear10mV;
+    t->packUvTrip10mV  = def.packUvTrip10mV;
+    t->packUvClear10mV = def.packUvClear10mV;
+    t->packOvDelayMs   = def.packOvDelayMs;
+    t->packUvDelayMs   = def.packUvDelayMs;
+}
+
 /**
  * @brief Scan both redundant NVOCMP threshold slots (A/B) and pick newest valid copy + next write slot.
+ *
+ * Supports seamless read migration of installed 30-byte V2 records in addition to 42-byte V3 records.
  *
  * @param[out] selection  Destination summary holding latest copy, next slot index, and error flags.
  */
@@ -246,8 +308,41 @@ static void SelectSlots(SlotSelection *selection)
     memset(selection, 0, sizeof(*selection));
     for (i = 0; i < SLOT_COUNT; i++)
     {
-        /* Read each physical generation before selecting a destination for the next save. */
+        bool fromV2 = false;
+        /* Read current V3 size (42 B); fall back to legacy V2 size (30 B) when migrating. */
         int rc = osal_snv_read(SLOT_FIRST + i, sizeof(record), &record);
+        if ((rc != SUCCESS) && (rc != NVINTF_NOTFOUND))
+        {
+            ThresholdSlotV2 v2;
+            int rc2 = osal_snv_read(SLOT_FIRST + i, sizeof(v2), &v2);
+            if ((rc2 == SUCCESS) && (v2.version == 2u) &&
+                (v2.crc == BmsCrc16(&v2, offsetof(ThresholdSlotV2, crc))))
+            {
+                memset(&record, 0, sizeof(record));
+                record.version  = SLOT_VERSION;
+                record.sequence = v2.sequence;
+                memcpy(&record.values, v2.values, BMS_THR_V1_SIZE);
+                Thr_FillPackDefaults(&record.values);
+                record.crc = BmsCrc16(&record, offsetof(ThresholdSlot, crc));
+                rc = SUCCESS;
+                fromV2 = true;
+            }
+        }
+        else if ((rc == SUCCESS) && (record.version == 2u))
+        {
+            ThresholdSlotV2 v2;
+            memcpy(&v2, &record, sizeof(v2));
+            if (v2.crc == BmsCrc16(&v2, offsetof(ThresholdSlotV2, crc)))
+            {
+                memset(&record, 0, sizeof(record));
+                record.version  = SLOT_VERSION;
+                record.sequence = v2.sequence;
+                memcpy(&record.values, v2.values, BMS_THR_V1_SIZE);
+                Thr_FillPackDefaults(&record.values);
+                record.crc = BmsCrc16(&record, offsetof(ThresholdSlot, crc));
+                fromV2 = true;
+            }
+        }
         /* A missing slot is available; a driver read error makes overwriting unsafe. */
         if (rc == NVINTF_NOTFOUND)
         {
@@ -293,9 +388,10 @@ static void SelectSlots(SlotSelection *selection)
         }
         if (!selection->valid || (uint16_t)(record.sequence - selection->latest.sequence) == 1u)
         {
-            selection->latest = record;
-            selection->valid = true;
-            selection->next = (uint8_t)(1u - i);
+            selection->latest   = record;
+            selection->valid    = true;
+            selection->upgraded = fromV2;
+            selection->next     = (uint8_t)(1u - i);
         }
     }
 }
@@ -309,7 +405,8 @@ static void SelectSlots(SlotSelection *selection)
  */
 static int ReadLegacy(BmsThresholds *out)
 {
-    Bms_ThrRecord record;
+    Bms_ThrRecordV1 record;
+    BmsThresholds   migrated;
     /* Read original single-slot customer ID +0 written by older firmware releases. */
     int rc = osal_snv_read(BMS_THR_NV_ID, sizeof(record), &record);
     if (rc != SUCCESS)
@@ -317,12 +414,19 @@ static int ReadLegacy(BmsThresholds *out)
         return rc;
     }
     /* Accept only if version, payload length, CRC16, and value range checks all pass. */
-    if (record.version != BMS_THRESHOLDS_VERSION || record.length != sizeof(*out) ||
-        record.crc != BmsThresholds_Crc(&record.values) || !BmsThresholds_Valid(&record.values))
+    if (record.version != 1u || record.length != BMS_THR_V1_SIZE ||
+        record.crc != BmsCrc16(record.values, BMS_THR_V1_SIZE))
     {
         return -1;
     }
-    *out = record.values;
+    memset(&migrated, 0, sizeof(migrated));
+    memcpy(&migrated, record.values, BMS_THR_V1_SIZE);
+    Thr_FillPackDefaults(&migrated);
+    if (!BmsThresholds_Valid(&migrated))
+    {
+        return -1;
+    }
+    *out = migrated;
     return SUCCESS;
 }
 
@@ -351,8 +455,8 @@ bool BmsThresholds_Save(const BmsThresholds *t)
     }
     if (selection.valid)
     {
-        /* An unchanged value is already persistent; avoid a flash write. */
-        if (memcmp(t, &selection.latest.values, sizeof(*t)) == 0)
+        /* An unchanged V3 value is already persistent; avoid a flash write (migrated V2 upgrades on save). */
+        if (!selection.upgraded && (memcmp(t, &selection.latest.values, sizeof(*t)) == 0))
         {
             return true;
         }

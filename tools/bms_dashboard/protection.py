@@ -5,9 +5,9 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 if __package__.startswith("tools."):
-    from ..bms_compact_cli import ALL_FIELDS, FIELDS, SIGNED
+    from ..bms_compact_cli import ALL_FIELDS, CURRENT_FIELDS, FIELDS, SIGNED
 else:
-    from bms_compact_cli import ALL_FIELDS, FIELDS, SIGNED
+    from bms_compact_cli import ALL_FIELDS, CURRENT_FIELDS, FIELDS, SIGNED
 
 LABELS = {
     "covTripMv": ("Cell overvoltage trip", "mV"),
@@ -28,6 +28,12 @@ LABELS = {
     "ocd1DelayMs": ("Discharge overcurrent 1 (HW OCD1) delay", "ms"),
     "ocd2Trip10mA": ("Discharge overcurrent 2 (HW OCD2) trip", "10 mA"),
     "ocd2DelayMs": ("Discharge overcurrent 2 (HW OCD2) delay", "ms"),
+    "packOvTrip10mV": ("Pack overvoltage trip (FW)", "10 mV"),
+    "packOvClear10mV": ("Pack overvoltage recovery (FW)", "10 mV"),
+    "packUvTrip10mV": ("Pack undervoltage trip (FW)", "10 mV"),
+    "packUvClear10mV": ("Pack undervoltage recovery (FW)", "10 mV"),
+    "packOvDelayMs": ("Pack overvoltage delay (FW)", "ms"),
+    "packUvDelayMs": ("Pack undervoltage delay (FW)", "ms"),
 }
 
 
@@ -95,7 +101,10 @@ class ProtectionPanel(ttk.Frame):
         if selection and selection[0] in self.values:
             self.entry.insert(0, _display(selection[0], self.values[selection[0]]))
         elif selection and self.values and not self.busy:
-            self.message.set("Current protections require a current-sense build.")
+            msg = ("Current protections require a current-sense build."
+                   if selection[0] in CURRENT_FIELDS
+                   else "Pack OV/UV thresholds require protocol 10+ firmware.")
+            self.message.set(msg)
         self._controls()
 
     def _controls(self):
@@ -157,7 +166,8 @@ class ProtectionPanel(ttk.Frame):
                 if self.on_record:
                     self.on_record("thresholds", self.values)
                 for field in ALL_FIELDS:
-                    self.table.set(field, "value", _display(field, values[field]) if field in values else "N/A (voltage)")
+                    missing = "N/A (voltage)" if field in CURRENT_FIELDS else "N/A (older FW)"
+                    self.table.set(field, "value", _display(field, values[field]) if field in values else missing)
                 self._select()
                 if expected and values[expected[0]] != expected[1]:
                     self.message.set("Readback differs from the requested value. The table shows the board values.")

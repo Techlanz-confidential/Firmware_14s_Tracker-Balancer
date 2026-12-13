@@ -595,3 +595,171 @@ void BmsFaultLog_GetSummary(BmsFaultLog_Summary *pstOut)
                                                                                          : 0u));
     pstOut->state         = BmsFaultLog_u8State;
 }
+
+#if (ENABLE_DUMMY_FAULT_INJECTION == 1)
+static uint32_t BmsFaultLog_DummyRand(uint32_t u32Salt)
+{
+    static uint32_t s_u32State = 0x6D2B79F5u;
+    uint32_t        u32X = s_u32State ^ u32Salt ^ ((BmsFaultLog_u32LastSeq + 1u) * 0x9E3779B1u);
+
+    if (u32X == 0u)
+    {
+        u32X = 0xA5A55A5Au;
+    }
+    u32X ^= u32X << 13;
+    u32X ^= u32X >> 17;
+    u32X ^= u32X << 5;
+    s_u32State = u32X;
+    return u32X;
+}
+
+uint8_t BmsFaultLog_InjectDummy(const BmsAfe_Reading *pstReading, uint64_t u64Epoch, uint32_t u32NowS,
+                                uint8_t u8Periph)
+{
+    static const uint8_t au8FaultBits[] = { 0u, 1u, 2u, 3u, 8u, 9u, 10u, 11u, 12u, 13u, 28u, 31u };
+    BmsFaultLog_Record   stSavedPend;
+    bool                 bHasPending;
+    BmsAfe_Reading       stSynth;
+    uint32_t             u32Rng;
+    uint32_t             u32Fault;
+    uint8_t              u8Idx;
+    uint8_t              u8Ch;
+    uint8_t              u8Bit;
+    uint64_t             u64Stamp;
+
+    if ((BmsFaultLog_bHeld == true) || (BmsFaultLog_u32LastSeq >= (UINT32_MAX - 1u)))
+    {
+        return 1u;
+    }
+
+    bHasPending = (BmsFaultLog_u8State == BMS_FAULT_LOG_WAIT_CLOCK) ||
+                  (BmsFaultLog_u8State == BMS_FAULT_LOG_WAIT_SLOT);
+    if (bHasPending == true)
+    {
+        stSavedPend = BmsFaultLog_stPend;
+    }
+
+    if (pstReading != NULL)
+    {
+        stSynth = *pstReading;
+    }
+    else
+    {
+        (void)memset(&stSynth, 0, sizeof(stSynth));
+        stSynth.cellMap       = 0xCFFFu; /* 14S default tap map */
+        stSynth.stackMv       = 51800u;
+        stSynth.state         = (uint8_t)BMS_AFE_ST_RUN;
+        stSynth.batteryStatus = 0x0204u;
+        stSynth.ntcMeasured   = true;
+        stSynth.currentUnit   = 3u;
+        stSynth.currentsCycle = 1u;
+        stSynth.dieTempDc     = 280;
+        for (u8Ch = 0u; u8Ch < BMS_AFE_CHANNELS; u8Ch++)
+        {
+            stSynth.channelMv[u8Ch] = ((stSynth.cellMap & (uint16_t)(1u << u8Ch)) != 0u) ? 3700 : 0;
+        }
+        for (u8Idx = 0u; u8Idx < BMS_AFE_NTC_COUNT; u8Idx++)
+        {
+            stSynth.ntcDc[u8Idx] = 260;
+        }
+    }
+
+    u32Rng   = BmsFaultLog_DummyRand(u32NowS ^ (uint32_t)u8Periph);
+    u8Bit    = au8FaultBits[u32Rng % (uint32_t)sizeof(au8FaultBits)];
+    u32Fault = 1u << u8Bit;
+
+    stSynth.activeAfeFaults = u32Fault;
+    stSynth.safety[1]       = 0u;
+    stSynth.safety[3]       = 0u;
+    stSynth.safety[5]       = 0u;
+    stSynth.ntcMeasured     = true;
+    stSynth.currentUnit     = 3u;
+    stSynth.currentsCycle   = (stSynth.currentsCycle != 0u) ? stSynth.currentsCycle : 1u;
+    stSynth.cc3Current      = (int16_t)(((int32_t)(u32Rng % 7001u)) - 3500);
+
+    for (u8Ch = 0u; u8Ch < BMS_AFE_CHANNELS; u8Ch++)
+    {
+        if ((stSynth.cellMap & (uint16_t)(1u << u8Ch)) != 0u)
+        {
+            int16_t s16Delta = (int16_t)((((u32Rng >> (u8Ch & 15u)) & 0x1Fu) * 3) - 45);
+            stSynth.channelMv[u8Ch] = (int16_t)(stSynth.channelMv[u8Ch] + s16Delta);
+        }
+    }
+
+    u8Ch = (uint8_t)((u32Rng >> 8) % 14u);
+    if (u8Bit == 0u) /* COV */
+    {
+        stSynth.safety[1]       |= 0x08u;
+        stSynth.channelMv[u8Ch]  = (int16_t)(4280u + (u32Rng % 90u));
+    }
+    else if (u8Bit == 1u) /* CUV */
+    {
+        stSynth.safety[1]       |= 0x04u;
+        stSynth.channelMv[u8Ch]  = (int16_t)(2550u + (u32Rng % 150u));
+    }
+    else if (u8Bit == 2u) /* OCC */
+    {
+        stSynth.safety[1]  |= 0x10u;
+        stSynth.cc3Current  = (int16_t)(3550 + (int32_t)(u32Rng % 800u));
+    }
+    else if (u8Bit == 3u) /* OCD */
+    {
+        stSynth.safety[1]  |= 0x60u;
+        stSynth.cc3Current  = (int16_t)(-(5000 + (int32_t)(u32Rng % 2000u)));
+    }
+    else if (u8Bit == 8u) /* AFE die OT */
+    {
+        stSynth.safety[3] |= 0x80u;
+        stSynth.dieTempDc  = (int16_t)(820 + (u32Rng % 80u));
+    }
+    else if (u8Bit == 12u) /* TS protection */
+    {
+        stSynth.safety[3] |= 0x10u;
+        stSynth.ntcDc[0]   = (int16_t)(610 + (u32Rng % 70u));
+    }
+    else if (u8Bit == 28u) /* PF */
+    {
+        stSynth.safety[5] |= 0x80u;
+    }
+
+    stSynth.dieTempDc = (int16_t)(stSynth.dieTempDc + (int16_t)((u32Rng >> 4) & 0x1Fu));
+    for (u8Idx = 0u; u8Idx < BMS_AFE_NTC_COUNT; u8Idx++)
+    {
+        if ((u8Bit != 12u) || (u8Idx != 0u))
+        {
+            stSynth.ntcDc[u8Idx] = (int16_t)(220 + ((u32Rng >> (u8Idx * 4u)) & 0x3Fu) * 2);
+        }
+    }
+
+    BmsFaultLog_Capture(u32Fault, &stSynth, u32NowS, u8Periph);
+    u64Stamp = (u64Epoch != 0u) ? u64Epoch : (uint64_t)(1700000000ull + BmsFaultLog_u32LastSeq + 1u);
+    BmsFaultLog_stPend.seq   = BmsFaultLog_u32LastSeq + 1u;
+    BmsFaultLog_stPend.epoch = (u64Stamp > 0xFFFFFFFEull) ? 0xFFFFFFFEu : (uint32_t)u64Stamp;
+
+    {
+        bool bOk = BmsFaultLog_Append();
+
+        if (bHasPending == true)
+        {
+            BmsFaultLog_stPend = stSavedPend;
+        }
+        else
+        {
+            (void)memset(&BmsFaultLog_stPend, 0, sizeof(BmsFaultLog_stPend));
+        }
+
+        if (bOk == false)
+        {
+            BmsFaultLog_u8Status |= BMS_FAULT_LOG_ST_WRITE_ERROR;
+            if (BmsFaultLog_u16WriteFailures < UINT16_MAX)
+            {
+                BmsFaultLog_u16WriteFailures++;
+            }
+            return 2u;
+        }
+    }
+
+    BmsFaultLog_u8Status &= (uint8_t)~BMS_FAULT_LOG_ST_WRITE_ERROR;
+    return 0u;
+}
+#endif

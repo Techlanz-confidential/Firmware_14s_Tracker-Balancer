@@ -83,8 +83,9 @@ bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
 bool BmsChart_InSleep(void) { return chartSleep; }
 static bool chartPasBal; /* the chart's pas_bal_en input */
 void BmsChart_SetPassiveBalancing(bool on) { chartPasBal = on; }
+static uint16_t lastChartBtn;
 void BmsModels_Step(const int16_t c[16], uint16_t m, uint32_t t, uint32_t p, bool conn, uint16_t b, BmsModel_Result *r)
-{ (void)c; (void)m; (void)t; (void)conn; (void)r; modelPeriod = p; if (b > 0) chartSleep = false; }
+{ (void)c; (void)m; (void)t; (void)conn; (void)r; modelPeriod = p; lastChartBtn = b; if (b > 0) chartSleep = false; }
 
 /* One completed AFE cycle at the present time. */
 static void cycle(void) { cycleDone = true; swiFn(0, 0); }
@@ -548,5 +549,112 @@ int main(void)
         reading.cellMap = 0xc003;
         reading.currentsCycle = 0u; reading.cc3Current = 0;
     }
+
+#if (ENABLE_GUI_TEST_CONTROLS == 1)
+    /* Software SW1 confirm: feeds 3 s ONLY to BmsModels_Step in Standby without incrementing presses/hold,
+     * and clears once the chart leaves Standby (enters state 5). */
+    {
+        uint32_t basePresses = BmsCore_ButtonPresses(NULL);
+        reading.model.batteryState = 0u; /* Standby */
+        reading.model.sampleValid = true;
+        BmsCore_SetConnected(true);
+        assert(BmsCore_TriggerSw1Confirm());
+        cycle();
+        assert(lastChartBtn == 3u && BmsCore_ButtonSeconds() == 0u);
+        assert(BmsCore_ButtonPresses(NULL) == basePresses);
+        reading.model.batteryState = 5u; /* Configuration confirmation reached */
+        cycle();
+        assert(lastChartBtn == 0u);
+        reading.model.batteryState = 2u; /* Refused in Discharge */
+        assert(!BmsCore_TriggerSw1Confirm());
+        reading.model.batteryState = 0u;
+    }
+
+    /* Manual Storage Enter/Exit: enters Storage cleanly from Standby even while connected,
+     * balances safely when eligible, exits on Exit command or automatically if Charge/Discharge starts. */
+    assert(BmsCore_RequestStorage(true));
+    cycle();
+    assert(reading.storageActive == true);
+    assert(BmsCore_RequestStorage(false));
+    cycle();
+    assert(reading.storageActive == false);
+    reading.model.batteryState = 2u; /* Discharge: manual Storage entry refused */
+    assert(!BmsCore_RequestStorage(true));
+    reading.model.batteryState = 0u;
+    assert(BmsCore_RequestStorage(true));
+    cycle();
+    assert(reading.storageActive == true);
+    reading.model.batteryState = 3u; /* Charge starts: leaves Storage automatically */
+    cycle();
+    assert(reading.storageActive == false);
+    reading.model.batteryState = 0u;
+    BmsCore_SetConnected(false);
+#endif
+    /* Firmware Pack OV & Pack UV (stackMv from AFE 0x34): debounce, hysteresis, DIO23, Sleep wake, edges. */
+    {
+        BmsAfe_Reading snap;
+        BmsCore_ChargeStatus cs;
+        BmsThresholds custom = t;
+
+        /* Unset stackMv (0) never falsely trips Pack UV. */
+        reading.stackMv = 0u;
+        cycle(); nowUs += 10000000; cycle();
+        assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & (BMS_CORE_FAULT_PACK_OV | BMS_CORE_FAULT_PACK_UV)) == 0u);
+
+        /* Pack OV: 59500 mV held 6700 ms -> cuts DIO23 (BMS_CORE_CUT_PACK_OV), wakes Sleep, sets edge/fault. */
+        (void)BmsCore_TakePackFaultEdges();
+        chartSleep = true;
+        reading.stackMv = 59500u;
+        cycle(); nowUs += 6600000; cycle(); assert(mosHigh);
+        nowUs += 200000; cycle();
+        assert(!mosHigh);
+        BmsCore_GetChargeStatus(&cs);
+        assert((cs.cutReasons & BMS_CORE_CUT_PACK_OV) != 0u);
+        assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_CORE_FAULT_PACK_OV) != 0u);
+        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_PACK_OV);
+        assert(BmsCore_TakePackFaultEdges() == 0u);
+        cycle();
+        assert(!chartSleep); /* charge-side Pack OV wakes Sleep once */
+
+        /* Holds inside hysteresis (59000 > 58940) and even if an open-wire indication appears. */
+        reading.stackMv = 59000u;
+        reading.safety[1] = 0x0Cu;
+        nowUs += 10000000; cycle();
+        assert(!mosHigh);
+        reading.safety[1] = 0u;
+
+        /* Clears only after <= 58940 mV for 6700 ms. */
+        reading.stackMv = 58940u;
+        cycle(); nowUs += 6600000; cycle(); assert(!mosHigh);
+        nowUs += 200000; cycle(); assert(mosHigh);
+        assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_CORE_FAULT_PACK_OV) == 0u);
+        assert((snap.latchedAfeFaults & BMS_CORE_FAULT_PACK_OV) != 0u);
+
+        /* Pack UV: 39200 mV held 6700 ms -> faults & raises edge, never cuts DIO23 or wakes Sleep. */
+        chartSleep = true;
+        reading.stackMv = 39200u;
+        cycle(); nowUs += 6800000; cycle();
+        assert(mosHigh && chartSleep);
+        assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) != 0u);
+        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_PACK_UV);
+        /* Holds inside hysteresis (41900 < 42000) and recovers after >= 42000 for 6700 ms. */
+        reading.stackMv = 41900u; nowUs += 10000000; cycle();
+        assert((snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) != 0u);
+        reading.stackMv = 42000u; cycle(); nowUs += 6800000; cycle();
+        assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) == 0u);
+
+        /* Custom Pack limits take effect dynamically. */
+        custom.packOvTrip10mV = 5400u;
+        custom.packOvClear10mV = 5300u;
+        custom.packOvDelayMs = 1000u;
+        BmsCore_SetPackLimits(&custom);
+        reading.stackMv = 54000u; cycle(); nowUs += 1100000; cycle();
+        assert(!mosHigh);
+        reading.stackMv = 51000u; cycle(); nowUs += 1100000; cycle();
+        assert(mosHigh);
+        BmsCore_SetPackLimits(&t);
+        reading.stackMv = 0u;
+    }
+
     return 0;
 }

@@ -524,7 +524,7 @@ int main(int argc, char **argv)
     assert(BmsAfe_Open(0, &thresholds));
     /* Saved NV timing arriving after BmsAfe_Open (App_InitBleServices after App_InitNonBleHardware)
      * must rebuild before the first CONFIG pass and also apply if changed later while running. */
-    if (mode("timing")) BmsAfe_SetTiming(5000u, 7000u);
+    if (mode("timing")) { BmsAfe_SetTiming(5000u, 7000u); BmsAfe_SetShunt(900u); }
     for (tick = 0; tick < 15000; tick++) {
         nowTick = tick;
         for (wake = 0; wake < 24; wake++) {
@@ -585,7 +585,10 @@ int main(int argc, char **argv)
                     static bool timingReconfigured;
                     if (mode("timing") && timingReconfigured) {
                         if (configEntries == 2u && r->configFlags == 3u) {
-                            assert(memory[0x92AF] == 3u && memory[0x929B] == 4u);
+                            float cc = 7.5684F * 10000.0F / 670.0F;
+                            float cap = cc * 298261.6178F;
+                            assert(memory[0x92AF] == 3u && memory[0x929B] == 4u && BmsAfe_ShuntUohm() == 67u);
+                            assert(memcmp(memory + 0x91A8, &cc, 4) == 0 && memcmp(memory + 0x91AC, &cap, 4) == 0);
                             return 0;
                         }
                         continue;
@@ -623,8 +626,10 @@ int main(int argc, char **argv)
                         }
                         if (r->configFlags == 3)
                         {
-                            float cc = 7.5684F * 1000.0F / (float)BMS_AFE_SHUNT_UOHM;
+                            uint16_t expShuntX10 = mode("timing") ? 900u : (uint16_t)(BMS_AFE_SHUNT_UOHM * 10u);
+                            float cc = 7.5684F * 10000.0F / (float)expShuntX10;
                             float cap = cc * 298261.6178F;
+                            assert(BmsAfe_ShuntUohm() == (expShuntX10 + 5u) / 10u);
                             assert(memcmp(memory + 0x91A8, &cc, 4) == 0 && memcmp(memory + 0x91AC, &cap, 4) == 0);
                             assert(memory[0x9303] == 0x12 && r->currentUnit == 3);
                         }
@@ -657,6 +662,7 @@ int main(int argc, char **argv)
                         if (mode("timing")) {
                             timingReconfigured = true;
                             BmsAfe_SetTiming(3000u, 4000u);
+                            BmsAfe_SetShunt(670u);
                             continue;
                         }
                         return 0;

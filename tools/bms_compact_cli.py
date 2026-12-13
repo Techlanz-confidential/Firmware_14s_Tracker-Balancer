@@ -22,7 +22,9 @@ UUID_CMD = "0000fff3-0000-1000-8000-00805f9b34fb"
 FIELDS = ["covTripMv", "covClearMv", "cuvTripMv", "cuvClearMv", "covDelayMs", "cuvDelayMs",
           "fullChargeMv", "otTripDc", "otClearDc", "utTripDc", "utClearDc", "cellMap"]
 CURRENT_FIELDS = ["occTrip10mA", "occDelayMs", "ocd1Trip10mA", "ocd1DelayMs", "ocd2Trip10mA", "ocd2DelayMs"]
-ALL_FIELDS = FIELDS + CURRENT_FIELDS
+PACK_FIELDS = ["packOvTrip10mV", "packOvClear10mV", "packUvTrip10mV", "packUvClear10mV",
+               "packOvDelayMs", "packUvDelayMs"]
+ALL_FIELDS = FIELDS + CURRENT_FIELDS + PACK_FIELDS
 SIGNED = {"otTripDc", "otClearDc", "utTripDc", "utClearDc"}
 STATES = {0: "IDLE", 1: "PROBE", 2: "CONFIG", 3: "VERIFY", 4: "RUN", 5: "RECOVER", 6: "BACKOFF", 7: "WAKE"}
 CHART_STATES = {0: "Standby", 2: "Discharge", 3: "Charge", 5: "Configuration confirmation",
@@ -120,7 +122,8 @@ def decode(frame, state):
         return f"Cell delta (AFE): {state['cell_delta']} · cell sum {state['cell_sum']} (cycle {cycle})"
     if kind == 0xAB:
         active, latched, cycle = struct.unpack_from("<III", frame, 2)
-        names = {0: "COV", 1: "CUV", 2: "OCC", 3: "OCD", 8: "die overtemperature", 9: "host watchdog",
+        names = {0: "COV", 1: "CUV", 2: "OCC", 3: "OCD", 4: "Pack OV", 5: "Pack UV",
+                 8: "die overtemperature", 9: "host watchdog",
                  10: "VREF", 11: "VSS", 12: "TS protection", 13: "open-wire indication",
                  14: "sealed", 15: "power-on reset", 28: "other permanent failure"}
         def describe(mask):
@@ -154,7 +157,11 @@ def decode(frame, state):
         return state["thermistors"] + " | " + state["peripheral_faults"]
     if kind == 0xA9:
         soc, battery, ready, cycle = struct.unpack_from("<BxBBI", frame, 2)
-        state.update(soc=soc, battery_state=battery, model_ready=bool(ready))
+        bal_mask, storage_target_mv = struct.unpack_from("<HH", frame, 10)
+        bal_cells = [f"VC{bit + 1}" for bit in range(16) if bal_mask & (1 << bit)]
+        state.update(soc=soc, battery_state=battery, model_ready=bool(ready),
+                     bal_mask=bal_mask, bal_cells=", ".join(bal_cells) if bal_cells else "none",
+                     storage_target_mv=storage_target_mv)
         state["chart_label"] = f"{CHART_STATES.get(battery, 'Unknown')} ({battery})"
         usage = struct.unpack_from("<I", frame, 16)[0]
         state.update(model_cycle=cycle, usage_seconds=usage)
@@ -206,25 +213,29 @@ def decode(frame, state):
                 f" {'verified' if cfg & 2 else 'NOT verified'} | CRC applied 0x{applied:04X} stored 0x{stored:04X}"
                 f" ({'match' if applied == stored else 'differ'}) | thresholds from {SOURCES.get(frame[12], frame[12])}"
                 f" | I2C reopens {frame[13]} | failed reads {failed} | up {up_lo | (up_hi << 16)} s")
-    elif kind in (0xA4, 0xA5):
+    elif kind in (0xA4, 0xA5, 0xB5):
         if kind == 0xA4:
             state["thr"] = {}
             state["thr_seq"] = seq
         elif state.get("thr_seq") != seq:
             return None
-        first = 0 if kind == 0xA4 else 9
         if kind == 0xA4:
-            count = 9
-        else:
+            first, count = 0, 9
+        elif kind == 0xA5:
+            first = 9
             extra = struct.unpack_from("<6H", frame, 8)
             count = 9 if any(extra) else 3
+        else:
+            first, count = 18, 6
         for i in range(count):
             name = ALL_FIELDS[first + i]
             fmt = "<h" if name in SIGNED else "<H"
             state.setdefault("thr", {})[name] = struct.unpack_from(fmt, frame, 2 + 2 * i)[0]
-        if kind == 0xA5:
+        if (kind == 0xB5) or (kind == 0xA5 and state.get("thr_expected", 2) < 3):
             return "thresholds: " + ", ".join(f"{k}={v}" for k, v in state["thr"].items())
     elif kind == 0xA6:
+        if frame[2] == 0x10 and frame[3] == 0:
+            state["thr_expected"] = frame[4] if frame[4] >= 2 else 2
         if frame[2] in (0x13, 0x14) and frame[3] == 0:
             state["epoch"] = struct.unpack_from("<Q", frame, 4)[0]
             return f"Board Unix seconds {state['epoch']}"

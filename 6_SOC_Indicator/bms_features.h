@@ -34,4 +34,25 @@
 #define BMS_STANDBY_LEVELLING_ENABLED (1)
 #endif
 
+/*
+ * Temporary development & bench-testing switches (temp_VWL_Vtg_1). Set any to 0
+ * to exclude the corresponding test logic while preserving stored NVM settings.
+ */
+/* 1: Include dummy fault log generator command (0x1E 0x04) for capacity/ring testing. */
+#ifndef ENABLE_DUMMY_FAULT_INJECTION
+#define ENABLE_DUMMY_FAULT_INJECTION (1)
+#endif
+
+/* 1: Allow temporary current/shunt calibration writes to BmsConfig NV slots; 0 keeps
+ * calibration writes disabled while still loading and applying saved shuntUohmX10. */
+#ifndef ENABLE_CURRENT_CALIBRATION
+#define ENABLE_CURRENT_CALIBRATION (1)
+#endif
+
+/* 1: Include temporary SW1 config-confirm simulation, SOC display test trigger, and
+ * manual Storage Mode enter/exit test commands (0x1E 0x01..0x03). */
+#ifndef ENABLE_GUI_TEST_CONTROLS
+#define ENABLE_GUI_TEST_CONTROLS (1)
+#endif
+
 #endif /* BMS_FEATURES_H */

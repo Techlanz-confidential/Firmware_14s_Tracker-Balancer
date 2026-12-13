@@ -34,7 +34,7 @@
 #define CFG_PACK_OFFSET_MV       (10)
 #define CFG_SHUNT_MIN            (100u)
 #define CFG_SHUNT_MAX            (10000u)
-#define CFG_SHUNT_DEFAULT        (670u)  /* 67 uOhm = BMS_AFE_SHUNT_UOHM (bq76952_sm.h), calibrated */
+#define CFG_SHUNT_DEFAULT        (1100u) /* 110 uOhm = BMS_AFE_SHUNT_UOHM (bq76952_sm.h) */
 #define CFG_NTC_R25_MIN          (1000u)
 #define CFG_NTC_R25_MAX          (50000u)
 #define CFG_NTC_OFFSET_C         (20)
@@ -338,7 +338,7 @@ void BmsConfig_Defaults(BmsConfig *out)
    
     (void)memcpy(out->deviceName, "VouwlBatt", 9u);                              /* GAP name + scan response */
     (void)memcpy(out->batteryId, "VOUWL_Batt_01", 13u);                          /* 13 chars + terminator  */
-    out->shuntUohmX10 = CFG_SHUNT_DEFAULT;                                       /* 120 uOhm (0.12 mOhm)            */
+    out->shuntUohmX10 = CFG_SHUNT_DEFAULT;                                       /* 110 uOhm (0.11 mOhm)            */
     out->currentCalClampMa = 1;                                                  /* gain 1: 1 mA reads as 1 mA      */
     out->currentCalAfeMa = 1;
 
@@ -750,6 +750,30 @@ BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *da
     return BMS_CFG_OK;
 }
 
+#if (BMS_CFG_SHUNT_CAL_ENABLE == 1)
+/**
+ * @brief Derive effective shunt from the last meter/BMS current pair before validating submit.
+ *
+ * Skips recalculation when shuntUohmX10 was edited explicitly in the same submit, or when the
+ * calibration pair did not change from the live record. Result outside 0..65535 becomes 0.
+ */
+static void Cfg_ApplyCurrentCalibration(BmsConfig *c)
+{
+    uint64_t shunt;
+
+    if ((c->shuntUohmX10 != cfg_live.shuntUohmX10) ||
+        ((c->currentCalClampMa == cfg_live.currentCalClampMa) && (c->currentCalAfeMa == cfg_live.currentCalAfeMa)) ||
+        (c->currentCalClampMa <= 0) || (c->currentCalAfeMa <= 0))
+    {
+        return;
+    }
+
+    shunt = (((uint64_t)cfg_live.shuntUohmX10 * (uint32_t)c->currentCalAfeMa) + ((uint32_t)c->currentCalClampMa / 2u)) /
+            (uint32_t)c->currentCalClampMa;
+    c->shuntUohmX10 = (shunt > 0xFFFFu) ? 0u : (uint16_t)shunt;
+}
+#endif
+
 /**
  * @brief Freeze staged copy and start the 12 s window for Configuration confirmation (cmd 0x1A 1, Standby only).
  *
@@ -760,13 +784,20 @@ BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *da
  */
 BmsConfig_Answer BmsConfig_Submit(const BmsThresholds *t, uint32_t nowMs)
 {
+    uint16_t stagedShunt = cfg_staged.shuntUohmX10;
+
     if (cfg_state != BMS_CFG_EDITING) /* nothing staged, or already submitted */
     {
         return BMS_CFG_ERR_STATE;
     }
 
+#if (BMS_CFG_SHUNT_CAL_ENABLE == 1)
+    Cfg_ApplyCurrentCalibration(&cfg_staged); /* new meter/BMS pair: fold it into the shunt */
+#endif
+
     if (BmsConfig_Valid(&cfg_staged, t) == false) /* whole record, cross-field rules included */
     {
+        cfg_staged.shuntUohmX10 = stagedShunt;
         cfg_result = BMS_CFG_R_INVALID;
 
         return BMS_CFG_ERR_RANGE; /* stays EDITING: fix the field and submit again */

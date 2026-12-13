@@ -36,6 +36,7 @@
 #include <stdint.h>
 
 #include "2_AFE_Layer/bq76952_sm.h"
+#include "6_SOC_Indicator/bms_features.h"
 
 #ifdef __cplusplus
 extern "C"
@@ -201,6 +202,17 @@ void BmsFaultLog_Release(void);
  * @brief Copy counters and state without touching flash.
  */
 void BmsFaultLog_GetSummary(BmsFaultLog_Summary *pstOut);
+
+#if (ENABLE_DUMMY_FAULT_INJECTION == 1)
+/**
+ * @brief Generate and append one random dummy fault record via the existing flash ring.
+ *
+ * Returns 0 on success, 1 if the ring is held by an active BLE readout or saturated,
+ * or 2 if the flash erase/program/verify failed.
+ */
+uint8_t BmsFaultLog_InjectDummy(const BmsAfe_Reading *pstReading, uint64_t u64Epoch, uint32_t u32NowS,
+                                uint8_t u8Periph);
+#endif
 
 #ifdef __cplusplus
 }
