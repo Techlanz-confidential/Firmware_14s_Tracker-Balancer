@@ -162,6 +162,11 @@ bool BmsCore_ChargeHigh(void);
 #define BMS_CORE_CUT_OVER_T   (0x04u) /**< A thermistor over the OT trip.          */
 #define BMS_CORE_CUT_UNDER_T  (0x08u) /**< A thermistor under the UT trip.         */
 #define BMS_CORE_CUT_APP      (0x10u) /**< App command 0x1B 0.                     */
+#define BMS_CORE_CUT_PACK_OV  (0x20u) /**< Firmware Pack overvoltage (stack V).    */
+
+/** Unified fault-map bits (0xAB / fault log / advertising [13..14]) owned by bms_core. */
+#define BMS_CORE_FAULT_PACK_OV (1u << 4) /**< Pack overvoltage active / edge.         */
+#define BMS_CORE_FAULT_PACK_UV (1u << 5) /**< Pack undervoltage active / edge.        */
 
 /** DIO23 state and the six thermistors, bit n = ntcDc[n] (TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG). */
 typedef struct
@@ -197,6 +202,18 @@ void BmsCore_SetTempLimits(const BmsThresholds *pstThresholds);
  * @param[in] u16DelayMs  Delay in milliseconds (0 = act on the first reading).
  */
 void BmsCore_SetTempDelay(uint16_t u16DelayMs);
+
+/**
+ * @brief Configure firmware Pack OV and Pack UV protection limits and delays.
+ *
+ * @param[in] pstThresholds  Validated threshold snapshot (packOv/packUv trip, clear, delay).
+ */
+void BmsCore_SetPackLimits(const BmsThresholds *pstThresholds);
+
+/**
+ * @brief Consume and clear rising Pack OV/UV fault bits for flash fault logging (0x10/0x20).
+ */
+uint32_t BmsCore_TakePackFaultEdges(void);
 
 /**
  * @brief Return MCU uptime in milliseconds (10 ms resolution, wraps at 49.7 days).

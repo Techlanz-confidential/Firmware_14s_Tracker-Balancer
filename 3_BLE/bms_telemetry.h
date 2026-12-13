@@ -16,6 +16,7 @@
  *                   [14..15] failed reads (saturating), [16..19] uptime s
  *  0xA4 THR_A     : [2..19] thresholds fields 0..8 (uint16/int16 each)
  *  0xA5 THR_B     : [2..19] thresholds fields 9..17 (12..17 HW OCC/OCD1/OCD2)
+ *  0xB5 THR_C     : [2..13] Pack OV/UV threshold fields 18..23 (0x10 ACK[4]=3)
  *  0xA6 ACK       : [2] command, [3] result (0 ok, 1 bad length, 2 bad id,
  *                   3 out of range, 4 NVM write failed, 5 unknown command)
  *  0xA7 HEALTH    : [2..5] tick uptime ms, [6..9] completed AFE cycles at the

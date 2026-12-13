@@ -2,14 +2,14 @@
  * @file  bms_advertise.h
  * @brief Pack summary in the advertising data, BLE task only.
  *
- * Advertising data (28 of the 31 legacy bytes):
- *   flags (3) | 16-bit UUID 0xFFF0 (4) | manufacturer data (4 + 17)
+ * Advertising data (29 of the 31 legacy bytes):
+ *   flags (3) | 16-bit UUID 0xFFF0 (4) | manufacturer data (4 + 18)
  * The flags and UUID are the same as SysConfig's advData1; the scan response
  * (name, TX power, connection interval) is left exactly as SysConfig made it.
  *
  * Manufacturer data, company 0xFFFF (Bluetooth SIG: development use; replace
  * with an assigned identifier before shipping), payload little endian:
- *   [0]      format version (3; format 2 had no byte [16])
+ *   [0]      format version (4; format 3 had no byte [17]; format 2 had no [16..17])
  *   [1]      bits 3..0 chart state (BmsModel_Result.batteryState, 15 = unknown)
  *            bit 4 an AFE fault is active (fault map less SEALED and POR)
  *            bit 5 REG2 commanded on
@@ -25,6 +25,7 @@
  *   [13..14] active AFE fault map, bits 0..15 (production numbering)
  *   [15]     peripheral fault byte (as telemetry 0xAA[15])
  *   [16]     build variant (bms_version.h BMS_BUILD_VARIANT): 1 voltage build, 2 current build
+ *   [17]     product ID (bms_version.h BMS_PRODUCT_ID): 1 IBIS, 2 Falcon, 3 Merlin
  *
  * Publishing uses TI's prepare/load on the existing set (gap_advertiser.h):
  * only while no central is connected, only when the payload changed, at most
@@ -46,9 +47,9 @@ extern "C"
 {
 #endif
 
-#define BMS_ADV_PAYLOAD_LEN    (17u)
-#define BMS_ADV_DATA_LEN       (28u)
-#define BMS_ADV_FORMAT_VERSION (3u)
+#define BMS_ADV_PAYLOAD_LEN    (18u)
+#define BMS_ADV_DATA_LEN       (29u)
+#define BMS_ADV_FORMAT_VERSION (4u)
 #define BMS_ADV_COMPANY_ID     (0xFFFFu)
 #define BMS_ADV_MIN_PERIOD_MS  (2000u)
 #define BMS_ADV_NAME_MAX       (20u)
@@ -67,7 +68,7 @@ typedef struct
     uint8_t slow;       /**< 1 while the slow interval is applied.        */
 } BmsAdv_Stats;
 
-/** @brief Pure: the 17-byte payload for @p r (NULL: no reading yet). */
+/** @brief Pure: the 18-byte payload for @p r (NULL: no reading yet). */
 void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, uint8_t periphFaults);
 
 /** @brief BLE task, after the advertising set is created. */

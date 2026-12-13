@@ -54,12 +54,13 @@ with tempfile.TemporaryDirectory() as tmp:
                     str(root / "5_Storage/bms_fault_log.c"), "-o", str(faultlog)], check=True)
     subprocess.run([faultlog], check=True)
     print("Fault log wear, merge, wrap, reboot and damage tests passed")
-    advertise = Path(tmp) / "advertise.exe"
-    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here),
-                    "-I", str(root), "-x", "c", str(here / "advertise.test"),
-                    str(root / "3_BLE/bms_advertise.c"), "-o", str(advertise)], check=True)
-    subprocess.run([advertise], check=True)
-    print("Advertising payload and prepare/load protocol tests passed")
+    for pid in (1, 2, 3):
+        advertise = Path(tmp) / f"advertise_pid{pid}.exe"
+        subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", f"-DBMS_PRODUCT_ID={pid}",
+                        "-I", str(here), "-I", str(root), "-x", "c", str(here / "advertise.test"),
+                        str(root / "3_BLE/bms_advertise.c"), "-o", str(advertise)], check=True)
+        subprocess.run([advertise], check=True)
+    print("Advertising payload (format 4, IBIS/Falcon/Merlin) and prepare/load protocol tests passed")
     socd = Path(tmp) / "socdisplay.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here), "-I", str(root),
                     "-DBMS_SOC_DISPLAY_UART=1", "-DCONFIG_UART2_SOC=0", "-DCONFIG_GPIO_UART2_SOC_TX=20",

@@ -44,8 +44,14 @@ typedef struct
     uint16_t occDelayMs;   /**< HW OCC delay, ms (3..419 ms, 3.3 ms hardware steps).   */
     uint16_t ocd1Trip10mA; /**< HW OCD1 trip target, 10 mA/LSB (500..32700 = 5..327 A).*/
     uint16_t ocd1DelayMs;  /**< HW OCD1 delay, ms (3..419 ms, 3.3 ms hardware steps).  */
-    uint16_t ocd2Trip10mA; /**< HW OCD2 fast trip target, 10 mA/LSB (>= ocd1Trip10mA).  */
-    uint16_t ocd2DelayMs;  /**< HW OCD2 fast delay, ms (3..419 ms, <= ocd1DelayMs).    */
+    uint16_t ocd2Trip10mA;    /**< HW OCD2 fast trip target, 10 mA/LSB (>= ocd1Trip10mA).     */
+    uint16_t ocd2DelayMs;     /**< HW OCD2 fast delay, ms (3..419 ms, <= ocd1DelayMs).       */
+    uint16_t packOvTrip10mV;  /**< Firmware Pack OV trip, 10 mV units (5950 = 59.50 V).       */
+    uint16_t packOvClear10mV; /**< Firmware Pack OV recovery, 10 mV units (5894 = 58.94 V).   */
+    uint16_t packUvTrip10mV;  /**< Firmware Pack UV trip, 10 mV units (3920 = 39.20 V).       */
+    uint16_t packUvClear10mV; /**< Firmware Pack UV recovery, 10 mV units (4200 = 42.00 V).   */
+    uint16_t packOvDelayMs;   /**< Firmware Pack OV detection/recovery hold, ms (6700).       */
+    uint16_t packUvDelayMs;   /**< Firmware Pack UV detection/recovery hold, ms (6700).       */
 } BmsThresholds;
 
 /** Where the thresholds in use came from. */

@@ -158,6 +158,26 @@ static volatile uint8_t       BmsCore_u8NtcUnder;     /* bit n: ntcDc[n] charge 
 static uint8_t                BmsCore_au8NtcPending[BMS_AFE_NTC_COUNT]; /* state it is heading to */
 static uint32_t               BmsCore_au32NtcSince[BMS_AFE_NTC_COUNT];  /* tick it started heading */
 
+/* Firmware Pack OV / UV state (BQ76952 lacks hardware pack-voltage protection registers). */
+typedef struct
+{
+    bool     bActive;
+    uint8_t  u8Pending;
+    uint32_t u32SinceTick;
+} BmsCore_PackDebounce_t;
+
+static uint32_t               BmsCore_u32PackOvTripMv  = 59500u;
+static uint32_t               BmsCore_u32PackOvClearMv = 58940u;
+static uint32_t               BmsCore_u32PackUvTripMv  = 39200u;
+static uint32_t               BmsCore_u32PackUvClearMv = 42000u;
+static uint32_t               BmsCore_u32PackOvTicks   = 6700u / BMS_CORE_TICK_MS;
+static uint32_t               BmsCore_u32PackUvTicks   = 6700u / BMS_CORE_TICK_MS;
+static BmsCore_PackDebounce_t BmsCore_stPackOv;
+static BmsCore_PackDebounce_t BmsCore_stPackUv;
+static volatile uint32_t      BmsCore_u32PackActiveMask;
+static volatile uint32_t      BmsCore_u32PackLatchedMask;
+static volatile uint32_t      BmsCore_u32PackFaultEdges;
+
 /* Storage and cell-balancing state machine variables. */
 static uint32_t               BmsCore_u32StorageDelayTicks;
 static uint32_t               BmsCore_u32SleepStartedTick;
@@ -771,6 +791,7 @@ static bool BmsCore_IsBalanceSafe(const BmsAfe_Reading *pstSample, int16_t *ps16
         (pstSample->ntcDc[0] <= BMS_CORE_BAL_MIN_TEMP_DC) ||
         (pstSample->ntcDc[0] >= BMS_CORE_BAL_MAX_TEMP_DC) ||
         (BmsCore_bChargeBlocked == true) ||
+        (BmsCore_u32PackActiveMask != 0u) ||
         (pstSample->activeAfeFaults != 0u) ||
         (pstSample->safety[1] != 0u) ||
         (pstSample->safety[3] != 0u) ||
@@ -1051,6 +1072,10 @@ static void BmsCore_ApplyCharge(void)
     {
         u8Cut |= BMS_CORE_CUT_UNDER_T;
     }
+    if (BmsCore_stPackOv.bActive == true)
+    {
+        u8Cut |= BMS_CORE_CUT_PACK_OV;
+    }
     BmsCore_bChargeBlocked = (u8Cut != 0u);
     if (BmsCore_bChargeRequested == false)
     {
@@ -1177,6 +1202,68 @@ static void BmsCore_StepNtc(const BmsAfe_Reading *pstReading, uint32_t u32Tick)
     BmsCore_u8NtcUnder = u8Under;
 }
 
+static void BmsCore_StepPackDebounce(BmsCore_PackDebounce_t *pstState, bool bWantActive, uint32_t u32DelayTicks,
+                                     uint32_t u32Tick)
+{
+    uint8_t u8Want = bWantActive ? 1u : 0u;
+    uint8_t u8Now  = pstState->bActive ? 1u : 0u;
+
+    if (u8Want == u8Now)
+    {
+        pstState->u8Pending = u8Now;
+        return;
+    }
+    if (pstState->u8Pending != u8Want)
+    {
+        pstState->u8Pending    = u8Want;
+        pstState->u32SinceTick = u32Tick;
+    }
+    if ((u32Tick - pstState->u32SinceTick) >= u32DelayTicks)
+    {
+        pstState->bActive = bWantActive;
+    }
+}
+
+/**
+ * @brief Evaluate firmware Pack OV / Pack UV from measured stack voltage with hysteresis and delays.
+ *
+ * Pack OV trips >= packOvTrip10mV * 10 mV and clears <= packOvClear10mV * 10 mV (cutting DIO23).
+ * Pack UV trips <= packUvTrip10mV * 10 mV and clears >= packUvClear10mV * 10 mV (reported & blocks balancing,
+ * never cuts DIO23 or wakes Sleep, matching CUV).
+ */
+static void BmsCore_StepPackVolt(const BmsAfe_Reading *pstReading, uint32_t u32Tick)
+{
+    uint32_t u32StackMv = pstReading->stackMv;
+    bool     bWantOv;
+    bool     bWantUv;
+    uint32_t u32NextMask;
+    uint32_t u32Risen;
+
+    if (u32StackMv == 0u)
+    {
+        return;
+    }
+
+    bWantOv = (BmsCore_stPackOv.bActive == true) ? (u32StackMv > BmsCore_u32PackOvClearMv)
+                                                 : (u32StackMv >= BmsCore_u32PackOvTripMv);
+    bWantUv = (BmsCore_stPackUv.bActive == true) ? (u32StackMv < BmsCore_u32PackUvClearMv)
+                                                 : (u32StackMv <= BmsCore_u32PackUvTripMv);
+
+    BmsCore_StepPackDebounce(&BmsCore_stPackOv, bWantOv, BmsCore_u32PackOvTicks, u32Tick);
+    BmsCore_StepPackDebounce(&BmsCore_stPackUv, bWantUv, BmsCore_u32PackUvTicks, u32Tick);
+
+    u32NextMask = (BmsCore_stPackOv.bActive ? BMS_CORE_FAULT_PACK_OV : 0u) |
+                  (BmsCore_stPackUv.bActive ? BMS_CORE_FAULT_PACK_UV : 0u);
+    u32Risen = u32NextMask & ~BmsCore_u32PackActiveMask;
+
+    BmsCore_u32PackActiveMask   = u32NextMask;
+    BmsCore_u32PackLatchedMask |= u32NextMask;
+    if (u32Risen != 0u)
+    {
+        BmsCore_u32PackFaultEdges |= u32Risen;
+    }
+}
+
 /**
  * @brief Update DIO23 from the charge-side faults: AFE COV/COVL and OCC, and the charge
  *        over/undertemperature on all six thermistors (BmsCore_StepNtc).
@@ -1211,8 +1298,10 @@ static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading, uint32_t u32Ti
     }
     BmsCore_u8CutAfe = u8Cut;
     BmsCore_StepNtc(pstReading, u32Tick);
+    BmsCore_StepPackVolt(pstReading, u32Tick);
 
-    BmsCore_bFaultCharge = (u8Cut != 0u) || (BmsCore_u8NtcOver != 0u) || (BmsCore_u8NtcUnder != 0u);
+    BmsCore_bFaultCharge = (u8Cut != 0u) || (BmsCore_u8NtcOver != 0u) || (BmsCore_u8NtcUnder != 0u) ||
+                           (BmsCore_stPackOv.bActive == true);
     BmsCore_ApplyCharge();
 }
 
@@ -1472,10 +1561,11 @@ bool BmsCore_Start(const BmsThresholds *pstThresholds)
         return true;
     }
 
-    /* The stored charge temperature window applies from the first reading. */
+    /* The stored charge temperature and pack-voltage windows apply from the first reading. */
     if (pstThresholds != NULL)
     {
         BmsCore_SetTempLimits(pstThresholds);
+        BmsCore_SetPackLimits(pstThresholds);
     }
 
     /* Derive integer ClockP ticks per 10 ms core tick from DPL timer resolution. */
@@ -1667,11 +1757,50 @@ void BmsCore_SetTempDelay(uint16_t u16DelayMs)
 }
 
 /**
+ * @brief Configure firmware Pack OV and Pack UV protection limits and delays.
+ */
+void BmsCore_SetPackLimits(const BmsThresholds *pstThresholds)
+{
+    uintptr_t uKey;
+
+    if (pstThresholds == NULL)
+    {
+        return;
+    }
+
+    uKey = HwiP_disable();
+    BmsCore_u32PackOvTripMv      = (uint32_t)pstThresholds->packOvTrip10mV * 10u;
+    BmsCore_u32PackOvClearMv     = (uint32_t)pstThresholds->packOvClear10mV * 10u;
+    BmsCore_u32PackUvTripMv      = (uint32_t)pstThresholds->packUvTrip10mV * 10u;
+    BmsCore_u32PackUvClearMv     = (uint32_t)pstThresholds->packUvClear10mV * 10u;
+    BmsCore_u32PackOvTicks       = (uint32_t)pstThresholds->packOvDelayMs / BMS_CORE_TICK_MS;
+    BmsCore_u32PackUvTicks       = (uint32_t)pstThresholds->packUvDelayMs / BMS_CORE_TICK_MS;
+    BmsCore_stPackOv.u8Pending   = BmsCore_stPackOv.bActive ? 1u : 0u;
+    BmsCore_stPackUv.u8Pending   = BmsCore_stPackUv.bActive ? 1u : 0u;
+    HwiP_restore(uKey);
+}
+
+/**
+ * @brief Consume and clear rising Pack OV/UV fault edges captured for NV fault logging.
+ */
+uint32_t BmsCore_TakePackFaultEdges(void)
+{
+    uintptr_t uKey = HwiP_disable();
+    uint32_t  u32Edges = BmsCore_u32PackFaultEdges;
+
+    BmsCore_u32PackFaultEdges = 0u;
+    HwiP_restore(uKey);
+    return u32Edges;
+}
+
+/**
  * @brief Copy the latest completed AFE reading snapshot using a lock-free seqlock.
  */
 bool BmsCore_GetReading(BmsAfe_Reading *pstOut)
 {
     uint32_t u32Before;
+    uint32_t u32PackActive;
+    uint32_t u32PackLatched;
     uint8_t  u8Try;
 
     /* Reject null buffer or requests before the first AFE cycle publishes. */
@@ -1690,12 +1819,16 @@ bool BmsCore_GetReading(BmsAfe_Reading *pstOut)
         }
 
         __atomic_signal_fence(__ATOMIC_SEQ_CST);
-        *pstOut = *BmsAfe_Latest();
+        *pstOut        = *BmsAfe_Latest();
+        u32PackActive  = BmsCore_u32PackActiveMask;
+        u32PackLatched = BmsCore_u32PackLatchedMask;
         __atomic_signal_fence(__ATOMIC_SEQ_CST);
 
         /* Succeed only if SWI did not start another write mid-copy. */
         if (BmsCore_u32Seq == u32Before)
         {
+            pstOut->activeAfeFaults  |= u32PackActive;
+            pstOut->latchedAfeFaults |= u32PackLatched;
             return true;
         }
     }

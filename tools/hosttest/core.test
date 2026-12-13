@@ -249,6 +249,44 @@ int main(void)
         for (unsigned i = 0; i < 6; ++i) reading.ntcDc[i] = 250;
         cycle(); assert(mosHigh);
     }
+
+    /* Firmware Pack OV / UV (stackMv vs packOv/packUv defaults: 59500/58940 mV, 39200/42000 mV, 6700 ms). */
+    {
+        BmsCore_ChargeStatus cs;
+        BmsAfe_Reading snap;
+
+        reading.stackMv = 52000;
+        cycle(); assert(mosHigh && BmsCore_TakePackFaultEdges() == 0u);
+
+        /* Pack OV >= 59500 mV cuts DIO23 after 6700 ms, stays cut across open-wire, logs edge, clears <= 58940 mV. */
+        reading.stackMv = 59500;
+        cycle(); assert(mosHigh);
+        nowUs += 6600000; cycle(); assert(mosHigh);
+        nowUs += 200000; cycle(); assert(!mosHigh);
+        BmsCore_GetChargeStatus(&cs);
+        assert(cs.cutReasons == BMS_CORE_CUT_PACK_OV);
+        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_PACK_OV) != 0u));
+        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_PACK_OV);
+        assert(BmsCore_TakePackFaultEdges() == 0u);
+        reading.safety[1] = 0x0C; /* open-wire on AFE still keeps Pack OV cutoff active */
+        cycle(); assert(!mosHigh);
+        reading.safety[1] = 0;
+        reading.stackMv = 59000; nowUs += 8000000; cycle(); assert(!mosHigh); /* still above 58940 mV */
+        reading.stackMv = 58940; cycle(); nowUs += 6800000; cycle(); assert(mosHigh);
+
+        /* Pack UV <= 39200 mV sets fault + logs edge after 6700 ms, clears >= 42000 mV, never cuts DIO23. */
+        reading.stackMv = 39200;
+        cycle(); nowUs += 6600000; cycle();
+        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) == 0u));
+        nowUs += 200000; cycle();
+        assert(mosHigh);
+        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) != 0u));
+        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_PACK_UV);
+        reading.stackMv = 42000; cycle(); nowUs += 6800000; cycle();
+        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) == 0u));
+        reading.stackMv = 52000;
+        cycle(); assert(mosHigh);
+    }
     reading.activeAfeFaults = 0;
 
     /* Awake: a 10 ms tick, uptime from system time. */
