@@ -167,7 +167,7 @@ class BmsLink:
             assembler, future = self._log_waiter
             if assembler.add(frame.body) and not future.done():
                 future.set_result(assembler)
-        if self._pages is not None and frame.kind in (0xA6, 0xAE, 0xA4, 0xA5):
+        if self._pages is not None and frame.kind in (0xA6, 0xAE, 0xA4, 0xA5, 0xB5):
             self._pages.put_nowait(bytes(data))
         self.events.put(("frame", frame))
 
@@ -240,19 +240,24 @@ class BmsLink:
                     raise CommandError("Unsupported configuration record format")
             parts = {}
             seq = None
+            target = count
             deadline = self._loop.time() + 12
-            while len(parts) < count:
+            while len(parts) < target:
                 raw = await asyncio.wait_for(pages.get(), deadline - self._loop.time())
                 if raw is None:
                     raise CommandError("Disconnected during read")
                 if raw[0] == 0xA6 and raw[2] == cmd[0]:
                     seq = raw[1]
+                    if cmd[0] == p.CMD_READ_THRESHOLDS and raw[4] >= 2:
+                        target = raw[4]
                 elif raw[1] == seq:
-                    if status is not None and raw[0] == 0xAE and raw[2] == cmd[1] and raw[3] < count:
+                    if status is not None and raw[0] == 0xAE and raw[2] == cmd[1] and raw[3] < target:
                         parts[raw[3]] = raw[4:]
                     elif status is None and raw[0] in (0xA4, 0xA5):
                         parts[raw[0] - 0xA4] = raw[2:]
-            return status, b"".join(parts[i] for i in range(count))
+                    elif status is None and raw[0] == 0xB5:
+                        parts[2] = raw[2:]
+            return status, b"".join(parts[i] for i in range(target))
         except asyncio.TimeoutError as exc:
             raise CommandError("Incomplete board response; read again.") from exc
         finally:
@@ -288,6 +293,22 @@ class BmsLink:
             self._check_client(client)
             return self._accepted(await self._send_locked(p.config_submit()))
 
+    def apply_calibration(self, shunt_uohm_x10: int, meter_ma: int = 0, bms_ma: int = 0):
+        """Stage calibrated shunt (field 18) and optional current pair (fields 19, 20), then submit."""
+        return self._submit(self._apply_calibration(self._client, shunt_uohm_x10, meter_ma, bms_ma))
+
+    async def _apply_calibration(self, client, shunt_uohm_x10: int, meter_ma: int, bms_ma: int):
+        async with self._command_lock:
+            pairs = [(18, shunt_uohm_x10)]
+            if meter_ma > 0 and bms_ma > 0:
+                pairs.extend(((19, meter_ma), (20, bms_ma)))
+            for field, value in pairs:
+                for chunk in p.config_write(field, value):
+                    self._check_client(client)
+                    self._accepted(await self._send_locked(chunk))
+            self._check_client(client)
+            return self._accepted(await self._send_locked(p.config_submit()))
+
     def config_status(self):
         return self._submit(self._config_status(self._client))
 
@@ -304,25 +325,26 @@ class BmsLink:
         return self._submit(self._thresholds(self._client, field, value))
 
     async def _thresholds(self, client, field=None, value=None):
-        async with self._command_lock:
-            self._check_client(client)
-            if field is not None:
-                if not 0 <= field < len(p.ALL_THRESHOLD_FIELDS):
-                    raise ValueError("Unknown threshold")
-                fmt = "<h" if 7 <= field <= 10 else "<H"
-                payload = bytes((0x11, field)) + struct.pack(fmt, value)
+        if field is not None:
+            if not 0 <= field < len(p.ALL_THRESHOLD_FIELDS):
+                raise ValueError("Unknown threshold")
+            fmt = "<h" if 7 <= field <= 10 else "<H"
+            payload = bytes((0x11, field)) + struct.pack(fmt, value)
+            async with self._command_lock:
+                self._check_client(client)
                 self._accepted(await self._send_locked(payload))
-            # The board stages the value and applies it only in Configuration confirmation: after a
-            # 3 s SW1 hold on production firmware, else by itself about 1 s later (Standby only, 12 s
-            # window). Poll the readback until it lands.
-            deadline = self._loop.time() + THRESHOLD_CONFIRM_TIMEOUT_S
-            while True:
+        # The board stages the value and applies it only in Configuration confirmation: after a
+        # 3 s SW1 hold (physical or simulated via SW1 button), or automatically when SW1 check is off.
+        # Release the command lock between polls so software SW1 confirm can run while waiting.
+        deadline = self._loop.time() + THRESHOLD_CONFIRM_TIMEOUT_S
+        while True:
+            async with self._command_lock:
                 _, data = await self._read_pages(client, p.command(p.CMD_READ_THRESHOLDS), 2)
-                values = p.decode_thresholds(data)
-                if field is None or values.get(p.ALL_THRESHOLD_FIELDS[field]) == value:
-                    return values
-                if self._loop.time() >= deadline:
-                    raise CommandError("The board did not apply the threshold (hold SW1 for 3 s within 12 s; "
-                                       "Configuration confirmation runs only in Standby); the table shows the "
-                                       "board values")
-                await asyncio.sleep(0.5)
+            values = p.decode_thresholds(data)
+            if field is None or values.get(p.ALL_THRESHOLD_FIELDS[field]) == value:
+                return values
+            if self._loop.time() >= deadline:
+                raise CommandError("The board did not apply the threshold (hold SW1 for 3 s within 12 s; "
+                                   "Configuration confirmation runs only in Standby); the table shows the "
+                                   "board values")
+            await asyncio.sleep(0.5)

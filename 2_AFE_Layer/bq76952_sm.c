@@ -125,8 +125,8 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_DM_CAP_GAIN      (0x91ACu) /* Calibration:Current:Capacity Gain, F4 */
 #define AFE_DA_USER_AMPS_MASK (0x03u)
 #define AFE_DA_USER_AMPS_10MA (0x02u)  /* centiamp userA */
-#define AFE_CC_GAIN          (7.5684F * 1000.0F / (float)BMS_AFE_SHUNT_UOHM)
-#define AFE_CAP_GAIN         (AFE_CC_GAIN * 298261.6178F)
+#define AFE_CC_GAIN_X10       (7.5684F * 10000.0F)
+#define AFE_CAP_GAIN_FACTOR   (298261.6178F)
 #define AFE_DM_BALANCE_CONFIG   (0x9335u) /* TRM 10.1 / 13.3: Balancing Configuration */
 #define AFE_DM_BALANCE_INTERVAL (0x9339u) /* TRM 10.1: Cell Balance Interval watchdog (20 s)    */
 /* When passive balancing is disabled, set CB_NO_CMD (0x10) with CB_SLEEP/CB_RLX/CB_CHG all 0. */
@@ -384,6 +384,8 @@ static uint16_t afe_values[AFE_SETTING_COUNT - 1]; /* one per user setting (AFE_
 static uint16_t afe_writesCrc;                     /* CRC of the thresholds they came from        */
 static uint16_t afe_recoveryMs = 10000u;           /* BQ76952 0x92AF Protections:Recovery:Time    */
 static uint16_t afe_otDelayMs = 10000u;            /* BQ76952 0x929B Protections:OTC:Delay        */
+static uint16_t afe_shuntX10 = (uint16_t)(BMS_AFE_SHUNT_UOHM * 10u); /* requested shunt, 0.1 uOhm */
+static uint16_t afe_writesShuntX10 = (uint16_t)(BMS_AFE_SHUNT_UOHM * 10u); /* shunt of afe_values */
 
 /* Staged by the BLE task; taken by the engine with interrupts off. */
 static BmsThresholds afe_staged;
@@ -606,12 +608,13 @@ static uint32_t Afe_WriteValue(const Afe_Write *write)
 {
     if (write->addr == AFE_DM_CC_GAIN) /* the shunt, TRM 13.2.2.1 */
     {
-        return Afe_FloatBits(AFE_CC_GAIN);
+        return Afe_FloatBits(AFE_CC_GAIN_X10 / (float)afe_writesShuntX10);
     }
 
     if (write->addr == AFE_DM_CAP_GAIN) /* TRM 13.2.2.2 */
     {
-        return Afe_FloatBits(AFE_CAP_GAIN);
+        float ccGain = AFE_CC_GAIN_X10 / (float)afe_writesShuntX10;
+        return Afe_FloatBits(ccGain * AFE_CAP_GAIN_FACTOR);
     }
 
     if (write->addr == AFE_DM_DA_CONFIG) /* keep the other bits (stack units); 10 mA userA: +-327 A */
@@ -645,8 +648,9 @@ static void Afe_BuildWrites(const BmsThresholds *t)
     uint16_t otDelayMs;
     uint16_t recoveryMs;
     uintptr_t key = HwiP_disable();
-    otDelayMs  = afe_otDelayMs;
-    recoveryMs = afe_recoveryMs;
+    otDelayMs          = afe_otDelayMs;
+    recoveryMs         = afe_recoveryMs;
+    afe_writesShuntX10 = afe_shuntX10; /* CC/Capacity Gain comes from this shunt snapshot */
     HwiP_restore(key);
     if (otRecC >= otTripC)
     {
@@ -670,6 +674,58 @@ static void Afe_BuildWrites(const BmsThresholds *t)
 }
 
 /**
+ * @brief Wake the AFE SWI engine after the BLE task changes a staged setting.
+ */
+static void Afe_NotifyStagedChange(bool bChanged)
+{
+    if ((bChanged == true) && (afe_wakeFn != NULL))
+    {
+        afe_wakeFn();
+    }
+}
+
+/**
+ * @brief Store the effective current-sense shunt (0.1 uOhm); out-of-range values are ignored.
+ *
+ * BmsAfe_Open builds the initial register table before saved NVM config arrives in
+ * BmsTelemetry_Start, so a changed shunt marks afe_stagedPending to rebuild before CONFIG.
+ */
+void BmsAfe_SetShunt(uint16_t shuntUohmX10)
+{
+    bool bChanged = false;
+    uintptr_t key;
+
+    if ((shuntUohmX10 < BMS_AFE_SHUNT_X10_MIN) || (shuntUohmX10 > BMS_AFE_SHUNT_X10_MAX))
+    {
+        return; /* never divide by zero or write a nonsense gain */
+    }
+
+    key = HwiP_disable();
+
+    if (shuntUohmX10 != afe_shuntX10)
+    {
+        afe_shuntX10      = shuntUohmX10;
+        afe_stagedPending = true;
+        bChanged          = true;
+    }
+
+    HwiP_restore(key);
+    Afe_NotifyStagedChange(bChanged);
+}
+
+/**
+ * @brief Return the effective shunt in whole micro-ohms used for the active gain table.
+ */
+uint16_t BmsAfe_ShuntUohm(void)
+{
+    uintptr_t key = HwiP_disable();
+    uint16_t shuntX10 = afe_writesShuntX10;
+    HwiP_restore(key);
+
+    return (uint16_t)((shuntX10 + 5u) / 10u);
+}
+
+/**
  * @brief Store global hardware recovery time (0x92AF, ms) and OTC delay (0x929B, ms).
  *
  * BmsAfe_Open built the settings from defaults; the saved configuration arrives
@@ -690,11 +746,7 @@ void BmsAfe_SetTiming(uint16_t recoveryMs, uint16_t otDelayMs)
     }
 
     HwiP_restore(key);
-
-    if ((bChanged == true) && (afe_wakeFn != NULL))
-    {
-        afe_wakeFn();
-    }
+    Afe_NotifyStagedChange(bChanged);
 }
 
 /*============================================================================*/

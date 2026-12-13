@@ -20,7 +20,9 @@ THRESHOLD_FIELDS = ("covTripMv", "covClearMv", "cuvTripMv", "cuvClearMv", "covDe
                     "fullChargeMv", "otTripDc", "otClearDc", "utTripDc", "utClearDc", "cellMap")
 CURRENT_THRESHOLD_FIELDS = ("occTrip10mA", "occDelayMs", "ocd1Trip10mA", "ocd1DelayMs",
                             "ocd2Trip10mA", "ocd2DelayMs")
-ALL_THRESHOLD_FIELDS = THRESHOLD_FIELDS + CURRENT_THRESHOLD_FIELDS
+PACK_VOLTAGE_THRESHOLD_FIELDS = ("packOvTrip10mV", "packOvClear10mV", "packUvTrip10mV",
+                                 "packUvClear10mV", "packOvDelayMs", "packUvDelayMs")
+ALL_THRESHOLD_FIELDS = THRESHOLD_FIELDS + CURRENT_THRESHOLD_FIELDS + PACK_VOLTAGE_THRESHOLD_FIELDS
 CMD_READ_THRESHOLDS = 0x10
 CMD_REG2 = 0x15
 CMD_FIND = 0x1D  # find-my-battery: 1 start (REG2 + buzzer, 10 s), 0 stop
@@ -29,6 +31,11 @@ CMD_INFO = 0x17
 CMD_CFG_READ = 0x18
 CMD_CFG_WRITE = 0x19
 CMD_CFG_COMMIT = 0x1A
+CMD_TEST = 0x1E
+TEST_SW1_CONFIRM = 0x01
+TEST_SOC_DISPLAY = 0x02
+TEST_STORAGE = 0x03
+TEST_FAULT_INJECT = 0x04
 CFG_SUMMARY_ONLY = 0xFF
 LOG_SUMMARY_ONLY = 0xFF
 LOG_DEPTH = 125  # bms_fault_log.h from 0.6.32 (100 before, 32 up to 0.6.1); the board reports its own
@@ -82,10 +89,11 @@ THRESHOLD_SOURCES = {0: "none", 1: "NVM", 2: "defaults", 3: "defaults (NOT store
 
 # AFE fault map, production bit numbering (bq76952_sm.c Afe_UpdateFaultMap).
 FAULT_BITS = {0: "Cell overvoltage", 1: "Cell undervoltage", 2: "Charge overcurrent",
-              3: "Discharge overcurrent", 8: "AFE die overtemperature",
-              9: "AFE host watchdog", 10: "VREF fault", 11: "VSS fault",
-              12: "Thermistor protection", 13: "Open-wire indication", 14: "AFE sealed",
-              15: "AFE power-on reset", 28: "Permanent failure", 31: "I2C driver reopened"}
+              3: "Discharge overcurrent", 4: "Pack overvoltage", 5: "Pack undervoltage",
+              8: "AFE die overtemperature", 9: "AFE host watchdog", 10: "VREF fault",
+              11: "VSS fault", 12: "Thermistor protection", 13: "Open-wire indication",
+              14: "AFE sealed", 15: "AFE power-on reset", 28: "Permanent failure",
+              31: "I2C driver reopened"}
 STATE_BITS = (14, 15)  # states rather than faults
 PERIPHERAL_BITS = {0: "AFE retry", 1: "I2C recovery", 2: "BLE notify error", 3: "Usage storage"}
 
@@ -186,6 +194,27 @@ def find_command(start: bool = True) -> bytes:
     return command(CMD_FIND, 1 if start else 0)
 
 
+def sw1_confirm_command() -> bytes:
+    return command(CMD_TEST, TEST_SW1_CONFIRM)
+
+
+def soc_test_command() -> bytes:
+    return command(CMD_TEST, TEST_SOC_DISPLAY)
+
+
+def storage_mode_command(enter: bool) -> bytes:
+    return command(CMD_TEST, TEST_STORAGE, 1 if enter else 0)
+
+
+def dummy_fault_command() -> bytes:
+    return command(CMD_TEST, TEST_FAULT_INJECT)
+
+
+def format_balance_mask(mask: int) -> str:
+    cells = [f"VC{bit + 1}" for bit in range(16) if mask & (1 << bit)]
+    return ", ".join(cells) if cells else "none"
+
+
 def log_command(age: int) -> bytes:
     if isinstance(age, bool) or not isinstance(age, int) or (age != LOG_SUMMARY_ONLY and not 0 <= age <= LOG_AGE_MAX):
         raise ValueError(f"fault log age is 0..{LOG_AGE_MAX} or 0xFF")
@@ -220,13 +249,15 @@ def clock_epoch(ack: Ack) -> int:
 
 
 def decode_thresholds(data: bytes) -> dict[str, int]:
-    """Decode concatenated 0xA4[2..19] + 0xA5[2..19] payloads (12 voltage or 18 current fields)."""
+    """Decode concatenated 0xA4 + 0xA5 (+ optional 0xB5 Pack OV/UV) payloads."""
     if len(data) < 36:
-        raise ValueError("threshold payload must be 36 bytes (0xA4 + 0xA5)")
+        raise ValueError("threshold payload must be at least 36 bytes (0xA4 + 0xA5)")
     values = dict(zip(THRESHOLD_FIELDS, struct.unpack_from("<7H4hH", data, 0)))
     extra = struct.unpack_from("<6H", data, 24)
     if any(extra):
         values.update(zip(CURRENT_THRESHOLD_FIELDS, extra))
+    if len(data) >= 48:
+        values.update(zip(PACK_VOLTAGE_THRESHOLD_FIELDS, struct.unpack_from("<6H", data, 36)))
     return values
 
 
@@ -308,6 +339,9 @@ class AdvertisingStats:  # 0xAD
     last_drop_status: int = 0xFF  # [14] status of the last one, 0xFF = none
     self_reset: Optional[tuple] = None  # [15..18] source, code, sub, minutes (None: older firmware)
     watchdog: Optional[bool] = None     # [19] bit 0, when [19] bit 7 says the fields are present
+    dummy_fault_enabled: Optional[bool] = None
+    current_cal_enabled: Optional[bool] = None
+    gui_test_enabled: Optional[bool] = None
 
 
 @dataclass
@@ -353,7 +387,10 @@ def decode(frame: bytes) -> Optional[Frame]:
         present = bool(frame[19] & 0x80)
         body = AdvertisingStats(published, refused, reenabled, status, bool(attached), drops, frame[14],
                                 tuple(frame[15:19]) if present else None,
-                                bool(frame[19] & 1) if present else None)
+                                bool(frame[19] & 1) if present else None,
+                                bool(frame[19] & 2) if present else None,
+                                bool(frame[19] & 4) if present else None,
+                                bool(frame[19] & 8) if present else None)
     else:
         return Frame(kind, seq, raw=frame)
     return Frame(kind, seq, body, frame)
@@ -563,22 +600,26 @@ class AdvertSummary:
     max_cell_mv: int
     faults: int
     peripheral: int
-    build: Optional[int] = None  # format 3: 1 voltage build, 2 current build; None on format 2
+    build: Optional[int] = None       # format 3+: 1 voltage build, 2 current build; None on format 2
+    product_id: Optional[int] = None  # format 4+: 1 IBIS, 2 Falcon, 3 Merlin
 
 
 BUILD_VARIANTS = {1: "voltage build", 2: "current build"}
+PRODUCT_IDS = {1: "IBIS", 2: "Falcon", 3: "Merlin"}
 
 
 def advert(manufacturer_data: dict[int, bytes]) -> Optional[AdvertSummary]:
-    """The board's manufacturer record (bms_advertise.h, format 2 or 3), or None."""
+    """The board's manufacturer record (bms_advertise.h, format 2, 3, or 4), or None."""
     data = manufacturer_data.get(COMPANY_ID)
-    if data is None or (len(data), data[0]) not in ((16, 2), (17, 3)):
+    if data is None or (len(data), data[0]) not in ((16, 2), (17, 3), (18, 4)):
         return None
     flags = data[1]
     stack, _current, _cold, _hot, low, high, faults, peripheral = struct.unpack_from("<HhbbHHHB", data, 3)
     return AdvertSummary(flags & 0x0F, bool(flags & 0x10), bool(flags & 0x20), bool(flags & 0x40),
                          bool(flags & 0x80), None if data[2] == 0xFF else data[2], stack / 100,
-                         low, high, faults, peripheral, data[16] if data[0] == 3 else None)
+                         low, high, faults, peripheral,
+                         data[16] if data[0] >= 3 else None,
+                         data[17] if data[0] >= 4 else None)
 
 
 # ----------------------------------------------------------------------------- configuration record (bms_config.h)

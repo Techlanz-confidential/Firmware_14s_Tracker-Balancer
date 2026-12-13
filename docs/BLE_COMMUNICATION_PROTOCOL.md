@@ -1,4 +1,4 @@
-# BLE communication protocol (protocol 7, branches VWL_Curr_1 and VWL_Vtg_1)
+# BLE communication protocol (protocol 10, branches VWL_Curr_1 and VWL_Vtg_1)
 
 Both builds speak this protocol. They differ only where marked **current build** (`VWL_Curr_1`, build variant 2: current-based SOC and state chart, hardware OCC/OCD, shunt calibration) or **voltage build** (`VWL_Vtg_1`, build variant 1: voltage-only SOC and state chart).
 
@@ -57,6 +57,7 @@ A refused notification is retried with the same bytes on the next two passes, th
 | 0xA3 | STATUS | [2..4] Safety Status A/B/C, [5] AFE engine state, [6] last error, [7] config flags (bit0 applied, bit1 verified), [8..9] applied thresholds CRC, [10..11] stored CRC, [12] thresholds source, [13] I2C reopens, [14..15] failed reads, [16..19] uptime s |
 | 0xA4 | THR_A | [2..19] threshold fields 0..8 |
 | 0xA5 | THR_B | voltage build: [2..7] threshold fields 9..11; current build: [2..19] fields 9..17 (12..17 HW OCC/OCD1/OCD2) |
+| 0xB5 | THR_C | [2..13] Pack OV/UV threshold fields 18..23 (protocol 10+, `0x10` ACK[4] = 3) |
 | 0xA6 | ACK | [2] command, [3] result, [4..19] command-specific (below) |
 | 0xA7 | HEALTH | [2..5] uptime ms, [6..9] AFE cycles, [10..13] peak SWI µs, [14..15] pack current from AFE CC3 (read every 100 ms cycle on the current build, every 1 s on the voltage build), int16 10 mA, + charging, 0x8000 not measured yet, [16..19] refused notifications |
 | 0xAF | CELL_STATS | DASTATUS5 [2..3] max and [4..5] min int16 mV, [6..7] delta uint16 mV, [8..11] sum uint32 mV, [12..15] source cycle. Byte 16 flags mark an available AFE reading (bit 0), verified cell map (bit 1) and charger balance-lead skew corrected (bit 2): max, min and delta then come from the corrected cells instead of DASTATUS5. Bytes 17..19 are 0. |
@@ -72,13 +73,13 @@ A refused notification is retried with the same bytes on the next two passes, th
 | 0xAD | INFO | [2..3] adverts published, [4..5] refused, [6..7] re-enabled, [8] last refusal status, [9] attached, [10] advertising format, [11] fault log depth, **[12..13] stalled-link disconnect requests since boot, [14] status of the last one (0xFF none); [15] last self-reset source (0 none, 1 stack assert, 2 wedged link, 3 start-up failure), [16] code, [17] sub, [18] minutes it had run; [19] 0x80 fields present, bit 0 watchdog armed** |
 | 0xAE | CONFIG | [2] 0 live / 1 staged, [3] part 0..9, [4..19] record bytes (password bytes always 0) |
 
-Threshold field ids: 0 covTripMv, 1 covClearMv, 2 cuvTripMv, 3 cuvClearMv, 4 covDelayMs, 5 cuvDelayMs, 6 fullChargeMv, 7 otTripDc, 8 otClearDc, 9 utTripDc, 10 utClearDc (7..10 signed), 11 cellMap.
+Threshold field ids: 0 covTripMv, 1 covClearMv, 2 cuvTripMv, 3 cuvClearMv, 4 covDelayMs, 5 cuvDelayMs, 6 fullChargeMv, 7 otTripDc, 8 otClearDc, 9 utTripDc, 10 utClearDc (7..10 signed), 11 cellMap; 18 packOvTrip10mV, 19 packOvClear10mV, 20 packUvTrip10mV, 21 packUvClear10mV, 22 packOvDelayMs, 23 packUvDelayMs.
 
 ## Commands (0xFFF3)
 
 | Command | Bytes | Answer |
 |---|---|---|
-| 0x10 read thresholds | `10 00 00 00` | ACK, then 0xA4, 0xA5 |
+| 0x10 read thresholds | `10 00 00 00` | ACK (`[4] = 3` on protocol 10+), then 0xA4, 0xA5, 0xB5 |
 | 0x11 set threshold | `11 id lo hi` | ACK = whole set validated and staged (7 outside Standby); stored, applied and verified in Configuration confirmation; read 0x10 to see it |
 | 0x12 defaults | `12 00 00 00` | ACK = staged (7 outside Standby); applied like 0x11 |
 | 0x13 set clock | `13` + uint64 Unix s | ACK [4..11] = clock |
@@ -97,20 +98,21 @@ ACK results: 0 ok, 1 bad length, 2 bad id, 3 out of range, 4 NVM write failed, 5
 
 ## Advertising
 
-Advertising data (28 of 31 bytes): flags, 16-bit UUID 0xFFF0, manufacturer data (company 0xFFFF, development id) with a 17-byte payload, little endian (`3_BLE/bms_advertise.h`):
+Advertising data (29 of 31 bytes): flags, 16-bit UUID 0xFFF0, manufacturer data (company 0xFFFF, development id) with an 18-byte payload, little endian (`3_BLE/bms_advertise.h`):
 
 | Byte | Meaning |
 |---|---|
-| [0] | format version: 3 (format 2 was 16 bytes, without [16]) |
-| [1] | bits 3..0 chart state (12 = Storage, 15 unknown), bit 4 AFE fault active, bit 5 REG2 commanded, bit 6 AFE not measuring, bit 7 measurements present |
+| [0] | format version: 4 (format 3 was 17 bytes without [17]; format 2 was 16 bytes without [16..17]) |
+| [1] | bits 3..0 chart state (12 = Storage, 15 unknown), bit 4 fault active (includes Pack OV/UV), bit 5 REG2 commanded, bit 6 AFE not measuring, bit 7 measurements present |
 | [2] | SOC %, 0xFF until ready |
 | [3..4] | stack, 10 mV |
 | [5..6] | current, 10 mA signed, 0x8000 not measured |
 | [7], [8] | coldest and hottest measured NTC, °C signed, 0x80 unknown |
 | [9..10], [11..12] | lowest and highest used cell, mV |
-| [13..14] | active AFE fault map bits 0..15 |
+| [13..14] | active fault map bits 0..15 (bit 4 Pack OV, bit 5 Pack UV) |
 | [15] | peripheral fault byte (as 0xAA [15]) |
 | [16] | **build variant**: 1 = voltage build (`VWL_Vtg_1`, `BMS_BUILD_VARIANT_VOLTAGE`), 2 = current build (`VWL_Curr_1`, prod_currsense) |
+| [17] | **product ID** (`BMS_PRODUCT_ID`): 1 = `IBIS`, 2 = `Falcon`, 3 = `Merlin` |
 
 Interval: 100 ms while awake, 1285 ms in low power (chart Sleep, no central). The board stays connectable in Sleep.
 

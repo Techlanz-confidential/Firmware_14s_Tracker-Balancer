@@ -15,6 +15,7 @@
 
 #include "bq76952_sm.h"
 #include "5_Storage/bms_thresholds.h"
+#include "6_SOC_Indicator/bms_features.h"
 
 #ifdef __cplusplus
 extern "C"
@@ -153,6 +154,11 @@ bool BmsCore_ChargeHigh(void);
 #define BMS_CORE_CUT_OVER_T   (0x04u) /**< A thermistor over the OT trip.          */
 #define BMS_CORE_CUT_UNDER_T  (0x08u) /**< A thermistor under the UT trip.         */
 #define BMS_CORE_CUT_APP      (0x10u) /**< App command 0x1B 0.                     */
+#define BMS_CORE_CUT_PACK_OV  (0x20u) /**< Firmware Pack overvoltage (stack V).    */
+
+/** Unified fault-map bits (0xAB / fault log / advertising [13..14]) owned by bms_core. */
+#define BMS_CORE_FAULT_PACK_OV (1u << 4) /**< Pack overvoltage active / edge.         */
+#define BMS_CORE_FAULT_PACK_UV (1u << 5) /**< Pack undervoltage active / edge.        */
 
 /** DIO23 state and the six thermistors, bit n = ntcDc[n] (TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG). */
 typedef struct
@@ -190,6 +196,18 @@ void BmsCore_SetTempLimits(const BmsThresholds *pstThresholds);
 void BmsCore_SetTempDelay(uint16_t u16DelayMs);
 
 /**
+ * @brief Configure firmware Pack OV and Pack UV protection limits and delays.
+ *
+ * @param[in] pstThresholds  Validated threshold snapshot (packOv/packUv trip, clear, delay).
+ */
+void BmsCore_SetPackLimits(const BmsThresholds *pstThresholds);
+
+/**
+ * @brief Consume and clear rising Pack OV/UV fault bits for flash fault logging (0x10/0x20).
+ */
+uint32_t BmsCore_TakePackFaultEdges(void);
+
+/**
  * @brief Return MCU uptime in milliseconds (10 ms resolution, wraps at 49.7 days).
  *
  * @return Uptime in milliseconds.
@@ -202,6 +220,31 @@ uint32_t BmsCore_UptimeMs(void);
  * @return Uptime in seconds.
  */
 uint32_t BmsCore_UptimeSeconds(void);
+
+/**
+ * @brief Return the last passive cell-balancing VC channel bitmask requested from the AFE.
+ */
+uint16_t BmsCore_BalanceMask(void);
+
+#if (ENABLE_GUI_TEST_CONTROLS == 1)
+/**
+ * @brief Simulate a 3 s SW1 hold strictly for configuration confirmation in Standby.
+ *
+ * Does not increment display presses, wake Sleep, exit Storage, or arm cycle reset.
+ *
+ * @return true if accepted in Standby; false otherwise.
+ */
+bool BmsCore_TriggerSw1Confirm(void);
+
+/**
+ * @brief Manually enter or exit the Storage state machine (testing only, Standby/Sleep only).
+ *
+ * @param[in] bEnter  true to enter Storage; false to exit back to Standby.
+ *
+ * @return true if transitioned/already in target state cleanly; false if refused by state/safety gate.
+ */
+bool BmsCore_RequestStorage(bool bEnter);
+#endif
 
 /**
  * @brief Service task-context AFE operations (reopening wedged I2C driver) safely.
