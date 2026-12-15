@@ -50,7 +50,7 @@ static uint32_t socd_pressBase; /* SW1 press count already handled              
 static uint32_t socd_lastPress; /* ms of the last press (screen lit 10 s)         */
 static uint32_t socd_lastLoad;  /* ms of the last LOAD (refresh every 5 s)        */
 static uint32_t socd_lastOffRequest;
-static bool socd_bootGrace, socd_offRequested;
+static bool socd_bootGrace, socd_offRequested, socd_hasManualWindow;
 static bool socd_show, socd_dirty;
 static uint8_t socd_counter;    /* screen counter in the LOAD header              */
 static uint32_t socd_sent;      /* diagnostics: messages written                  */
@@ -262,7 +262,32 @@ void BmsSocDisplay_Start(void)
     socd_state = SOCD_OFF;
     socd_bootGrace = true;
     socd_offRequested = false;
+    socd_hasManualWindow = false;
     socd_pressBase = BmsCore_ButtonPresses(NULL);
+}
+
+/**
+ * @brief Power display ON either for a timed SW1/Find window (@p manual == true) or
+ *        for Storage mode (@p manual == false).
+ */
+static void SocD_StartPower(bool manual, uint32_t nowMs)
+{
+    /* Any explicit power command ends boot grace delay immediately. */
+    socd_bootGrace = false;
+    if (manual)
+    {
+        /* Refresh 10 s illuminated window. */
+        socd_lastPress = nowMs;
+        socd_hasManualWindow = true;
+    }
+    if (socd_state == SOCD_OFF)
+    {
+        socd_state = SOCD_WAIT_POWER;
+        socd_show = false;
+        socd_dirty = false;
+        socd_offRequested = false;
+        BmsAfe_RequestReg2(true);
+    }
 }
 
 /**
@@ -277,22 +302,14 @@ void BmsSocDisplay_RequestPower(bool on, uint32_t nowMs)
     socd_bootGrace = false;
     if (on)
     {
-        /* Refresh 10 s illuminated window and ask AFE engine to assert REG2 if OFF. */
-        socd_lastPress = nowMs;
-        if (socd_state == SOCD_OFF)
-        {
-            socd_state = SOCD_WAIT_POWER;
-            socd_show = false;
-            socd_dirty = false;
-            socd_offRequested = false;
-            BmsAfe_RequestReg2(true);
-        }
+        SocD_StartPower(true, nowMs);
     }
     else
     {
         /* Park UART TX BEFORE asking AFE to cut REG2 so MCU never back-powers STM8 GPIOs. */
         SocD_Close(); /* release TX before the AFE can remove display power */
         socd_state = SOCD_OFF;
+        socd_hasManualWindow = false;
         socd_lastOffRequest = nowMs;
         socd_offRequested = true;
         BmsAfe_RequestReg2(false);
@@ -320,6 +337,24 @@ void BmsSocDisplay_Service(bool connected)
         socd_dirty = true;
     }
 
+    /* Keep SOC indicator communication (and REG2) continuously ON while in Storage mode
+     * so live cell/SOC drain status remains visible; ONLY in Storage. */
+    bool inStorage = BmsCore_GetReading(&socd_buffer.reading) &&
+                     (socd_buffer.reading.storageActive == true);
+    if (inStorage)
+    {
+        if (socd_state == SOCD_OFF)
+        {
+            SocD_StartPower(false, nowMs);
+        }
+        if (!socd_show)
+        {
+            socd_counter = 0u;
+            socd_show = true;
+            socd_dirty = true;
+        }
+    }
+
     BmsAfe_Reg2Live rail = BmsAfe_Reg2State();
     /* In OFF state, ensure REG2 powers down after boot grace period (and stays off on AFE POR). */
     if (socd_state == SOCD_OFF)
@@ -341,8 +376,14 @@ void BmsSocDisplay_Service(bool connected)
         return;
     }
 
-    /* Power off display if 10 s idle timeout expired OR if REG2 unexpectedly dropped out. */
-    if (nowMs - socd_lastPress >= BMS_SOCD_LIVE_MS ||
+    if (socd_hasManualWindow && ((nowMs - socd_lastPress) >= BMS_SOCD_LIVE_MS))
+    {
+        socd_hasManualWindow = false;
+    }
+
+    /* Power off display once both Storage mode and the 10 s manual/find window end,
+     * OR if REG2 unexpectedly dropped out. */
+    if ((!inStorage && !socd_hasManualWindow) ||
         (socd_state != SOCD_WAIT_POWER && rail != BMS_AFE_REG2_LIVE_ON))
     {
         BmsSocDisplay_RequestPower(false, nowMs);
@@ -382,6 +423,20 @@ uint32_t BmsSocDisplay_Sent(void)
 {
     return socd_sent;
 }
+
+#if (ENABLE_GUI_TEST_CONTROLS == 1)
+/**
+ * @brief Trigger the existing SOC indicator display sequence without simulating SW1.
+ */
+bool BmsSocDisplay_TriggerTest(uint32_t nowMs)
+{
+    BmsSocDisplay_RequestPower(true, nowMs);
+    socd_counter = socd_show ? (uint8_t)(socd_counter + 1u) : 0u;
+    socd_show = true;
+    socd_dirty = true;
+    return true;
+}
+#endif
 
 /**
  * @brief Return count of failed display build/UART transmission attempts.
