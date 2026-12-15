@@ -1,0 +1,10 @@
+# Build intermediates
+Debug/
+Release/
+*.o
+*.d
+*.out
+*.map
+*.tmp
+.settings/
+.clangd/
