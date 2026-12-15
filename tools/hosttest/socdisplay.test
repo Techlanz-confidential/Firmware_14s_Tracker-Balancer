@@ -162,5 +162,27 @@ int main(void)
     rail = BMS_AFE_REG2_LIVE_POWER_UP; /* AFE reset during active display */
     service(false, ++t);
     assert(!port.open && offRequests == 8);
+
+    /* Storage mode: keeps REG2 and periodic UART LOAD communication ON beyond 10 s,
+     * and turns OFF cleanly when Storage exits. */
+    {
+        uint32_t prevWrites = writes;
+        uint32_t prevOff = offRequests;
+        rail = BMS_AFE_REG2_LIVE_OFF;
+        reading.storageActive = true;
+        service(false, t += 100);
+        rail = BMS_AFE_REG2_LIVE_ON;
+        service(false, ++t);
+        service(false, t += BMS_SOCD_BOOT_MS);
+        assert(port.open && writes == prevWrites + 1u);
+        service(false, t += BMS_SOCD_REFRESH_MS);
+        assert(port.open && writes == prevWrites + 2u);
+        service(false, t += BMS_SOCD_LIVE_MS); /* > 10 s: stays ON ONLY because Storage is active */
+        assert(port.open && writes == prevWrites + 3u);
+        reading.storageActive = false;
+        service(false, ++t);
+        assert(!port.open && offRequests == prevOff + 1u);
+        rail = BMS_AFE_REG2_LIVE_OFF;
+    }
     return 0;
 }
