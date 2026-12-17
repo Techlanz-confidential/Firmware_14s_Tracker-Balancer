@@ -1138,6 +1138,7 @@ static void BmsTlm_ApplyStorage(void)
     BmsCore_SetLevelling(pstCfg->balStartMv, pstCfg->balStopMv);
     BmsCore_SetStorage(pstCfg->autoStorageMinutes, pstCfg->storageMv, pstCfg->balMinCellMv);
     BmsAfe_SetTiming(pstCfg->protRecoveryMs, pstCfg->otDelayMs);
+    BmsAfe_SetShunt(pstCfg->shuntUohmX10);
     BmsCore_SetTempDelay(pstCfg->otDelayMs); /* same delay for the NTC OT/UT cut-off */
     BmsCore_SetVoltageOffsets(pstCfg->cellOffsetMv, BMS_CFG_CELLS, pstCfg->packOffsetMv);
     BmsCore_SetNtcConfig(pstCfg->ntcOffsetC, BMS_CFG_NTCS, BmsTlm_NtcMask(pstCfg->ntcEnabledMask));
@@ -1377,7 +1378,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
         BmsTlm_Put16(&bmsTlm_dataValue[2], (uint16_t)BmsTlm_stReading.cc3Current);
         BmsTlm_Put32(&bmsTlm_dataValue[4], (uint32_t)BmsTlm_stReading.cc3Counts);
         bmsTlm_dataValue[8] = BmsTlm_stReading.currentUnit;
-        BmsTlm_Put16(&bmsTlm_dataValue[9], (uint16_t)BMS_AFE_SHUNT_UOHM);
+        BmsTlm_Put16(&bmsTlm_dataValue[9], BmsAfe_ShuntUohm());
         bmsTlm_dataValue[11] = (BmsTlm_stReading.currentsCycle == 0u) ? 0xFFu
                              : ((u32Age > 254u) ? 254u : (uint8_t)u32Age);
         return;

@@ -34,7 +34,7 @@
 #define CFG_PACK_OFFSET_MV       (10)
 #define CFG_SHUNT_MIN            (100u)
 #define CFG_SHUNT_MAX            (10000u)
-#define CFG_SHUNT_DEFAULT        (670u)  /* 67 uOhm = BMS_AFE_SHUNT_UOHM (bq76952_sm.h), calibrated */
+#define CFG_SHUNT_DEFAULT        (1100u) /* 110 uOhm = BMS_AFE_SHUNT_UOHM (bq76952_sm.h) */
 #define CFG_NTC_R25_MIN          (1000u)
 #define CFG_NTC_R25_MAX          (50000u)
 #define CFG_NTC_OFFSET_C         (20)
@@ -338,7 +338,7 @@ void BmsConfig_Defaults(BmsConfig *out)
    
     (void)memcpy(out->deviceName, "VouwlBatt", 9u);                              /* GAP name + scan response */
     (void)memcpy(out->batteryId, "VOUWL_Batt_01", 13u);                          /* 13 chars + terminator  */
-    out->shuntUohmX10 = CFG_SHUNT_DEFAULT;                                       /* 120 uOhm (0.12 mOhm)            */
+    out->shuntUohmX10 = CFG_SHUNT_DEFAULT;                                       /* 110 uOhm (0.11 mOhm)            */
     out->currentCalClampMa = 1;                                                  /* gain 1: 1 mA reads as 1 mA      */
     out->currentCalAfeMa = 1;
 

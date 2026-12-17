@@ -179,6 +179,8 @@ typedef enum
 #ifndef BMS_AFE_SHUNT_UOHM
 #define BMS_AFE_SHUNT_UOHM (110u)
 #endif
+#define BMS_AFE_SHUNT_X10_MIN (100u)   /* 10.0 uOhm lower bound for stored shunt */
+#define BMS_AFE_SHUNT_X10_MAX (10000u) /* 1000.0 uOhm upper bound for stored shunt */
 
 /* Six thermistors, in ntcDc order: TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG (schematic
  * ADC_IN1..6). A reading at or below OPEN is an open circuit (pin pulled to REG18),
@@ -282,6 +284,12 @@ void BmsAfe_RequestConfig(const BmsThresholds *thresholds);
 
 /** @brief BLE task: update BQ76952 recovery time (0x92AF, ms) and OTC delay (0x929B, ms). */
 void BmsAfe_SetTiming(uint16_t recoveryMs, uint16_t otDelayMs);
+
+/** @brief BLE task: store effective shunt (0.1 uOhm) for CC/Capacity Gain and 0xB4 telemetry. */
+void BmsAfe_SetShunt(uint16_t shuntUohmX10);
+
+/** @brief Return effective shunt in whole micro-ohms used by the active AFE gain settings. */
+uint16_t BmsAfe_ShuntUohm(void);
 
 #if BMS_AFE_OTP_PROVISION
 /** @brief Any task: copy of the regulator OTP provisioning report (frame 0xB2). */
