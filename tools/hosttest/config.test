@@ -70,9 +70,15 @@ int main(void)
     assert(strcmp(BmsConfig_Live()->deviceName, "VouwlBatt") == 0 && BmsConfig_Live()->cellCount == 14);
     assert(BmsConfig_Live()->activeStartMv == 120 && BmsConfig_Live()->activeStopMv == 50 &&
            BmsConfig_Live()->passiveStopMv == 20 && BmsConfig_Live()->protRecoveryMs == 10000 &&
-           BmsConfig_Live()->otDelayMs == 10000);
+           BmsConfig_Live()->otDelayMs == 10000 && BmsConfig_Live()->ntcEnabledMask == 6);
 
     /* Field checks: id, range, length, disabled fields, string bounds. */
+    {
+        uint8_t ntc7 = 7u, ntc2 = 2u;
+        assert(BmsConfig_Write(BMS_CFG_F_NTC_MASK, 0, &ntc7, 1, t) == BMS_CFG_ERR_RANGE);
+        assert(BmsConfig_Write(BMS_CFG_F_NTC_MASK, 0, &ntc2, 1, t) == BMS_CFG_OK);
+        BmsConfig_Discard();
+    }
     assert(BmsConfig_Write(BMS_CFG_FIELD_COUNT, 0, four, 1, t) == BMS_CFG_ERR_ID);
     assert(put16(BMS_CFG_F_CAPACITY, 0, 499, t) == BMS_CFG_ERR_RANGE);
     assert(BmsConfig_Write(BMS_CFG_F_CAPACITY, 0, four, 1, t) == BMS_CFG_ERR_LENGTH);
