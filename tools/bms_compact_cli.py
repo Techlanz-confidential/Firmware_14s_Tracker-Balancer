@@ -138,10 +138,8 @@ def decode(frame, state):
                      ntc_raw={f"{pin}_deci_c": value for pin, value in zip(pins, samples)})
         labels = []
         for i, (name, dc) in enumerate(zip(pins, samples)):
-            if i == 1:
+            if not frame[14] & (1 << i):
                 value = "disabled"
-            elif not frame[14] & (1 << i):
-                value = "unavailable"
             elif dc <= -450:
                 value = "open"
             elif dc >= 1400:
