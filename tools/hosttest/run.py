@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory() as tmp:
                         "-I", str(here), "-I", str(root), "-x", "c", str(here / "advertise.test"),
                         str(root / "3_BLE/bms_advertise.c"), "-o", str(advertise)], check=True)
         subprocess.run([advertise], check=True)
-    print("Advertising payload (format 4, all 3 Product IDs) and prepare/load protocol tests passed")
+    print("Advertising payload (format 5, all 3 Product IDs) and prepare/load protocol tests passed")
     socd = Path(tmp) / "socdisplay.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here), "-I", str(root),
                     "-DBMS_SOC_DISPLAY_UART=1", "-DCONFIG_UART2_SOC=0", "-DCONFIG_GPIO_UART2_SOC_TX=20",

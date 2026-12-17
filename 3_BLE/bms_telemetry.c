@@ -288,6 +288,17 @@ void BmsTelemetry_LinkTerminated(uint16_t handle, uint8_t reason)
     {
         bmsTlm_disconnects++;
     }
+
+    /* Refresh interval, name, and live Format 5 payload immediately before Peripheral_StartAdvChecked(). */
+    if (linkDB_NumActive() == 0u)
+    {
+        uint32_t u32NowMs = BmsCore_UptimeMs();
+        bool     bHave    = BmsCore_GetReading(&BmsTlm_stReading);
+
+        BmsTelemetry_SyncPowerMode(u32NowMs);
+        BmsAdv_RefreshNow(bHave ? &BmsTlm_stReading : NULL, (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()),
+                          BmsConfig_Live()->capacityMah, u32NowMs);
+    }
 }
 
 /*============================================================================*/
@@ -1754,8 +1765,8 @@ void BmsTelemetry_ServiceBle(uint32_t u32NowMs)
         uint8_t u8AdvErr = 0u;
         bool    bHave    = BmsCore_GetReading(&BmsTlm_stReading);
 
-        BmsAdv_Service(bHave ? &BmsTlm_stReading : NULL, (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()), false,
-                       BmsCore_UptimeMs());
+        BmsAdv_Service(bHave ? &BmsTlm_stReading : NULL, (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()),
+                       BmsConfig_Live()->capacityMah, false, BmsCore_UptimeMs());
 
         /* Escalate sustained advertising/radio failures while disconnected to safe MCU recovery. */
         if (BmsAdv_Healthy(&u8AdvErr) == false)

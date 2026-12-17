@@ -448,6 +448,8 @@ class Dashboard:
             text += f"  ·  {soc}  {summary.stack_v:.2f} V{flag}"
             if summary.product_id is not None:
                 text += f"  ·  {p.PRODUCT_IDS.get(summary.product_id, f'product {summary.product_id}')}"
+            if summary.capacity_mah is not None:
+                text += f"  ·  {summary.capacity_mah} mAh"
             if summary.build is not None:
                 text += f"  ·  {p.BUILD_VARIANTS.get(summary.build, f'build {summary.build}')}"
         known = address in self.scan_by_address

@@ -73,13 +73,13 @@ Slow pages inserted after every 4 health frames: `0xA8` -> `0xA9` -> `0xAA` -> `
 
 ACK results: `0` ok, `1` bad length, `2` bad id, `3` out of range, `4` NVM write failed, `5` unknown command, `6` read-only / disabled in this build, `7` not in Standby / SW1 not held / nothing staged.
 
-## Advertising (`29` of `31` bytes, Format 4)
+## Advertising (`31` of `31` bytes, Format 5)
 
-`Flags` (`3 B`: `02 01 06`) + `UUID 0xFFF0` (`4 B`: `03 02 F0 FF`) + `Manufacturer 0xFFFF` (`4 + 18 B`):
+`Flags` (`3 B`: `02 01 06`) + `UUID 0xFFF0` (`4 B`: `03 02 F0 FF`) + `Manufacturer 0xFFFF` (`4 + 20 B`):
 
 | Offset | Meaning |
 |---|---|
-| `0` | format version: `4` (`3` omitted `[17]`; `2` omitted `[16..17]`) |
+| `0` | format version: `5` (`4` omitted `[18..19]`; `3` omitted `[17..19]`; `2` omitted `[16..19]`) |
 | `1` | bits `3..0` chart state (`12`=Storage, `15`=unknown), bit `4` fault active (includes Pack OV/UV), bit `5` REG2 on, bit `6` AFE down, bit `7` measured |
 | `2` | SOC %, `0xFF` until ready |
 | `3..4` | stack, `10 mV` (`uint16`) |
@@ -90,5 +90,6 @@ ACK results: `0` ok, `1` bad length, `2` bad id, `3` out of range, `4` NVM write
 | `15` | peripheral fault byte (`0xAA[15]`) |
 | `16` | **build variant:** `1` = voltage build (`VWL_Vtg_1`), `2` = current build (`VWL_Curr_1`) |
 | `17` | **product ID (`BMS_PRODUCT_ID`):** `1` = `IBIS`, `2` = `Falcon`, `3` = `Merlin` |
+| `18..19` | **capacity (`uint16`):** `capacityMah / 10` (e.g. `22000 mAh` -> `2200` = `0x98 0x08`) |
 
 Scan response carries Complete Local Name (`"Vouwl..."`), TX power (`0 dBm`), and connection interval (`50..80 ms`). Advertising interval is `100 ms` awake, `1285 ms` in Sleep (`connectable`).
