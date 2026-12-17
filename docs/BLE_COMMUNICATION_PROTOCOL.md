@@ -1,6 +1,6 @@
 # BLE communication protocol (protocol 10, branches `VWL_Curr_1` and `VWL_Vtg_1`)
 
-Both builds speak **Protocol 10** (`BMS_TLM_PROTOCOL = 10u`, [bms_version.h](file:///d:/Updated/basic_ble/1_Init/bms_version.h)). They share identical UUIDs, framing, commands, Pack OV/UV protections, 80-byte fault logging, and Advertising Format 4 (`Product ID`), differing only where noted for **current build** (`VWL_Curr_1`, `BMS_BUILD_VARIANT = 2`) vs **voltage build** (`VWL_Vtg_1`, `BMS_BUILD_VARIANT = 1`).
+Both builds speak **Protocol 10** (`BMS_TLM_PROTOCOL = 10u`, [bms_version.h](file:///d:/Updated/basic_ble/1_Init/bms_version.h)). They share identical UUIDs, framing, commands, Pack OV/UV protections, 80-byte fault logging, and Advertising Format 5 (`Product ID` + `capacity`), differing only where noted for **current build** (`VWL_Curr_1`, `BMS_BUILD_VARIANT = 2`) vs **voltage build** (`VWL_Vtg_1`, `BMS_BUILD_VARIANT = 1`).
 
 For full developer walkthroughs, code snippets, and UI display guidance, see [BLE_APP_COMMANDS.md](file:///d:/Updated/basic_ble/docs/BLE_APP_COMMANDS.md).
 
