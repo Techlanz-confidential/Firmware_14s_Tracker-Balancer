@@ -568,8 +568,9 @@ class AdvertSummary:
     max_cell_mv: int
     faults: int
     peripheral: int
-    build: Optional[int] = None       # format 3+: 1 voltage build, 2 current build; None on format 2
-    product_id: Optional[int] = None  # format 4+: 1 IBIS, 2 Falcon, 3 Merlin
+    build: Optional[int] = None        # format 3+: 1 voltage build, 2 current build; None on format 2
+    product_id: Optional[int] = None   # format 4+: 1 IBIS, 2 Falcon, 3 Merlin
+    capacity_mah: Optional[int] = None # format 5+: pack capacity in mAh ((bytes 18..19 LE) * 10)
 
 
 BUILD_VARIANTS = {1: "voltage build", 2: "current build"}
@@ -577,17 +578,19 @@ PRODUCT_IDS = {1: "IBIS", 2: "Falcon", 3: "Merlin"}
 
 
 def advert(manufacturer_data: dict[int, bytes]) -> Optional[AdvertSummary]:
-    """The board's manufacturer record (bms_advertise.h, format 2, 3, or 4), or None."""
+    """The board's manufacturer record (bms_advertise.h, format 2, 3, 4, or 5), or None."""
     data = manufacturer_data.get(COMPANY_ID)
-    if data is None or (len(data), data[0]) not in ((16, 2), (17, 3), (18, 4)):
+    if data is None or (len(data), data[0]) not in ((16, 2), (17, 3), (18, 4), (20, 5)):
         return None
     flags = data[1]
     stack, _current, _cold, _hot, low, high, faults, peripheral = struct.unpack_from("<HhbbHHHB", data, 3)
+    capacity_mah = (struct.unpack_from("<H", data, 18)[0] * 10) if data[0] >= 5 else None
     return AdvertSummary(flags & 0x0F, bool(flags & 0x10), bool(flags & 0x20), bool(flags & 0x40),
                          bool(flags & 0x80), None if data[2] == 0xFF else data[2], stack / 100,
                          low, high, faults, peripheral,
                          data[16] if data[0] >= 3 else None,
-                         data[17] if data[0] >= 4 else None)
+                         data[17] if data[0] >= 4 else None,
+                         capacity_mah)
 
 
 # ----------------------------------------------------------------------------- configuration record (bms_config.h)
