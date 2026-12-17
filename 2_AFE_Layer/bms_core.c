@@ -179,6 +179,8 @@ static volatile uint32_t      BmsCore_u32PackFaultEdges;
 /* Runtime cell and pack voltage trims from BmsConfig (SWI reads, BLE task writes under IRQ lock). */
 static int16_t                BmsCore_as16CellOffsetMv[BMS_AFE_CHANNELS];
 static int16_t                BmsCore_s16PackOffsetMv;
+static int8_t                 BmsCore_as8NtcOffsetC[BMS_AFE_NTC_COUNT];
+static uint8_t                BmsCore_u8NtcEnabledMask = BMS_AFE_NTC_ALL_MASK;
 
 /* Storage and cell-balancing state machine variables. */
 static uint32_t               BmsCore_u32StorageDelayTicks;
@@ -1532,11 +1534,61 @@ static void BmsCore_ApplyVoltageOffsets(BmsAfe_Reading *pstSample)
     }
 }
 
+/**
+ * @brief Apply runtime NTC enable mask and per-sensor degC trims to measured AFE thermistors.
+ */
+static void BmsCore_ApplyNtcConfig(BmsAfe_Reading *pstSample)
+{
+    int8_t    as8OffsetC[BMS_AFE_NTC_COUNT];
+    uint8_t   u8Mask;
+    uintptr_t uKey;
+    uint8_t   u8Ch;
+
+    if ((pstSample == NULL) || (pstSample->ntcMeasured == false))
+    {
+        return;
+    }
+
+    uKey = HwiP_disable();
+    (void)memcpy(as8OffsetC, BmsCore_as8NtcOffsetC, sizeof(as8OffsetC));
+    u8Mask = BmsCore_u8NtcEnabledMask;
+    HwiP_restore(uKey);
+
+    for (u8Ch = 0u; u8Ch < BMS_AFE_NTC_COUNT; u8Ch++)
+    {
+        int32_t s32Dc;
+
+        if ((u8Mask & (uint8_t)(1u << u8Ch)) == 0u)
+        {
+            pstSample->ntcDc[u8Ch] = BMS_AFE_NTC_OPEN_DC;
+            continue;
+        }
+
+        if ((pstSample->ntcDc[u8Ch] <= BMS_AFE_NTC_OPEN_DC) || (pstSample->ntcDc[u8Ch] >= BMS_AFE_NTC_SHORT_DC) ||
+            (as8OffsetC[u8Ch] == 0))
+        {
+            continue;
+        }
+
+        s32Dc = (int32_t)pstSample->ntcDc[u8Ch] + ((int32_t)as8OffsetC[u8Ch] * 10);
+        if (s32Dc <= BMS_AFE_NTC_OPEN_DC)
+        {
+            s32Dc = BMS_AFE_NTC_OPEN_DC + 1;
+        }
+        else if (s32Dc >= BMS_AFE_NTC_SHORT_DC)
+        {
+            s32Dc = BMS_AFE_NTC_SHORT_DC - 1;
+        }
+        pstSample->ntcDc[u8Ch] = (int16_t)s32Dc;
+    }
+}
+
 static void BmsCore_OnCellsReady(BmsAfe_Reading *pstSample, uint32_t u32Tick)
 {
     uint32_t u32Period = BmsAfe_LowPower() ? BMS_CORE_LP_PERIOD_TICKS : BMS_CORE_PERIOD_TICKS;
 
     BmsCore_ApplyVoltageOffsets(pstSample);
+    BmsCore_ApplyNtcConfig(pstSample);
     pstSample->skewMask = (BmsCore_ChargeMa(pstSample) >= BMS_CORE_SKEW_CHARGE_MA)
                               ? BmsCore_CorrectSkew(pstSample->channelMv, pstSample->cellMap)
                               : 0u;
@@ -1759,6 +1811,27 @@ void BmsCore_SetVoltageOffsets(const int16_t *ps16CellOffsetsMv, uint8_t u8Count
         BmsCore_as16CellOffsetMv[u8I] = 0;
     }
     BmsCore_s16PackOffsetMv = s16PackOffsetMv;
+    HwiP_restore(uKey);
+}
+
+/**
+ * @brief Store per-thermistor offsets and enable mask atomically for SWI application.
+ */
+void BmsCore_SetNtcConfig(const int8_t *ps8OffsetC, uint8_t u8Count, uint8_t u8EnabledMask)
+{
+    uint8_t   u8Copy = (u8Count <= BMS_AFE_NTC_COUNT) ? u8Count : BMS_AFE_NTC_COUNT;
+    uintptr_t uKey   = HwiP_disable();
+    uint8_t   u8I;
+
+    for (u8I = 0u; u8I < u8Copy; u8I++)
+    {
+        BmsCore_as8NtcOffsetC[u8I] = (ps8OffsetC != NULL) ? ps8OffsetC[u8I] : 0;
+    }
+    for (; u8I < BMS_AFE_NTC_COUNT; u8I++)
+    {
+        BmsCore_as8NtcOffsetC[u8I] = 0;
+    }
+    BmsCore_u8NtcEnabledMask = (uint8_t)(u8EnabledMask & BMS_AFE_NTC_ALL_MASK);
     HwiP_restore(uKey);
 }
 
