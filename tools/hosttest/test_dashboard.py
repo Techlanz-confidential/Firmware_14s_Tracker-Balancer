@@ -52,7 +52,7 @@ bStatus_t GapAdv_disable(uint8_t h) { (void)h; return 0; }
 bStatus_t GapAdv_setParam(uint8_t h, int id, void *v) { (void)h; (void)id; (void)v; return 0; }
 int main(void)
 {
-    BmsAfe_Reading r; uint8_t adv[18]; unsigned i;
+    BmsAfe_Reading r; uint8_t adv[20]; unsigned i;
     memset(&r, 0, sizeof(r));
     r.cellMap = 0x0003; r.channelMv[0] = 3321; r.channelMv[1] = 3456; r.stackMv = 6777;
     r.activeAfeFaults = 0x00000102u; r.batteryStatus = 0x0208; r.alarmStatus = 0xA55A;
@@ -76,8 +76,8 @@ int main(void)
     if (flash[80] == 0xFF) return 1;
     for (i = 80; i < 160; i++) printf("%02x", flash[i]);
     printf("\n");
-    BmsAdv_Encode(adv, &r, 0x12);
-    for (i = 0; i < 18; i++) printf("%02x", adv[i]);
+    BmsAdv_Encode(adv, &r, 0x12, 22000u);
+    for (i = 0; i < 20; i++) printf("%02x", adv[i]);
     printf("\n");
     {
         BmsConfig c;
@@ -156,11 +156,15 @@ def test_layouts_match_firmware():
     assert summary.fault and not summary.reg2_on and not summary.afe_down
     assert abs(summary.stack_v - 6.77) < 1e-9 and (summary.min_cell_mv, summary.max_cell_mv) == (3321, 3456)
     assert summary.faults == 0x102 and summary.peripheral == 0x12 and summary.build == 2 and summary.product_id == 1
+    assert summary.capacity_mah == 22000
     assert p.advert({0x1234: adv_bytes}) is None and p.advert({p.COMPANY_ID: adv_bytes[:16]}) is None
     for pid, name in ((1, "IBIS"), (2, "Falcon"), (3, "Merlin")):
+        f5 = bytes((5,)) + adv_bytes[1:17] + bytes((pid, 0xB8, 0x0B))
+        s5 = p.advert({p.COMPANY_ID: f5})
+        assert s5 is not None and s5.product_id == pid and p.PRODUCT_IDS[s5.product_id] == name and s5.capacity_mah == 30000
         f4 = bytes((4,)) + adv_bytes[1:17] + bytes((pid,))
         s4 = p.advert({p.COMPANY_ID: f4})
-        assert s4 is not None and s4.product_id == pid and p.PRODUCT_IDS[s4.product_id] == name and s4.build == 2
+        assert s4 is not None and s4.product_id == pid and p.PRODUCT_IDS[s4.product_id] == name and s4.build == 2 and s4.capacity_mah is None
     f3 = p.advert({p.COMPANY_ID: bytes((3,)) + adv_bytes[1:17]})  # format 3 boards still decode
     assert f3 is not None and f3.build == 2 and f3.product_id is None
     old = p.advert({p.COMPANY_ID: bytes((2,)) + adv_bytes[1:16]})  # format 2 boards still decode
