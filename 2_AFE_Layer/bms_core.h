@@ -225,6 +225,15 @@ uint32_t BmsCore_TakePackFaultEdges(void);
 void BmsCore_SetVoltageOffsets(const int16_t *ps16CellOffsetsMv, uint8_t u8Count, int16_t s16PackOffsetMv);
 
 /**
+ * @brief Configure per-thermistor temperature offsets (degC) and enabled channel mask.
+ *
+ * @param[in] ps8OffsetC     Signed per-NTC offset array (degC).
+ * @param[in] u8Count        Number of entries supplied (clamped to BMS_AFE_NTC_COUNT).
+ * @param[in] u8EnabledMask  Bitmask of enabled thermistors (0x3F = all six).
+ */
+void BmsCore_SetNtcConfig(const int8_t *ps8OffsetC, uint8_t u8Count, uint8_t u8EnabledMask);
+
+/**
  * @brief Return MCU uptime in milliseconds (10 ms resolution, wraps at 49.7 days).
  *
  * @return Uptime in milliseconds.

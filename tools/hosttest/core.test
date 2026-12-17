@@ -624,5 +624,24 @@ int main(void)
         assert(reading.stackMv == 51809u);
         BmsCore_SetVoltageOffsets(NULL, 0u, 0);
     }
+    /* Runtime NTC offset and enable mask: disabled pin becomes open, enabled real pins apply C trims. */
+    {
+        static const int8_t ntcOff[6] = { 3, -2, 0, 5, 0, -20 };
+        memset(&reading, 0, sizeof(reading));
+        reading.cellMap = 0xCFFF;
+        reading.ntcMeasured = true;
+        reading.ntcDc[0] = 250;
+        reading.ntcDc[1] = 250;
+        reading.ntcDc[2] = BMS_AFE_NTC_OPEN_DC;
+        reading.ntcDc[3] = 250;
+        reading.ntcDc[4] = 250;
+        reading.ntcDc[5] = -300;
+        BmsCore_SetNtcConfig(ntcOff, 6u, 0x2Fu); /* bit 4 (DFETOFF) disabled */
+        cycle();
+        assert(reading.ntcDc[0] == 280 && reading.ntcDc[1] == 230 &&
+               reading.ntcDc[2] == BMS_AFE_NTC_OPEN_DC && reading.ntcDc[3] == 300 &&
+               reading.ntcDc[4] == BMS_AFE_NTC_OPEN_DC && reading.ntcDc[5] == (BMS_AFE_NTC_OPEN_DC + 1));
+        BmsCore_SetNtcConfig(NULL, 0u, BMS_AFE_NTC_ALL_MASK);
+    }
     return 0;
 }
