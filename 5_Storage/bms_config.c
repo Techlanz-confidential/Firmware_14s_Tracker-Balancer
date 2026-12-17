@@ -138,7 +138,7 @@ static const Cfg_FieldInfo cfg_fields[BMS_CFG_FIELD_COUNT] = {
     F(currentCalAfeMa, CFG_I32, 1u, CFG_SHUNT_FLAGS, 1, INT32_MAX),
     F(ntcNominalR, CFG_U16, BMS_CFG_NTCS, 0u, CFG_NTC_R25_MIN, CFG_NTC_R25_MAX),
     F(ntcOffsetC, CFG_I8, BMS_CFG_NTCS, 0u, -CFG_NTC_OFFSET_C, CFG_NTC_OFFSET_C),
-    F(ntcEnabledMask, CFG_U8, 1u, 0u, 0, (1 << BMS_CFG_NTCS) - 1),
+    F(ntcEnabledMask, CFG_U8, 1u, 0u, 0, BMS_CFG_NTCS), /* 0..6 active TS channels (TS1..DCHG) */
     F(cellIrMilliOhm, CFG_U16, 1u, 0u, 0, 0xFFFF),
     F(activeStartMv, CFG_U8, 1u, 0u, 1, 255),
     F(activeStopMv, CFG_U8, 1u, 0u, 1, 255),
@@ -347,7 +347,7 @@ void BmsConfig_Defaults(BmsConfig *out)
         out->ntcNominalR[i] = 10000u;
     }
 
-    out->ntcEnabledMask = 0x3Fu; /* all six measured (TS2 included), as telemetry 0xAA */
+    out->ntcEnabledMask = BMS_CFG_NTCS; /* all six active (TS1..DCHG = 6, expands to 0x3F in 0xAA) */
 }
 
 /**
@@ -484,6 +484,19 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
     else if ((slot->version != BMS_CFG_VERSION) || (slot->length != sizeof(BmsConfig)))
     {
         return false;
+    }
+
+    if (slot->values.ntcEnabledMask > BMS_CFG_NTCS)
+    {
+        /* Migrate legacy 6-bit mask (e.g. 0x3F -> 6) into 0..6 active sensor count. */
+        uint8_t m     = (uint8_t)(slot->values.ntcEnabledMask & ((1u << BMS_CFG_NTCS) - 1u));
+        uint8_t count = 0u;
+        while (m != 0u)
+        {
+            count++;
+            m >>= 1u;
+        }
+        slot->values.ntcEnabledMask = count;
     }
 
     return BmsConfig_Valid(&slot->values, NULL);
