@@ -2,14 +2,14 @@
  * @file  bms_advertise.h
  * @brief Pack summary in the advertising data, BLE task only.
  *
- * Advertising data (29 of the 31 legacy bytes):
- *   flags (3) | 16-bit UUID 0xFFF0 (4) | manufacturer data (4 + 18)
+ * Advertising data (31 of the 31 legacy bytes):
+ *   flags (3) | 16-bit UUID 0xFFF0 (4) | manufacturer data (4 + 20)
  * The flags and UUID are the same as SysConfig's advData1; the scan response
  * (name, TX power, connection interval) is left exactly as SysConfig made it.
  *
  * Manufacturer data, company 0xFFFF (Bluetooth SIG: development use; replace
  * with an assigned identifier before shipping), payload little endian:
- *   [0]      format version (4; format 3 had no byte [17]; format 2 had no [16..17])
+ *   [0]      format version (5; format 4 had no [18..19]; format 3 had no [17..19]; format 2 had no [16..19])
  *   [1]      bits 3..0 chart state (BmsModel_Result.batteryState, 15 = unknown)
  *            bit 4 an AFE fault is active (fault map less SEALED and POR)
  *            bit 5 REG2 commanded on
@@ -26,6 +26,7 @@
  *   [15]     peripheral fault byte (as telemetry 0xAA[15])
  *   [16]     build variant (bms_version.h BMS_BUILD_VARIANT): 1 voltage build, 2 current build
  *   [17]     product ID (bms_version.h BMS_PRODUCT_ID): 1 IBIS, 2 Falcon, 3 Merlin
+ *   [18..19] capacity in mAh / 10, uint16 little endian (e.g. 22000 mAh -> 2200 = 0x0898 -> 0x98, 0x08)
  *
  * Publishing uses TI's prepare/load on the existing set (gap_advertiser.h):
  * only while no central is connected, only when the payload changed, at most
@@ -47,9 +48,9 @@ extern "C"
 {
 #endif
 
-#define BMS_ADV_PAYLOAD_LEN    (18u)
-#define BMS_ADV_DATA_LEN       (29u)
-#define BMS_ADV_FORMAT_VERSION (4u)
+#define BMS_ADV_PAYLOAD_LEN    (20u)
+#define BMS_ADV_DATA_LEN       (31u)
+#define BMS_ADV_FORMAT_VERSION (5u)
 #define BMS_ADV_COMPANY_ID     (0xFFFFu)
 #define BMS_ADV_MIN_PERIOD_MS  (2000u)
 #define BMS_ADV_NAME_MAX       (20u)
@@ -68,8 +69,8 @@ typedef struct
     uint8_t slow;       /**< 1 while the slow interval is applied.        */
 } BmsAdv_Stats;
 
-/** @brief Pure: the 18-byte payload for @p r (NULL: no reading yet). */
-void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, uint8_t periphFaults);
+/** @brief Pure: the 20-byte payload for @p r (NULL: no reading yet). */
+void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, uint8_t periphFaults, uint16_t capacityMah);
 
 /** @brief BLE task, after the advertising set is created. */
 void BmsAdv_Attach(uint8_t advHandle);
@@ -78,7 +79,13 @@ void BmsAdv_Attach(uint8_t advHandle);
  * @brief BLE task, periodically: publish the payload if it changed.
  * @param connected true while any central is connected (nothing is done).
  */
-void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connected, uint32_t nowMs);
+void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, uint16_t capacityMah, bool connected, uint32_t nowMs);
+
+/**
+ * @brief BLE task, on link termination before re-enabling advertising: immediately load fast interval,
+ *        any pending scan-response name, and the live Format 5 payload without rate-limit holdoff.
+ */
+void BmsAdv_RefreshNow(const BmsAfe_Reading *r, uint8_t periphFaults, uint16_t capacityMah, uint32_t nowMs);
 
 /* Copy advertising publication counters for the diagnostics page. */
 void BmsAdv_GetStats(BmsAdv_Stats *out);

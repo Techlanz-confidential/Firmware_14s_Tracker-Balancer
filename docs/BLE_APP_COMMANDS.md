@@ -24,27 +24,27 @@ The same mobile application supports both hardware build families (`VWL_Curr_1` 
 
 ## 2. BLE Advertising Data & Scan Response (Before Connecting)
 
-The BMS uses legacy BLE advertising (29 of 31 max bytes) with a fixed public MAC address (no rotating RPA), updating its dynamic manufacturer payload while disconnected:
+The BMS uses legacy BLE advertising (31 of 31 max bytes) with a fixed public MAC address (no rotating RPA), updating its dynamic manufacturer payload while disconnected and refreshing immediately on disconnect:
 - **Awake:** `100 ms` advertising interval; payload refreshes at most every `2 s` when values change.
 - **Sleep (state `11`):** `1285 ms` advertising interval; payload refreshes every `5 s` AFE measurement cycle. Board remains connectable in Sleep.
 
-### 2.1 Primary Advertising Packet (`29 bytes`)
+### 2.1 Primary Advertising Packet (`31 bytes`)
 
 | Packet Byte | Length | Meaning | Exact Bytes / Encoding |
 |---|---|---|---|
 | `0..2` | 3 | Flags AD | `02 01 06` (`LE General Discoverable`, `BR/EDR Not Supported`) |
 | `3..6` | 4 | 16-bit Service UUID AD | `03 02 F0 FF` (Incomplete list containing `0xFFF0`) |
-| `7..8` | 2 | Manufacturer AD header | `15 FF` (Length `21` = 2-byte Company ID + `18`-byte payload, Type `0xFF`) |
+| `7..8` | 2 | Manufacturer AD header | `17 FF` (Length `23` = 2-byte Company ID + `20`-byte payload, Type `0xFF`) |
 | `9..10` | 2 | Company ID | `FF FF` (`0xFFFF`, development/custom company ID) |
-| `11..28` | 18 | **BMS Summary Payload** | Format 4 little-endian payload (offsets `0..17` below) |
+| `11..30` | 20 | **BMS Summary Payload** | Format 5 little-endian payload (offsets `0..19` below) |
 
-### 2.2 Manufacturer Summary Payload (`18 bytes` in Format 4)
+### 2.2 Manufacturer Summary Payload (`20 bytes` in Format 5)
 
-The mobile app should locate the manufacturer record for company ID `0xFFFF`. It can accept lengths `18` (Format 4), `17` (Format 3, no `[17]`), or `16` (Format 2, no `[16..17]`).
+The mobile app should locate the manufacturer record for company ID `0xFFFF`. It can accept lengths `20` (Format 5), `18` (Format 4, no `[18..19]`), `17` (Format 3, no `[17..19]`), or `16` (Format 2, no `[16..19]`).
 
 | Payload Offset | Size & Type | Name | Encoding / Special Values | What to Display in Scan List |
 |---|---|---|---|---|
-| `0` | `uint8` | `formatVersion` | `4` (current), `3`, or `2` | Check `>= 2` before decoding |
+| `0` | `uint8` | `formatVersion` | `5` (current), `4`, `3`, or `2` | Check `>= 2` before decoding |
 | `1` | `uint8` | `statusFlags` | **Bits `3..0`:** `batteryState` (`0`=Standby, `2`=Discharge, `3`=Charge, `5`=ConfigConfirm, `6`=OAD, `11`=Sleep, `12`=Storage, `15`=Unknown)<br>**Bit `4` (`0x10`):** Fault active (any fault bit other than states `14`/`15`; **includes Pack OV bit 4 & Pack UV bit 5**)<br>**Bit `5` (`0x20`):** `1` = REG2 / SOC display commanded ON<br>**Bit `6` (`0x40`):** `1` = AFE not currently measuring (engine not in RUN)<br>**Bit `7` (`0x80`):** `1` = measurement fields `[2..14]` are valid (`0` right at boot before first cycle) | State badge + `FAULT` warning badge if bit 4 = `1` |
 | `2` | `uint8` | `socPercent` | `0..100` %, or `0xFF` (`255`) if estimator not ready yet | `"SOC 82%"` or `"SOC --"` if `0xFF` |
 | `3..4` | `uint16` | `stack10mV` | Pack stack voltage in `10 mV` units (`V = raw / 100.0`) | `52.40 V` |
@@ -57,6 +57,7 @@ The mobile app should locate the manufacturer record for company ID `0xFFFF`. It
 | `15` | `uint8` | `periphFaults` | Same as frame `0xAA[15]` (bits `0..3` active, `4..7` latched) | Board health warning icon if non-zero |
 | `16` | `uint8` | `buildVariant` *(Format 3+)* | `1` = Voltage build (`VWL_Vtg_1`), `2` = Current-sense build (`VWL_Curr_1`) | Tag `"Current Build"` / `"Voltage Build"` |
 | `17` | `uint8` | `productId` *(Format 4+)* | **`1` = `IBIS`, `2` = `Falcon`, `3` = `Merlin`** | Product badge (`IBIS` / `Falcon` / `Merlin`) |
+| `18..19` | `uint16` | `capacity10mAh` *(Format 5+)* | Configured pack capacity in `mAh / 10` (`uint16` little-endian; e.g., `22000 mAh` → `2200` = `0x98 0x08`, `30000 mAh` → `3000` = `0xB8 0x0B`) | `mAh = raw * 10` (e.g. `"22000 mAh"` / `"22.0 Ah"`) |
 
 ### 2.3 Scan Response Packet (`up to 31 bytes`)
 
