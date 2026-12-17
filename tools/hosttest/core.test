@@ -622,6 +622,22 @@ int main(void)
         assert(reading.ntcDc[0] == 280 && reading.ntcDc[1] == 230 &&
                reading.ntcDc[2] == BMS_AFE_NTC_OPEN_DC && reading.ntcDc[3] == 300 &&
                reading.ntcDc[4] == BMS_AFE_NTC_OPEN_DC && reading.ntcDc[5] == (BMS_AFE_NTC_OPEN_DC + 1));
+        {
+            BmsCore_ChargeStatus cs;
+            BmsCore_GetChargeStatus(&cs);
+            /* Bit 2 (TS3) is enabled and open -> openMask has bit 2; bit 4 (DFETOFF) is disabled -> no fault. */
+            assert((cs.openMask & 0x10u) == 0u && (cs.openMask & 0x04u) != 0u && cs.overMask == 0u);
+        }
+        /* Disable TS3 cleanly even when raw reading is hot/open/short -> zero faults reported for TS3. */
+        reading.ntcDc[2] = 800;
+        BmsCore_SetNtcConfig(NULL, 0u, (uint8_t)(BMS_AFE_NTC_ALL_MASK & ~(1u << 2)));
+        nowUs += 20000000; cycle();
+        {
+            BmsCore_ChargeStatus cs;
+            BmsCore_GetChargeStatus(&cs);
+            assert((cs.openMask & 0x04u) == 0u && (cs.shortMask & 0x04u) == 0u &&
+                   (cs.overMask & 0x04u) == 0u && (cs.underMask & 0x04u) == 0u);
+        }
         BmsCore_SetNtcConfig(NULL, 0u, BMS_AFE_NTC_ALL_MASK);
     }
     return 0;
