@@ -655,6 +655,24 @@ int main(void)
         BmsCore_SetPackLimits(&t);
         reading.stackMv = 0u;
     }
-
+    /* Voltage offsets: logical cells 0..13 map across 0xCFFF (skipping VC13/14) and stackMv. */
+    {
+        static const int16_t offs[14] = { 3, -5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 8 };
+        static const uint8_t ch[14] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15};
+        unsigned i;
+        memset(&reading, 0, sizeof(reading));
+        reading.cellMap = 0xCFFF;
+        for (i = 0; i < 14; ++i) reading.channelMv[ch[i]] = 3700;
+        reading.stackMv = 51800u;
+        BmsCore_SetVoltageOffsets(offs, 14u, 9);
+        cycle();
+        assert(reading.channelMv[0] == 3703 && reading.channelMv[1] == 3695 &&
+               reading.channelMv[12] == 0 && reading.channelMv[13] == 0 &&
+               reading.channelMv[14] == 3704 && reading.channelMv[15] == 3708);
+        assert(reading.afeMinCellMv == 3695 && reading.afeMaxCellMv == 3708 &&
+               reading.afeCellSumMv == (14u * 3700u + 3u - 5u + 4u + 8u));
+        assert(reading.stackMv == 51809u);
+        BmsCore_SetVoltageOffsets(NULL, 0u, 0);
+    }
     return 0;
 }
