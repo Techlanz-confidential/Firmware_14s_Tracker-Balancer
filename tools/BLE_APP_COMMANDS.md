@@ -421,7 +421,7 @@ Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..77` match
 | ACK Offset | Size | Meaning | Frame `0xAD` Offset | Size | Meaning |
 |---|---|---|---|---|---|
 | `4, 5, 6` | 3 B | FW `major`, `minor`, `patch` | `2..7` | `3 × uint16` | Adv published, refused, re-enabled |
-| `7` | `uint8` | Protocol version (`10`) | `8..11` | `4 × uint8` | Last adv err, attached, adv format (`4`), log depth (`125`) |
+| `7` | `uint8` | Protocol version (`10`) | `8..11` | `4 × uint8` | Last adv err, attached, adv format (`5`), log depth (`125`) |
 | `8..9` | `uint16` | AFE Device ID (`0x7695`) | `12..14` | `uint16 + uint8` | Stalled-link drop count & last status (`0xFF`=none) |
 | `10..11` | `uint16` | Active `cellMap` (`0xCFFF` = 14S) | `15..18` | `4 × uint8` | Last self-reset: source, code, sub, minutes run |
 | `12..13` | `2 × uint8` | AFE config flags, REG12 config | `19` | `uint8` | Bit `7` (`0x80`) = diagnostics present, Bit `0` = WDT running; Bits `1..3` = bench flags (`0x02` dummy fault, `0x04` calibration, `0x08` GUI test controls) |
@@ -485,7 +485,7 @@ Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..77` match
 | `68..79` | `21` | `ntcNominalR[6]` | `6×uint16` | R25 thermistor ohm (index `0..5`) | `1000..50000` (default `10000`) |
 | `80..81` | `24` | `cellIrMilliOhm` | `uint16` | Cell IR, mΩ | `0..65535` |
 | `82..87` | `22` | `ntcOffsetC[6]` | `6×int8` | Trim per NTC, °C (index `0..5`) | `-20..20` |
-| `88` | `23` | `ntcEnabledMask` | `uint8` | Bitmask `0..5` | `0..63` (default `0x3F`) |
+| `88` | `23` | `ntcEnabledMask` | `uint8` | Active thermistor count (`1`=TS1, `2`=TS1..TS2, ..., `6`=all 6) | `0..6` (default `6`, expands to `0x3F` in `0xAA`) |
 | `89` | `1` | `cellCount` | `uint8` | Series cells | `1..16` (default `14`) |
 | `90..100` | `0` | `chemistry` | `char[11]` | e.g. `"LiPo"` | Up to 10 ASCII chars |
 | `101..121` | `13` | `deviceName` | `char[21]` | BLE name (must start with `"Vouwl"`) | `5..20` ASCII chars |
