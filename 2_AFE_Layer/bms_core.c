@@ -178,6 +178,10 @@ static volatile uint32_t      BmsCore_u32PackActiveMask;
 static volatile uint32_t      BmsCore_u32PackLatchedMask;
 static volatile uint32_t      BmsCore_u32PackFaultEdges;
 
+/* Runtime cell and pack voltage trims from BmsConfig (SWI reads, BLE task writes under IRQ lock). */
+static int16_t                BmsCore_as16CellOffsetMv[BMS_AFE_CHANNELS];
+static int16_t                BmsCore_s16PackOffsetMv;
+
 /* Storage and cell-balancing state machine variables. */
 static uint32_t               BmsCore_u32StorageDelayTicks;
 static uint32_t               BmsCore_u32SleepStartedTick;
@@ -1455,11 +1459,94 @@ static uint16_t BmsCore_CorrectSkew(int16_t *ps16Mv, uint16_t u16Map)
  * @param[in,out] pstSample  Reading being populated for this cycle.
  * @param[in]     u32Tick    Current 10 ms tick.
  */
+/**
+ * @brief Apply calibrated logical per-cell and pack voltage trims (mV) to a reading.
+ *
+ * Maps logical cells 0..13 across populated cellMap bits (skipping unpopulated VC13/14
+ * on 14S 0xCFFF), refreshes afeMax/Min/Sum when any cell offset is active so 0xAF
+ * matches 0xA1/0xA2, and trims stackMv while clamping >= 0.
+ */
+static void BmsCore_ApplyVoltageOffsets(BmsAfe_Reading *pstSample)
+{
+    int16_t   as16CellOff[BMS_AFE_CHANNELS];
+    int16_t   s16PackOff;
+    uintptr_t uKey;
+    uint8_t   u8Ch;
+    uint8_t   u8Cell = 0u;
+    bool      bAnyCellOff = false;
+    int32_t   s32Max = INT16_MIN;
+    int32_t   s32Min = INT16_MAX;
+    int32_t   s32Sum = 0;
+
+    if ((pstSample == NULL) || (pstSample->cellMap == 0u))
+    {
+        return;
+    }
+
+    uKey = HwiP_disable();
+    (void)memcpy(as16CellOff, BmsCore_as16CellOffsetMv, sizeof(as16CellOff));
+    s16PackOff = BmsCore_s16PackOffsetMv;
+    HwiP_restore(uKey);
+
+    for (u8Ch = 0u; u8Ch < BMS_AFE_CHANNELS; u8Ch++)
+    {
+        if ((pstSample->cellMap & (uint16_t)(1u << u8Ch)) == 0u)
+        {
+            continue;
+        }
+
+        if (u8Cell < BMS_AFE_CHANNELS)
+        {
+            int16_t s16Off = as16CellOff[u8Cell];
+
+            if (s16Off != 0)
+            {
+                bAnyCellOff = true;
+                if (pstSample->channelMv[u8Ch] > 0)
+                {
+                    int32_t s32Adj = (int32_t)pstSample->channelMv[u8Ch] + (int32_t)s16Off;
+                    if (s32Adj < 0)
+                    {
+                        s32Adj = 0;
+                    }
+                    else if (s32Adj > INT16_MAX)
+                    {
+                        s32Adj = INT16_MAX;
+                    }
+                    pstSample->channelMv[u8Ch] = (int16_t)s32Adj;
+                }
+            }
+        }
+
+        {
+            int32_t s32Mv = (int32_t)pstSample->channelMv[u8Ch];
+            s32Max = (s32Mv > s32Max) ? s32Mv : s32Max;
+            s32Min = (s32Mv < s32Min) ? s32Mv : s32Min;
+            s32Sum += s32Mv;
+        }
+        u8Cell++;
+    }
+
+    if ((bAnyCellOff == true) && (u8Cell > 0u))
+    {
+        pstSample->afeMaxCellMv = (int16_t)s32Max;
+        pstSample->afeMinCellMv = (int16_t)s32Min;
+        pstSample->afeCellSumMv = (s32Sum > 0) ? (uint32_t)s32Sum : 0u;
+    }
+
+    if ((s16PackOff != 0) && (pstSample->stackMv > 0u))
+    {
+        int64_t s64Stack = (int64_t)pstSample->stackMv + (int64_t)s16PackOff;
+        pstSample->stackMv = (s64Stack > 0) ? (uint32_t)s64Stack : 0u;
+    }
+}
+
 static void BmsCore_OnCellsReady(BmsAfe_Reading *pstSample, uint32_t u32Tick)
 {
     uint32_t u32Period  = BmsAfe_LowPower() ? BMS_CORE_LP_PERIOD_TICKS : BMS_CORE_PERIOD_TICKS;
     int32_t  s32CurrMa  = BmsCore_ReadingCurrentMa(pstSample);
 
+    BmsCore_ApplyVoltageOffsets(pstSample);
     pstSample->skewMask = (s32CurrMa >= BMS_CORE_SKEW_CHARGE_MA)
                               ? BmsCore_CorrectSkew(pstSample->channelMv, pstSample->cellMap)
                               : 0u;
@@ -1680,6 +1767,27 @@ void BmsCore_SetCurrentLimits(uint32_t u32MaxChargeMa, uint32_t u32MaxDischargeM
     (void)u32MaxChargeMa;
     (void)u32MaxDischargeMa;
     BmsModels_SetCapacity(u16CapacityMah);
+    HwiP_restore(uKey);
+}
+
+/**
+ * @brief Store per-cell and pack voltage trims atomically for application in SWI cycles.
+ */
+void BmsCore_SetVoltageOffsets(const int16_t *ps16CellOffsetsMv, uint8_t u8Count, int16_t s16PackOffsetMv)
+{
+    uint8_t   u8Copy = (u8Count <= BMS_AFE_CHANNELS) ? u8Count : BMS_AFE_CHANNELS;
+    uintptr_t uKey   = HwiP_disable();
+    uint8_t   u8I;
+
+    for (u8I = 0u; u8I < u8Copy; u8I++)
+    {
+        BmsCore_as16CellOffsetMv[u8I] = (ps16CellOffsetsMv != NULL) ? ps16CellOffsetsMv[u8I] : 0;
+    }
+    for (; u8I < BMS_AFE_CHANNELS; u8I++)
+    {
+        BmsCore_as16CellOffsetMv[u8I] = 0;
+    }
+    BmsCore_s16PackOffsetMv = s16PackOffsetMv;
     HwiP_restore(uKey);
 }
 
