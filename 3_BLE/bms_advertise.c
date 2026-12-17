@@ -16,8 +16,8 @@
 /* Advertising data budget (legacy advertising: 31 bytes at most):
  *   flags AD          3 bytes  [len 0x02, type 0x01, value]
  *   16-bit UUID AD    4 bytes  [len 0x03, type 0x02, 0xF0, 0xFF]
- *   manufacturer AD  22 bytes  [len 0x15, type 0xFF, company lo, hi, 18-byte payload]
- *   total            29 bytes, 2 spare (filling all 31 made an older build fail). */
+ *   manufacturer AD  24 bytes  [len 0x17, type 0xFF, company lo, hi, 20-byte payload]
+ *   total            31 bytes (full legacy budget). */
 #define ADV_HEADER_LEN   (7u)                       /* flags 3 + UUID 4, as SysConfig advData1 */
 #define ADV_MANUF_LEN    (4u + BMS_ADV_PAYLOAD_LEN) /* length, type, company (2) + payload   */
 #define ADV_PAYLOAD_AT   (ADV_HEADER_LEN + 4u)      /* payload offset in adv_live: 11        */
@@ -46,7 +46,7 @@
 /* Fault map bits that are states, not faults: SEALED (14) and POR (15). */
 #define ADV_FAULT_MASK (~((1u << 14) | (1u << 15)))
 
-_Static_assert(ADV_HEADER_LEN + ADV_MANUF_LEN == BMS_ADV_DATA_LEN, "advertising data length"); /* 7 + 22 = 29 */
+_Static_assert(ADV_HEADER_LEN + ADV_MANUF_LEN == BMS_ADV_DATA_LEN, "advertising data length"); /* 7 + 24 = 31 */
 _Static_assert(BMS_BUILD_VARIANT <= 0xFFu, "build variant is one byte");
 _Static_assert((BMS_PRODUCT_ID >= BMS_PRODUCT_IBIS) && (BMS_PRODUCT_ID <= BMS_PRODUCT_MERLIN),
                "product ID must be IBIS (1), Falcon (2), or Merlin (3)");
@@ -65,11 +65,11 @@ static uint8_t adv_live[BMS_ADV_DATA_LEN] = {
     GAP_ADTYPE_16BIT_MORE,                                                      /* [4]  0x02 incomplete 16-bit    */
     (uint8_t)(ADV_SERVICE_UUID & 0xFFu),                                        /* [5]  0xF0                      */
     (uint8_t)(ADV_SERVICE_UUID >> 8),                                           /* [6]  0xFF                      */
-    (uint8_t)(ADV_MANUF_LEN - 1u),                                              /* [7]  21: type + company + 18   */
+    (uint8_t)(ADV_MANUF_LEN - 1u),                                              /* [7]  23: type + company + 20   */
     GAP_ADTYPE_MANUFACTURER_SPECIFIC,                                           /* [8]  0xFF                      */
     (uint8_t)(BMS_ADV_COMPANY_ID & 0xFFu),                                      /* [9]  company id low            */
     (uint8_t)(BMS_ADV_COMPANY_ID >> 8),                                         /* [10] company id high           */
-    /* [11..28] the 18-byte payload, written by Adv_Publish */
+    /* [11..30] the 20-byte payload, written by Adv_Publish */
 };
 static uint8_t adv_stage[BMS_ADV_PAYLOAD_LEN]; /* next payload, compared with adv_live before publishing */
 
@@ -119,13 +119,14 @@ static uint8_t Adv_Degrees(int16_t dc)
 }
 
 /**
- * @brief Encode latest AFE reading snapshot and peripheral faults into 17-byte beacon payload.
+ * @brief Encode latest AFE reading snapshot and peripheral faults into 20-byte Format 5 beacon payload.
  *
- * @param[out] out           17-byte destination slice inside adv_live (manufacturer payload).
+ * @param[out] out           20-byte destination slice inside adv_live (manufacturer payload).
  * @param[in]  r             Latest BmsAfe_Reading snapshot (or NULL if AFE not ready yet).
  * @param[in]  periphFaults  Combined peripheral + AFE transport fault byte.
+ * @param[in]  capacityMah   Configured pack capacity in mAh (encoded as capacityMah / 10 in bytes 18..19).
  */
-void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, uint8_t periphFaults)
+void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, uint8_t periphFaults, uint16_t capacityMah)
 {
     uint8_t channel;           /* AFE channel / NTC pin index       */
     uint8_t flags = 0u;        /* byte 1 bits 7..4                  */
@@ -134,16 +135,17 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
     int16_t minDc = INT16_MAX; /* coldest measured NTC, 0.1 degC    */
     int16_t maxDc = INT16_MIN; /* hottest measured NTC, 0.1 degC    */
 
-    /* 18-byte payload (bms_advertise.h), little endian. Defaults first: */
+    /* 20-byte payload (bms_advertise.h), little endian. Defaults first: */
     (void)memset(out, 0, BMS_ADV_PAYLOAD_LEN);
-    out[0] = BMS_ADV_FORMAT_VERSION;      /* [0] format 4                          */
-    out[2] = ADV_SOC_UNKNOWN;             /* [2] SOC unknown until ready           */
-    Adv_Put16(&out[5], ADV_CURRENT_NONE); /* [5..6] current not measured           */
-    out[7] = ADV_TEMP_UNKNOWN;            /* [7] coldest NTC unknown               */
-    out[8] = ADV_TEMP_UNKNOWN;            /* [8] hottest NTC unknown               */
-    out[15] = periphFaults;               /* [15] peripheral fault byte (0xAA[15]) */
-    out[16] = (uint8_t)BMS_BUILD_VARIANT; /* [16] 1 voltage build, 2 current build */
-    out[17] = (uint8_t)BMS_PRODUCT_ID;    /* [17] 1 IBIS, 2 Falcon, 3 Merlin       */
+    out[0] = BMS_ADV_FORMAT_VERSION;             /* [0] format 5                          */
+    out[2] = ADV_SOC_UNKNOWN;                    /* [2] SOC unknown until ready           */
+    Adv_Put16(&out[5], ADV_CURRENT_NONE);        /* [5..6] current not measured           */
+    out[7] = ADV_TEMP_UNKNOWN;                   /* [7] coldest NTC unknown               */
+    out[8] = ADV_TEMP_UNKNOWN;                   /* [8] hottest NTC unknown               */
+    out[15] = periphFaults;                      /* [15] peripheral fault byte (0xAA[15]) */
+    out[16] = (uint8_t)BMS_BUILD_VARIANT;        /* [16] 1 voltage build, 2 current build */
+    out[17] = (uint8_t)BMS_PRODUCT_ID;           /* [17] 1 IBIS, 2 Falcon, 3 Merlin       */
+    Adv_Put16(&out[18], (uint16_t)(capacityMah / 10u)); /* [18..19] capacity in mAh / 10   */
 
     if (r == NULL) /* no reading yet: state unknown, AFE not measuring */
     {
@@ -317,7 +319,7 @@ static void Adv_Publish(void)
         return;
     }
 
-    /* The stack no longer reads the buffer: edit, then hand it back (28 bytes). */
+    /* The stack no longer reads the buffer: edit, then hand it back (31 bytes). */
     (void)memcpy(&adv_live[ADV_PAYLOAD_AT], adv_stage, BMS_ADV_PAYLOAD_LEN);
 
     if (Adv_LoadAndFinish(prepared, GAP_ADV_DATA_TYPE_ADV, BMS_ADV_DATA_LEN, adv_live) == true)
@@ -364,16 +366,21 @@ static bool Adv_PublishName(void)
 /* Interval change: TI requires the set disabled for GapAdv_setParam. */
 /**
  * @brief Reprogram primary advertising interval (100 ms fast awake vs 1285 ms slow low-power).
+ *
+ * @param[in] forceEnable  True during periodic service (re-enables even if already off);
+ *                         false during pre-start disconnect refresh so the caller enables once.
  */
-static void Adv_ApplyInterval(void)
+static void Adv_ApplyInterval(bool forceEnable)
 {
     /* x 0.625 ms: 160 = 100 ms, 2056 = 1285 ms. TI's parameter is a uint32_t. */
     uint32_t interval = (adv_slowWanted == true) ? BMS_ADV_INTERVAL_SLOW : BMS_ADV_INTERVAL_FAST;
     bStatus_t status; /* last GAP status */
+    bool wasEnabled;  /* advertising was active before disable */
     bool applied;     /* every step accepted so far */
 
     status = GapAdv_disable(adv_handle);
-    applied = (status == SUCCESS) || (status == bleAlreadyInRequestedMode); /* already off is fine */
+    wasEnabled = (status == SUCCESS);
+    applied = (wasEnabled == true) || (status == bleAlreadyInRequestedMode); /* already off is fine */
 
     if (applied == true) /* minimum interval */
     {
@@ -397,11 +404,18 @@ static void Adv_ApplyInterval(void)
         adv_stats.slow = (adv_slowApplied == true) ? 1u : 0u;
     }
 
-    /* Advertising on again whatever happened (only called with no central). */
-    status = GapAdv_enable(adv_handle, GAP_ADV_ENABLE_OPTIONS_USE_MAX, 0u);
-    if ((status != SUCCESS) && (status != bleAlreadyInRequestedMode))
+    if ((wasEnabled == true) || (forceEnable == true))
     {
-        Adv_RecordFailure(status);
+        /* Advertising on again when previously active or during periodic service. */
+        status = GapAdv_enable(adv_handle, GAP_ADV_ENABLE_OPTIONS_USE_MAX, 0u);
+        if ((status != SUCCESS) && (status != bleAlreadyInRequestedMode))
+        {
+            Adv_RecordFailure(status);
+        }
+        else if (applied == true)
+        {
+            adv_consecFails = 0u;
+        }
     }
     else if (applied == true)
     {
@@ -473,10 +487,11 @@ void BmsAdv_Attach(uint8_t advHandle)
  *
  * @param[in] r             Latest AFE reading snapshot from BmsCore_GetReading() (NULL if none yet).
  * @param[in] periphFaults  Board peripheral fault bitmask.
+ * @param[in] capacityMah   Configured pack capacity in mAh for Format 5 bytes [18..19].
  * @param[in] connected     True while a central is connected (advertising updates skipped).
  * @param[in] nowMs         Current millisecond uptime for 2 s / 5 s publish rate limiting.
  */
-void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connected, uint32_t nowMs)
+void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, uint16_t capacityMah, bool connected, uint32_t nowMs)
 {
     if ((adv_attached == false) || (connected == true)) /* no set yet, or a central: nothing to advertise */
     {
@@ -486,7 +501,7 @@ void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connecte
     /* Interval first, in its own pass (one GAP operation per pass). */
     if (adv_slowWanted != adv_slowApplied)
     {
-        Adv_ApplyInterval();
+        Adv_ApplyInterval(true);
 
         return;
     }
@@ -501,14 +516,18 @@ void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connecte
     /* A new name first, in its own pass: one prepare/load at a time. */
     if (adv_nameDirty == true)
     {
-        adv_lastMs = nowMs;
-        adv_tried = true;
         adv_nameDirty = (Adv_PublishName() == false); /* stays dirty until accepted */
+        /* Do not lock out the very first Format 5 payload publish at boot for 2 s behind name load. */
+        if (adv_loadedOnce == true)
+        {
+            adv_lastMs = nowMs;
+            adv_tried = true;
+        }
 
         return;
     }
 
-    BmsAdv_Encode(adv_stage, r, periphFaults); /* the payload as it should be */
+    BmsAdv_Encode(adv_stage, r, periphFaults, capacityMah); /* the payload as it should be */
 
     /* Same as what is in the air (and the last load was accepted): nothing to do. */
     if ((adv_loadedOnce == true) && (adv_dirty == false) &&
@@ -520,6 +539,38 @@ void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, bool connecte
     adv_lastMs = nowMs;
     adv_tried = true;
     Adv_Publish();
+}
+
+/**
+ * @brief Immediately load fast interval, dirty scan-rsp name, and live Format 5 payload on disconnect.
+ */
+void BmsAdv_RefreshNow(const BmsAfe_Reading *r, uint8_t periphFaults, uint16_t capacityMah, uint32_t nowMs)
+{
+    if (adv_attached == false)
+    {
+        return;
+    }
+
+    adv_tried = false;
+
+    if (adv_slowWanted != adv_slowApplied)
+    {
+        Adv_ApplyInterval(false);
+    }
+
+    if (adv_nameDirty == true)
+    {
+        adv_nameDirty = (Adv_PublishName() == false);
+    }
+
+    BmsAdv_Encode(adv_stage, r, periphFaults, capacityMah);
+    if ((adv_loadedOnce == false) || (adv_dirty == true) ||
+        (memcmp(adv_stage, &adv_live[ADV_PAYLOAD_AT], BMS_ADV_PAYLOAD_LEN) != 0))
+    {
+        adv_lastMs = nowMs;
+        adv_tried = true;
+        Adv_Publish();
+    }
 }
 
 /**
