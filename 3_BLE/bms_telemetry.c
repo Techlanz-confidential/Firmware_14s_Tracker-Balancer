@@ -1120,6 +1120,7 @@ static void BmsTlm_ApplyStorage(void)
     BmsCore_SetStorage(pstCfg->autoStorageMinutes, pstCfg->storageMv, pstCfg->balMinCellMv);
     BmsAfe_SetTiming(pstCfg->protRecoveryMs, pstCfg->otDelayMs);
     BmsCore_SetTempDelay(pstCfg->otDelayMs); /* same delay for the NTC OT/UT cut-off */
+    BmsCore_SetVoltageOffsets(pstCfg->cellOffsetMv, BMS_CFG_CELLS, pstCfg->packOffsetMv);
 }
 
 /**
