@@ -1152,16 +1152,22 @@ static uint8_t BmsCore_NtcTarget(uint8_t u8Now, int16_t s16Dc)
  */
 static void BmsCore_StepNtc(const BmsAfe_Reading *pstReading, uint32_t u32Tick)
 {
-    uint8_t u8Ch;
-    uint8_t u8Open  = 0u;
-    uint8_t u8Short = 0u;
-    uint8_t u8Over  = BmsCore_u8NtcOver;
-    uint8_t u8Under = BmsCore_u8NtcUnder;
+    uint8_t   u8Ch;
+    uint8_t   u8Open  = 0u;
+    uint8_t   u8Short = 0u;
+    uint8_t   u8Over  = BmsCore_u8NtcOver;
+    uint8_t   u8Under = BmsCore_u8NtcUnder;
+    uintptr_t uKey;
+    uint8_t   u8Mask;
 
     if (pstReading->ntcMeasured == false) /* AFE pins not configured and verified yet */
     {
         return;
     }
+
+    uKey   = HwiP_disable();
+    u8Mask = BmsCore_u8NtcEnabledMask;
+    HwiP_restore(uKey);
 
     for (u8Ch = 0u; u8Ch < BMS_AFE_NTC_COUNT; u8Ch++)
     {
@@ -1171,6 +1177,14 @@ static void BmsCore_StepNtc(const BmsAfe_Reading *pstReading, uint32_t u32Tick)
                          : ((u8Under & u8Bit) != 0u) ? BMS_CORE_NTC_UNDER
                                                      : BMS_CORE_NTC_OK;
         uint8_t u8Want = u8Now;
+
+        if ((u8Mask & u8Bit) == 0u)
+        {
+            u8Over  &= (uint8_t)~u8Bit;
+            u8Under &= (uint8_t)~u8Bit;
+            BmsCore_au8NtcPending[u8Ch] = BMS_CORE_NTC_OK;
+            continue;
+        }
 
         if (s16Dc <= BMS_AFE_NTC_OPEN_DC)
         {
