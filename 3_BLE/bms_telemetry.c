@@ -1127,6 +1127,14 @@ _Static_assert(BMS_CFG_SHUNT_DEFAULT_X10 == (BMS_AFE_SHUNT_UOHM * 10u),
 /**
  * @brief Apply live storage delay, balancing thresholds and current-sense shunt to the core/AFE.
  */
+/**
+ * @brief Expand stored active thermistor count (0..6) into 6-bit mask (0x00..0x3F).
+ */
+static uint8_t BmsTlm_NtcMask(uint8_t u8Count)
+{
+    return (u8Count >= BMS_CFG_NTCS) ? BMS_AFE_NTC_ALL_MASK : (uint8_t)((1u << u8Count) - 1u);
+}
+
 static void BmsTlm_ApplyStorage(void)
 {
     const BmsConfig *pstCfg = BmsConfig_Live();
@@ -1138,7 +1146,7 @@ static void BmsTlm_ApplyStorage(void)
     BmsAfe_SetShunt(pstCfg->shuntUohmX10); /* calibrated shunt: CC Gain + OCC/OCD codes */
     BmsCore_SetTempDelay(pstCfg->otDelayMs); /* same delay for the NTC OT/UT cut-off */
     BmsCore_SetVoltageOffsets(pstCfg->cellOffsetMv, BMS_CFG_CELLS, pstCfg->packOffsetMv);
-    BmsCore_SetNtcConfig(pstCfg->ntcOffsetC, BMS_CFG_NTCS, pstCfg->ntcEnabledMask);
+    BmsCore_SetNtcConfig(pstCfg->ntcOffsetC, BMS_CFG_NTCS, BmsTlm_NtcMask(pstCfg->ntcEnabledMask));
 }
 
 /**
@@ -1460,7 +1468,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
             BmsTlm_Put16(&bmsTlm_dataValue[2u + (2u * u8Pin)], (uint16_t)BmsTlm_stReading.ntcDc[u8Pin]);
         }
         bmsTlm_dataValue[14] = BmsTlm_stReading.ntcMeasured
-                                   ? (uint8_t)(BmsConfig_Live()->ntcEnabledMask & BMS_AFE_NTC_ALL_MASK)
+                                   ? BmsTlm_NtcMask(BmsConfig_Live()->ntcEnabledMask)
                                    : 0u;
         bmsTlm_dataValue[15] = bmsTlm_faults | BmsAfe_FaultBits();
         BmsTlm_Put32(&bmsTlm_dataValue[16], BmsTlm_stReading.cycles);
