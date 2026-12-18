@@ -106,6 +106,10 @@ with tempfile.TemporaryDirectory() as tmp:
                     "-o", str(timer)], check=True)
     subprocess.run([timer], check=True)
     print("BLE telemetry timer cadence and queue coalescing tests passed")
+    tlm_filter = Path(tmp) / "tlm_filter.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(root),
+                    "-x", "c", str(here / "tlm_filter.test"), "-o", str(tlm_filter)], check=True)
+    subprocess.run([tlm_filter], check=True)
     guard = Path(tmp) / "link_guard.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(root),
                     "-x", "c", str(here / "link_guard.test"), "-o", str(guard)], check=True)
