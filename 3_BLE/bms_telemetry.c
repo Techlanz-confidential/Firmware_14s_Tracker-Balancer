@@ -226,8 +226,10 @@ static BmsLinkGuard bmsTlm_guard;                  /* stalled-link recovery (bms
 static bool bmsTlm_wdtRunning;                     /* hardware watchdog armed (0xAD [19] bit 0) */
 static uint8_t BmsTlm_u8BleTaskId = 0xFFu;
 static BmsAfe_Reading BmsTlm_stReading;            /* shared reading snapshot (BLE task only) */
+#if BMS_TLM_MEDIAN_FILTER_ENABLED
 static BmsTlm_CellFilter bmsTlm_cellFilter;        /* telemetry-only 5-sample median (0xA1/0xA2/0xAF) */
 _Static_assert(BMS_AFE_CHANNELS == BMS_TLM_FILTER_CHANNELS, "cell filter channel count mismatch");
+#endif
 
 /**
  * @brief Cancel any in-progress multi-frame fault-log readout and release the NV buffer lock.
@@ -272,7 +274,9 @@ static void BmsTlm_ResetStream(void)
     bmsTlm_infoDue = false;
     bmsTlm_cfgSending = false;
     BmsTlm_StopLog();
+#if BMS_TLM_MEDIAN_FILTER_ENABLED
     BmsTlm_CellFilterInit(&bmsTlm_cellFilter);
+#endif
 }
 
 /**
@@ -416,9 +420,13 @@ static void BmsTlm_Put32(uint8_t *out, uint32_t value); /* defined below */
  */
 static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *out)
 {
+#if BMS_TLM_MEDIAN_FILTER_ENABLED
     const int16_t *ps16Cells = ((bmsTlm_cellFilter.hasOutput == true) && (bmsTlm_cellFilter.cellMap == r->cellMap))
                                    ? bmsTlm_cellFilter.outputMv
                                    : r->channelMv;
+#else
+    const int16_t *ps16Cells = r->channelMv;
+#endif
     uint32_t uptimeS; /* STATUS only */
 
     switch (type)
@@ -441,8 +449,12 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
         {
             /* Smooth max/min/delta across the telemetry-only 5-sample median window once active,
              * or recompute from corrected cells when core balance-lead skew correction triggered. */
+#if BMS_TLM_MEDIAN_FILTER_ENABLED
             bool    bFilteredStats = (bmsTlm_cellFilter.hasOutput == true) &&
                                      (bmsTlm_cellFilter.cellMap == r->cellMap) && (r->cellStatsCycle != 0u);
+#else
+            bool    bFilteredStats = false;
+#endif
             int16_t maxMv = r->afeMaxCellMv;
             int16_t minMv = r->afeMinCellMv;
             int32_t delta;
@@ -1284,7 +1296,9 @@ static void BmsTlm_ApplyStorage(void)
     BmsCore_SetTempDelay(pstCfg->otDelayMs); /* same delay for the NTC OT/UT cut-off */
     BmsCore_SetVoltageOffsets(pstCfg->cellOffsetMv, BMS_CFG_CELLS, pstCfg->packOffsetMv);
     BmsCore_SetNtcConfig(pstCfg->ntcOffsetC, BMS_CFG_NTCS, BmsTlm_NtcMask(pstCfg->ntcEnabledMask));
+#if BMS_TLM_MEDIAN_FILTER_ENABLED
     BmsTlm_CellFilterInit(&bmsTlm_cellFilter); /* reflect updated cell trims immediately */
+#endif
 }
 
 /**
@@ -1685,12 +1699,14 @@ static void BmsTlm_BuildNextStreamFrame(void)
         return;
     }
 
+#if BMS_TLM_MEDIAN_FILTER_ENABLED
     if (bmsTlm_slot == 0u)
     {
         BmsTlm_CellFilterPush(&bmsTlm_cellFilter, BmsTlm_stReading.cycles, BmsTlm_stReading.cellMap,
                               BmsTlm_stReading.channelMv);
         BmsTlm_CellFilterLatch(&bmsTlm_cellFilter, BmsTlm_stReading.cellMap);
     }
+#endif
 
     /* Final slot of a 5-frame cycle: send full link/fault health summary (0xA7). */
     if (bmsTlm_slot == (BMS_TLM_SET_SLOTS - 1u))
@@ -1919,6 +1935,7 @@ void BmsTelemetry_ServiceBle(uint32_t u32NowMs)
     }
 
     /* Build one fresh 20-byte frame (ACK > slow metadata > cells/stats/health) and transmit. */
+#if BMS_TLM_MEDIAN_FILTER_ENABLED
     {
         static BmsAfe_Reading stFilterSample;
 
@@ -1928,6 +1945,7 @@ void BmsTelemetry_ServiceBle(uint32_t u32NowMs)
                                   stFilterSample.channelMv);
         }
     }
+#endif
     bmsTlm_txAttemptsLeft = BMS_TLM_TX_ATTEMPTS;
     (void)memset(bmsTlm_dataValue, 0, sizeof(bmsTlm_dataValue));
     BmsTlm_BuildNextStreamFrame();
