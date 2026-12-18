@@ -34,7 +34,7 @@ int main(void)
     uint16_t crc;
     unsigned cut;
     assert(BmsThresholds_Load(&a) == BMS_THRESHOLDS_FROM_DEFAULTS && writes == 0);
-    assert(a.packOvTrip10mV == 5950u && a.packOvClear10mV == 5894u);
+    assert(a.packOvTrip10mV == 6160u && a.packOvClear10mV == 6090u);
     assert(a.packUvTrip10mV == 3920u && a.packUvClear10mV == 4200u);
     assert(a.packOvDelayMs == 6700u && a.packUvDelayMs == 6700u);
     assert(BmsThresholds_Valid(&a));
@@ -50,7 +50,7 @@ int main(void)
     assert(BmsThresholds_Save(&a) && writes == 1);
     b = a;
     b.fullChargeMv--;
-    b.packOvTrip10mV = 6000u;
+    b.packOvTrip10mV = 6200u;
     b.packUvTrip10mV = 3850u;
     for (cut = 0; cut < 42; cut++) {
         memset(records[3], 0xA5, 42);
@@ -62,7 +62,7 @@ int main(void)
     tearAt = 42;
     assert(BmsThresholds_Save(&b));
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.fullChargeMv == b.fullChargeMv);
-    assert(loaded.packOvTrip10mV == 6000u && loaded.packUvTrip10mV == 3850u);
+    assert(loaded.packOvTrip10mV == 6200u && loaded.packUvTrip10mV == 3850u);
     records[3][4] ^= 1;
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.fullChargeMv == a.fullChargeMv);
     readFault = 3;
@@ -82,7 +82,7 @@ int main(void)
     crc = BmsCrc16(&a, 24);
     memcpy(records[0] + 28, &crc, sizeof(crc));
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM);
-    assert(loaded.packOvTrip10mV == 5950u && loaded.packUvTrip10mV == 3920u);
+    assert(loaded.packOvTrip10mV == 6160u && loaded.packUvTrip10mV == 3920u);
     assert(BmsThresholds_Save(&b) && present[2] && storedLen[2] == 42u);
 
     /* V2 30-byte dual-slot migration: loads with Pack OV/UV defaults, upgrades cleanly on save. */
@@ -99,8 +99,8 @@ int main(void)
         memcpy(records[2] + 28, &crc, 2);
     }
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM);
-    assert(loaded.covTripMv == a.covTripMv && loaded.packOvTrip10mV == 5950u && loaded.packUvTrip10mV == 3920u);
+    assert(loaded.covTripMv == a.covTripMv && loaded.packOvTrip10mV == 6160u && loaded.packUvTrip10mV == 3920u);
     assert(BmsThresholds_Save(&b) && present[3] && storedLen[3] == 42u);
-    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.packOvTrip10mV == 6000u);
+    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.packOvTrip10mV == 6200u);
     return 0;
 }
