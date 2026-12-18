@@ -34,6 +34,12 @@
 #define BMS_STANDBY_LEVELLING_ENABLED (1)
 #endif
 
+/* Telemetry-only 5-sample median cell filter (0xA1/0xA2/0xAF, 3_BLE/bms_tlm_filter.h).
+ * Set to 0 to emit raw 100 ms cell samples directly in BLE telemetry. */
+#ifndef BMS_TLM_MEDIAN_FILTER_ENABLED
+#define BMS_TLM_MEDIAN_FILTER_ENABLED (0)
+#endif
+
 /*
  * Temporary development & bench-testing switches (temp_VWL_Vtg_1). Set any to 0
  * to exclude the corresponding test logic while preserving stored NVM settings.
