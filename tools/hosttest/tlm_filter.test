@@ -1,0 +1,110 @@
+/* Telemetry-only 5-sample median cell filter (3_BLE/bms_tlm_filter.h). */
+#include "3_BLE/bms_tlm_filter.h"
+#include <assert.h>
+#include <limits.h>
+#include <stdio.h>
+
+static void FillMap(int16_t out[BMS_TLM_FILTER_CHANNELS], uint16_t cellMap, int16_t baseMv)
+{
+    uint8_t ch;
+
+    for (ch = 0u; ch < BMS_TLM_FILTER_CHANNELS; ch++)
+    {
+        out[ch] = ((cellMap & (uint16_t)(1u << ch)) != 0u) ? (int16_t)(baseMv + (int16_t)ch) : 0;
+    }
+}
+
+static void ComputeRange(const BmsTlm_CellFilter *f, uint16_t cellMap, int16_t *pMin, int16_t *pMax)
+{
+    int16_t lo = INT16_MAX;
+    int16_t hi = INT16_MIN;
+    uint8_t ch;
+
+    for (ch = 0u; ch < BMS_TLM_FILTER_CHANNELS; ch++)
+    {
+        if ((cellMap & (uint16_t)(1u << ch)) != 0u)
+        {
+            if (f->outputMv[ch] < lo) lo = f->outputMv[ch];
+            if (f->outputMv[ch] > hi) hi = f->outputMv[ch];
+        }
+    }
+    *pMin = lo;
+    *pMax = hi;
+}
+
+int main(void)
+{
+    const uint16_t map14 = 0xCFFFu;
+    const uint16_t map6  = 0x003Fu;
+    BmsTlm_CellFilter f;
+    int16_t cells[BMS_TLM_FILTER_CHANNELS];
+    int16_t lo = 0;
+    int16_t hi = 0;
+    uint32_t cyc;
+
+    BmsTlm_CellFilterInit(&f);
+    assert(f.hasOutput == false && f.count == 0u);
+
+    /* Duplicate cycle or cycle 0 is ignored; first real sample populates immediately. */
+    FillMap(cells, map14, 4150);
+    BmsTlm_CellFilterPush(&f, 0u, map14, cells);
+    assert(f.count == 0u);
+
+    BmsTlm_CellFilterPush(&f, 10u, map14, cells);
+    BmsTlm_CellFilterPush(&f, 10u, map14, cells);
+    assert(f.count == 1u);
+    BmsTlm_CellFilterLatch(&f, map14);
+    assert(f.hasOutput == true && f.outputMv[0] == 4150 && f.outputMv[12] == 0 && f.outputMv[15] == 4165);
+
+    /* Warm window to 5 samples, then inject 1-scan and 2-scan +-70 mV SkyRC balance pulses. */
+    for (cyc = 11u; cyc <= 14u; cyc++)
+    {
+        FillMap(cells, map14, 4150);
+        BmsTlm_CellFilterPush(&f, cyc, map14, cells);
+    }
+    assert(f.count == 5u);
+
+    /* 2 consecutive scans with +70 mV / -70 mV adjacent balance-lead skew (140 mV raw delta). */
+    FillMap(cells, map14, 4150);
+    cells[4] = 4220;
+    cells[5] = 4080;
+    BmsTlm_CellFilterPush(&f, 15u, map14, cells);
+    BmsTlm_CellFilterPush(&f, 16u, map14, cells);
+    BmsTlm_CellFilterLatch(&f, map14);
+    ComputeRange(&f, map14, &lo, &hi);
+    assert(f.outputMv[4] == 4154 && f.outputMv[5] == 4155);
+    assert((hi - lo) == 15); /* raw 140 mV spike suppressed; true 15 mV pack delta preserved */
+
+    /* Persistent real imbalance (>= 3 of 5 cycles) MUST show through cleanly with zero lag tail. */
+    for (cyc = 17u; cyc <= 19u; cyc++)
+    {
+        FillMap(cells, map14, 4150);
+        cells[4] = 4210; /* real +56 mV cell rise persisting */
+        BmsTlm_CellFilterPush(&f, cyc, map14, cells);
+    }
+    BmsTlm_CellFilterLatch(&f, map14);
+    ComputeRange(&f, map14, &lo, &hi);
+    assert(f.outputMv[4] == 4210 && hi == 4210 && lo == 4150 && (hi - lo) == 60);
+
+    /* Cell-map switch (or disconnect reset) clears stale samples cleanly (6S pack test). */
+    FillMap(cells, map6, 3800);
+    BmsTlm_CellFilterPush(&f, 20u, map6, cells);
+    BmsTlm_CellFilterLatch(&f, map6);
+    ComputeRange(&f, map6, &lo, &hi);
+    assert(f.count == 1u && lo == 3800 && hi == 3805 && f.outputMv[15] == 0);
+
+    /* Steady step down after disconnecting charger produces exact step with zero decay overshoot. */
+    for (cyc = 21u; cyc <= 25u; cyc++)
+    {
+        FillMap(cells, map6, 3760);
+        BmsTlm_CellFilterPush(&f, cyc, map6, cells);
+    }
+    BmsTlm_CellFilterLatch(&f, map6);
+    ComputeRange(&f, map6, &lo, &hi);
+    assert(lo == 3760 && hi == 3765);
+
+    BmsTlm_CellFilterInit(&f);
+    assert(f.hasOutput == false && f.count == 0u);
+    printf("Telemetry 5-sample median filter tests passed\n");
+    return 0;
+}
