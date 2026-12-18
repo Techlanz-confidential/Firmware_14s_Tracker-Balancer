@@ -25,7 +25,7 @@
  * controlled, awake only: Standby levelling and Storage draining (bms_core.c).
  * Set to 0 to disable all autonomous and host-controlled passive balancing. */
 #ifndef BMS_PASSIVE_BALANCER_ENABLED
-#define BMS_PASSIVE_BALANCER_ENABLED (1)
+#define BMS_PASSIVE_BALANCER_ENABLED (0)
 #endif
 
 /* Standby levelling (passive bleed while the chart is in Standby). 0: never bleeds in
