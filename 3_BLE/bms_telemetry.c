@@ -128,8 +128,16 @@ GATT_BT_UUID(bmsTlm_dataUuid, BMS_TLM_DATA_UUID);
 static const gattAttrType_t bmsTlm_service = {ATT_BT_UUID_SIZE, bmsTlm_servUuid};
 
 static uint8 bmsTlm_cmdProps = GATT_PROP_WRITE; /* write with response              */
-static uint8 bmsTlm_cmdValue[BMS_TLM_CMD_MAX];  /* the queued command, 20 bytes max  */
-static uint16_t bmsTlm_cmdLen;                  /* its length                        */
+static uint8 bmsTlm_cmdValue[BMS_TLM_CMD_MAX];  /* GATT attribute placeholder buffer */
+
+#define BMS_TLM_CMD_QUEUE_SIZE (32u)
+
+typedef struct
+{
+    uint8_t  data[BMS_TLM_CMD_MAX];
+    uint16_t len;
+    uint16_t owner;
+} BmsTlm_CmdItem;
 
 static uint8 bmsTlm_dataProps = GATT_PROP_NOTIFY; /* notify only                       */
 static uint8 bmsTlm_dataValue[BMS_TLM_FRAME_LEN]; /* the frame being sent, 20 bytes    */
@@ -179,8 +187,10 @@ static uint8_t bmsTlm_slot;                 /* index in the regular telemetry ro
 static uint8_t bmsTlm_setSeq;               /* set sequence, byte 1 of every frame         */
 static bool bmsTlm_sendThr;                 /* THR_A/THR_B/THR_C requested by 0x10        */
 static uint8_t bmsTlm_thrIndex;             /* next threshold frame 0..2                  */
-static volatile bool bmsTlm_commandPending; /* a command waits (GATT callback -> timer)     */
-static uint16_t bmsTlm_commandOwner;        /* connection that wrote it                    */
+static BmsTlm_CmdItem bmsTlm_cmdQueue[BMS_TLM_CMD_QUEUE_SIZE];
+static uint8_t bmsTlm_cmdHead;
+static uint8_t bmsTlm_cmdTail;
+static volatile uint8_t bmsTlm_cmdCount;    /* queued GATT commands (GATT callback -> timer) */
 static uint32_t bmsTlm_notifyFails;         /* refused notifications (0xA7 [16..19])       */
 static uint8_t bmsTlm_faults;               /* peripheral faults: low nibble active, high latched */
 static uint16_t bmsTlm_disconnects;         /* links ended since boot (0xA8)               */
@@ -269,10 +279,13 @@ void BmsTelemetry_LinkTerminated(uint16_t handle, uint8_t reason)
 {
     uintptr_t key = HwiP_disable(); /* the GATT write callback also touches these */
 
-    if (bmsTlm_commandOwner == handle) /* the command came from this link: never answer a new one with it */
+    if (bmsTlm_cmdCount != 0u) /* drop any buffered commands belonging to the closed link */
     {
-        bmsTlm_commandPending = false;
-        bmsTlm_sendThr = false;
+        (void)handle;
+        bmsTlm_cmdHead  = 0u;
+        bmsTlm_cmdTail  = 0u;
+        bmsTlm_cmdCount = 0u;
+        bmsTlm_sendThr  = false;
         bmsTlm_thrIndex = 0u;
     }
 
@@ -1118,17 +1131,18 @@ static bStatus_t BmsTlm_WriteAttr(uint16_t connHandle, gattAttribute_t *pAttr, u
 
         key = HwiP_disable();
 
-        if (bmsTlm_commandPending == true) /* one at a time: the phone waits for the ACK */
+        if (bmsTlm_cmdCount >= BMS_TLM_CMD_QUEUE_SIZE) /* burst buffer full */
         {
             HwiP_restore(key);
 
             return ATT_ERR_INSUFFICIENT_RESOURCES;
         }
 
-        memcpy(bmsTlm_cmdValue, pValue, len); /* len <= 20 = sizeof(bmsTlm_cmdValue) */
-        bmsTlm_cmdLen = len;
-        bmsTlm_commandOwner = connHandle;
-        bmsTlm_commandPending = true; /* run by the next timer pass */
+        (void)memcpy(bmsTlm_cmdQueue[bmsTlm_cmdTail].data, pValue, len); /* len <= 20 */
+        bmsTlm_cmdQueue[bmsTlm_cmdTail].len   = len;
+        bmsTlm_cmdQueue[bmsTlm_cmdTail].owner = connHandle;
+        bmsTlm_cmdTail = (uint8_t)((bmsTlm_cmdTail + 1u) % BMS_TLM_CMD_QUEUE_SIZE);
+        bmsTlm_cmdCount++;
         HwiP_restore(key);
 
         return SUCCESS;
@@ -1170,6 +1184,7 @@ static void BmsTlm_ApplyStorage(void)
     BmsCore_SetTempDelay(pstCfg->otDelayMs); /* same delay for the NTC OT/UT cut-off */
     BmsCore_SetVoltageOffsets(pstCfg->cellOffsetMv, BMS_CFG_CELLS, pstCfg->packOffsetMv);
     BmsCore_SetNtcConfig(pstCfg->ntcOffsetC, BMS_CFG_NTCS, BmsTlm_NtcMask(pstCfg->ntcEnabledMask));
+    BmsTlm_CellFilterInit(&bmsTlm_cellFilter); /* reflect updated cell trims immediately */
 }
 
 /**
@@ -1188,8 +1203,24 @@ static void BmsTlm_BeginFrame(uint8_t u8Type)
  */
 static void BmsTlm_BuildAckFrame(void)
 {
-    uint8_t u8Cmd    = bmsTlm_cmdValue[0];
-    uint8_t u8Status = BmsTlm_Command(bmsTlm_cmdValue, bmsTlm_cmdLen);
+    BmsTlm_CmdItem stCmd;
+    uintptr_t      uKey;
+    uint8_t        u8Cmd;
+    uint8_t        u8Status;
+
+    uKey = HwiP_disable();
+    if (bmsTlm_cmdCount == 0u)
+    {
+        HwiP_restore(uKey);
+        return;
+    }
+    stCmd = bmsTlm_cmdQueue[bmsTlm_cmdHead];
+    bmsTlm_cmdHead = (uint8_t)((bmsTlm_cmdHead + 1u) % BMS_TLM_CMD_QUEUE_SIZE);
+    bmsTlm_cmdCount--;
+    HwiP_restore(uKey);
+
+    u8Cmd    = stCmd.data[0];
+    u8Status = BmsTlm_Command(stCmd.data, stCmd.len);
 
     /* Write common [0]=0xA6 header, [1]=setSeq, [2]=cmdId, [3]=result status. */
     BmsTlm_BeginFrame(BMS_TLM_FRAME_ACK);
@@ -1259,8 +1290,7 @@ static void BmsTlm_BuildAckFrame(void)
         BmsTlm_Put32(&bmsTlm_dataValue[8], (uint32_t)(u64Epoch >> 32));
     }
 
-    /* Release command mailbox so central can issue the next GATT write. */
-    bmsTlm_commandPending = false;
+    /* Pop complete; next pending command (if queued in burst) runs on next tick. */
 }
 
 /**
@@ -1271,7 +1301,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
     uint8_t u8Type;
 
     /* Priority 1: Answer any queued GATT command first with 0xA6 ACK. */
-    if (bmsTlm_commandPending == true)
+    if (bmsTlm_cmdCount != 0u)
     {
         BmsTlm_BuildAckFrame();
         return;
@@ -1763,7 +1793,7 @@ void BmsTelemetry_ServiceBle(uint32_t u32NowMs)
     if (bSubscribed == false)
     {
         BmsTlm_ResetStream();
-        if (bmsTlm_commandPending == true)
+        while (bmsTlm_cmdCount != 0u)
         {
             (void)memset(bmsTlm_dataValue, 0, sizeof(bmsTlm_dataValue));
             BmsTlm_BuildAckFrame();

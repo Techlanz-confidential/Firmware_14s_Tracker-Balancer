@@ -609,6 +609,7 @@ int main(void)
     {
         static const int16_t offs[14] = { 3, -5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 8 };
         static const uint8_t ch[14] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15};
+        BmsAfe_Reading out;
         unsigned i;
         memset(&reading, 0, sizeof(reading));
         reading.cellMap = 0xCFFF;
@@ -616,17 +617,20 @@ int main(void)
         reading.stackMv = 51800u;
         BmsCore_SetVoltageOffsets(offs, 14u, 9);
         cycle();
-        assert(reading.channelMv[0] == 3703 && reading.channelMv[1] == 3695 &&
-               reading.channelMv[12] == 0 && reading.channelMv[13] == 0 &&
-               reading.channelMv[14] == 3704 && reading.channelMv[15] == 3708);
-        assert(reading.afeMinCellMv == 3695 && reading.afeMaxCellMv == 3708 &&
-               reading.afeCellSumMv == (14u * 3700u + 3u - 5u + 4u + 8u));
-        assert(reading.stackMv == 51809u);
+        assert(BmsCore_GetReading(&out));
+        assert(out.channelMv[0] == 3703 && out.channelMv[1] == 3695 &&
+               out.channelMv[12] == 0 && out.channelMv[13] == 0 &&
+               out.channelMv[14] == 3704 && out.channelMv[15] == 3708);
+        assert(out.afeMinCellMv == 3695 && out.afeMaxCellMv == 3708 &&
+               out.afeCellSumMv == (14u * 3700u + 3u - 5u + 4u + 8u));
+        assert(out.stackMv == 51809u);
         BmsCore_SetVoltageOffsets(NULL, 0u, 0);
     }
-    /* Runtime NTC offset and enable mask: disabled pin becomes open, enabled real pins apply C trims. */
+    /* Runtime NTC offset and enable mask: disabled pin becomes open, enabled real pins apply C trims
+     * without accumulating across consecutive fast cycles where ntcDc stays at the raw slow reading. */
     {
         static const int8_t ntcOff[6] = { 3, -2, 0, 5, 0, -20 };
+        BmsAfe_Reading out;
         memset(&reading, 0, sizeof(reading));
         reading.cellMap = 0xCFFF;
         reading.ntcMeasured = true;
@@ -638,9 +642,13 @@ int main(void)
         reading.ntcDc[5] = -300;
         BmsCore_SetNtcConfig(ntcOff, 6u, 0x2Fu); /* bit 4 (DFETOFF) disabled */
         cycle();
-        assert(reading.ntcDc[0] == 280 && reading.ntcDc[1] == 230 &&
-               reading.ntcDc[2] == BMS_AFE_NTC_OPEN_DC && reading.ntcDc[3] == 300 &&
-               reading.ntcDc[4] == BMS_AFE_NTC_OPEN_DC && reading.ntcDc[5] == (BMS_AFE_NTC_OPEN_DC + 1));
+        cycle();
+        cycle();
+        assert(BmsCore_GetReading(&out));
+        assert(reading.ntcDc[0] == 250); /* raw sensor value preserved across cycles */
+        assert(out.ntcDc[0] == 280 && out.ntcDc[1] == 230 &&
+               out.ntcDc[2] == BMS_AFE_NTC_OPEN_DC && out.ntcDc[3] == 300 &&
+               out.ntcDc[4] == BMS_AFE_NTC_OPEN_DC && out.ntcDc[5] == (BMS_AFE_NTC_OPEN_DC + 1));
         {
             BmsCore_ChargeStatus cs;
             BmsCore_GetChargeStatus(&cs);
