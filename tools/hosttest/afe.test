@@ -575,6 +575,31 @@ int main(int argc, char **argv)
                     if (r->cycles > 14) assert(0 && "REG2 scenario never finished");
                     continue;
                 }
+                if (mode("cfg_coexist")) {
+                    static uint8_t step;
+                    static uint32_t expectedCycle;
+                    if ((step == 0u) && (r->configFlags == 3u) && r->ntcMeasured) {
+                        assert(configEntries == 1u);
+                        thresholds.fullChargeMv--; /* host-only field: no AFE DM change */
+                        BmsAfe_RequestConfig(&thresholds);
+                        expectedCycle = r->cycles;
+                        step = 1u;
+                    } else if ((step == 1u) && (r->cycles >= expectedCycle + 3u)) {
+                        assert(configEntries == 1u); /* skipped redundant CONFIG_UPDATE */
+                        assert(r->appliedCrc == BmsThresholds_Crc(&thresholds));
+                        assert(r->ntcMeasured);
+                        thresholds.covTripMv -= 100u; /* AFE DM COV threshold changed */
+                        BmsAfe_RequestConfig(&thresholds);
+                        expectedCycle = r->cycles;
+                        step = 2u;
+                    } else if ((step == 2u) && (r->cycles > expectedCycle) && r->ntcMeasured &&
+                               (r->appliedCrc == BmsThresholds_Crc(&thresholds))) {
+                        assert(configEntries == 2u);
+                        assert(r->configFlags == 3u);
+                        return 0;
+                    }
+                    continue;
+                }
                 if (mode("sealed") && r->cycles == 1) {
                     battery |= 0x8004; /* sealed reset may reload the Power Config default */
                     thresholds.fullChargeMv--;
