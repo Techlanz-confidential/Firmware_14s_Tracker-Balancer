@@ -450,7 +450,7 @@ Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..77` match
 | `19` | `uint8` | `cfgVersion`: `4` on `VWL_Curr_1` / `prod_currsense` |
 
 #### Stage Field `0x19` & Commit/Discard `0x1A`
-1. Check `batteryState == 0` (Standby, not Storage).
+1. Check `batteryState == 0` (Standby, not Storage) in production (`ENABLE_GUI_TEST_CONTROLS == 0`). On `temp_VWL_Vtg_1` (`ENABLE_GUI_TEST_CONTROLS == 1`), config and threshold writes are accepted in any battery state and apply immediately without SW1 confirmation.
 2. Send one or more **`0x19`** writes: `19 <fieldId> <indexOrOffset> <len> <dataBytes...>`
    - **Numeric scalar / array item:** `index` = element index (`0` for scalar, `0..13` for `cellOffsetMv`, `0..5` for NTC arrays); `len` = `1`, `2`, or `4`; `data` = little endian.
    - **ASCII string (`chemistry`, `deviceName`, `batteryId`):** send up to `16` bytes per write. Start with `offset = 0` (clears buffer first). For `17..20`-byte names, follow with a second write at `offset = 16` for the remaining bytes + optional NUL. `deviceName` **must begin with `"Vouwl"`**.
@@ -459,7 +459,8 @@ Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..77` match
    - If ACK result `3`: validation failed; still in Editing so you can fix fields and re-submit.
    - If ACK result `0`: enters confirmation state (`editState = 2`).
 4. **Confirm & Verify:**
-   - **Production (`BMS_CFG_REQUIRE_SW1_CONFIRM = 1`):** Prompt user to **hold physical button `SW1` for 3 s within 12 s**.
+   - **Production (`ENABLE_GUI_TEST_CONTROLS == 0`, `BMS_CFG_REQUIRE_SW1_CONFIRM = 1`):** Prompt user to **hold physical button `SW1` for 3 s within 12 s**.
+   - **Bench test (`temp_VWL_Vtg_1`, `ENABLE_GUI_TEST_CONTROLS == 1`):** `1A 01 00 00` confirms, saves to NVM, and refreshes live AFE/telemetry immediately (`ACK[4] == 0`, `ACK[5] == 1`). No `SW1` hold or `0x1E 01` step is required.
    - Poll `18 FF 00 00` every `~400 ms` until `ACK[4] == 0`, check `ACK[5] == 1` (Confirmed & saved), then re-read `18 00 00 00`.
 
 #### Complete 156-Byte Configuration Record Table (IDs `0..29`)
@@ -550,11 +551,11 @@ Check `0xAD[19]` (after `0x17`) to detect which bench capabilities are compiled 
 
 ### 7.1 Software SW1 Config Confirmation (`0x1E 01`)
 
-Simulates the physical `3 s` `SW1` hold **strictly for confirming a pending configuration or threshold write** when no hardware push-button is wired.
+Simulates the physical `3 s` `SW1` hold when needed. On `temp_VWL_Vtg_1` (`ENABLE_GUI_TEST_CONTROLS == 1`), `0x1A 01`, `0x11`, and `0x12` already auto-confirm and apply immediately in any state without requiring `0x1E 01`, and `1E 01 00 00` returns `ACK 0xA6` with `result = 0` cleanly as a no-op if the app still sends it.
 
 - **Send (4 bytes):** `1E 01 00 00`
-- **Preconditions:** Must be connected in **Standby** (`batteryState == 0`, not Storage) with either a submitted config record (`0x1A 01`) or staged threshold (`0x11`/`0x12`) waiting.
-- **Response:** `ACK 0xA6` (`cmd = 0x1E`, `result = 0` when triggered; `7` if nothing is pending or BMS is not in Standby; `5` if compiled out). Does **not** wake Sleep, increment button count, exit Storage, or arm cycle reset.
+- **Preconditions:** Accepted in any state when `ENABLE_GUI_TEST_CONTROLS == 1` (returns `0` immediately if nothing is pending, or triggers confirmation if pending).
+- **Response:** `ACK 0xA6` (`cmd = 0x1E`, `result = 0` on `temp_VWL_Vtg_1`; `5` if compiled out). Does **not** wake Sleep, increment button count, exit Storage, or arm cycle reset.
 
 ### 7.2 Manual Storage Mode Enter / Exit (`0x1E 03`)
 
