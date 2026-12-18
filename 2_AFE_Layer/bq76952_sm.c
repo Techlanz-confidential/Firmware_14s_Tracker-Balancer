@@ -671,11 +671,10 @@ static uint32_t Afe_WriteValue(const Afe_Write *write)
 }
 
 /**
- * @brief Convert BmsThresholds engineering limits (mV, ms, 10 mA) into BQ76952 data-memory codes.
- *
- * @param[in] t  Validated threshold struct from BmsAfe_Open() or BmsAfe_RequestConfig().
+ * @brief Encode engineering limits (mV, ms, 10 mA) and shunt scaling into BQ76952 DM values.
  */
-static void Afe_BuildWrites(const BmsThresholds *t)
+static void Afe_EncodeThresholds(const BmsThresholds *t, uint16_t otDelayMs, uint16_t recoveryMs,
+                                 uint32_t shuntX10, uint16_t valuesOut[AFE_SETTING_COUNT - 1u])
 {
     uint32_t cuv = ((uint32_t)t->cuvTripMv * 10u + 253u) / 506u;                       /* nearest 50.6 mV step */
     uint32_t cov = ((uint32_t)t->covTripMv * 10u + 253u) / 506u;                       /* nearest step         */
@@ -691,47 +690,60 @@ static void Afe_BuildWrites(const BmsThresholds *t)
     uint32_t occ10mA        = (uint32_t)t->occTrip10mA;
     uint32_t ocd110mA       = (uint32_t)t->ocd1Trip10mA;
     uint32_t ocd210mA       = (uint32_t)t->ocd2Trip10mA;
-    uint32_t shuntX10;
     uint32_t occDelaySteps  = ((uint32_t)t->occDelayMs * 10u + 16u) / 33u;
     uint32_t ocd1DelaySteps = ((uint32_t)t->ocd1DelayMs * 10u + 16u) / 33u;
     uint32_t ocd2DelaySteps = ((uint32_t)t->ocd2DelayMs * 10u + 16u) / 33u;
     /* BQ76952 Protections:OTC uses signed whole-degC (I1) and 1 s delay; Recovery is 1 s/LSB. */
-    int32_t   otTripC = (t->otTripDc >= 0) ? ((t->otTripDc + 5) / 10) : ((t->otTripDc - 5) / 10);
-    int32_t   otRecC  = (t->otClearDc >= 0) ? ((t->otClearDc + 5) / 10) : ((t->otClearDc - 5) / 10);
-    uint16_t  otDelayMs;
-    uint16_t  recoveryMs;
-    uintptr_t key = HwiP_disable();
-    otDelayMs     = afe_otDelayMs;
-    recoveryMs    = afe_recoveryMs;
-    afe_writesShuntX10 = afe_shuntX10; /* CC/Capacity Gain and OC codes come from one shunt value */
-    HwiP_restore(key);
-    shuntX10 = afe_writesShuntX10;
+    int32_t otTripC = (t->otTripDc >= 0) ? ((t->otTripDc + 5) / 10) : ((t->otTripDc - 5) / 10);
+    int32_t otRecC  = (t->otClearDc >= 0) ? ((t->otClearDc + 5) / 10) : ((t->otClearDc - 5) / 10);
+
     if (otRecC >= otTripC)
     {
         otRecC = otTripC - 1;
     }
 
-    afe_work.cellMap = t->cellMap;                            /* reported with each reading          */
-    afe_values[AFE_CELL_MAP - 1u] = t->cellMap;               /* Vcell Mode 0x9304                   */
-    afe_values[AFE_CUV_TRIP - 1u] = Afe_Clamp(cuv, 20u, 80u); /* TRM range 20..80 (1.01..4.05 V)     */
-    afe_values[AFE_CUV_DELAY - 1u] = cuvDelay;
-    afe_values[AFE_CUV_HYST - 1u] = Afe_Clamp(cuvHyst, 2u, 20u); /* TRM range 2..20                     */
-    afe_values[AFE_COV_TRIP - 1u] = Afe_Clamp(cov, 20u, 110u);   /* TRM range 20..110 (1.01..5.57 V)    */
-    afe_values[AFE_COV_DELAY - 1u] = covDelay;
-    afe_values[AFE_COV_HYST - 1u] = Afe_Clamp(covHyst, 2u, 20u);
-    afe_values[AFE_OCC_TRIP - 1u] =
+    valuesOut[AFE_CELL_MAP - 1u] = t->cellMap;               /* Vcell Mode 0x9304                   */
+    valuesOut[AFE_CUV_TRIP - 1u] = Afe_Clamp(cuv, 20u, 80u); /* TRM range 20..80 (1.01..4.05 V)     */
+    valuesOut[AFE_CUV_DELAY - 1u] = cuvDelay;
+    valuesOut[AFE_CUV_HYST - 1u] = Afe_Clamp(cuvHyst, 2u, 20u); /* TRM range 2..20                     */
+    valuesOut[AFE_COV_TRIP - 1u] = Afe_Clamp(cov, 20u, 110u);   /* TRM range 20..110 (1.01..5.57 V)    */
+    valuesOut[AFE_COV_DELAY - 1u] = covDelay;
+    valuesOut[AFE_COV_HYST - 1u] = Afe_Clamp(covHyst, 2u, 20u);
+    valuesOut[AFE_OCC_TRIP - 1u] =
         Afe_Clamp((occ10mA * shuntX10 + 1000000u) / 2000000u, 2u, 62u);
-    afe_values[AFE_OCC_DELAY - 1u] = Afe_Clamp(occDelaySteps, 1u, 127u);
-    afe_values[AFE_OCD1_TRIP - 1u] =
+    valuesOut[AFE_OCC_DELAY - 1u] = Afe_Clamp(occDelaySteps, 1u, 127u);
+    valuesOut[AFE_OCD1_TRIP - 1u] =
         Afe_Clamp((ocd110mA * shuntX10 + 1000000u) / 2000000u, 2u, 100u);
-    afe_values[AFE_OCD1_DELAY - 1u] = Afe_Clamp(ocd1DelaySteps, 1u, 127u);
-    afe_values[AFE_OCD2_TRIP - 1u] =
+    valuesOut[AFE_OCD1_DELAY - 1u] = Afe_Clamp(ocd1DelaySteps, 1u, 127u);
+    valuesOut[AFE_OCD2_TRIP - 1u] =
         Afe_Clamp((ocd210mA * shuntX10 + 1000000u) / 2000000u, 2u, 100u);
-    afe_values[AFE_OCD2_DELAY - 1u] = Afe_Clamp(ocd2DelaySteps, 1u, 127u);
-    afe_values[AFE_OTC_TRIP - 1u] = (uint8_t)(int8_t)otTripC;
-    afe_values[AFE_OTC_DELAY - 1u] = Afe_Clamp(((uint32_t)otDelayMs + 500u) / 1000u, 0u, 255u);
-    afe_values[AFE_OTC_RECOV - 1u] = (uint8_t)(int8_t)otRecC;
-    afe_values[AFE_PROT_RECOV - 1u] = Afe_Clamp(((uint32_t)recoveryMs + 500u) / 1000u, 0u, 255u);
+    valuesOut[AFE_OCD2_DELAY - 1u] = Afe_Clamp(ocd2DelaySteps, 1u, 127u);
+    valuesOut[AFE_OTC_TRIP - 1u] = (uint8_t)(int8_t)otTripC;
+    valuesOut[AFE_OTC_DELAY - 1u] = Afe_Clamp(((uint32_t)otDelayMs + 500u) / 1000u, 0u, 255u);
+    valuesOut[AFE_OTC_RECOV - 1u] = (uint8_t)(int8_t)otRecC;
+    valuesOut[AFE_PROT_RECOV - 1u] = Afe_Clamp(((uint32_t)recoveryMs + 500u) / 1000u, 0u, 255u);
+}
+
+/**
+ * @brief Convert BmsThresholds engineering limits (mV, ms, 10 mA) into BQ76952 data-memory codes.
+ *
+ * @param[in] t  Validated threshold struct from BmsAfe_Open() or BmsAfe_RequestConfig().
+ */
+static void Afe_BuildWrites(const BmsThresholds *t)
+{
+    uint16_t  otDelayMs;
+    uint16_t  recoveryMs;
+    uint32_t  shuntX10;
+    uintptr_t key = HwiP_disable();
+
+    otDelayMs          = afe_otDelayMs;
+    recoveryMs         = afe_recoveryMs;
+    afe_writesShuntX10 = afe_shuntX10; /* CC/Capacity Gain and OC codes come from one shunt value */
+    shuntX10           = afe_writesShuntX10;
+    HwiP_restore(key);
+
+    afe_work.cellMap = t->cellMap;                            /* reported with each reading          */
+    Afe_EncodeThresholds(t, otDelayMs, recoveryMs, shuntX10, afe_values);
     afe_work.ntcMeasured = false;         /* NTC values count only after this config is verified */
     afe_writesCrc = BmsThresholds_Crc(t); /* reported as "applied" after VERIFY            */
 }
@@ -1857,9 +1869,17 @@ static bool Afe_TakeReg2(uint32_t tick)
  */
 static void Afe_Enter(BmsAfe_State state)
 {
-    if (state == BMS_AFE_ST_CONFIG || state == BMS_AFE_ST_PROBE) /* temperatures not trusted until re-read */
+    if ((state == BMS_AFE_ST_CONFIG) || (state == BMS_AFE_ST_PROBE)) /* temperatures not trusted until re-read */
     {
         afe_work.ntcMeasured = false;
+    }
+
+    if (state == BMS_AFE_ST_CONFIG) /* SET_CFGUPDATE clears CB_ACTIVE_CELLS in BQ76952 silicon (TRM 10.1) */
+    {
+        Afe_u16IssuedBalance = 0u;
+        Afe_bPassiveOff      = true;
+        Afe_u8BalanceSettle  = 0u;
+        Afe_bCheckPassiveOff = false;
     }
 
     Afe_RecordState(state);
@@ -2296,6 +2316,7 @@ static void Afe_Fail(uint32_t tick)
     Afe_Enter(BMS_AFE_ST_BACKOFF);
 }
 
+#if !BMS_AFE_OTP_PROVISION
 /**
  * @brief Move staged BmsThresholds into the active DM write table atomically.
  */
@@ -2314,6 +2335,60 @@ static void Afe_TakeStaged(void)
 
     Afe_BuildWrites(&thresholds);
 }
+
+/**
+ * @brief Consume staged config without entering CONFIG_UPDATE if all AFE DM codes and shunt already match.
+ */
+static bool Afe_TryConsumeUnchangedStaged(void)
+{
+    uintptr_t key;
+    BmsThresholds thresholds;
+    uint16_t otDelayMs;
+    uint16_t recoveryMs;
+    uint16_t shuntX10;
+    uint16_t candidate[AFE_SETTING_COUNT - 1u];
+    bool consumed = false;
+
+    if (((afe_work.configFlags & BMS_AFE_CFG_VERIFIED) == 0u) || (afe_exitOnly == true) ||
+        ((afe_work.batteryStatus & (AFE_BATT_POR | AFE_BATT_CFGUPDATE)) != 0u))
+    {
+        return false;
+    }
+
+    key        = HwiP_disable();
+    thresholds = afe_staged;
+    otDelayMs  = afe_otDelayMs;
+    recoveryMs = afe_recoveryMs;
+    shuntX10   = afe_shuntX10;
+    HwiP_restore(key);
+
+    Afe_EncodeThresholds(&thresholds, otDelayMs, recoveryMs, (uint32_t)shuntX10, candidate);
+    if ((shuntX10 != afe_writesShuntX10) || (memcmp(candidate, afe_values, sizeof(afe_values)) != 0))
+    {
+        return false;
+    }
+
+    /* Confirm nothing changed concurrently before clearing afe_stagedPending. */
+    key = HwiP_disable();
+    if ((afe_otDelayMs == otDelayMs) && (afe_recoveryMs == recoveryMs) && (afe_shuntX10 == shuntX10) &&
+        (memcmp(&afe_staged, &thresholds, sizeof(thresholds)) == 0))
+    {
+        afe_stagedPending = false;
+        consumed          = true;
+    }
+    HwiP_restore(key);
+
+    if (consumed == true)
+    {
+        afe_work.cellMap        = thresholds.cellMap;
+        afe_writesCrc           = BmsThresholds_Crc(&thresholds);
+        afe_work.appliedCrc     = afe_writesCrc;
+        afe_reading.appliedCrc  = afe_writesCrc;
+    }
+
+    return consumed;
+}
+#endif
 
 /**
  * @brief Build unified 32-bit AFE fault map and capture rising fault edges for NV logging.
@@ -3227,6 +3302,12 @@ bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
                     return cycleDone;
                 }
 
+#if !BMS_AFE_OTP_PROVISION
+                if ((afe_backoffTo == BMS_AFE_ST_CONFIG) && (afe_stagedPending == true))
+                {
+                    Afe_TakeStaged(); /* apply newest staged config on the immediate retry */
+                }
+#endif
                 afe_nextCycle = tick; /* measure at once after the retry */
                 Afe_Enter(afe_backoffTo);
                 break;
@@ -3238,9 +3319,14 @@ bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
                     if ((BMS_AFE_OTP_PROVISION == 0) && (afe_seq == 0u) && (afe_stagedPending == true) &&
                         ((afe_work.batteryStatus & AFE_BATT_SEC_MASK) != AFE_BATT_SEC_SEALED))
                     {
-                        Afe_TakeStaged();
-                        Afe_Enter(BMS_AFE_ST_CONFIG);
-                        break;
+#if !BMS_AFE_OTP_PROVISION
+                        if (Afe_TryConsumeUnchangedStaged() == false)
+                        {
+                            Afe_TakeStaged();
+                            Afe_Enter(BMS_AFE_ST_CONFIG);
+                            break;
+                        }
+#endif
                     }
 
                     /* Low power on or off: switch the AFE's SLEEP permission now. */
