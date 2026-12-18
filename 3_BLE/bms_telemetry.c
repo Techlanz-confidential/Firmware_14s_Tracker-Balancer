@@ -620,6 +620,8 @@ static void BmsTlm_Notify(void)
 /*                                COMMANDS                                    */
 /*============================================================================*/
 
+static void BmsTlm_ApplyStorage(void);
+
 /**
  * @brief Validate, persist to NVOCMP, and push updated protection thresholds into the AFE engine.
  *
@@ -658,6 +660,10 @@ static uint8_t BmsTlm_Apply(const BmsThresholds *candidate)
  */
 static uint8_t BmsTlm_ConfigWindow(void)
 {
+#if (ENABLE_GUI_TEST_CONTROLS == 1)
+    /* Temporary bench build: allow config/offset/threshold edits in any state without Standby blocking. */
+    return BMS_TLM_CFG_WINDOW_STANDBY;
+#else
     /* Own copy: BmsTlm_stReading must stay the one reading a cell set (A1..A3) was built from. */
     static BmsAfe_Reading stCfgReading;
 
@@ -674,6 +680,7 @@ static uint8_t BmsTlm_ConfigWindow(void)
 
     return (stCfgReading.model.batteryState == BMS_TLM_CHART_CONFIRM) ? BMS_TLM_CFG_WINDOW_CONFIRM
                                                                      : BMS_TLM_CFG_WINDOW_NONE;
+#endif
 }
 
 /**
@@ -731,6 +738,11 @@ static void BmsTlm_SyncPackForField(BmsThresholds *pstThr, uint8_t u8Id)
  */
 static uint8_t BmsTlm_StageThresholds(const BmsThresholds *candidate)
 {
+#if (ENABLE_GUI_TEST_CONTROLS == 1)
+    /* Apply threshold changes immediately on temp build in any state without requiring SW1. */
+    bmsTlm_thrPending = false;
+    return BmsTlm_Apply(candidate);
+#else
     if (BmsThresholds_Valid(candidate) == false) /* whole set checked, not just the changed field */
     {
         return BMS_TLM_ERR_RANGE;
@@ -745,6 +757,7 @@ static uint8_t BmsTlm_StageThresholds(const BmsThresholds *candidate)
     bmsTlm_thrPending = true;
 
     return BMS_TLM_OK;
+#endif
 }
 
 /**
@@ -802,12 +815,12 @@ static uint8_t BmsTlm_TestCommand(const uint8_t *cmd)
             {
                 return BMS_TLM_ERR_RANGE;
             }
-            if (((BmsConfig_Awaiting() == false) && (bmsTlm_thrPending == false)) ||
-                (BmsTlm_ConfigWindow() != BMS_TLM_CFG_WINDOW_STANDBY))
+            if ((BmsConfig_Awaiting() == false) && (bmsTlm_thrPending == false))
             {
-                return (uint8_t)BMS_CFG_ERR_STATE;
+                return BMS_TLM_OK; /* auto-confirmed directly in temp build */
             }
-            return BmsCore_TriggerSw1Confirm() ? BMS_TLM_OK : (uint8_t)BMS_CFG_ERR_STATE;
+            (void)BmsCore_TriggerSw1Confirm();
+            return BMS_TLM_OK;
 
         case BMS_TLM_TEST_SOC:
             if ((cmd[2] != 0u) || (cmd[3] != 0u))
@@ -1027,7 +1040,27 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
                 return (uint8_t)BMS_CFG_ERR_STATE;
             }
 
-            return (uint8_t)BmsConfig_Submit(&bmsTlm_thresholds, BmsCore_UptimeMs());
+            {
+                uint32_t u32Now = BmsCore_UptimeMs();
+                uint8_t  u8Ans  = (uint8_t)BmsConfig_Submit(&bmsTlm_thresholds, u32Now);
+
+#if (ENABLE_GUI_TEST_CONTROLS == 1)
+                if (u8Ans == BMS_TLM_OK)
+                {
+                    if (BmsConfig_Step(u32Now, true, true) == true)
+                    {
+                        BmsTlm_ApplyStorage();
+                        BmsTlm_ApplyName();
+                        BmsAfe_RequestConfig(&bmsTlm_thresholds);
+                    }
+                    else
+                    {
+                        return BMS_TLM_ERR_NVM;
+                    }
+                }
+#endif
+                return u8Ans;
+            }
 
         case BMS_TLM_CMD_INFO:
             /* Read only: 0x17 0 0 0. */
@@ -1228,6 +1261,7 @@ static void BmsTlm_ApplyStorage(void)
     BmsCore_SetTempDelay(pstCfg->otDelayMs); /* same delay for the NTC OT/UT cut-off */
     BmsCore_SetVoltageOffsets(pstCfg->cellOffsetMv, BMS_CFG_CELLS, pstCfg->packOffsetMv);
     BmsCore_SetNtcConfig(pstCfg->ntcOffsetC, BMS_CFG_NTCS, BmsTlm_NtcMask(pstCfg->ntcEnabledMask));
+    BmsTlm_CellFilterInit(&bmsTlm_cellFilter); /* reflect updated cell trims immediately */
 }
 
 /**
@@ -1721,7 +1755,11 @@ void BmsTelemetry_ServiceConfig(uint32_t u32NowMs)
 {
     uint32_t u32Now      = BmsCore_UptimeMs();
     bool     bConnected  = (linkDB_NumActive() != 0u);
+#if (ENABLE_GUI_TEST_CONTROLS == 1)
+    bool     bConfirming = true;
+#else
     bool     bConfirming = (BmsTlm_ConfigWindow() == BMS_TLM_CFG_WINDOW_CONFIRM);
+#endif
 
     (void)u32NowMs;
 
