@@ -601,10 +601,10 @@ int main(void)
         cycle(); nowUs += 10000000; cycle();
         assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & (BMS_CORE_FAULT_PACK_OV | BMS_CORE_FAULT_PACK_UV)) == 0u);
 
-        /* Pack OV: 59500 mV held 6700 ms -> cuts DIO23 (BMS_CORE_CUT_PACK_OV), wakes Sleep, sets edge/fault. */
+        /* Pack OV: 61600 mV (default 14 x 4400 mV) held 6700 ms -> cuts DIO23 (BMS_CORE_CUT_PACK_OV), wakes Sleep, sets edge/fault. */
         (void)BmsCore_TakePackFaultEdges();
         chartSleep = true;
-        reading.stackMv = 59500u;
+        reading.stackMv = 61600u;
         cycle(); nowUs += 6600000; cycle(); assert(mosHigh);
         nowUs += 200000; cycle();
         assert(!mosHigh);
@@ -616,15 +616,15 @@ int main(void)
         cycle();
         assert(!chartSleep); /* charge-side Pack OV wakes Sleep once */
 
-        /* Holds inside hysteresis (59000 > 58940) and even if an open-wire indication appears. */
-        reading.stackMv = 59000u;
+        /* Holds inside hysteresis (61000 > 60900) and even if an open-wire indication appears. */
+        reading.stackMv = 61000u;
         reading.safety[1] = 0x0Cu;
         nowUs += 10000000; cycle();
         assert(!mosHigh);
         reading.safety[1] = 0u;
 
-        /* Clears only after <= 58940 mV for 6700 ms. */
-        reading.stackMv = 58940u;
+        /* Clears only after <= 60900 mV for 6700 ms. */
+        reading.stackMv = 60900u;
         cycle(); nowUs += 6600000; cycle(); assert(!mosHigh);
         nowUs += 200000; cycle(); assert(mosHigh);
         assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_CORE_FAULT_PACK_OV) == 0u);

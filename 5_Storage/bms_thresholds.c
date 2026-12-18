@@ -98,8 +98,8 @@ void BmsThresholds_Defaults(BmsThresholds *out)
     (void)memset(out, 0, sizeof(*out));
 
     /* Apply proven production pack limits (mV, ms, 0.1 degC, 14S VC mask 0xCFFF). */
-    out->covTripMv = 4250u;
-    out->covClearMv = 4210u;
+    out->covTripMv = 4400u;
+    out->covClearMv = 4350u;
     out->cuvTripMv = 2800u;
     out->cuvClearMv = 3000u;
     out->covDelayMs = 6700u; /* max BQ76952 hardware COV delay (~6.7 s) */
@@ -110,9 +110,9 @@ void BmsThresholds_Defaults(BmsThresholds *out)
     out->utTripDc = 0;
     out->utClearDc = 50;
     out->cellMap = BMS_THRESHOLDS_CELL_MAP_14S;
-    /* 14S pack OV/UV equivalents of cell COV/CUV defaults (4250/4210/2800/3000 mV x 14, 10 mV units). */
-    out->packOvTrip10mV = 5950u;
-    out->packOvClear10mV = 5894u;
+    /* 14S pack OV/UV equivalents of cell COV/CUV defaults (4400/4350/2800/3000 mV x 14, 10 mV units). */
+    out->packOvTrip10mV = 6160u;
+    out->packOvClear10mV = 6090u;
     out->packUvTrip10mV = 3920u;
     out->packUvClear10mV = 4200u;
     out->packOvDelayMs = 6700u;
