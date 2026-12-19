@@ -500,6 +500,7 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
             
             BmsTlm_Put32(&out[12], r->cellStatsCycle); /* [12..15] cycle of these, 0 = none  */
             out[16] = flags;
+            out[17] = BmsCore_WarningMask();           /* [17] early-warning bits 0..5        */
             break;
         }
 
@@ -1296,6 +1297,8 @@ static void BmsTlm_ApplyStorage(void)
     BmsCore_SetTempDelay(pstCfg->otDelayMs); /* same delay for the NTC OT/UT cut-off */
     BmsCore_SetVoltageOffsets(pstCfg->cellOffsetMv, BMS_CFG_CELLS, pstCfg->packOffsetMv);
     BmsCore_SetNtcConfig(pstCfg->ntcOffsetC, BMS_CFG_NTCS, BmsTlm_NtcMask(pstCfg->ntcEnabledMask));
+    BmsCore_SetWarnLimits(pstCfg->covWarnMv, pstCfg->cuvWarnMv, pstCfg->otWarnDc, pstCfg->utWarnDc,
+                          pstCfg->povWarn10mV, pstCfg->puvWarn10mV);
 #if BMS_TLM_MEDIAN_FILTER_ENABLED
     BmsTlm_CellFilterInit(&bmsTlm_cellFilter); /* reflect updated cell trims immediately */
 #endif
@@ -1598,7 +1601,8 @@ static void BmsTlm_BuildNextStreamFrame(void)
             bmsTlm_dataValue[12] = stCharge.shortMask;
             bmsTlm_dataValue[13] = stCharge.overMask;
             bmsTlm_dataValue[14] = stCharge.underMask;
-            (void)memset(&bmsTlm_dataValue[15], 0, BMS_TLM_FRAME_LEN - 15u);
+            bmsTlm_dataValue[15] = BmsCore_WarningMask(); /* bits 0..5: COV/CUV/OT/UT/POV/PUV warn */
+            (void)memset(&bmsTlm_dataValue[16], 0, BMS_TLM_FRAME_LEN - 16u);
         }
         return;
     }

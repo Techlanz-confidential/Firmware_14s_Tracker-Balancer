@@ -181,6 +181,18 @@ static volatile uint32_t      BmsCore_u32PackActiveMask;
 static volatile uint32_t      BmsCore_u32PackLatchedMask;
 static volatile uint32_t      BmsCore_u32PackFaultEdges;
 
+/* Early warning thresholds (from BmsConfig, SWI reads, BLE task writes under IRQ lock). */
+#define BMS_CORE_WARN_CELL_HYST_MV (10)
+#define BMS_CORE_WARN_TEMP_HYST_DC (10)
+#define BMS_CORE_WARN_PACK_HYST_MV (100u)
+static uint16_t               BmsCore_u16CovWarnMv   = 4360u;
+static uint16_t               BmsCore_u16CuvWarnMv   = 3000u;
+static int16_t                BmsCore_s16OtWarnDc    = 550;
+static int16_t                BmsCore_s16UtWarnDc    = 50;
+static uint32_t               BmsCore_u32PovWarnMv   = 61040u;
+static uint32_t               BmsCore_u32PuvWarnMv   = 42000u;
+static volatile uint8_t       BmsCore_u8WarnMask;
+
 /* Runtime cell and pack voltage trims from BmsConfig (SWI reads, BLE task writes under IRQ lock). */
 static int16_t                BmsCore_as16CellOffsetMv[BMS_AFE_CHANNELS];
 static int16_t                BmsCore_s16PackOffsetMv;
@@ -1281,6 +1293,163 @@ static void BmsCore_StepPackVolt(const BmsAfe_Reading *pstReading, uint32_t u32T
 }
 
 /**
+ * @brief Evaluate early-warning thresholds (COV, CUV, OT, UT, POV, PUV) with fixed hysteresis.
+ */
+static void BmsCore_StepWarnings(const BmsAfe_Reading *pstReading, bool bOpenWire)
+{
+    uint8_t u8Warn = BmsCore_u8WarnMask;
+
+    if ((bOpenWire == false) && (pstReading->cellMap != 0u))
+    {
+        int16_t s16MinMv = INT16_MAX;
+        int16_t s16MaxMv = INT16_MIN;
+        bool    bAnyCell = false;
+        uint8_t u8Ch;
+
+        for (u8Ch = 0u; u8Ch < BMS_AFE_CHANNELS; u8Ch++)
+        {
+            if (((pstReading->cellMap & (1u << u8Ch)) != 0u) && (pstReading->channelMv[u8Ch] > 0))
+            {
+                bAnyCell = true;
+                if (pstReading->channelMv[u8Ch] < s16MinMv)
+                {
+                    s16MinMv = pstReading->channelMv[u8Ch];
+                }
+                if (pstReading->channelMv[u8Ch] > s16MaxMv)
+                {
+                    s16MaxMv = pstReading->channelMv[u8Ch];
+                }
+            }
+        }
+
+        if (bAnyCell == true)
+        {
+            int32_t s32CovClear = (int32_t)BmsCore_u16CovWarnMv - BMS_CORE_WARN_CELL_HYST_MV;
+            int32_t s32CuvClear = (int32_t)BmsCore_u16CuvWarnMv + BMS_CORE_WARN_CELL_HYST_MV;
+
+            if ((u8Warn & BMS_CORE_WARN_COV) != 0u)
+            {
+                if ((int32_t)s16MaxMv <= s32CovClear)
+                {
+                    u8Warn &= (uint8_t)~BMS_CORE_WARN_COV;
+                }
+            }
+            else if ((uint16_t)s16MaxMv >= BmsCore_u16CovWarnMv)
+            {
+                u8Warn |= BMS_CORE_WARN_COV;
+            }
+
+            if ((u8Warn & BMS_CORE_WARN_CUV) != 0u)
+            {
+                if ((int32_t)s16MinMv >= s32CuvClear)
+                {
+                    u8Warn &= (uint8_t)~BMS_CORE_WARN_CUV;
+                }
+            }
+            else if ((uint16_t)s16MinMv <= BmsCore_u16CuvWarnMv)
+            {
+                u8Warn |= BMS_CORE_WARN_CUV;
+            }
+        }
+    }
+
+    if (pstReading->ntcMeasured == true)
+    {
+        bool    bAnyNtc  = false;
+        int16_t s16MaxDc = INT16_MIN;
+        int16_t s16MinDc = INT16_MAX;
+        uint8_t u8Ch;
+
+        for (u8Ch = 0u; u8Ch < BMS_AFE_NTC_COUNT; u8Ch++)
+        {
+            int16_t s16Dc = pstReading->ntcDc[u8Ch];
+
+            if ((s16Dc > BMS_AFE_NTC_OPEN_DC) && (s16Dc < BMS_AFE_NTC_SHORT_DC))
+            {
+                bAnyNtc = true;
+                if (s16Dc > s16MaxDc)
+                {
+                    s16MaxDc = s16Dc;
+                }
+                if (s16Dc < s16MinDc)
+                {
+                    s16MinDc = s16Dc;
+                }
+            }
+        }
+
+        if (bAnyNtc == true)
+        {
+            int32_t s32OtClear = (int32_t)BmsCore_s16OtWarnDc - BMS_CORE_WARN_TEMP_HYST_DC;
+            int32_t s32UtClear = (int32_t)BmsCore_s16UtWarnDc + BMS_CORE_WARN_TEMP_HYST_DC;
+
+            if ((u8Warn & BMS_CORE_WARN_OT) != 0u)
+            {
+                if ((int32_t)s16MaxDc <= s32OtClear)
+                {
+                    u8Warn &= (uint8_t)~BMS_CORE_WARN_OT;
+                }
+            }
+            else if (s16MaxDc >= BmsCore_s16OtWarnDc)
+            {
+                u8Warn |= BMS_CORE_WARN_OT;
+            }
+
+            if ((u8Warn & BMS_CORE_WARN_UT) != 0u)
+            {
+                if ((int32_t)s16MinDc >= s32UtClear)
+                {
+                    u8Warn &= (uint8_t)~BMS_CORE_WARN_UT;
+                }
+            }
+            else if (s16MinDc <= BmsCore_s16UtWarnDc)
+            {
+                u8Warn |= BMS_CORE_WARN_UT;
+            }
+        }
+        else
+        {
+            u8Warn &= (uint8_t)~(BMS_CORE_WARN_OT | BMS_CORE_WARN_UT);
+        }
+    }
+
+    if (pstReading->stackMv > 0u)
+    {
+        uint32_t u32StackMv  = pstReading->stackMv;
+        uint32_t u32PovClear = (BmsCore_u32PovWarnMv > BMS_CORE_WARN_PACK_HYST_MV)
+                                   ? (BmsCore_u32PovWarnMv - BMS_CORE_WARN_PACK_HYST_MV)
+                                   : 0u;
+        uint32_t u32PuvClear = BmsCore_u32PuvWarnMv + BMS_CORE_WARN_PACK_HYST_MV;
+
+        if ((u8Warn & BMS_CORE_WARN_POV) != 0u)
+        {
+            if (u32StackMv <= u32PovClear)
+            {
+                u8Warn &= (uint8_t)~BMS_CORE_WARN_POV;
+            }
+        }
+        else if (u32StackMv >= BmsCore_u32PovWarnMv)
+        {
+            u8Warn |= BMS_CORE_WARN_POV;
+        }
+
+        if ((u8Warn & BMS_CORE_WARN_PUV) != 0u)
+        {
+            if (u32StackMv >= u32PuvClear)
+            {
+                u8Warn &= (uint8_t)~BMS_CORE_WARN_PUV;
+            }
+        }
+        else if (u32StackMv <= BmsCore_u32PuvWarnMv)
+        {
+            u8Warn |= BMS_CORE_WARN_PUV;
+        }
+    }
+
+    BmsCore_u8WarnMask = u8Warn;
+}
+
+/**
  * @brief Update DIO23 from the charge-side faults: AFE COV/COVL and OCC, and the charge
  *        over/undertemperature on all six thermistors (BmsCore_StepNtc).
  *
@@ -1314,6 +1483,7 @@ static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading, uint32_t u32Ti
     BmsCore_u8CutAfe = u8Cut;
     BmsCore_StepNtc(pstReading, u32Tick);
     BmsCore_StepPackVolt(pstReading, u32Tick);
+    BmsCore_StepWarnings(pstReading, bOpenWire);
 
     BmsCore_bFaultCharge = (u8Cut != 0u) || (BmsCore_u8NtcOver != 0u) || (BmsCore_u8NtcUnder != 0u) ||
                            (BmsCore_stPackOv.bActive == true);
@@ -2018,6 +2188,31 @@ void BmsCore_SetPackLimits(const BmsThresholds *pstThresholds)
     BmsCore_stPackOv.u8Pending   = BmsCore_stPackOv.bActive ? 1u : 0u;
     BmsCore_stPackUv.u8Pending   = BmsCore_stPackUv.bActive ? 1u : 0u;
     HwiP_restore(uKey);
+}
+
+/**
+ * @brief Configure runtime early-warning limits from BmsConfig.
+ */
+void BmsCore_SetWarnLimits(uint16_t u16CovWarnMv, uint16_t u16CuvWarnMv, int16_t s16OtWarnDc, int16_t s16UtWarnDc,
+                           uint16_t u16PovWarn10mV, uint16_t u16PuvWarn10mV)
+{
+    uintptr_t uKey = HwiP_disable();
+
+    BmsCore_u16CovWarnMv = u16CovWarnMv;
+    BmsCore_u16CuvWarnMv = u16CuvWarnMv;
+    BmsCore_s16OtWarnDc  = s16OtWarnDc;
+    BmsCore_s16UtWarnDc  = s16UtWarnDc;
+    BmsCore_u32PovWarnMv = (uint32_t)u16PovWarn10mV * 10u;
+    BmsCore_u32PuvWarnMv = (uint32_t)u16PuvWarn10mV * 10u;
+    HwiP_restore(uKey);
+}
+
+/**
+ * @brief Return active early-warning bitmask (BMS_CORE_WARN_*).
+ */
+uint8_t BmsCore_WarningMask(void)
+{
+    return BmsCore_u8WarnMask;
 }
 
 /**

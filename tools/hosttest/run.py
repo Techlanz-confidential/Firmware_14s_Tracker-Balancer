@@ -48,6 +48,11 @@ with tempfile.TemporaryDirectory() as tmp:
                     "-I", str(root), "-x", "c", str(here / "find.test"),
                     str(root / "6_SOC_Indicator/bms_find.c"), "-o", str(find)], check=True)
     subprocess.run([find], check=True)
+    buzzer = Path(tmp) / "buzzer.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here),
+                    "-I", str(root), "-x", "c", str(here / "buzzer.test"),
+                    str(root / "6_SOC_Indicator/bms_buzzer.c"), "-o", str(buzzer)], check=True)
+    subprocess.run([buzzer], check=True)
     faultlog = Path(tmp) / "faultlog.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here),
                     "-I", str(root), "-x", "c", str(here / "faultlog.test"),

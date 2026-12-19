@@ -64,6 +64,7 @@ extern void AssertHandler(uint8_t assertCause, uint8_t assertSubcause);
 #include "5_Storage/bms_fault_log.h"
 #include "5_Storage/bms_thresholds.h"
 #include "5_Storage/bms_usage.h"
+#include "6_SOC_Indicator/bms_buzzer.h"
 #include "6_SOC_Indicator/bms_soc_display.h"
 #include "6_SOC_Indicator/bms_find.h"
 #include "7_Recovery/bms_recovery.h"
@@ -160,10 +161,14 @@ static void App_TaskUsageAndClock(uint32_t u32NowMs)
  */
 static void App_TaskSocDisplay(uint32_t u32NowMs)
 {
+    uint32_t u32UptimeMs = BmsCore_UptimeMs();
+
     (void)u32NowMs;
     BmsSocDisplay_Service(linkDB_NumActive() != 0u);
-    /* Find-my-battery shares this 200 ms task (the scheduler table is full). */
-    BmsFind_Service(BmsCore_UptimeMs());
+    /* Find-my-battery and warning buzzer share this 200 ms task (the scheduler table is full). */
+    BmsFind_Service(u32UptimeMs);
+    BmsBuzzer_Service((BmsCore_WarningMask() != 0u) && (BmsCore_LowPower() == false),
+                      (BmsAfe_Reg2State() == BMS_AFE_REG2_LIVE_ON), u32UptimeMs);
 }
 
 /*============================================================================*/

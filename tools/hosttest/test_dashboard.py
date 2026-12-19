@@ -115,7 +115,11 @@ def test_layouts_match_firmware():
     assert cfg["ntcNominalR"] == [10000] * 6 and cfg["ntcEnabledMask"] == 6 and cfg["shuntUohmX10"] == 1100
     assert cfg["lvl1LandingDv"] == 609 and cfg["lvl2LandingDv"] == 469 and cfg["password"] == ""
     assert cfg["protRecoveryMs"] == 10000 and cfg["otDelayMs"] == 10000
+    assert cfg["covWarnMv"] == 4360 and cfg["cuvWarnMv"] == 3000
+    assert cfg["otWarnDc"] == 550 and cfg["utWarnDc"] == 50
+    assert cfg["povWarn10mV"] == 6104 and cfg["puvWarn10mV"] == 4200
     assert p.config_record(cfg_bytes[:152])["passiveStopMv"] == cfg["passiveStopMv"]
+    assert p.config_record(cfg_bytes[:156])["otDelayMs"] == 10000
     # Full snapshot (firmware 0.6.32+): written once the clock was set, stamped when the fault rose.
     record = p.log_record(record_bytes)
     assert len(record_bytes) == 80 and record.full and record.crc_ok

@@ -18,6 +18,9 @@ LABELS = (
     "NTC {} nominal resistance (ohm)", "NTC {} offset (°C)", "NTC enable mask", "Cell resistance (milliohm)",
     "Active balancing start (mV)", "Active balancing stop (mV)", "Passive balancing stop (mV)",
     "Protection recovery time (ms)", "Charge overtemperature delay (ms)",
+    "Cell OV warning (mV)", "Cell UV warning (mV)",
+    "Overtemperature warning (0.1 degC)", "Undertemperature warning (0.1 degC)",
+    "Pack OV warning (10 mV)", "Pack UV warning (10 mV)",
 )
 
 
@@ -179,6 +182,8 @@ class ConfigPanel(ttk.Frame):
             if field >= 25 and self.status.version < 2:
                 continue
             if field >= 28 and self.status.version < 3:
+                continue
+            if field >= 30 and self.status.version < 4:
                 continue
             values = self.record[name]
             if kind == "s" or count == 1:

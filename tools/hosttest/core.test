@@ -717,5 +717,56 @@ int main(void)
         }
         BmsCore_SetNtcConfig(NULL, 0u, BMS_AFE_NTC_ALL_MASK);
     }
+
+    /* Early warnings (COV, CUV, OT, UT, POV, PUV): thresholds, hysteresis, and open-wire/NTC guards. */
+    {
+        memset(&reading, 0, sizeof(reading));
+        reading.cellMap = 0xCFFFu;
+        for (unsigned c = 0; c < 12u; c++) reading.channelMv[c] = 3800;
+        reading.channelMv[14] = 3800;
+        reading.channelMv[15] = 3800;
+        reading.stackMv = 53200u;
+        reading.ntcMeasured = true;
+        for (unsigned n = 0; n < 6u; n++) reading.ntcDc[n] = 250;
+        BmsCore_SetWarnLimits(4220u, 3000u, 550, 50, 6104u, 4200u);
+        cycle();
+        assert(BmsCore_WarningMask() == 0u);
+
+        reading.channelMv[14] = 4220; cycle();
+        assert(BmsCore_WarningMask() == BMS_CORE_WARN_COV);
+        reading.channelMv[14] = 4215; cycle();
+        assert(BmsCore_WarningMask() == BMS_CORE_WARN_COV);
+        reading.channelMv[14] = 4210; cycle();
+        assert(BmsCore_WarningMask() == 0u);
+
+        reading.channelMv[2] = 3000; cycle();
+        assert(BmsCore_WarningMask() == BMS_CORE_WARN_CUV);
+        reading.channelMv[2] = 3005; cycle();
+        assert(BmsCore_WarningMask() == BMS_CORE_WARN_CUV);
+        reading.channelMv[2] = 3010; cycle();
+        assert(BmsCore_WarningMask() == 0u);
+
+        reading.ntcDc[0] = 550; reading.ntcDc[1] = 50; cycle();
+        assert(BmsCore_WarningMask() == (BMS_CORE_WARN_OT | BMS_CORE_WARN_UT));
+        reading.ntcDc[0] = 540; reading.ntcDc[1] = 60; cycle();
+        assert(BmsCore_WarningMask() == 0u);
+
+        reading.stackMv = 61040u; cycle();
+        assert(BmsCore_WarningMask() == BMS_CORE_WARN_POV);
+        reading.stackMv = 60940u; cycle();
+        assert(BmsCore_WarningMask() == 0u);
+
+        reading.stackMv = 42000u; cycle();
+        assert(BmsCore_WarningMask() == BMS_CORE_WARN_PUV);
+        reading.stackMv = 42100u; cycle();
+        assert(BmsCore_WarningMask() == 0u);
+
+        /* Open-wire hides spurious low cells; open NTC never triggers UT warning. */
+        reading.safety[1] = 0x0Cu;
+        reading.channelMv[0] = 100;
+        reading.ntcDc[2] = BMS_AFE_NTC_OPEN_DC;
+        cycle();
+        assert(BmsCore_WarningMask() == 0u);
+    }
     return 0;
 }
