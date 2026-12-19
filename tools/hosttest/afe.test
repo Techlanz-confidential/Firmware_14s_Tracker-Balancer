@@ -213,8 +213,7 @@ static void respond(void)
         assert(txn->writeCount == 3 && length[0x0098] == 1 && !(battery & 9));
         assert((battery & 0x0300) == 0x0100 || (battery & 0x0300) == 0x0200);
         assert(tx[1] == (uint8_t)~(0x98u + value) && tx[2] == 5);
-        if (mode("reg2_no_reg1")) assert((value & 0x0f) == 0x00 && (value == 0xd0 || value == 0xc0));
-        else assert((value & 0x0f) == 0x0d && (value == 0xdd || value == 0xcd));
+        assert((value & 0x0f) == 0x0d && (value == 0xdd || value == 0xcd));
         if (reg12Live & 0x10) assert((value & 0xe0) == (reg12Live & 0xe0));
         reg12Live = value;
         reg12Writes++;
@@ -312,7 +311,7 @@ static bool reg2Check(const BmsAfe_Reading *r)
         }
         if (mode("reg2_no_reg1")) {
             assert(r->reg2Outcome == BMS_AFE_REG2_SWITCHED_ON && r->reg2Live == BMS_AFE_REG2_LIVE_ON);
-            assert(r->reg12Sent == 0xd0 && reg12Live == 0xd0 && reg12Writes == 1 && r->reg12Config == 0x00);
+            assert(r->reg12Sent == 0xdd && reg12Live == 0xdd && reg12Writes == 1 && r->reg12Config == 0x00);
             BmsAfe_RequestReg2(false);
             return false;
         }
@@ -357,7 +356,7 @@ static bool reg2Check(const BmsAfe_Reading *r)
         }
         if (mode("reg2_no_reg1")) {
             assert(r->reg2Outcome == BMS_AFE_REG2_SWITCHED_OFF && r->reg2Live == BMS_AFE_REG2_LIVE_OFF);
-            assert(r->reg12Sent == 0xc0 && reg12Live == 0xc0 && reg12Writes == 2);
+            assert(r->reg12Sent == 0xcd && reg12Live == 0xcd && reg12Writes == 2);
             return true;
         }
         if (mode("reg2_settle")) {
