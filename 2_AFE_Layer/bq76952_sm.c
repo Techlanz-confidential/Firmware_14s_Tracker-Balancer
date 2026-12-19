@@ -177,6 +177,8 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_FAILS_TO_RECOVER  (3u)   /* timeouts/bus errors in a row */
 #define AFE_CFG_ATTEMPTS      (3u)   /* then measure unverified, never loop in CONFIG_UPDATE */
 #define AFE_TICKS_REG2_EXPIRY (500u) /* a REG2 request not started in 5 s is dropped */
+#define AFE_TICKS_REG2_SETTLE (20u)  /* 200 ms after a REG2 switch for J12 display rail/I2C settle */
+#define AFE_TICKS_REG2_GRACE  (60u)  /* 600 ms grace absorbing J12 boot glitches on shared SDA/SCL */
 
 #define AFE_REG2_REQ_NONE (0u) /* no REG2 request */
 #define AFE_REG2_REQ_OFF  (1u) /* switch REG2 off */
@@ -430,7 +432,9 @@ static volatile uint8_t afe_reg2Request;
 static volatile uint32_t afe_faultEdges;
 static volatile bool afe_reg2Stamped; /* afe_reg2Since is valid for this request      */
 static uint32_t afe_reg2Since;        /* tick the request was first seen (5 s expiry) */
+static uint32_t afe_reg2GraceUntil;   /* settle grace deadline after a REG2 switch    */
 static bool afe_reg2On;               /* the request being carried out */
+static bool afe_reg2Settling;         /* true during post-REG2 shared-bus settle      */
 
 #if BMS_AFE_OTP_PROVISION
 /* Provisioning steps, in order (the >= / <= comparisons in Afe_OtpFailed rely on it). */
@@ -1788,8 +1792,9 @@ static bool Afe_Reg2Op(uint8_t index, Afe_Op *op)
     {
         config = afe_work.reg12Config;
 
-        /* The MCU runs from REG1: its nibble is sent back exactly as it powers up. */
-        if ((config & AFE_REG1_MASK) != AFE_REG1_ON_3V3)
+        /* Allow either 3.3 V REG1 or REG1 off (external 3.3 V buck on 14S PCBs),
+         * keeping the provisioned REG1 nibble intact. */
+        if (((config & AFE_REG1_MASK) != AFE_REG1_ON_3V3) && ((config & AFE_REG1_MASK) != 0u))
         {
             afe_work.reg2Outcome = (uint8_t)BMS_AFE_REG2_REG1_UNEXPECTED;
 
@@ -1804,7 +1809,7 @@ static bool Afe_Reg2Op(uint8_t index, Afe_Op *op)
             return false;
         }
 
-        value = (uint8_t)(AFE_REG1_ON_3V3 | AFE_REG2V_3V3); /* REG1 kept on at 3.3 V, REG2 voltage 3.3 V */
+        value = (uint8_t)((config & AFE_REG1_MASK) | AFE_REG2V_3V3); /* keep REG1 nibble, REG2 voltage 3.3 V */
 
         if (afe_reg2On == true) /* turn REG2 on */
         {
@@ -2264,9 +2269,22 @@ static void Afe_Fail(uint32_t tick)
     Afe_u8BalanceSettle = 0u;
     Afe_Reg2Failed(); /* a REG2 request in flight is reported failed */
 
+    if ((afe_reg2Settling == true) && (Afe_Reached(tick, afe_reg2GraceUntil) == true))
+    {
+        afe_reg2Settling = false;
+    }
+
     if ((afe_work.lastError == (uint8_t)BMS_AFE_ERR_TIMEOUT) || (afe_work.lastError == (uint8_t)BMS_AFE_ERR_BUS))
     {
-        afe_failsInRow++; /* the bus or the AFE is not answering */
+        /* Absorb transient NACK/timeout glitches on shared J12 SDA/SCL right after REG2 switches. */
+        if (afe_reg2Settling == true)
+        {
+            afe_failsInRow = 0u;
+        }
+        else
+        {
+            afe_failsInRow++; /* the bus or the AFE is not answering */
+        }
     }
     else /* the AFE answered (bad data, verify mismatch): the bus is fine */
     {
@@ -2757,8 +2775,18 @@ static bool Afe_ScriptDone(uint32_t tick)
             return false;
 
         case BMS_AFE_ST_REG2:
-            /* Sent or refused (outcome set): measuring resumes at once. */
-            afe_nextCycle = tick;
+            /* Wait briefly after switching J12 REG2 so shared-bus power-up/down glitches settle. */
+            if ((afe_work.reg2Outcome == (uint8_t)BMS_AFE_REG2_SWITCHED_ON) ||
+                (afe_work.reg2Outcome == (uint8_t)BMS_AFE_REG2_SWITCHED_OFF))
+            {
+                afe_nextCycle = tick + AFE_TICKS_REG2_SETTLE;
+                afe_reg2GraceUntil = tick + AFE_TICKS_REG2_GRACE;
+                afe_reg2Settling = true;
+            }
+            else
+            {
+                afe_nextCycle = tick;
+            }
             Afe_Enter(BMS_AFE_ST_RUN);
 
             return false;
@@ -2766,6 +2794,7 @@ static bool Afe_ScriptDone(uint32_t tick)
         case BMS_AFE_ST_RUN: /* a measurement cycle completed */
             afe_work.cycles++;
             afe_failsInRow = 0u;       /* the bus works                   */
+            afe_reg2Settling = false;
             afe_reading = afe_work;    /* publish the whole cycle at once */
             Afe_Enter(BMS_AFE_ST_RUN); /* next cycle from op 0            */
 
@@ -2867,6 +2896,8 @@ bool BmsAfe_Open(uint_least8_t i2cIndex, const BmsThresholds *thresholds)
     /* Reset both working cycle buffer and published reading snapshot. */
     (void)memset(&afe_work, 0, sizeof(afe_work));
     (void)memset(&afe_reading, 0, sizeof(afe_reading));
+    afe_reg2Settling = false;
+    afe_reg2GraceUntil = 0u;
 
     /* Capture SysConfig I2C handle index and precompute BQ76952 DM register table. */
     afe_i2cIndex = i2cIndex;

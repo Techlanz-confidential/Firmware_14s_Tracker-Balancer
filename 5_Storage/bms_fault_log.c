@@ -181,6 +181,28 @@ static bool BmsFaultLog_Append(void)
     return false;
 }
 
+bool BmsFaultLog_NeedsErase(void)
+{
+    uint8_t u8Slot = BmsFaultLog_u8Head;
+    uint8_t u8Tries;
+
+    for (u8Tries = 0u; u8Tries < BMS_FAULT_LOG_DEPTH; u8Tries++)
+    {
+        if (((u8Slot % FLT_PER_PAGE) == 0u) &&
+            (BmsFaultLog_IsBlank(BmsFaultLog_SlotOffset(u8Slot), BMS_FLASH_PAGE) == false))
+        {
+            return true;
+        }
+        if (BmsFaultLog_IsBlank(BmsFaultLog_SlotOffset(u8Slot), FLT_REC_BYTES) == true)
+        {
+            return false;
+        }
+        u8Slot = BmsFaultLog_Next(u8Slot);
+    }
+
+    return false;
+}
+
 /*============================================================================*/
 /*                     ONE-TIME COPY OF OLD NVOCMP RECORDS                     */
 /*============================================================================*/

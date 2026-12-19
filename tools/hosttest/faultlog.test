@@ -400,5 +400,29 @@ int main(void)
     s = sum();
     assert(s.lastSeq == 32 && s.stored == 32 && s.status == 0);
     checkOrder(32);
+
+    /* Page wrap / erase detection: connected BLE defers erase-requiring commits cleanly in RAM
+     * and completes them once disconnected. */
+    {
+        unsigned prevErases;
+        uint32_t nowS = 100u;
+        memset(flash, 0xFF, sizeof(flash));
+        memset(appPresent, 0, sizeof(appPresent));
+        memset(snvPresent, 0, sizeof(snvPresent));
+        BmsFaultLog_Init(0u);
+        assert(!BmsFaultLog_NeedsErase());
+        for (i = 0u; i < DEPTH; i++) {
+            nowS += 700u;
+            BmsFaultLog_Step(1u << (i % 16u), &r, E0 + nowS, nowS, 0u, true);
+            assert(sum().state == BMS_FAULT_LOG_IDLE);
+        }
+        assert(BmsFaultLog_NeedsErase());
+        prevErases = erases;
+        nowS += 700u;
+        BmsFaultLog_Step(1u << 2, &r2, E0 + nowS, nowS, 0x04u, !BmsFaultLog_NeedsErase());
+        assert(erases == prevErases && sum().state == BMS_FAULT_LOG_WAIT_SLOT);
+        BmsFaultLog_Step(0u, NULL, E0 + nowS + 1u, nowS + 1u, 0x04u, true);
+        assert(erases == prevErases + 1u && sum().state == BMS_FAULT_LOG_IDLE);
+    }
     return 0;
 }

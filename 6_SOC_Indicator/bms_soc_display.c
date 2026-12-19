@@ -388,9 +388,10 @@ void BmsSocDisplay_Service(bool connected)
     }
 
     /* Power off display once Storage, warning rail, and 10 s manual/find windows end,
-     * OR if REG2 unexpectedly dropped out. */
+     * OR if REG2 unexpectedly dropped out (ignore transient LIVE_UNKNOWN during transitions). */
     if ((!inStorage && !warnRail && !socd_hasManualWindow) ||
-        (socd_state != SOCD_WAIT_POWER && rail != BMS_AFE_REG2_LIVE_ON))
+        ((socd_state != SOCD_WAIT_POWER) && (rail != BMS_AFE_REG2_LIVE_ON) &&
+         (rail != BMS_AFE_REG2_LIVE_UNKNOWN)))
     {
         BmsSocDisplay_RequestPower(false, nowMs);
         return;

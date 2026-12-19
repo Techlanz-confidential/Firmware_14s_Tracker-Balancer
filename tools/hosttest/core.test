@@ -734,5 +734,18 @@ int main(void)
         nowUs += 200000; cycle();
         assert(BmsCore_WarningMask() == 0u);
     }
+
+    /* Active-low SW1 polarity check: released is HIGH (1), sub-30 ms LOW glitch is rejected. */
+    {
+        uint32_t basePresses = BmsCore_ButtonPresses(NULL);
+        buttonLevel = 1u;
+        runTo(nowUs + 40000u);
+        assert(BmsCore_ButtonSeconds() == 0u);
+        buttonLevel = 0u;
+        runTo(nowUs + 20000u);
+        buttonLevel = 1u;
+        runTo(nowUs + 40000u);
+        assert(BmsCore_ButtonPresses(NULL) == basePresses && BmsCore_ButtonSeconds() == 0u);
+    }
     return 0;
 }

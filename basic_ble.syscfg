@@ -287,6 +287,7 @@ bmsI2C1.i2c.sclPin.$assign = "DIO25_A6";
 const bmsGpio = scripting.addModule("/ti/drivers/GPIO");
 const bmsSwitch = bmsGpio.addInstance();
 bmsSwitch.$name = "CONFIG_GPIO_PUSH_IN";
+bmsSwitch.mode = "Input";
 bmsSwitch.pull = "Pull Up";
 bmsSwitch.interruptTrigger = "Falling Edge"; /* wakes the BMS SWI from low power */
 bmsSwitch.gpioPin.$assign = "DIO2_A3";

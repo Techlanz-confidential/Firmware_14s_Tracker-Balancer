@@ -212,5 +212,25 @@ int main(void)
         lowPowerMode = false;
         warnMask = 0u;
     }
+
+    /* Transient LIVE_UNKNOWN while AFE runs ST_REG2/ST_CONFIG must not abort an active display window. */
+    {
+        uint32_t prevOff = offRequests;
+        t += 200u;
+        pressMs = t;
+        presses++;
+        service(false, t);
+        rail = BMS_AFE_REG2_LIVE_ON;
+        service(false, ++t);
+        service(false, t += BMS_SOCD_BOOT_MS);
+        assert(port.open);
+        rail = BMS_AFE_REG2_LIVE_UNKNOWN;
+        service(false, t += 200u);
+        assert(port.open && offRequests == prevOff);
+        rail = BMS_AFE_REG2_LIVE_ON;
+        service(false, t += BMS_SOCD_LIVE_MS);
+        assert(!port.open && offRequests == prevOff + 1u);
+        rail = BMS_AFE_REG2_LIVE_OFF;
+    }
     return 0;
 }

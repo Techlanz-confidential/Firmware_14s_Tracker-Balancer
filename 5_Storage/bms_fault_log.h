@@ -202,6 +202,11 @@ void BmsFaultLog_Release(void);
  */
 void BmsFaultLog_GetSummary(BmsFaultLog_Summary *pstOut);
 
+/**
+ * @brief Return true if committing the next fault record requires erasing a flash sector.
+ */
+bool BmsFaultLog_NeedsErase(void);
+
 #ifdef __cplusplus
 }
 #endif
