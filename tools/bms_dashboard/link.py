@@ -236,11 +236,11 @@ class BmsLink:
             status = None
             if cmd[0] == p.CMD_CFG_READ:
                 status = p.config_status(ack)
-                if (status.version, status.size) not in ((1, 152), (2, 152), (3, 156)) or status.parts != count:
+                if (status.version, status.size) not in ((1, 152), (2, 152), (3, 156), (4, 156), (5, 172)) or status.parts < 10:
                     raise CommandError("Unsupported configuration record format")
             parts = {}
             seq = None
-            target = count
+            target = status.parts if status is not None else count
             deadline = self._loop.time() + 12
             while len(parts) < target:
                 raw = await asyncio.wait_for(pages.get(), deadline - self._loop.time())

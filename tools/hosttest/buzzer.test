@@ -1,0 +1,49 @@
+/* Slow warning buzzer cadence (6_SOC_Indicator/bms_buzzer.c). */
+#include <assert.h>
+#include <stdio.h>
+#include "6_SOC_Indicator/bms_buzzer.h"
+#include "ti/drivers/GPIO.h"
+#include "ti_drivers_config.h"
+
+static unsigned pinLevel, writeCount;
+
+void GPIO_write(unsigned index, unsigned value)
+{
+    assert(index == CONFIG_GPIO_BUZZER);
+    pinLevel = value;
+    writeCount++;
+}
+
+int main(void)
+{
+    uint32_t t = 5000u;
+
+    /* Idle or rail off keeps DIO low. */
+    BmsBuzzer_Service(false, false, t);
+    assert(pinLevel == 0u);
+    BmsBuzzer_Service(true, false, t += 200u);
+    assert(pinLevel == 0u);
+
+    /* Warning + rail ON emits a slow 200 ms chirp every 2000 ms. */
+    BmsBuzzer_Service(true, true, t);
+    assert(pinLevel == 1u);
+    BmsBuzzer_Service(true, true, t + 200u);
+    assert(pinLevel == 0u);
+    BmsBuzzer_Service(true, true, t + 1800u);
+    assert(pinLevel == 0u);
+    BmsBuzzer_Service(true, true, t + 2000u);
+    assert(pinLevel == 1u);
+    BmsBuzzer_Service(true, true, t + 2200u);
+    assert(pinLevel == 0u);
+
+    /* Clearing mid-chirp immediately silences DIO. */
+    BmsBuzzer_Service(true, true, t + 4000u);
+    assert(pinLevel == 1u);
+    BmsBuzzer_Service(false, true, t + 4100u);
+    assert(pinLevel == 0u);
+    BmsBuzzer_Stop();
+    assert(pinLevel == 0u && writeCount > 0u);
+
+    printf("Slow warning buzzer cadence tests passed\n");
+    return 0;
+}

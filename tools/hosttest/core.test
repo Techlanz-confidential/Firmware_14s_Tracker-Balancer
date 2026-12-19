@@ -667,5 +667,72 @@ int main(void)
         }
         BmsCore_SetNtcConfig(NULL, 0u, BMS_AFE_NTC_ALL_MASK);
     }
+
+    /* Early warnings (COV, CUV, OT, UT, POV, PUV): thresholds, hysteresis, debounce delays, and open-wire guards. */
+    {
+        static const uint8_t ch[14] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15};
+        memset(&reading, 0, sizeof(reading));
+        reading.cellMap = 0xCFFFu;
+        for (unsigned c = 0; c < 14u; c++) reading.channelMv[ch[c]] = 3800;
+        reading.stackMv = 53200u;
+        reading.ntcMeasured = true;
+        for (unsigned n = 0; n < 6u; n++) reading.ntcDc[n] = 250;
+        BmsCore_SetWarnLimits(4360u, 3000u, 550, 50, 6104u, 4200u, 0u, 0u);
+        cycle();
+        assert(BmsCore_WarningMask() == 0u);
+
+        reading.channelMv[14] = 4360; cycle();
+        assert(BmsCore_WarningMask() == BMS_CORE_WARN_COV);
+        reading.channelMv[14] = 4355; cycle();
+        assert(BmsCore_WarningMask() == BMS_CORE_WARN_COV);
+        reading.channelMv[14] = 4350; cycle();
+        assert(BmsCore_WarningMask() == 0u);
+
+        reading.channelMv[1] = 3000; cycle();
+        assert(BmsCore_WarningMask() == BMS_CORE_WARN_CUV);
+        reading.channelMv[1] = 3005; cycle();
+        assert(BmsCore_WarningMask() == BMS_CORE_WARN_CUV);
+        reading.channelMv[1] = 3010; cycle();
+        assert(BmsCore_WarningMask() == 0u);
+
+        reading.ntcDc[0] = 550; reading.ntcDc[1] = 50; cycle();
+        assert(BmsCore_WarningMask() == (BMS_CORE_WARN_OT | BMS_CORE_WARN_UT));
+        reading.ntcDc[0] = 540; reading.ntcDc[1] = 60; cycle();
+        assert(BmsCore_WarningMask() == 0u);
+
+        reading.stackMv = 61040u; cycle();
+        assert(BmsCore_WarningMask() == BMS_CORE_WARN_POV);
+        reading.stackMv = 60940u; cycle();
+        assert(BmsCore_WarningMask() == 0u);
+
+        reading.stackMv = 42000u; cycle();
+        assert(BmsCore_WarningMask() == BMS_CORE_WARN_PUV);
+        reading.stackMv = 42100u; cycle();
+        assert(BmsCore_WarningMask() == 0u);
+
+        reading.safety[1] = 0x0Cu;
+        reading.channelMv[0] = 100;
+        reading.ntcDc[2] = BMS_AFE_NTC_OPEN_DC;
+        cycle();
+        assert(BmsCore_WarningMask() == 0u);
+
+        reading.safety[1] = 0u;
+        reading.channelMv[0] = 3800;
+        reading.ntcDc[2] = 250;
+        BmsCore_SetWarnLimits(4360u, 3000u, 550, 50, 6104u, 4200u, 1000u, 2000u);
+        cycle();
+        reading.channelMv[14] = 4360; cycle();
+        assert(BmsCore_WarningMask() == 0u);
+        nowUs += 900000; cycle();
+        assert(BmsCore_WarningMask() == 0u);
+        nowUs += 200000; cycle();
+        assert(BmsCore_WarningMask() == BMS_CORE_WARN_COV);
+        reading.channelMv[14] = 4350; cycle();
+        assert(BmsCore_WarningMask() == BMS_CORE_WARN_COV);
+        nowUs += 1900000; cycle();
+        assert(BmsCore_WarningMask() == BMS_CORE_WARN_COV);
+        nowUs += 200000; cycle();
+        assert(BmsCore_WarningMask() == 0u);
+    }
     return 0;
 }

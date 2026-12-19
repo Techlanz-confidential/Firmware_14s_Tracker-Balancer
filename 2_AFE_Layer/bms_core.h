@@ -168,6 +168,14 @@ bool BmsCore_ChargeHigh(void);
 #define BMS_CORE_FAULT_PACK_OV (1u << 4) /**< Pack overvoltage active / edge.         */
 #define BMS_CORE_FAULT_PACK_UV (1u << 5) /**< Pack undervoltage active / edge.        */
 
+/** Early warning bitmap bits (BmsCore_WarningMask(), 0xB3[15] and 0xAF[17]). */
+#define BMS_CORE_WARN_COV (1u << 0) /**< Cell overvoltage warning active.  */
+#define BMS_CORE_WARN_CUV (1u << 1) /**< Cell undervoltage warning active. */
+#define BMS_CORE_WARN_OT  (1u << 2) /**< Overtemperature warning active.   */
+#define BMS_CORE_WARN_UT  (1u << 3) /**< Undertemperature warning active.  */
+#define BMS_CORE_WARN_POV (1u << 4) /**< Pack overvoltage warning active.  */
+#define BMS_CORE_WARN_PUV (1u << 5) /**< Pack undervoltage warning active. */
+
 /** DIO23 state and the six thermistors, bit n = ntcDc[n] (TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG). */
 typedef struct
 {
@@ -209,6 +217,18 @@ void BmsCore_SetTempDelay(uint16_t u16DelayMs);
  * @param[in] pstThresholds  Validated threshold snapshot (packOv/packUv trip, clear, delay).
  */
 void BmsCore_SetPackLimits(const BmsThresholds *pstThresholds);
+
+/**
+ * @brief Configure early-warning limits and debounce timers (config v5).
+ */
+void BmsCore_SetWarnLimits(uint16_t u16CovWarnMv, uint16_t u16CuvWarnMv, int16_t s16OtWarnDc, int16_t s16UtWarnDc,
+                           uint16_t u16PovWarn10mV, uint16_t u16PuvWarn10mV, uint16_t u16DetectMs,
+                           uint16_t u16RecoveryMs);
+
+/**
+ * @brief Return active warning bitmask (BMS_CORE_WARN_* bits 0..5).
+ */
+uint8_t BmsCore_WarningMask(void);
 
 /**
  * @brief Consume and clear rising Pack OV/UV fault bits for flash fault logging (0x10/0x20).

@@ -338,9 +338,11 @@ void BmsSocDisplay_Service(bool connected)
     }
 
     /* Keep SOC indicator communication (and REG2) continuously ON while in Storage mode
-     * so live cell/SOC drain status remains visible; ONLY in Storage. */
+     * so live cell/SOC drain status remains visible; ONLY in Storage. Also keep REG2 powered
+     * while an awake warning is active so the buzzer has +3.3V_LOAD on 14S. */
     bool inStorage = BmsCore_GetReading(&socd_buffer.reading) &&
                      (socd_buffer.reading.storageActive == true);
+    bool warnRail  = (BmsCore_WarningMask() != 0u) && (BmsCore_LowPower() == false);
     if (inStorage)
     {
         if (socd_state == SOCD_OFF)
@@ -353,6 +355,10 @@ void BmsSocDisplay_Service(bool connected)
             socd_show = true;
             socd_dirty = true;
         }
+    }
+    else if (warnRail && (socd_state == SOCD_OFF))
+    {
+        SocD_StartPower(false, nowMs);
     }
 
     BmsAfe_Reg2Live rail = BmsAfe_Reg2State();
@@ -381,9 +387,9 @@ void BmsSocDisplay_Service(bool connected)
         socd_hasManualWindow = false;
     }
 
-    /* Power off display once both Storage mode and the 10 s manual/find window end,
+    /* Power off display once Storage, warning rail, and 10 s manual/find windows end,
      * OR if REG2 unexpectedly dropped out. */
-    if ((!inStorage && !socd_hasManualWindow) ||
+    if ((!inStorage && !warnRail && !socd_hasManualWindow) ||
         (socd_state != SOCD_WAIT_POWER && rail != BMS_AFE_REG2_LIVE_ON))
     {
         BmsSocDisplay_RequestPower(false, nowMs);

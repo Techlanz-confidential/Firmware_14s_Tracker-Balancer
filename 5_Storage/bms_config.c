@@ -38,16 +38,28 @@
 #define CFG_NTC_R25_MIN          (1000u)
 #define CFG_NTC_R25_MAX          (50000u)
 #define CFG_NTC_OFFSET_C         (20)
+#define CFG_COV_WARN_MIN_MV      (1u)
+#define CFG_COV_WARN_MAX_MV      (5500u)
+#define CFG_CUV_WARN_MIN_MV      (1u)
+#define CFG_CUV_WARN_MAX_MV      (4400u)
+#define CFG_TEMP_WARN_MIN_DC     (-400)
+#define CFG_TEMP_WARN_MAX_DC     (1200)
+#define CFG_POV_WARN_MIN_10MV    (1u)
+#define CFG_POV_WARN_MAX_10MV    (7200u)
+#define CFG_PUV_WARN_MIN_10MV    (1u)
+#define CFG_PUV_WARN_MAX_10MV    (6500u)
+#define CFG_WARN_DELAY_MAX_MS    (60000u)
 
 /* NV: two alternating slots. */
 #define CFG_SLOT_FIRST (BMS_NV_CONFIG_A)
 #define CFG_SLOTS      (2u)
 
-_Static_assert(sizeof(BmsConfig) == 156u, "config record is 156 bytes on the wire");
+_Static_assert(sizeof(BmsConfig) == 172u, "config record is 172 bytes on the wire");
 _Static_assert(offsetof(BmsConfig, cellOffsetMv) == 36u, "config layout");
 _Static_assert(offsetof(BmsConfig, ntcOffsetC) == 82u, "config layout");
 _Static_assert(offsetof(BmsConfig, chemistry) == 90u, "config layout");
 _Static_assert(offsetof(BmsConfig, password) == 136u, "config layout");
+_Static_assert(offsetof(BmsConfig, covWarnMv) == 154u, "config layout");
 _Static_assert((BMS_NV_CONFIG_B - BMS_NV_CONFIG_A + 1) == CFG_SLOTS, "config NV slots");
 
 /*============================================================================*/
@@ -79,15 +91,15 @@ typedef struct
     int32_t max;    /* largest allowed element value                     */
 } Cfg_FieldInfo;
 
-/* NV: 8-byte header + 156-byte record + 2 reserved + 2 CRC = 168 bytes. */
+/* NV: 8-byte header + 172-byte record + 2 reserved + 2 CRC = 184 bytes. */
 typedef struct
 {
-    uint16_t version;  /* BMS_CFG_VERSION: older V1/V2 records migrate     */
-    uint16_t length;   /* sizeof(BmsConfig) for V3                         */
+    uint16_t version;  /* BMS_CFG_VERSION: older V1..V4 records migrate    */
+    uint16_t length;   /* sizeof(BmsConfig) for V5                         */
     uint32_t sequence; /* generation: the higher valid slot is the newest  */
     BmsConfig values;  /* the record                                       */
     uint16_t reserved; /* zero; keeps the CRC 4-byte aligned               */
-    uint16_t crc;      /* CRC16 over the 166 bytes before it               */
+    uint16_t crc;      /* CRC16 over the 182 bytes before it               */
 } Cfg_Slot;
 
 typedef struct
@@ -100,8 +112,19 @@ typedef struct
     uint16_t crc;
 } Cfg_SlotV2;
 
+typedef struct
+{
+    uint16_t version;
+    uint16_t length;
+    uint32_t sequence;
+    uint8_t values[156];
+    uint16_t reserved;
+    uint16_t crc;
+} Cfg_SlotV3;
+
 _Static_assert(sizeof(Cfg_SlotV2) == 164u && offsetof(Cfg_SlotV2, crc) == 162u, "config v2 slot layout");
-_Static_assert(sizeof(Cfg_Slot) == 168u && offsetof(Cfg_Slot, crc) == 166u, "config slot layout");
+_Static_assert(sizeof(Cfg_SlotV3) == 168u && offsetof(Cfg_SlotV3, crc) == 166u, "config v3 slot layout");
+_Static_assert(sizeof(Cfg_Slot) == 184u && offsetof(Cfg_Slot, crc) == 182u, "config slot layout");
 
 /* Field table row from a BmsConfig member name. */
 #define F(member, kind, count, flags, lo, hi)                                                                          \
@@ -145,6 +168,14 @@ static const Cfg_FieldInfo cfg_fields[BMS_CFG_FIELD_COUNT] = {
     F(passiveStopMv, CFG_U8, 1u, 0u, 1, 255),
     F(protRecoveryMs, CFG_U16, 1u, 0u, 0, 65000),
     F(otDelayMs, CFG_U16, 1u, 0u, 0, 65000),
+    F(covWarnMv, CFG_U16, 1u, 0u, CFG_COV_WARN_MIN_MV, CFG_COV_WARN_MAX_MV),
+    F(cuvWarnMv, CFG_U16, 1u, 0u, CFG_CUV_WARN_MIN_MV, CFG_CUV_WARN_MAX_MV),
+    F(otWarnDc, CFG_I16, 1u, 0u, CFG_TEMP_WARN_MIN_DC, CFG_TEMP_WARN_MAX_DC),
+    F(utWarnDc, CFG_I16, 1u, 0u, CFG_TEMP_WARN_MIN_DC, CFG_TEMP_WARN_MAX_DC),
+    F(povWarn10mV, CFG_U16, 1u, 0u, CFG_POV_WARN_MIN_10MV, CFG_POV_WARN_MAX_10MV),
+    F(puvWarn10mV, CFG_U16, 1u, 0u, CFG_PUV_WARN_MIN_10MV, CFG_PUV_WARN_MAX_10MV),
+    F(warnDetectMs, CFG_U16, 1u, 0u, 0, CFG_WARN_DELAY_MAX_MS),
+    F(warnRecoveryMs, CFG_U16, 1u, 0u, 0, CFG_WARN_DELAY_MAX_MS),
 };
 
 /*============================================================================*/
@@ -311,6 +342,21 @@ static void Cfg_ProtTimingDefaults(BmsConfig *c)
 }
 
 /**
+ * @brief Populate default 14S warning thresholds and debounce timers.
+ */
+static void Cfg_WarnDefaults(BmsConfig *c)
+{
+    c->covWarnMv      = 4360u; /* 4.36 V (between 4.35 V clear and 4.40 V trip) */
+    c->cuvWarnMv      = 3000u; /* 3.00 V                                        */
+    c->otWarnDc       = 550;   /* 55.0 degC                                     */
+    c->utWarnDc       = 50;    /*  5.0 degC                                     */
+    c->povWarn10mV    = 6104u; /* 61.04 V (14S x 4.36 V)                        */
+    c->puvWarn10mV    = 4200u; /* 42.00 V (14S x 3.00 V)                        */
+    c->warnDetectMs   = 2000u; /* 2.0 s warning detection debounce              */
+    c->warnRecoveryMs = 2000u; /* 2.0 s warning recovery debounce               */
+}
+
+/**
  * @brief Fill caller BmsConfig with proven factory-default pack parameters.
  *
  * @param[out] out  Caller config structure (cfg_live on blank store or test caller).
@@ -330,6 +376,7 @@ void BmsConfig_Defaults(BmsConfig *out)
     out->maxDischargeCurrentMa = 110000u;
     Cfg_BalanceDefaults(out);
     Cfg_ProtTimingDefaults(out);
+    Cfg_WarnDefaults(out);
     out->balStartMv = 50u; /* spread-based levelling is disabled */
     out->balStopMv = 20u;
    
@@ -401,10 +448,11 @@ bool BmsConfig_Valid(const BmsConfig *c, const BmsThresholds *t)
         }
     }
 
-    /* Cross-field rules of the old firmware. */
+    /* Cross-field rules of the old firmware, plus warning band ordering. */
     if ((strncmp(c->deviceName, BMS_CFG_NAME_PREFIX, sizeof(BMS_CFG_NAME_PREFIX) - 1u) != 0) ||
         (c->balStopMv >= c->balStartMv) || c->activeStartMv <= c->activeStopMv ||
-        c->activeStopMv <= c->passiveStopMv)
+        c->activeStopMv <= c->passiveStopMv || (c->cuvWarnMv >= c->covWarnMv) ||
+        (c->utWarnDc >= c->otWarnDc) || (c->puvWarn10mV >= c->povWarn10mV))
     {
         return false;
     }
@@ -464,7 +512,7 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
         return false;
     }
 
-    /* Migrate V1/V2 152-byte NV records cleanly inside the unchanged 164-byte Cfg_Slot. */
+    /* Migrate V1/V2 (152 B) and V3/V4 (156 B) NV records cleanly inside Cfg_Slot. */
     if (slot->version == 1u)
     {
         BmsConfig *v = &slot->values;
@@ -476,6 +524,8 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
         Cfg_BalanceDefaults(v); /* Convert the validated V1 copy in RAM. */
         Cfg_ProtTimingDefaults(v);
         Cfg_ShuntDefaults(v);
+        Cfg_WarnDefaults(v);
+        (void)memset(v->reserved, 0, sizeof(v->reserved));
     }
     else if (slot->version == 2u)
     {
@@ -486,11 +536,23 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
         }
         Cfg_ProtTimingDefaults(v);
         Cfg_ShuntDefaults(v);
+        Cfg_WarnDefaults(v);
+        (void)memset(v->reserved, 0, sizeof(v->reserved));
     }
-    else if ((slot->version == 3u) && (slot->length == sizeof(BmsConfig)))
+    else if (((slot->version == 3u) || (slot->version == 4u)) && (slot->length == 156u))
     {
-        /* V1..V3 shunt fields were read-only and unused (AFE ran on BMS_AFE_SHUNT_UOHM): start uncalibrated. */
-        Cfg_ShuntDefaults(&slot->values);
+        BmsConfig *v = &slot->values;
+        if (v->covWarnMv != 0u) /* v3/v4 reserved[2] occupied covWarnMv slot as 0 */
+        {
+            return false;
+        }
+        if (slot->version == 3u)
+        {
+            /* V1..V3 shunt fields were read-only and unused (AFE ran on BMS_AFE_SHUNT_UOHM): start uncalibrated. */
+            Cfg_ShuntDefaults(v);
+        }
+        Cfg_WarnDefaults(v);
+        (void)memset(v->reserved, 0, sizeof(v->reserved));
     }
     else if ((slot->version != BMS_CFG_VERSION) || (slot->length != sizeof(BmsConfig)))
     {
@@ -514,6 +576,73 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
 }
 
 /**
+ * @brief Read one NV slot, migrating valid V1/V2 (164 B) or V3/V4 (168 B) images into V5 Cfg_Slot.
+ */
+static int Cfg_ReadMigrated(uint8_t slotIndex, Cfg_Slot *scratch)
+{
+    osalSnvId_t id = (osalSnvId_t)(CFG_SLOT_FIRST + slotIndex);
+    int         rc = (int)osal_snv_read(id, (osalSnvLen_t)sizeof(*scratch), scratch);
+
+    if (rc == NVINTF_NOTFOUND)
+    {
+        return rc;
+    }
+
+    if (rc != SUCCESS)
+    {
+        Cfg_SlotV3 v3;
+        Cfg_SlotV2 v2;
+
+        if ((osal_snv_read(id, (osalSnvLen_t)sizeof(v3), &v3) == SUCCESS) &&
+            ((v3.version == 3u) || (v3.version == 4u)) && (v3.length == 156u) &&
+            (v3.crc == BmsCrc16(&v3, offsetof(Cfg_SlotV3, crc))))
+        {
+            (void)memset(scratch, 0, sizeof(*scratch));
+            (void)memcpy(scratch, &v3, 8u + 156u);
+            scratch->crc = Cfg_SlotCrc(scratch);
+            return SUCCESS;
+        }
+
+        if ((osal_snv_read(id, (osalSnvLen_t)sizeof(v2), &v2) == SUCCESS) &&
+            ((v2.version == 1u) || (v2.version == 2u)) && (v2.length == 152u) &&
+            (v2.crc == BmsCrc16(&v2, offsetof(Cfg_SlotV2, crc))))
+        {
+            (void)memset(scratch, 0, sizeof(*scratch));
+            (void)memcpy(scratch, &v2, 8u + 152u);
+            scratch->crc = Cfg_SlotCrc(scratch);
+            return SUCCESS;
+        }
+
+        return rc;
+    }
+
+    if (((scratch->version == 3u) || (scratch->version == 4u)) && (scratch->length == 156u))
+    {
+        Cfg_SlotV3 v3;
+        (void)memcpy(&v3, scratch, sizeof(v3));
+        if (v3.crc == BmsCrc16(&v3, offsetof(Cfg_SlotV3, crc)))
+        {
+            (void)memset(scratch, 0, sizeof(*scratch));
+            (void)memcpy(scratch, &v3, 8u + 156u);
+            scratch->crc = Cfg_SlotCrc(scratch);
+        }
+    }
+    else if (((scratch->version == 1u) || (scratch->version == 2u)) && (scratch->length == 152u))
+    {
+        Cfg_SlotV2 v2;
+        (void)memcpy(&v2, scratch, sizeof(v2));
+        if (v2.crc == BmsCrc16(&v2, offsetof(Cfg_SlotV2, crc)))
+        {
+            (void)memset(scratch, 0, sizeof(*scratch));
+            (void)memcpy(scratch, &v2, 8u + 152u);
+            scratch->crc = Cfg_SlotCrc(scratch);
+        }
+    }
+
+    return SUCCESS;
+}
+
+/**
  * @brief Read both alternating config NV slots (A/B) and pick newest valid copy + next write slot.
  */
 static void Cfg_Select(Cfg_Selection *sel, Cfg_Slot *scratch)
@@ -525,37 +654,11 @@ static void Cfg_Select(Cfg_Selection *sel, Cfg_Slot *scratch)
 
     for (i = 0u; i < CFG_SLOTS; i++)
     {
-        rc = (int)osal_snv_read((osalSnvId_t)(CFG_SLOT_FIRST + i), (osalSnvLen_t)sizeof(*scratch), scratch);
+        rc = Cfg_ReadMigrated(i, scratch);
 
         if (rc == NVINTF_NOTFOUND) /* never written */
         {
             continue;
-        }
-
-        if ((rc != SUCCESS) && (rc != NVINTF_NOTFOUND)) /* Check legacy 164-byte V1/V2 slot if shorter. */
-        {
-            Cfg_SlotV2 v2;
-            int rc2 = (int)osal_snv_read((osalSnvId_t)(CFG_SLOT_FIRST + i), (osalSnvLen_t)sizeof(v2), &v2);
-            if ((rc2 == SUCCESS) && ((v2.version == 1u) || (v2.version == 2u)) && (v2.length == 152u) &&
-                (v2.crc == BmsCrc16(&v2, offsetof(Cfg_SlotV2, crc))))
-            {
-                (void)memset(scratch, 0, sizeof(*scratch));
-                (void)memcpy(scratch, &v2, 8u + 152u);
-                scratch->crc = Cfg_SlotCrc(scratch);
-                rc = SUCCESS;
-            }
-        }
-        else if ((rc == SUCCESS) && ((scratch->version == 1u) || (scratch->version == 2u)) &&
-                 (scratch->length == 152u))
-        {
-            Cfg_SlotV2 v2;
-            (void)memcpy(&v2, scratch, sizeof(v2));
-            if (v2.crc == BmsCrc16(&v2, offsetof(Cfg_SlotV2, crc)))
-            {
-                (void)memset(scratch, 0, sizeof(*scratch));
-                (void)memcpy(scratch, &v2, 8u + 152u);
-                scratch->crc = Cfg_SlotCrc(scratch);
-            }
         }
 
         if (rc != SUCCESS) /* NV error: the save refuses to overwrite anything */
@@ -653,9 +756,7 @@ BmsThresholds_Source BmsConfig_Load(void)
     cfg_result = BMS_CFG_R_NONE;
     Cfg_Select(&sel, &scratch);
 
-    if ((sel.found == true) &&
-        (osal_snv_read((osalSnvId_t)(CFG_SLOT_FIRST + sel.newest), (osalSnvLen_t)sizeof(scratch), &scratch) ==
-         SUCCESS) &&
+    if ((sel.found == true) && (Cfg_ReadMigrated(sel.newest, &scratch) == SUCCESS) &&
         (Cfg_SlotOk(&scratch) == true)) /* re-read the newest slot and apply it */
     {
         cfg_live = scratch.values;

@@ -62,7 +62,7 @@ extern "C"
 #define BMS_CFG_REQUIRE_SW1_CONFIRM (1) /* 0: chart confirms in Standby itself; 1: needs a 3 s SW1 hold */
 #endif
 
-#define BMS_CFG_VERSION        (4u) /* v4: shunt calibration live (v1..v3 shunt reset) */
+#define BMS_CFG_VERSION        (5u) /* v5: BMS warning thresholds & debounce timers */
 #define BMS_CFG_CELLS          (14u)
 #define BMS_CFG_NTCS           (6u)
 #define BMS_CFG_CHEMISTRY_LEN  (11u) /* buffers include the terminator */
@@ -121,6 +121,14 @@ typedef struct
     uint8_t passiveStopMv;
     uint16_t protRecoveryMs; /* v3: BQ76952 0x92AF Protections:Recovery:Time (ms). */
     uint16_t otDelayMs;      /* v3: BQ76952 0x929B Protections:OTC:Delay (ms).      */
+    uint16_t covWarnMv;      /* v5: Cell overvoltage warning threshold (mV).          */
+    uint16_t cuvWarnMv;      /* v5: Cell undervoltage warning threshold (mV).         */
+    int16_t  otWarnDc;       /* v5: Overtemperature warning threshold (0.1 degC).     */
+    int16_t  utWarnDc;       /* v5: Undertemperature warning threshold (0.1 degC).    */
+    uint16_t povWarn10mV;    /* v5: Pack overvoltage warning threshold (10 mV).       */
+    uint16_t puvWarn10mV;    /* v5: Pack undervoltage warning threshold (10 mV).      */
+    uint16_t warnDetectMs;   /* v5: BMS warning detection debounce time (ms).         */
+    uint16_t warnRecoveryMs; /* v5: BMS warning recovery debounce time (ms).          */
     uint8_t reserved[2];     /**< Zero.                                           */
 } BmsConfig;
 
@@ -157,6 +165,14 @@ typedef enum
     BMS_CFG_F_PASSIVE_STOP,
     BMS_CFG_F_PROT_RECOVERY,
     BMS_CFG_F_OT_DELAY,
+    BMS_CFG_F_COV_WARN,
+    BMS_CFG_F_CUV_WARN,
+    BMS_CFG_F_OT_WARN,
+    BMS_CFG_F_UT_WARN,
+    BMS_CFG_F_POV_WARN,
+    BMS_CFG_F_PUV_WARN,
+    BMS_CFG_F_WARN_DETECT,
+    BMS_CFG_F_WARN_RECOVERY,
     BMS_CFG_FIELD_COUNT
 } BmsConfig_Field;
 
