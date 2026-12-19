@@ -1792,8 +1792,7 @@ static bool Afe_Reg2Op(uint8_t index, Afe_Op *op)
     {
         config = afe_work.reg12Config;
 
-        /* Allow either 3.3 V REG1 or REG1 off (external 3.3 V buck on 14S PCBs),
-         * keeping the provisioned REG1 nibble intact. */
+        /* Allow 3.3 V REG1 or unprovisioned 0x00, but ALWAYS command REG1 ON at 3.3 V (never 0). */
         if (((config & AFE_REG1_MASK) != AFE_REG1_ON_3V3) && ((config & AFE_REG1_MASK) != 0u))
         {
             afe_work.reg2Outcome = (uint8_t)BMS_AFE_REG2_REG1_UNEXPECTED;
@@ -1809,7 +1808,7 @@ static bool Afe_Reg2Op(uint8_t index, Afe_Op *op)
             return false;
         }
 
-        value = (uint8_t)((config & AFE_REG1_MASK) | AFE_REG2V_3V3); /* keep REG1 nibble, REG2 voltage 3.3 V */
+        value = (uint8_t)(AFE_REG1_ON_3V3 | AFE_REG2V_3V3); /* REG1 always 3.3 V ON, REG2 voltage 3.3 V */
 
         if (afe_reg2On == true) /* turn REG2 on */
         {
