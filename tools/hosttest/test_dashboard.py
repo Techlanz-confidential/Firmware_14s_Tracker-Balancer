@@ -118,6 +118,7 @@ def test_layouts_match_firmware():
     assert cfg["covWarnMv"] == 4360 and cfg["cuvWarnMv"] == 3000
     assert cfg["otWarnDc"] == 550 and cfg["utWarnDc"] == 50
     assert cfg["povWarn10mV"] == 6104 and cfg["puvWarn10mV"] == 4200
+    assert cfg["warnDetectMs"] == 2000 and cfg["warnRecoveryMs"] == 2000
     assert p.config_record(cfg_bytes[:152])["passiveStopMv"] == cfg["passiveStopMv"]
     assert p.config_record(cfg_bytes[:156])["otDelayMs"] == 10000
     # Full snapshot (firmware 0.6.32+): written once the clock was set, stamped when the fault rose.

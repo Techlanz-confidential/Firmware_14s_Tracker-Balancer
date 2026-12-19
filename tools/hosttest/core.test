@@ -728,7 +728,7 @@ int main(void)
         reading.stackMv = 53200u;
         reading.ntcMeasured = true;
         for (unsigned n = 0; n < 6u; n++) reading.ntcDc[n] = 250;
-        BmsCore_SetWarnLimits(4220u, 3000u, 550, 50, 6104u, 4200u);
+        BmsCore_SetWarnLimits(4220u, 3000u, 550, 50, 6104u, 4200u, 0u, 0u);
         cycle();
         assert(BmsCore_WarningMask() == 0u);
 
@@ -766,6 +766,25 @@ int main(void)
         reading.channelMv[0] = 100;
         reading.ntcDc[2] = BMS_AFE_NTC_OPEN_DC;
         cycle();
+        assert(BmsCore_WarningMask() == 0u);
+
+        /* Detection and recovery debounce delays hold off transient excursions and recovery bounces. */
+        reading.safety[1] = 0u;
+        reading.channelMv[0] = 3800;
+        reading.ntcDc[2] = 250;
+        BmsCore_SetWarnLimits(4220u, 3000u, 550, 50, 6104u, 4200u, 1000u, 2000u);
+        cycle();
+        reading.channelMv[14] = 4220; cycle(); /* t=0: starts 1 s detect timer */
+        assert(BmsCore_WarningMask() == 0u);
+        nowUs += 900000; cycle();
+        assert(BmsCore_WarningMask() == 0u);
+        nowUs += 200000; cycle();
+        assert(BmsCore_WarningMask() == BMS_CORE_WARN_COV);
+        reading.channelMv[14] = 4210; cycle(); /* starts 2 s recovery timer */
+        assert(BmsCore_WarningMask() == BMS_CORE_WARN_COV);
+        nowUs += 1900000; cycle();
+        assert(BmsCore_WarningMask() == BMS_CORE_WARN_COV);
+        nowUs += 200000; cycle();
         assert(BmsCore_WarningMask() == 0u);
     }
     return 0;

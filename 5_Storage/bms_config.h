@@ -49,7 +49,7 @@ extern "C"
 #define BMS_CFG_REQUIRE_SW1_CONFIRM (1) /* 0: chart confirms in Standby itself; 1: needs a 3 s SW1 hold */
 #endif
 
-#define BMS_CFG_VERSION        (4u)
+#define BMS_CFG_VERSION        (5u)
 #define BMS_CFG_CELLS          (14u)
 #define BMS_CFG_NTCS           (6u)
 #define BMS_CFG_CHEMISTRY_LEN  (11u) /* buffers include the terminator */
@@ -114,6 +114,8 @@ typedef struct
     int16_t  utWarnDc;       /* v4: Undertemperature warning threshold (0.1 degC).    */
     uint16_t povWarn10mV;    /* v4: Pack overvoltage warning threshold (10 mV).       */
     uint16_t puvWarn10mV;    /* v4: Pack undervoltage warning threshold (10 mV).      */
+    uint16_t warnDetectMs;   /* v5: BMS warning detection debounce time (ms).         */
+    uint16_t warnRecoveryMs; /* v5: BMS warning recovery debounce time (ms).          */
     uint8_t reserved[2];     /**< Zero.                                           */
 } BmsConfig;
 
@@ -156,6 +158,8 @@ typedef enum
     BMS_CFG_F_UT_WARN,
     BMS_CFG_F_POV_WARN,
     BMS_CFG_F_PUV_WARN,
+    BMS_CFG_F_WARN_DETECT,
+    BMS_CFG_F_WARN_RECOVERY,
     BMS_CFG_FIELD_COUNT
 } BmsConfig_Field;
 

@@ -185,12 +185,16 @@ static volatile uint32_t      BmsCore_u32PackFaultEdges;
 #define BMS_CORE_WARN_CELL_HYST_MV (10)
 #define BMS_CORE_WARN_TEMP_HYST_DC (10)
 #define BMS_CORE_WARN_PACK_HYST_MV (100u)
-static uint16_t               BmsCore_u16CovWarnMv   = 4360u;
-static uint16_t               BmsCore_u16CuvWarnMv   = 3000u;
-static int16_t                BmsCore_s16OtWarnDc    = 550;
-static int16_t                BmsCore_s16UtWarnDc    = 50;
-static uint32_t               BmsCore_u32PovWarnMv   = 61040u;
-static uint32_t               BmsCore_u32PuvWarnMv   = 42000u;
+#define BMS_CORE_WARN_COUNT        (6u)
+static uint16_t               BmsCore_u16CovWarnMv       = 4360u;
+static uint16_t               BmsCore_u16CuvWarnMv       = 3000u;
+static int16_t                BmsCore_s16OtWarnDc        = 550;
+static int16_t                BmsCore_s16UtWarnDc        = 50;
+static uint32_t               BmsCore_u32PovWarnMv       = 61040u;
+static uint32_t               BmsCore_u32PuvWarnMv       = 42000u;
+static uint32_t               BmsCore_u32WarnDetectTicks   = 2000u / BMS_CORE_TICK_MS;
+static uint32_t               BmsCore_u32WarnRecoveryTicks = 2000u / BMS_CORE_TICK_MS;
+static BmsCore_PackDebounce_t BmsCore_astWarnDebounce[BMS_CORE_WARN_COUNT];
 static volatile uint8_t       BmsCore_u8WarnMask;
 
 /* Runtime cell and pack voltage trims from BmsConfig (SWI reads, BLE task writes under IRQ lock). */
@@ -1292,12 +1296,21 @@ static void BmsCore_StepPackVolt(const BmsAfe_Reading *pstReading, uint32_t u32T
     }
 }
 
-/**
- * @brief Evaluate early-warning thresholds (COV, CUV, OT, UT, POV, PUV) with fixed hysteresis.
- */
-static void BmsCore_StepWarnings(const BmsAfe_Reading *pstReading, bool bOpenWire)
+static void BmsCore_StepWarnBit(uint8_t u8Idx, bool bWant, uint32_t u32Tick)
 {
-    uint8_t u8Warn = BmsCore_u8WarnMask;
+    BmsCore_PackDebounce_t *pstState = &BmsCore_astWarnDebounce[u8Idx];
+    uint32_t                u32Delay = pstState->bActive ? BmsCore_u32WarnRecoveryTicks : BmsCore_u32WarnDetectTicks;
+
+    BmsCore_StepPackDebounce(pstState, bWant, u32Delay, u32Tick);
+}
+
+/**
+ * @brief Evaluate early-warning thresholds (COV, CUV, OT, UT, POV, PUV) with detection & recovery debounce.
+ */
+static void BmsCore_StepWarnings(const BmsAfe_Reading *pstReading, uint32_t u32Tick, bool bOpenWire)
+{
+    uint8_t u8Warn = 0u;
+    uint8_t u8Idx;
 
     if ((bOpenWire == false) && (pstReading->cellMap != 0u))
     {
@@ -1326,30 +1339,13 @@ static void BmsCore_StepWarnings(const BmsAfe_Reading *pstReading, bool bOpenWir
         {
             int32_t s32CovClear = (int32_t)BmsCore_u16CovWarnMv - BMS_CORE_WARN_CELL_HYST_MV;
             int32_t s32CuvClear = (int32_t)BmsCore_u16CuvWarnMv + BMS_CORE_WARN_CELL_HYST_MV;
+            bool    bWantCov    = BmsCore_astWarnDebounce[0u].bActive ? ((int32_t)s16MaxMv > s32CovClear)
+                                                                      : ((uint16_t)s16MaxMv >= BmsCore_u16CovWarnMv);
+            bool    bWantCuv    = BmsCore_astWarnDebounce[1u].bActive ? ((int32_t)s16MinMv < s32CuvClear)
+                                                                      : ((uint16_t)s16MinMv <= BmsCore_u16CuvWarnMv);
 
-            if ((u8Warn & BMS_CORE_WARN_COV) != 0u)
-            {
-                if ((int32_t)s16MaxMv <= s32CovClear)
-                {
-                    u8Warn &= (uint8_t)~BMS_CORE_WARN_COV;
-                }
-            }
-            else if ((uint16_t)s16MaxMv >= BmsCore_u16CovWarnMv)
-            {
-                u8Warn |= BMS_CORE_WARN_COV;
-            }
-
-            if ((u8Warn & BMS_CORE_WARN_CUV) != 0u)
-            {
-                if ((int32_t)s16MinMv >= s32CuvClear)
-                {
-                    u8Warn &= (uint8_t)~BMS_CORE_WARN_CUV;
-                }
-            }
-            else if ((uint16_t)s16MinMv <= BmsCore_u16CuvWarnMv)
-            {
-                u8Warn |= BMS_CORE_WARN_CUV;
-            }
+            BmsCore_StepWarnBit(0u, bWantCov, u32Tick);
+            BmsCore_StepWarnBit(1u, bWantCuv, u32Tick);
         }
     }
 
@@ -1382,34 +1378,18 @@ static void BmsCore_StepWarnings(const BmsAfe_Reading *pstReading, bool bOpenWir
         {
             int32_t s32OtClear = (int32_t)BmsCore_s16OtWarnDc - BMS_CORE_WARN_TEMP_HYST_DC;
             int32_t s32UtClear = (int32_t)BmsCore_s16UtWarnDc + BMS_CORE_WARN_TEMP_HYST_DC;
+            bool    bWantOt    = BmsCore_astWarnDebounce[2u].bActive ? ((int32_t)s16MaxDc > s32OtClear)
+                                                                     : (s16MaxDc >= BmsCore_s16OtWarnDc);
+            bool    bWantUt    = BmsCore_astWarnDebounce[3u].bActive ? ((int32_t)s16MinDc < s32UtClear)
+                                                                     : (s16MinDc <= BmsCore_s16UtWarnDc);
 
-            if ((u8Warn & BMS_CORE_WARN_OT) != 0u)
-            {
-                if ((int32_t)s16MaxDc <= s32OtClear)
-                {
-                    u8Warn &= (uint8_t)~BMS_CORE_WARN_OT;
-                }
-            }
-            else if (s16MaxDc >= BmsCore_s16OtWarnDc)
-            {
-                u8Warn |= BMS_CORE_WARN_OT;
-            }
-
-            if ((u8Warn & BMS_CORE_WARN_UT) != 0u)
-            {
-                if ((int32_t)s16MinDc >= s32UtClear)
-                {
-                    u8Warn &= (uint8_t)~BMS_CORE_WARN_UT;
-                }
-            }
-            else if (s16MinDc <= BmsCore_s16UtWarnDc)
-            {
-                u8Warn |= BMS_CORE_WARN_UT;
-            }
+            BmsCore_StepWarnBit(2u, bWantOt, u32Tick);
+            BmsCore_StepWarnBit(3u, bWantUt, u32Tick);
         }
         else
         {
-            u8Warn &= (uint8_t)~(BMS_CORE_WARN_OT | BMS_CORE_WARN_UT);
+            BmsCore_StepWarnBit(2u, false, u32Tick);
+            BmsCore_StepWarnBit(3u, false, u32Tick);
         }
     }
 
@@ -1420,29 +1400,20 @@ static void BmsCore_StepWarnings(const BmsAfe_Reading *pstReading, bool bOpenWir
                                    ? (BmsCore_u32PovWarnMv - BMS_CORE_WARN_PACK_HYST_MV)
                                    : 0u;
         uint32_t u32PuvClear = BmsCore_u32PuvWarnMv + BMS_CORE_WARN_PACK_HYST_MV;
+        bool     bWantPov    = BmsCore_astWarnDebounce[4u].bActive ? (u32StackMv > u32PovClear)
+                                                                   : (u32StackMv >= BmsCore_u32PovWarnMv);
+        bool     bWantPuv    = BmsCore_astWarnDebounce[5u].bActive ? (u32StackMv < u32PuvClear)
+                                                                   : (u32StackMv <= BmsCore_u32PuvWarnMv);
 
-        if ((u8Warn & BMS_CORE_WARN_POV) != 0u)
-        {
-            if (u32StackMv <= u32PovClear)
-            {
-                u8Warn &= (uint8_t)~BMS_CORE_WARN_POV;
-            }
-        }
-        else if (u32StackMv >= BmsCore_u32PovWarnMv)
-        {
-            u8Warn |= BMS_CORE_WARN_POV;
-        }
+        BmsCore_StepWarnBit(4u, bWantPov, u32Tick);
+        BmsCore_StepWarnBit(5u, bWantPuv, u32Tick);
+    }
 
-        if ((u8Warn & BMS_CORE_WARN_PUV) != 0u)
+    for (u8Idx = 0u; u8Idx < BMS_CORE_WARN_COUNT; u8Idx++)
+    {
+        if (BmsCore_astWarnDebounce[u8Idx].bActive == true)
         {
-            if (u32StackMv >= u32PuvClear)
-            {
-                u8Warn &= (uint8_t)~BMS_CORE_WARN_PUV;
-            }
-        }
-        else if (u32StackMv <= BmsCore_u32PuvWarnMv)
-        {
-            u8Warn |= BMS_CORE_WARN_PUV;
+            u8Warn |= (uint8_t)(1u << u8Idx);
         }
     }
 
@@ -1483,7 +1454,7 @@ static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading, uint32_t u32Ti
     BmsCore_u8CutAfe = u8Cut;
     BmsCore_StepNtc(pstReading, u32Tick);
     BmsCore_StepPackVolt(pstReading, u32Tick);
-    BmsCore_StepWarnings(pstReading, bOpenWire);
+    BmsCore_StepWarnings(pstReading, u32Tick, bOpenWire);
 
     BmsCore_bFaultCharge = (u8Cut != 0u) || (BmsCore_u8NtcOver != 0u) || (BmsCore_u8NtcUnder != 0u) ||
                            (BmsCore_stPackOv.bActive == true);
@@ -2194,16 +2165,24 @@ void BmsCore_SetPackLimits(const BmsThresholds *pstThresholds)
  * @brief Configure runtime early-warning limits from BmsConfig.
  */
 void BmsCore_SetWarnLimits(uint16_t u16CovWarnMv, uint16_t u16CuvWarnMv, int16_t s16OtWarnDc, int16_t s16UtWarnDc,
-                           uint16_t u16PovWarn10mV, uint16_t u16PuvWarn10mV)
+                           uint16_t u16PovWarn10mV, uint16_t u16PuvWarn10mV, uint16_t u16DetectMs,
+                           uint16_t u16RecoveryMs)
 {
     uintptr_t uKey = HwiP_disable();
+    uint8_t   u8Idx;
 
-    BmsCore_u16CovWarnMv = u16CovWarnMv;
-    BmsCore_u16CuvWarnMv = u16CuvWarnMv;
-    BmsCore_s16OtWarnDc  = s16OtWarnDc;
-    BmsCore_s16UtWarnDc  = s16UtWarnDc;
-    BmsCore_u32PovWarnMv = (uint32_t)u16PovWarn10mV * 10u;
-    BmsCore_u32PuvWarnMv = (uint32_t)u16PuvWarn10mV * 10u;
+    BmsCore_u16CovWarnMv         = u16CovWarnMv;
+    BmsCore_u16CuvWarnMv         = u16CuvWarnMv;
+    BmsCore_s16OtWarnDc          = s16OtWarnDc;
+    BmsCore_s16UtWarnDc          = s16UtWarnDc;
+    BmsCore_u32PovWarnMv         = (uint32_t)u16PovWarn10mV * 10u;
+    BmsCore_u32PuvWarnMv         = (uint32_t)u16PuvWarn10mV * 10u;
+    BmsCore_u32WarnDetectTicks   = (uint32_t)u16DetectMs / BMS_CORE_TICK_MS;
+    BmsCore_u32WarnRecoveryTicks = (uint32_t)u16RecoveryMs / BMS_CORE_TICK_MS;
+    for (u8Idx = 0u; u8Idx < BMS_CORE_WARN_COUNT; u8Idx++)
+    {
+        BmsCore_astWarnDebounce[u8Idx].u8Pending = BmsCore_astWarnDebounce[u8Idx].bActive ? 1u : 0u;
+    }
     HwiP_restore(uKey);
 }
 

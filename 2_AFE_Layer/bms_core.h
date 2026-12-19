@@ -214,7 +214,8 @@ void BmsCore_SetPackLimits(const BmsThresholds *pstThresholds);
  * @brief Configure early-warning limits (config covWarn/cuvWarn/otWarn/utWarn/povWarn/puvWarn).
  */
 void BmsCore_SetWarnLimits(uint16_t u16CovWarnMv, uint16_t u16CuvWarnMv, int16_t s16OtWarnDc, int16_t s16UtWarnDc,
-                           uint16_t u16PovWarn10mV, uint16_t u16PuvWarn10mV);
+                           uint16_t u16PovWarn10mV, uint16_t u16PuvWarn10mV, uint16_t u16DetectMs,
+                           uint16_t u16RecoveryMs);
 
 /**
  * @brief Return active warning bitmask (BMS_CORE_WARN_* bits 0..5).

@@ -1298,7 +1298,8 @@ static void BmsTlm_ApplyStorage(void)
     BmsCore_SetVoltageOffsets(pstCfg->cellOffsetMv, BMS_CFG_CELLS, pstCfg->packOffsetMv);
     BmsCore_SetNtcConfig(pstCfg->ntcOffsetC, BMS_CFG_NTCS, BmsTlm_NtcMask(pstCfg->ntcEnabledMask));
     BmsCore_SetWarnLimits(pstCfg->covWarnMv, pstCfg->cuvWarnMv, pstCfg->otWarnDc, pstCfg->utWarnDc,
-                          pstCfg->povWarn10mV, pstCfg->puvWarn10mV);
+                          pstCfg->povWarn10mV, pstCfg->puvWarn10mV, pstCfg->warnDetectMs,
+                          pstCfg->warnRecoveryMs);
 #if BMS_TLM_MEDIAN_FILTER_ENABLED
     BmsTlm_CellFilterInit(&bmsTlm_cellFilter); /* reflect updated cell trims immediately */
 #endif

@@ -48,12 +48,13 @@
 #define CFG_POV_WARN_MAX_10MV    (7200u)
 #define CFG_PUV_WARN_MIN_10MV    (1u)
 #define CFG_PUV_WARN_MAX_10MV    (6500u)
+#define CFG_WARN_DELAY_MAX_MS    (60000u)
 
 /* NV: two alternating slots. */
 #define CFG_SLOT_FIRST (BMS_NV_CONFIG_A)
 #define CFG_SLOTS      (2u)
 
-_Static_assert(sizeof(BmsConfig) == 168u, "config record is 168 bytes on the wire");
+_Static_assert(sizeof(BmsConfig) == 172u, "config record is 172 bytes on the wire");
 _Static_assert(offsetof(BmsConfig, cellOffsetMv) == 36u, "config layout");
 _Static_assert(offsetof(BmsConfig, ntcOffsetC) == 82u, "config layout");
 _Static_assert(offsetof(BmsConfig, chemistry) == 90u, "config layout");
@@ -90,15 +91,15 @@ typedef struct
     int32_t max;    /* largest allowed element value                     */
 } Cfg_FieldInfo;
 
-/* NV: 8-byte header + 168-byte record + 2 reserved + 2 CRC = 180 bytes. */
+/* NV: 8-byte header + 172-byte record + 2 reserved + 2 CRC = 184 bytes. */
 typedef struct
 {
-    uint16_t version;  /* BMS_CFG_VERSION: older V1/V2/V3 records migrate  */
-    uint16_t length;   /* sizeof(BmsConfig) for V4                         */
+    uint16_t version;  /* BMS_CFG_VERSION: older V1..V4 records migrate    */
+    uint16_t length;   /* sizeof(BmsConfig) for V5                         */
     uint32_t sequence; /* generation: the higher valid slot is the newest  */
     BmsConfig values;  /* the record                                       */
     uint16_t reserved; /* zero; keeps the CRC 4-byte aligned               */
-    uint16_t crc;      /* CRC16 over the 178 bytes before it               */
+    uint16_t crc;      /* CRC16 over the 182 bytes before it               */
 } Cfg_Slot;
 
 typedef struct
@@ -123,7 +124,7 @@ typedef struct
 
 _Static_assert(sizeof(Cfg_SlotV2) == 164u && offsetof(Cfg_SlotV2, crc) == 162u, "config v2 slot layout");
 _Static_assert(sizeof(Cfg_SlotV3) == 168u && offsetof(Cfg_SlotV3, crc) == 166u, "config v3 slot layout");
-_Static_assert(sizeof(Cfg_Slot) == 180u && offsetof(Cfg_Slot, crc) == 178u, "config slot layout");
+_Static_assert(sizeof(Cfg_Slot) == 184u && offsetof(Cfg_Slot, crc) == 182u, "config slot layout");
 
 /* Field table row from a BmsConfig member name. */
 #define F(member, kind, count, flags, lo, hi)                                                                          \
@@ -173,6 +174,8 @@ static const Cfg_FieldInfo cfg_fields[BMS_CFG_FIELD_COUNT] = {
     F(utWarnDc, CFG_I16, 1u, 0u, CFG_TEMP_WARN_MIN_DC, CFG_TEMP_WARN_MAX_DC),
     F(povWarn10mV, CFG_U16, 1u, 0u, CFG_POV_WARN_MIN_10MV, CFG_POV_WARN_MAX_10MV),
     F(puvWarn10mV, CFG_U16, 1u, 0u, CFG_PUV_WARN_MIN_10MV, CFG_PUV_WARN_MAX_10MV),
+    F(warnDetectMs, CFG_U16, 1u, 0u, 0, CFG_WARN_DELAY_MAX_MS),
+    F(warnRecoveryMs, CFG_U16, 1u, 0u, 0, CFG_WARN_DELAY_MAX_MS),
 };
 
 /*============================================================================*/
@@ -337,12 +340,14 @@ static void Cfg_ProtTimingDefaults(BmsConfig *c)
  */
 static void Cfg_WarnDefaults(BmsConfig *c)
 {
-    c->covWarnMv   = 4360u; /* 4.36 V (between 4.35 V clear and 4.40 V trip) */
-    c->cuvWarnMv   = 3000u; /* 3.00 V                                        */
-    c->otWarnDc    = 550;   /* 55.0 degC                                     */
-    c->utWarnDc    = 50;    /*  5.0 degC                                     */
-    c->povWarn10mV = 6104u; /* 61.04 V (14S x 4.36 V)                        */
-    c->puvWarn10mV = 4200u; /* 42.00 V (14S x 3.00 V)                        */
+    c->covWarnMv      = 4360u; /* 4.36 V (between 4.35 V clear and 4.40 V trip) */
+    c->cuvWarnMv      = 3000u; /* 3.00 V                                        */
+    c->otWarnDc       = 550;   /* 55.0 degC                                     */
+    c->utWarnDc       = 50;    /*  5.0 degC                                     */
+    c->povWarn10mV    = 6104u; /* 61.04 V (14S x 4.36 V)                        */
+    c->puvWarn10mV    = 4200u; /* 42.00 V (14S x 3.00 V)                        */
+    c->warnDetectMs   = 2000u; /* 2.0 s warning detection debounce              */
+    c->warnRecoveryMs = 2000u; /* 2.0 s warning recovery debounce               */
 }
 
 /**
@@ -528,10 +533,10 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
         Cfg_WarnDefaults(v);
         (void)memset(v->reserved, 0, sizeof(v->reserved));
     }
-    else if (slot->version == 3u)
+    else if (((slot->version == 3u) || (slot->version == 4u)) && (slot->length == 156u))
     {
         BmsConfig *v = &slot->values;
-        if ((slot->length != 156u) || (v->covWarnMv != 0u)) /* v3 reserved[2] occupied covWarnMv slot as 0 */
+        if (v->covWarnMv != 0u) /* v3/v4 reserved[2] occupied covWarnMv slot as 0 */
         {
             return false;
         }
@@ -577,8 +582,9 @@ static int Cfg_ReadMigrated(uint8_t slotIndex, Cfg_Slot *scratch)
         Cfg_SlotV3 v3;
         Cfg_SlotV2 v2;
 
-        if ((osal_snv_read(id, (osalSnvLen_t)sizeof(v3), &v3) == SUCCESS) && (v3.version == 3u) &&
-            (v3.length == 156u) && (v3.crc == BmsCrc16(&v3, offsetof(Cfg_SlotV3, crc))))
+        if ((osal_snv_read(id, (osalSnvLen_t)sizeof(v3), &v3) == SUCCESS) &&
+            ((v3.version == 3u) || (v3.version == 4u)) && (v3.length == 156u) &&
+            (v3.crc == BmsCrc16(&v3, offsetof(Cfg_SlotV3, crc))))
         {
             (void)memset(scratch, 0, sizeof(*scratch));
             (void)memcpy(scratch, &v3, 8u + 156u);
@@ -599,7 +605,7 @@ static int Cfg_ReadMigrated(uint8_t slotIndex, Cfg_Slot *scratch)
         return rc;
     }
 
-    if ((scratch->version == 3u) && (scratch->length == 156u))
+    if (((scratch->version == 3u) || (scratch->version == 4u)) && (scratch->length == 156u))
     {
         Cfg_SlotV3 v3;
         (void)memcpy(&v3, scratch, sizeof(v3));

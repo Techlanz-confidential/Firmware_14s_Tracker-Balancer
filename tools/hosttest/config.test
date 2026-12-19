@@ -6,7 +6,7 @@
 #include "ti/common/nv/nvintf.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 
-static uint8_t slot[2][180];
+static uint8_t slot[2][184];
 static unsigned storedLen[2];
 static int present[2], failWrite, tearWrite, failRead = -1;
 static unsigned writes;
@@ -15,7 +15,7 @@ static unsigned slotOf(unsigned id) { assert(id == BMS_NV_CONFIG_A || id == BMS_
 int osal_snv_read(unsigned id, osalSnvLen_t n, void *out)
 {
     unsigned s = slotOf(id);
-    assert(n == 164 || n == 168 || n == 180);
+    assert(n == 164 || n == 168 || n == 184);
     if ((int)s == failRead) return 1;
     if (!present[s]) return NVINTF_NOTFOUND;
     if (storedLen[s] != 0u && n != storedLen[s]) return 1;
@@ -25,7 +25,7 @@ int osal_snv_read(unsigned id, osalSnvLen_t n, void *out)
 int osal_snv_write(unsigned id, osalSnvLen_t n, void *data)
 {
     unsigned s = slotOf(id);
-    assert(n == 180);
+    assert(n == 184);
     writes++;
     if (failWrite) { failWrite--; return 1; }
     present[s] = 1;
@@ -77,7 +77,8 @@ int main(void)
            BmsConfig_Live()->otDelayMs == 10000 && BmsConfig_Live()->ntcEnabledMask == 6 &&
            BmsConfig_Live()->covWarnMv == 4360 && BmsConfig_Live()->cuvWarnMv == 3000 &&
            BmsConfig_Live()->otWarnDc == 550 && BmsConfig_Live()->utWarnDc == 50 &&
-           BmsConfig_Live()->povWarn10mV == 6104 && BmsConfig_Live()->puvWarn10mV == 4200);
+           BmsConfig_Live()->povWarn10mV == 6104 && BmsConfig_Live()->puvWarn10mV == 4200 &&
+           BmsConfig_Live()->warnDetectMs == 2000 && BmsConfig_Live()->warnRecoveryMs == 2000);
 
     /* Field checks: id, range, length, disabled fields, string bounds. */
     {
@@ -120,6 +121,8 @@ int main(void)
     assert(put16(BMS_CFG_F_UT_WARN, 0, (uint16_t)(int16_t)-20, t) == BMS_CFG_OK);
     assert(put16(BMS_CFG_F_POV_WARN, 0, 6020, t) == BMS_CFG_OK);
     assert(put16(BMS_CFG_F_PUV_WARN, 0, 4340, t) == BMS_CFG_OK);
+    assert(put16(BMS_CFG_F_WARN_DETECT, 0, 1500, t) == BMS_CFG_OK);
+    assert(put16(BMS_CFG_F_WARN_RECOVERY, 0, 3000, t) == BMS_CFG_OK);
     assert(put16(BMS_CFG_F_CELL_OFFSET, 3, (uint16_t)-7, t) == BMS_CFG_OK);
     assert(strcmp(BmsConfig_View(true)->deviceName, "VouwlPack-0042") == 0);
     assert(strcmp(BmsConfig_Live()->deviceName, "VouwlBatt") == 0);
@@ -138,7 +141,8 @@ int main(void)
            BmsConfig_Live()->protRecoveryMs == 12000 && BmsConfig_Live()->otDelayMs == 15000 &&
            BmsConfig_Live()->covWarnMv == 4230 && BmsConfig_Live()->cuvWarnMv == 3100 &&
            BmsConfig_Live()->otWarnDc == 520 && BmsConfig_Live()->utWarnDc == -20 &&
-           BmsConfig_Live()->povWarn10mV == 6020 && BmsConfig_Live()->puvWarn10mV == 4340);
+           BmsConfig_Live()->povWarn10mV == 6020 && BmsConfig_Live()->puvWarn10mV == 4340 &&
+           BmsConfig_Live()->warnDetectMs == 1500 && BmsConfig_Live()->warnRecoveryMs == 3000);
 
     /* Survives a restart. */
     assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->capacityMah == 42000);
@@ -249,7 +253,8 @@ int main(void)
         present[0] = 1;
         storedLen[0] = 168u;
         assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->shuntUohmX10 == 850u &&
-               BmsConfig_Live()->covWarnMv == 4360u && BmsConfig_Live()->puvWarn10mV == 4200u);
+               BmsConfig_Live()->covWarnMv == 4360u && BmsConfig_Live()->puvWarn10mV == 4200u &&
+               BmsConfig_Live()->warnDetectMs == 2000u && BmsConfig_Live()->warnRecoveryMs == 2000u);
     }
 #endif
     return 0;

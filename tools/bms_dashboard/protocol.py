@@ -653,21 +653,22 @@ CFG_FIELDS = [
     (30, "covWarnMv", "H", 1), (31, "cuvWarnMv", "H", 1),
     (32, "otWarnDc", "h", 1), (33, "utWarnDc", "h", 1),
     (34, "povWarn10mV", "H", 1), (35, "puvWarn10mV", "H", 1),
+    (36, "warnDetectMs", "H", 1), (37, "warnRecoveryMs", "H", 1),
 ]
 CFG_FMT_V2 = "<IIIii8H14hhH6HH6bBB11s21s14s11s5s"
 CFG_FMT_V3 = "<IIIii8H14hhH6HH6bBB11s21s14s11s3B2H2x"
-CFG_FMT = "<IIIii8H14hhH6HH6bBB11s21s14s11s3B4H2h2H2x"
+CFG_FMT = "<IIIii8H14hhH6HH6bBB11s21s14s11s3B4H2h4H2x"
 CFG_NAMES = ["maxChargeCurrentMa", "maxDischargeCurrentMa", "autoStorageMinutes", "currentCalClampMa",
              "currentCalAfeMa", "capacityMah", "balStartMv", "balStopMv", "balMarginMv", "balMinCellMv",
              "storageMv", "lvl1LandingDv", "lvl2LandingDv"]
-assert struct.calcsize(CFG_FMT_V2) == 152 and struct.calcsize(CFG_FMT_V3) == 156 and struct.calcsize(CFG_FMT) == 168
+assert struct.calcsize(CFG_FMT_V2) == 152 and struct.calcsize(CFG_FMT_V3) == 156 and struct.calcsize(CFG_FMT) == 172
 
 
 def config_record(raw: bytes) -> dict:
-    """The 152-, 156-, or 168-byte record (0xAE parts joined) as a dict."""
-    if len(raw) not in (152, 156, 168):
-        raise ValueError("the configuration record must be 152, 156, or 168 bytes")
-    fmt = CFG_FMT if len(raw) == 168 else (CFG_FMT_V3 if len(raw) == 156 else CFG_FMT_V2)
+    """The 152-, 156-, or 172-byte record (0xAE parts joined) as a dict."""
+    if len(raw) not in (152, 156, 172):
+        raise ValueError("the configuration record must be 152, 156, or 172 bytes")
+    fmt = CFG_FMT if len(raw) == 172 else (CFG_FMT_V3 if len(raw) == 156 else CFG_FMT_V2)
     v = struct.unpack(fmt, raw)
     out = dict(zip(CFG_NAMES, v[:13]))
     out["cellOffsetMv"] = list(v[13:27])
@@ -678,10 +679,10 @@ def config_record(raw: bytes) -> dict:
     out["ntcEnabledMask"], out["cellCount"] = v[42], v[43]
     for name, raw_text in zip(("chemistry", "deviceName", "batteryId", "password"), v[44:48]):
         out[name] = raw_text.split(b"\0", 1)[0].decode("ascii", "replace")
-    if len(raw) == 168:
+    if len(raw) == 172:
         (out["activeStartMv"], out["activeStopMv"], out["passiveStopMv"], out["protRecoveryMs"], out["otDelayMs"],
          out["covWarnMv"], out["cuvWarnMv"], out["otWarnDc"], out["utWarnDc"], out["povWarn10mV"],
-         out["puvWarn10mV"]) = v[48:]
+         out["puvWarn10mV"], out["warnDetectMs"], out["warnRecoveryMs"]) = v[48:]
     elif len(raw) == 156:
         out["activeStartMv"], out["activeStopMv"], out["passiveStopMv"], out["protRecoveryMs"], out["otDelayMs"] = v[48:]
     else:
