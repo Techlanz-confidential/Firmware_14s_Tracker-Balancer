@@ -203,6 +203,11 @@ void BmsFaultLog_Release(void);
  */
 void BmsFaultLog_GetSummary(BmsFaultLog_Summary *pstOut);
 
+/**
+ * @brief Return true if committing the next fault record requires erasing a flash sector.
+ */
+bool BmsFaultLog_NeedsErase(void);
+
 #if (ENABLE_DUMMY_FAULT_INJECTION == 1)
 /**
  * @brief Generate and append one random dummy fault record via the existing flash ring.

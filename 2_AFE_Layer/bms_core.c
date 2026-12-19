@@ -307,6 +307,13 @@ static uint16_t BmsCore_HeldSeconds(uint32_t u32Tick)
     return (u32HeldS > UINT16_MAX) ? UINT16_MAX : (uint16_t)u32HeldS;
 }
 
+#define BMS_CORE_SW1_PRESSED_LEVEL (0u) /* SW1 pulls pin LOW when pressed (pull-up when released) */
+
+static bool BmsCore_Sw1Pressed(void)
+{
+    return (GPIO_read(CONFIG_GPIO_PUSH_IN) == BMS_CORE_SW1_PRESSED_LEVEL);
+}
+
 /**
  * @brief Advance the SW1 debounce and wake/display state machine each 10 ms tick.
  *
@@ -315,7 +322,7 @@ static uint16_t BmsCore_HeldSeconds(uint32_t u32Tick)
 static void BmsCore_StepButtonSm(uint32_t u32Tick)
 {
     /* Sample active-low SW1 GPIO and restart debounce timer whenever pin state toggles. */
-    bool bPressed = (GPIO_read(CONFIG_GPIO_PUSH_IN) == 0u);
+    bool bPressed = BmsCore_Sw1Pressed();
     bool bStable;
 
     if (bPressed != BmsCore_bRawPressed)

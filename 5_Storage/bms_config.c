@@ -579,25 +579,28 @@ static int Cfg_ReadMigrated(uint8_t slotIndex, Cfg_Slot *scratch)
 
     if (rc != SUCCESS)
     {
-        Cfg_SlotV3 v3;
-        Cfg_SlotV2 v2;
+        union
+        {
+            Cfg_SlotV3 v3;
+            Cfg_SlotV2 v2;
+        } leg;
 
-        if ((osal_snv_read(id, (osalSnvLen_t)sizeof(v3), &v3) == SUCCESS) &&
-            ((v3.version == 3u) || (v3.version == 4u)) && (v3.length == 156u) &&
-            (v3.crc == BmsCrc16(&v3, offsetof(Cfg_SlotV3, crc))))
+        if ((osal_snv_read(id, (osalSnvLen_t)sizeof(leg.v3), &leg.v3) == SUCCESS) &&
+            ((leg.v3.version == 3u) || (leg.v3.version == 4u)) && (leg.v3.length == 156u) &&
+            (leg.v3.crc == BmsCrc16(&leg.v3, offsetof(Cfg_SlotV3, crc))))
         {
             (void)memset(scratch, 0, sizeof(*scratch));
-            (void)memcpy(scratch, &v3, 8u + 156u);
+            (void)memcpy(scratch, &leg.v3, 8u + 156u);
             scratch->crc = Cfg_SlotCrc(scratch);
             return SUCCESS;
         }
 
-        if ((osal_snv_read(id, (osalSnvLen_t)sizeof(v2), &v2) == SUCCESS) &&
-            ((v2.version == 1u) || (v2.version == 2u)) && (v2.length == 152u) &&
-            (v2.crc == BmsCrc16(&v2, offsetof(Cfg_SlotV2, crc))))
+        if ((osal_snv_read(id, (osalSnvLen_t)sizeof(leg.v2), &leg.v2) == SUCCESS) &&
+            ((leg.v2.version == 1u) || (leg.v2.version == 2u)) && (leg.v2.length == 152u) &&
+            (leg.v2.crc == BmsCrc16(&leg.v2, offsetof(Cfg_SlotV2, crc))))
         {
             (void)memset(scratch, 0, sizeof(*scratch));
-            (void)memcpy(scratch, &v2, 8u + 152u);
+            (void)memcpy(scratch, &leg.v2, 8u + 152u);
             scratch->crc = Cfg_SlotCrc(scratch);
             return SUCCESS;
         }

@@ -273,6 +273,8 @@ static void BmsTlm_ResetStream(void)
     bmsTlm_healthCount = 3u;
     bmsTlm_infoDue = false;
     bmsTlm_cfgSending = false;
+    bmsTlm_sendThr = false;
+    bmsTlm_thrIndex = 0u;
     BmsTlm_StopLog();
 #if BMS_TLM_MEDIAN_FILTER_ENABLED
     BmsTlm_CellFilterInit(&bmsTlm_cellFilter);
@@ -289,18 +291,19 @@ void BmsTelemetry_LinkTerminated(uint16_t handle, uint8_t reason)
 {
     uintptr_t key = HwiP_disable(); /* the GATT write callback also touches these */
 
+    (void)handle;
     if (bmsTlm_cmdCount != 0u) /* drop any buffered commands belonging to the closed link */
     {
-        (void)handle;
         bmsTlm_cmdHead  = 0u;
         bmsTlm_cmdTail  = 0u;
         bmsTlm_cmdCount = 0u;
-        bmsTlm_sendThr  = false;
-        bmsTlm_thrIndex = 0u;
     }
+    bmsTlm_sendThr  = false;
+    bmsTlm_thrIndex = 0u;
 
     HwiP_restore(key);
-    GATTServApp_InitCharCfg(handle, bmsTlm_dataCfg); /* notifications off for that link */
+    bmsTlm_faults &= (uint8_t)~4u; /* clear any stale TX notify fault from the dropped link */
+    GATTServApp_InitCharCfg(LINKDB_CONNHANDLE_INVALID, bmsTlm_dataCfg); /* reset CCC across handles */
     BmsTlm_ResetStream();
     BmsLinkGuard_LinkEnded(&bmsTlm_guard); /* the next link is timed from its own start */
     bmsTlm_lastReason = reason;            /* 0xA8 [14] */
@@ -1802,9 +1805,10 @@ void BmsTelemetry_ServiceFaultLog(uint32_t u32NowMs)
         bHave = BmsCore_GetReading(&BmsTlm_stReading);
     }
 
-    /* Fault-log state machine: capture, wait for the board clock, write on slot 0. */
+    /* Fault-log state machine: capture, wait for clock, and defer multi-ms flash erase while BLE is live. */
     BmsFaultLog_Step(u32Risen, bHave ? &BmsTlm_stReading : NULL, BmsUsage_Epoch(), u32UptimeS,
-                     (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()), (bmsTlm_slot == 0u));
+                     (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()),
+                     (bmsTlm_slot == 0u) && ((linkDB_NumActive() == 0u) || (BmsFaultLog_NeedsErase() == false)));
 }
 
 /**
@@ -1892,7 +1896,7 @@ void BmsTelemetry_ServiceBle(uint32_t u32NowMs)
         }
     }
 
-    bSubscribed = (bmsTlm_cfgEntry.connHandle != LINKDB_CONNHANDLE_INVALID) &&
+    bSubscribed = (linkDB_NumActive() != 0u) && (bmsTlm_cfgEntry.connHandle != LINKDB_CONNHANDLE_INVALID) &&
                   ((bmsTlm_cfgEntry.value & GATT_CLIENT_CFG_NOTIFY) != 0u);
 
     /* Monitor stalled BLE connections and drop wedged links progressively. */
