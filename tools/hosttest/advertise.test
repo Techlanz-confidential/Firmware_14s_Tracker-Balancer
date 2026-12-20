@@ -236,14 +236,29 @@ int main(void)
     assert(prepares == 8);
     BmsAdv_Service(&r, 0, 30000u, false, t += 1);
     assert(prepares == 9);
-    /* A refused parameter: advertising is enabled again anyway, and retried. */
+    /* Async disable in flight (bleNotReady): waits disabled cleanly on pass 1 without failing
+     * or looping, then finishes setting fast interval on pass 2; hard errors still re-enable. */
     setParamResult = bleNotReady;
     BmsAdv_SetSlow(false);
     BmsAdv_Service(&r, 0, 30000u, false, t += 1000);
-    assert(advertising && intervalMin == 2056 && disables == 2);
+    assert(!advertising && intervalMin == 2056 && disables == 2);
+    BmsAdv_GetStats(&st);
+    assert(st.failures == 3 && st.slow == 1);
     setParamResult = SUCCESS;
-    BmsAdv_Service(&r, 0, 30000u, false, t += 1000);
+    BmsAdv_Service(&r, 0, 30000u, false, t += 100);
     assert(advertising && intervalMin == 160 && intervalMax == 160 && disables == 3);
+    BmsAdv_GetStats(&st);
+    assert(st.failures == 3 && st.slow == 0);
+    setParamResult = bleIncorrectMode;
+    BmsAdv_SetSlow(true);
+    BmsAdv_Service(&r, 0, 30000u, false, t += 1000);
+    assert(advertising && intervalMin == 160 && disables == 4);
+    BmsAdv_GetStats(&st);
+    assert(st.failures == 4 && st.slow == 0);
+    setParamResult = SUCCESS;
+    BmsAdv_SetSlow(false);
+    BmsAdv_GetStats(&st);
+    assert(st.failures == 4);
 
     /* Immediate disconnect refresh: even 1 ms after last publish, slow->fast + name + Format 5 update while stopped. */
     BmsAdv_SetSlow(true);

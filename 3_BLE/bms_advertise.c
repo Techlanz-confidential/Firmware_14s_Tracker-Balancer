@@ -91,6 +91,7 @@ static bool adv_tried;                       /* rate limit covers failed attempt
 static bool adv_dirty;                       /* adv_live edited but the load was not accepted */
 static uint32_t adv_lastMs;                  /* ms of the last publish attempt         */
 static uint8_t adv_consecFails;              /* consecutive advertising stack failures  */
+static uint8_t adv_disableWaitCount;         /* async GapAdv_disable passes awaited     */
 static BmsAdv_Stats adv_stats;               /* counters for command 0x17 / frame 0xAD */
 
 /*============================================================================*/
@@ -377,6 +378,7 @@ static void Adv_ApplyInterval(bool forceEnable)
     bStatus_t status; /* last GAP status */
     bool wasEnabled;  /* advertising was active before disable */
     bool applied;     /* every step accepted so far */
+    bool waitingDisable = false;
 
     status = GapAdv_disable(adv_handle);
     wasEnabled = (status == SUCCESS);
@@ -394,17 +396,29 @@ static void Adv_ApplyInterval(bool forceEnable)
         applied = (status == SUCCESS);
     }
 
-    if (applied == false) /* refused: counted, retried on the next pass */
+    if (applied == false)
     {
-        Adv_RecordFailure(status);
+        if ((status == bleNotReady) && (adv_disableWaitCount < 10u))
+        {
+            /* GapAdv_disable completes asynchronously after the active RF event; keep
+             * advertising disabled across this pass so the next pass sees it idle cleanly. */
+            adv_disableWaitCount++;
+            waitingDisable = true;
+        }
+        else
+        {
+            adv_disableWaitCount = 0u;
+            Adv_RecordFailure(status);
+        }
     }
     else /* both set */
     {
+        adv_disableWaitCount = 0u;
         adv_slowApplied = adv_slowWanted;
         adv_stats.slow = (adv_slowApplied == true) ? 1u : 0u;
     }
 
-    if ((wasEnabled == true) || (forceEnable == true))
+    if ((waitingDisable == false) && ((wasEnabled == true) || (forceEnable == true)))
     {
         /* Advertising on again when previously active or during periodic service. */
         status = GapAdv_enable(adv_handle, GAP_ADV_ENABLE_OPTIONS_USE_MAX, 0u);
