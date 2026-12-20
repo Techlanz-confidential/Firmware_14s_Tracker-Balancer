@@ -1,6 +1,6 @@
 /**
  * @file  bms_ocv.h
- * @brief Chemistry-selectable OCV-to-SOC lookup curves (LiPo, LiHV, LiFePO4, Custom).
+ * @brief Chemistry-selectable 21-point OCV-to-SOC lookup curves (LiPo, LiHV, Custom).
  */
 #ifndef BMS_OCV_H
 #define BMS_OCV_H
@@ -8,24 +8,23 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/** @brief Number of points in standard 5%-step curves (LiPo, LiFePO4, Custom). */
+/** @brief Number of points in every 5%-step curve (LiPo, LiHV, Custom). */
 #define BMS_OCV_CUSTOM_POINTS (21u)
 
 /** @brief Minimum/maximum per-point mV accepted for a Custom OCV curve. */
 #define BMS_OCV_CUSTOM_MIN_MV (2000u)
 #define BMS_OCV_CUSTOM_MAX_MV (4600u)
 
-/** @brief Supported chemistry OCV curves. */
+/** @brief Supported chemistry OCV curves (all 21-point). */
 typedef enum
 {
     BMS_OCV_LIPO = 0,
     BMS_OCV_LIHV = 1,
-    BMS_OCV_LIFEPO4 = 2,
-    BMS_OCV_CUSTOM = 3
+    BMS_OCV_CUSTOM = 2
 } BmsOcv_Curve;
 
 /**
- * @brief Select active OCV curve from @p pcszName (case-insensitive: LiPo, LiHV, LiFePO4/LFP, Custom).
+ * @brief Select active OCV curve from @p pcszName (case-insensitive: LiPo, LiHV, Custom).
  *
  * Unknown labels fall back to LiPo. Selecting "Custom" activates the custom curve if a valid
  * 21-point custom table has been loaded via BmsOcv_SetCustom(), else falls back to LiPo.

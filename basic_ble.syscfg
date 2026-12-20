@@ -44,8 +44,8 @@ var needsLeds = false;
 var needsNvs = true;
 var needsOad = true;
 var oadMethod = "DUAL_IMAGE";
-/* Shared BLE/RTOS heap: 17 KiB (0x4400) covers the 2.5 KiB BLE task stack, OAD profile, and 255 B ATT MTU. */
-var heapSize = 0x4400;
+/* Shared BLE/RTOS heap: 14.25 KiB (0x3900) covers the 2 KiB BLE task stack, OAD profile, and 255 B ATT MTU. */
+var heapSize = 0x3900;
 var timerStackSize = 0x00000190;
 var idleStackSize = 0x00000130;
 

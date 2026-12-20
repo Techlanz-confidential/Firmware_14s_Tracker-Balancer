@@ -94,8 +94,8 @@ extern void AssertHandler(uint8_t assertCause, uint8_t assertSubcause);
 BLEAppUtil_GeneralParams_t appMainParams =
 {
     .taskPriority          = 1,
-    /* 2560 B covers BLEAppUtil + BmsTlm_BuildAckFrame + BmsConfig/Thresholds + NVOCMP compaction. */
-    .taskStackSize         = 2560,
+    /* 2048 B covers BLEAppUtil + BmsTlm_BuildAckFrame + BmsConfig/Thresholds + NVOCMP compaction. */
+    .taskStackSize         = 2048,
     .profileRole           = (BLEAppUtil_Profile_Roles_e)(HOST_CONFIG),
     .addressMode           = DEFAULT_ADDRESS_MODE,
     .deviceNameAtt         = attDeviceName,

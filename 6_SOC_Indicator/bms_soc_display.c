@@ -37,12 +37,7 @@ typedef enum
 /*                                  STATE                                     */
 /*============================================================================*/
 
-/* All snapshot fields are consumed before encoding the UART frame. */
-static union
-{
-    BmsAfe_Reading reading;
-    uint8_t frame[PROTOCOL_MAX_LENGTH];
-} socd_buffer;
+static uint8_t socd_frame[PROTOCOL_MAX_LENGTH];
 static UART2_Handle socd_uart;  /* NULL while closed                              */
 static SocD_State socd_state;   /* OFF / BOOTING / READY                          */
 static uint32_t socd_since;     /* ms when REG2 came on (boot delay)              */
@@ -152,18 +147,17 @@ static int8_t SocD_DegC(int16_t dc)
 /* LOAD from the latest reading; 0 if there is none or the cell count is not
  * one the indicator accepts (6, 12, 14, 18). */
 /**
- * @brief Pack latest BmsAfe_Reading snapshot into a protocol v5 LOAD frame inside socd_buffer.frame.
+ * @brief Pack latest BmsAfe_Reading snapshot into a protocol v5 LOAD frame inside socd_frame.
  *
- * @param[in] haveReading  True if BmsCore_GetReading() populated socd_buffer.reading cleanly.
- * @param[in] connected    True while BLE central is connected (sets status bit 1).
- * @param[in] counter      SW1 press screen counter (byte 3 of wire frame).
+ * @param[in] r          Latest BmsAfe_Reading snapshot (or NULL if none ready).
+ * @param[in] connected  True while BLE central is connected (sets status bit 1).
+ * @param[in] counter    SW1 press screen counter (byte 3 of wire frame).
  *
  * @return Encoded LOAD frame length (50 B for 14S), or 0 if no reading or unsupported cell count.
  */
-static uint8_t SocD_BuildLoad(bool haveReading, bool connected, uint8_t counter)
+static uint8_t SocD_BuildLoad(const BmsAfe_Reading *r, bool connected, uint8_t counter)
 {
     protocol_load_t load;
-    const BmsAfe_Reading *r = &socd_buffer.reading;
     uint8_t channel;
     uint8_t cell = 0u;
     int16_t minMv = INT16_MAX;
@@ -171,7 +165,7 @@ static uint8_t SocD_BuildLoad(bool haveReading, bool connected, uint8_t counter)
     int16_t minDc = INT16_MAX;
     int16_t maxDc = INT16_MIN;
 
-    if (haveReading == false) /* nothing measured yet: no message */
+    if (r == NULL) /* nothing measured yet: no message */
     {
         return 0u;
     }
@@ -231,7 +225,7 @@ static uint8_t SocD_BuildLoad(bool haveReading, bool connected, uint8_t counter)
     load.sw_version_major = (uint8_t)BMS_FW_VERSION_MAJOR;   /* [19]                     */
     load.sw_version_minor = (uint8_t)BMS_FW_VERSION_MINOR;   /* [20]                     */
 
-    return protocol_build_load(&load, counter, socd_buffer.frame); /* length (50 for 14S), 0 if refused */
+    return protocol_build_load(&load, counter, socd_frame); /* length (50 for 14S), 0 if refused */
 }
 
 /**
@@ -241,15 +235,15 @@ static uint8_t SocD_BuildLoad(bool haveReading, bool connected, uint8_t counter)
  *
  * @return true if complete frame was copied into UART2 TX ring buffer; false otherwise.
  */
-static bool SocD_Send(bool connected)
+static bool SocD_Send(const BmsAfe_Reading *r, bool connected)
 {
     size_t written = 0u;
-    /* Copy latest AFE snapshot safely via seqlock and serialize into protocol_load_t. */
-    uint8_t length = SocD_BuildLoad(BmsCore_GetReading(&socd_buffer.reading), connected, socd_counter);
+    /* Encode latest AFE snapshot into protocol_load_t inside socd_frame. */
+    uint8_t length = SocD_BuildLoad(r, connected, socd_counter);
     /* Open UART2 lazily only after REG2 has warmed up, then write entire message atomically. */
     if (length != 0u && SocD_Open())
     {
-        (void)UART2_write(socd_uart, socd_buffer.frame, length, &written);
+        (void)UART2_write(socd_uart, socd_frame, length, &written);
         if (written == length)
         {
             socd_sent++;
@@ -348,8 +342,9 @@ void BmsSocDisplay_Service(bool connected)
     /* Keep SOC indicator communication (and REG2) continuously ON while in Storage mode
      * so live cell/SOC drain status remains visible; ONLY in Storage. Also keep REG2 powered
      * while an awake warning is active so the buzzer has +3.3V_LOAD on 14S. */
-    bool inStorage = BmsCore_GetReading(&socd_buffer.reading) &&
-                     (socd_buffer.reading.storageActive == true);
+    BmsAfe_Reading reading;
+    bool haveReading = BmsCore_GetReading(&reading);
+    bool inStorage = haveReading && (reading.storageActive == true);
     bool warnRail  = (BmsCore_WarningMask() != 0u) && (BmsCore_LowPower() == false);
     if (inStorage)
     {
@@ -437,7 +432,8 @@ void BmsSocDisplay_Service(bool connected)
         socd_state = SOCD_READY;
     }
     /* Send LOAD immediately on press (dirty) or periodically every BMS_SOCD_REFRESH_MS (5 s). */
-    if (socd_show && (socd_dirty || nowMs - socd_lastLoad >= BMS_SOCD_REFRESH_MS) && SocD_Send(connected))
+    if (socd_show && (socd_dirty || nowMs - socd_lastLoad >= BMS_SOCD_REFRESH_MS) &&
+        SocD_Send(haveReading ? &reading : NULL, connected))
     {
         socd_dirty = false;
         socd_lastLoad = nowMs;

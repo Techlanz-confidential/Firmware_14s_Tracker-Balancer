@@ -143,7 +143,7 @@ static const gattAttrType_t bmsTlm_service = {ATT_BT_UUID_SIZE, bmsTlm_servUuid}
 static uint8 bmsTlm_cmdProps = GATT_PROP_WRITE; /* write with response              */
 static uint8 bmsTlm_cmdValue[BMS_TLM_CMD_MAX];  /* GATT attribute placeholder buffer */
 
-#define BMS_TLM_CMD_QUEUE_SIZE (16u)
+#define BMS_TLM_CMD_QUEUE_SIZE (8u)
 
 typedef struct
 {
@@ -2055,14 +2055,10 @@ void BmsTelemetry_ServiceBle(uint32_t u32NowMs)
     }
 
     /* Build one fresh 20-byte frame (ACK > slow metadata > cells/stats/health) and transmit. */
+    if (BmsCore_GetReading(&BmsTlm_stReading) == true)
     {
-        static BmsAfe_Reading stFilterSample;
-
-        if (BmsCore_GetReading(&stFilterSample) == true)
-        {
-            BmsTlm_CellFilterPush(&bmsTlm_cellFilter, stFilterSample.cycles, stFilterSample.cellMap,
-                                  stFilterSample.channelMv);
-        }
+        BmsTlm_CellFilterPush(&bmsTlm_cellFilter, BmsTlm_stReading.cycles, BmsTlm_stReading.cellMap,
+                              BmsTlm_stReading.channelMv);
     }
     bmsTlm_txAttemptsLeft = BMS_TLM_TX_ATTEMPTS;
     (void)memset(bmsTlm_dataValue, 0, sizeof(bmsTlm_dataValue));
