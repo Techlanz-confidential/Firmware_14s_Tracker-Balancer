@@ -207,7 +207,7 @@ class CalibrationPanel(ttk.Frame):
         if cal_enabled is not None:
             self.fw_cal_enabled = bool(cal_enabled)
             if not self.fw_cal_enabled:
-                self.status_var.set("Firmware built with ENABLE_CURRENT_CALIBRATION = 0 (calibration writes disabled; stored NVM shunt stays active).")
+                self.status_var.set("Shunt calibration writes disabled by firmware build.")
             self._update_controls()
 
     def set_live_current(self, current_ma: Optional[float]) -> None:

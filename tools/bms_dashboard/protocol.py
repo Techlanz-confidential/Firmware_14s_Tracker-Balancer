@@ -34,8 +34,6 @@ CMD_CFG_COMMIT = 0x1A
 CMD_TEST = 0x1E
 TEST_SW1_CONFIRM = 0x01
 TEST_SOC_DISPLAY = 0x02
-TEST_STORAGE = 0x03
-TEST_FAULT_INJECT = 0x04
 CFG_SUMMARY_ONLY = 0xFF
 LOG_SUMMARY_ONLY = 0xFF
 LOG_DEPTH = 125  # bms_fault_log.h from 0.6.32 (100 before, 32 up to 0.6.1); the board reports its own
@@ -202,14 +200,6 @@ def soc_test_command() -> bytes:
     return command(CMD_TEST, TEST_SOC_DISPLAY)
 
 
-def storage_mode_command(enter: bool) -> bytes:
-    return command(CMD_TEST, TEST_STORAGE, 1 if enter else 0)
-
-
-def dummy_fault_command() -> bytes:
-    return command(CMD_TEST, TEST_FAULT_INJECT)
-
-
 def format_balance_mask(mask: int) -> str:
     cells = [f"VC{bit + 1}" for bit in range(16) if mask & (1 << bit)]
     return ", ".join(cells) if cells else "none"
@@ -289,6 +279,11 @@ class Memory:            # 0xA8
     disconnects: int
     last_reason: int
     reset_reason: int
+    heap_free: int = 0
+    heap_min_free: int = 0
+    heap_largest_block: int = 0
+    heap_free_blocks: int = 0
+    heap_allocs: int = 0
 
 
 @dataclass
@@ -368,8 +363,9 @@ def decode(frame: bytes) -> Optional[Frame]:
         ms, cycles, refused = struct.unpack_from("<II6xI", frame, 2)
         body = Health(ms, cycles, refused)
     elif kind == 0xA8:
+        heap_free, heap_min, heap_largest, heap_blocks, heap_allocs = struct.unpack_from("<HHHHH", frame, 2)
         drops, reason, reset = struct.unpack_from("<HBxI", frame, 12)
-        body = Memory(drops, reason, reset)
+        body = Memory(drops, reason, reset, heap_free, heap_min, heap_largest, heap_blocks, heap_allocs)
     elif kind == 0xAA:
         body = Peripheral(frame[15] & 0x0F, frame[15] >> 4)
     elif kind == 0xAB:

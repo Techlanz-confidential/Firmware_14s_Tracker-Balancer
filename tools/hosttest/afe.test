@@ -578,11 +578,22 @@ int main(int argc, char **argv)
                         BmsAfe_SetLowPower(true);
                     }
                     /* Low power: balancing stops at once even though the core still asks. */
-                    if (balWrites == 2) {
-                        assert(memory[0x83] == 0 && memory[0x84] == 0 && BmsAfe_LowPower());
-                        return 0;
+                    {
+                        static bool lpStopped;
+                        if (balWrites == 2 && !lpStopped) {
+                            lpStopped = true;
+                            assert(memory[0x83] == 0 && memory[0x84] == 0 && BmsAfe_LowPower());
+                            assert(memory[0x9234] == 0x92u && memory[0x9235] == 0x29u);
+                            assert(memory[0x9336] == 0x80u && memory[0x9337] == 0x7Fu &&
+                                   memory[0x9338] == 70u && memory[0x933A] == 4u);
+                            /* Wake from low power must refresh Safety/NTC/DASTATUS5 on the very first wake cycle. */
+                            BmsAfe_SetLowPower(false);
+                        } else if (lpStopped && !BmsAfe_LowPower() && (r->cycles > eligibleCycle + 12u)) {
+                            assert(r->ntcMeasured);
+                            return 0;
+                        }
                     }
-                    assert(balWrites < 2);
+                    assert(balWrites <= 3);
 #else
                     if (r->cycles >= 4u) {
                         assert(balWrites == 0 && memory[0x83] == 0 && memory[0x84] == 0);
@@ -679,6 +690,9 @@ int main(int argc, char **argv)
                             assert(memory[0x9262] == 0x10u); /* HW OTC enabled on TS1 (0x07) */
                             assert(memory[0x929A] == 60u && memory[0x929B] == expOt && memory[0x929C] == 55u);
                             assert(memory[0x92AF] == expRecov); /* global HW recovery time */
+                            assert(memory[0x9234] == 0x92u && memory[0x9235] == 0x29u);
+                            assert(memory[0x9336] == 0x80u && memory[0x9337] == 0x7Fu &&
+                                   memory[0x9338] == 70u && memory[0x933A] == 4u);
                             if (mode("timing")) assert(configEntries == 1u);
                         }
                         if (r->configFlags == 3)

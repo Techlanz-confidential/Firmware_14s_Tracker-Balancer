@@ -56,27 +56,26 @@ int main(void)
     BmsTlm_CellFilterLatch(&f, map14);
     assert(f.hasOutput == true && f.outputMv[0] == 4150 && f.outputMv[12] == 0 && f.outputMv[15] == 4165);
 
-    /* Warm window to 5 samples, then inject 1-scan and 2-scan +-70 mV SkyRC balance pulses. */
-    for (cyc = 11u; cyc <= 14u; cyc++)
+    /* Warm window to 3 samples, then inject 1-scan +-70 mV SkyRC balance pulse. */
+    for (cyc = 11u; cyc <= 12u; cyc++)
     {
         FillMap(cells, map14, 4150);
         BmsTlm_CellFilterPush(&f, cyc, map14, cells);
     }
-    assert(f.count == 5u);
+    assert(f.count == 3u);
 
-    /* 2 consecutive scans with +70 mV / -70 mV adjacent balance-lead skew (140 mV raw delta). */
+    /* 1 scan with +70 mV / -70 mV adjacent balance-lead skew (140 mV raw delta) rejected by 3-sample median. */
     FillMap(cells, map14, 4150);
     cells[4] = 4220;
     cells[5] = 4080;
     BmsTlm_CellFilterPush(&f, 15u, map14, cells);
-    BmsTlm_CellFilterPush(&f, 16u, map14, cells);
     BmsTlm_CellFilterLatch(&f, map14);
     ComputeRange(&f, map14, &lo, &hi);
     assert(f.outputMv[4] == 4154 && f.outputMv[5] == 4155);
     assert((hi - lo) == 15); /* raw 140 mV spike suppressed; true 15 mV pack delta preserved */
 
-    /* Persistent real imbalance (>= 3 of 5 cycles) MUST show through cleanly with zero lag tail. */
-    for (cyc = 17u; cyc <= 19u; cyc++)
+    /* Persistent real imbalance (>= 2 of 3 cycles) MUST show through cleanly with zero lag tail. */
+    for (cyc = 17u; cyc <= 18u; cyc++)
     {
         FillMap(cells, map14, 4150);
         cells[4] = 4210; /* real +56 mV cell rise persisting */

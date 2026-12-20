@@ -305,6 +305,10 @@ void BmsAfe_GetOtpReport(BmsAfe_OtpReport *out);
  */
 void BmsAfe_RequestReg2(bool on);
 BmsAfe_Reg2Live BmsAfe_Reg2State(void);
+/** Outcome of the last completed/attempted REG2 command (BMS_AFE_REG2_*). */
+BmsAfe_Reg2Outcome BmsAfe_Reg2Result(void);
+/** Configure the 6-bit mask of enabled NTC channels checked for balancing eligibility. */
+void BmsAfe_SetNtcMask(uint8_t u8EnabledMask);
 
 /**
  * @brief BLE task: fault-map bits that rose since the last call (plus

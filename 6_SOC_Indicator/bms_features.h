@@ -25,7 +25,7 @@
  * controlled, awake only: Standby levelling and Storage draining (bms_core.c).
  * Set to 0 to disable all autonomous and host-controlled passive balancing. */
 #ifndef BMS_PASSIVE_BALANCER_ENABLED
-#define BMS_PASSIVE_BALANCER_ENABLED (0)
+#define BMS_PASSIVE_BALANCER_ENABLED (1)
 #endif
 
 /* Standby levelling (passive bleed while the chart is in Standby). 0: never bleeds in
@@ -34,31 +34,15 @@
 #define BMS_STANDBY_LEVELLING_ENABLED (1)
 #endif
 
-/* Telemetry-only 5-sample median cell filter (0xA1/0xA2/0xAF, 3_BLE/bms_tlm_filter.h).
- * Set to 0 to emit raw 100 ms cell samples directly in BLE telemetry. */
+/* Telemetry-only 3-sample median cell filter (0xA1/0xA2/0xAF, 3_BLE/bms_tlm_filter.h).
+ * Rejects isolated 1-scan COV/CUV check transients during passive balancing per TI SLUAA81A. */
 #ifndef BMS_TLM_MEDIAN_FILTER_ENABLED
-#define BMS_TLM_MEDIAN_FILTER_ENABLED (0)
+#define BMS_TLM_MEDIAN_FILTER_ENABLED (1)
 #endif
 
-/*
- * Temporary development & bench-testing switches (temp_VWL_Vtg_1). Set any to 0
- * to exclude the corresponding test logic while preserving stored NVM settings.
- */
-/* 1: Include dummy fault log generator command (0x1E 0x04) for capacity/ring testing. */
-#ifndef ENABLE_DUMMY_FAULT_INJECTION
-#define ENABLE_DUMMY_FAULT_INJECTION (1)
-#endif
-
-/* 1: Allow temporary current/shunt calibration writes to BmsConfig NV slots; 0 keeps
- * calibration writes disabled while still loading and applying saved shuntUohmX10. */
-#ifndef ENABLE_CURRENT_CALIBRATION
-#define ENABLE_CURRENT_CALIBRATION (1)
-#endif
-
-/* 1: Include temporary SW1 config-confirm simulation, SOC display test trigger, and
- * manual Storage Mode enter/exit test commands (0x1E 0x01..0x03). */
-#ifndef ENABLE_GUI_TEST_CONTROLS
-#define ENABLE_GUI_TEST_CONTROLS (1)
+/* 1: Keep software SW1 3 s confirm (0x1E 0x01) and SOC indicator test (0x1E 0x02) commands. */
+#ifndef BMS_SW1_TEST_CMD_ENABLED
+#define BMS_SW1_TEST_CMD_ENABLED (1)
 #endif
 
 #endif /* BMS_FEATURES_H */

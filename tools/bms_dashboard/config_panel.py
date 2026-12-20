@@ -55,7 +55,7 @@ class ConfigPanel(ttk.Frame):
         self.on_record = on_record
         self.on_loaded = on_loaded
         self.current_ma = current_ma  # callable: latest BMS (CC3) current in mA, or None
-        self.show_inline_cal = bool(features.ENABLE_CURRENT_CALIBRATION and show_inline_cal)
+        self.show_inline_cal = bool(show_inline_cal)
         self.sampling = False
         self.connected = self.busy = self.staged_view = False
         self.generation = 0

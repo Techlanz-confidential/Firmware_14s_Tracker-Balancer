@@ -264,7 +264,17 @@ uint32_t BmsCore_UptimeSeconds(void);
  */
 uint16_t BmsCore_BalanceMask(void);
 
-#if (ENABLE_GUI_TEST_CONTROLS == 1)
+/**
+ * @brief Return the active 6-bit bitmask of configured temperature sensors (bits 0..5).
+ */
+uint8_t BmsCore_NtcEnabledMask(void);
+
+/**
+ * @brief Return 0 (unavailable), 1 (Standby), or 2 (Configuration confirmation) without copying BmsAfe_Reading.
+ */
+uint8_t BmsCore_ConfigWindowState(void);
+
+#if (BMS_SW1_TEST_CMD_ENABLED == 1)
 /**
  * @brief Simulate a 3 s SW1 hold strictly for configuration confirmation in Standby.
  *
@@ -273,15 +283,6 @@ uint16_t BmsCore_BalanceMask(void);
  * @return true if accepted in Standby; false otherwise.
  */
 bool BmsCore_TriggerSw1Confirm(void);
-
-/**
- * @brief Manually enter or exit the Storage state machine (testing only, Standby/Sleep only).
- *
- * @param[in] bEnter  true to enter Storage; false to exit back to Standby.
- *
- * @return true if transitioned/already in target state cleanly; false if refused by state/safety gate.
- */
-bool BmsCore_RequestStorage(bool bEnter);
 #endif
 
 /**

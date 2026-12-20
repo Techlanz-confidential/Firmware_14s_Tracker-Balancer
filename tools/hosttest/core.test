@@ -64,7 +64,9 @@ static bool lowPower, lowPowerReq, chartSleep, cycleDone;
 static uint8_t afeState = BMS_AFE_ST_RUN;
 static uint32_t nextWork, lpRequests, modelPeriod;
 static uint16_t balanceMask;
+static uint8_t ntcMask;
 void BmsAfe_RequestBalance(uint16_t mask) { balanceMask = mask; }
+void BmsAfe_SetNtcMask(uint8_t mask) { ntcMask = mask; }
 bool BmsAfe_PassiveOff(void) { return true; }
 bool BmsAfe_Open(uint_least8_t i, const BmsThresholds *t) { (void)i; (void)t; return true; }
 void BmsAfe_SetWakeFn(void (*f)(void)) { (void)f; }
@@ -477,7 +479,34 @@ int main(void)
     for (unsigned c = 0; c < 14; ++c) reading.channelMv[c] = 3790;
     cycle(); assert(!reading.storageActive && !balanceMask);  /* all at the target: Standby */
     cycle();
+
+    /* Standby levelling utilizes 4 simultaneous non-adjacent cells & stops immediately on ANY configured NTC (1..6). */
+    reading.model.batteryState = 0; chartSleep = false; lowPower = false;
+    BmsCore_SetLevelling(50, 20);
+    for (unsigned c = 0; c < 14; ++c) reading.channelMv[c] = 3800;
+    reading.channelMv[1] = 3920; reading.channelMv[3] = 3910;
+    reading.channelMv[5] = 3900; reading.channelMv[7] = 3890;
+    cycles(10);
+    assert(balanceMask == 0x00AA && chartPasBal); /* 4 non-adj cells in Standby levelling */
+    {
+        static const int8_t z[6] = {0};
+        /* Enable 5 sensors (NTC1..5): trip NTC5 (channel 4) and verify immediate balance shutdown! */
+        BmsCore_SetNtcConfig(z, 6, 0x1Fu);
+        assert(ntcMask == 0x1Fu && BmsCore_NtcEnabledMask() == 0x1Fu);
+        reading.ntcDc[4] = 650; /* overtemp on NTC5 (> 600 dC), even while TS1 (ntcDc[0]) stays safe at 250 dC */
+        cycle();
+        assert(!balanceMask && !chartPasBal);
+        reading.ntcDc[4] = 250; /* clear NTC5 back inside safe bounds */
+        reading.ntcDc[5] = 900; /* NTC6 disconnected/invalid, but only 5 sensors enabled: must NOT block */
+        cycles(10);
+        assert(balanceMask == 0x00AA && chartPasBal);
+        /* Restore default all-6 sensors */
+        BmsCore_SetNtcConfig(z, 6, 0x3Fu);
+        reading.ntcDc[5] = 250;
+    }
+
     reading.cellMap = 0xc003; reading.channelMv[14] = 3790; reading.channelMv[15] = 3790;
+    for (unsigned c = 1; c < 14; ++c) if (c != 14 && c != 15) reading.channelMv[c] = 0;
 #endif
 
     /* A new charge-side fault in Sleep wakes the chart to Standby once; it never holds the
@@ -550,7 +579,7 @@ int main(void)
         reading.currentsCycle = 0u; reading.cc3Current = 0;
     }
 
-#if (ENABLE_GUI_TEST_CONTROLS == 1)
+#if (BMS_SW1_TEST_CMD_ENABLED == 1)
     /* Software SW1 confirm: feeds 3 s ONLY to BmsModels_Step in Standby without incrementing presses/hold,
      * and clears once the chart leaves Standby (enters state 5). */
     {
@@ -569,25 +598,6 @@ int main(void)
         assert(!BmsCore_TriggerSw1Confirm());
         reading.model.batteryState = 0u;
     }
-
-    /* Manual Storage Enter/Exit: enters Storage cleanly from Standby even while connected,
-     * balances safely when eligible, exits on Exit command or automatically if Charge/Discharge starts. */
-    assert(BmsCore_RequestStorage(true));
-    cycle();
-    assert(reading.storageActive == true);
-    assert(BmsCore_RequestStorage(false));
-    cycle();
-    assert(reading.storageActive == false);
-    reading.model.batteryState = 2u; /* Discharge: manual Storage entry refused */
-    assert(!BmsCore_RequestStorage(true));
-    reading.model.batteryState = 0u;
-    assert(BmsCore_RequestStorage(true));
-    cycle();
-    assert(reading.storageActive == true);
-    reading.model.batteryState = 3u; /* Charge starts: leaves Storage automatically */
-    cycle();
-    assert(reading.storageActive == false);
-    reading.model.batteryState = 0u;
     BmsCore_SetConnected(false);
 #endif
     /* Firmware Pack OV & Pack UV (stackMv from AFE 0x34): debounce, hysteresis, DIO23, Sleep wake, edges. */

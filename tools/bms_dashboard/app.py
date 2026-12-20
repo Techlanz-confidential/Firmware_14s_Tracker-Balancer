@@ -13,15 +13,14 @@ from typing import Callable, Optional
 from . import fault_export
 from . import features
 from . import protocol as p
-from .live import LivePanel
+from .live import CHART_STATES, LivePanel
 from .csv_capture import CsvCapture
 from .config_panel import ConfigPanel
 from .protection import ProtectionPanel
 
-if features.ENABLE_CURRENT_CALIBRATION:
-    from .calibration_panel import CalibrationPanel
-if features.ENABLE_GUI_TEST_CONTROLS or features.ENABLE_DUMMY_FAULT_INJECTION:
-    from .test_pages import FaultInjectionPage, SocTestPage, StorageTestPage, Sw1ConfirmBar
+from .calibration_panel import CalibrationPanel
+if features.BMS_SW1_TEST_CMD_ENABLED:
+    from .test_pages import SocTestPage, Sw1ConfirmBar
 
 STALE_FRAME_S = 5.0
 STALE_CYCLES_S = 8.0  # Normally ~1.7 s between HEALTH pages, ~3.7 s across slow pages + retries.
@@ -160,6 +159,7 @@ class Dashboard:
         self.needs_history = False
         self.scan_rows: dict[str, str] = {}
         self.scan_by_address: dict[str, str] = {}
+        self.adv_latest: dict[str, tuple] = {}  # address -> (name, rssi, AdvertSummary | None, received at)
         self._last_scan_ui = 0.0
         self._last_refresh_at = 0.0
         self.last_frame = 0.0
@@ -219,11 +219,32 @@ class Dashboard:
         self.connect_button.configure(width=11)
         self.connect_button.pack(side="right", padx=4)
         self._button(header, "Scan", self.scan).pack(side="right", padx=4)
-        self.device = ttk.Combobox(header, width=58, state="readonly", style="Dark.TCombobox")
-        self.device.pack(side="right", padx=4)
+
+        # Board picker on its own full-width row, so the whole advert summary fits.
+        pick = tk.Frame(root, bg=COLORS["bg"])
+        pick.pack(fill="x", padx=18, pady=(0, 4))
+        tk.Label(pick, text="Board", bg=COLORS["bg"], fg=COLORS["muted"], font=FONT_SMALL,
+                 width=10, anchor="w").pack(side="left")
+        self.device = ttk.Combobox(pick, state="readonly", style="Dark.TCombobox", font=FONT_MONO)
+        self.device.pack(side="left", fill="x", expand=True)
+        self.device.bind("<<ComboboxSelected>>", lambda _event: self.show_advert())
+
+        # What the selected board advertises, read without connecting (a connection wakes it from Sleep).
+        adv = tk.Frame(root, bg=COLORS["bg"])
+        adv.pack(fill="x", padx=18, pady=(0, 8))
+        tk.Label(adv, text="Advertised", bg=COLORS["bg"], fg=COLORS["muted"], font=FONT_SMALL,
+                 width=10, anchor="w").pack(side="left")
+        self.adv_state = tk.Label(adv, text="  —  ", bg=COLORS["chip_off"], fg=COLORS["muted"],
+                                  font=FONT_CARD, padx=10, pady=1)
+        self.adv_state.pack(side="left")
+        self.adv_text = tk.Label(adv, text="Scan: the state and pack summary of the selected board show here, "
+                                 "no connection needed", bg=COLORS["bg"], fg=COLORS["muted"],
+                                 font=FONT_MONO_VALUE, anchor="w", justify="left")
+        self.adv_text.pack(side="left", fill="x", expand=True, padx=(10, 0))
+        adv.bind("<Configure>", lambda event: self.adv_text.configure(wraplength=max(200, event.width - 260)))
 
         self.sw1_bar = None
-        if features.ENABLE_GUI_TEST_CONTROLS:
+        if features.BMS_SW1_TEST_CMD_ENABLED:
             self.sw1_bar = Sw1ConfirmBar(root, self.link, self.later, self.note)
             self.sw1_bar.pack(side="bottom", fill="x", padx=18, pady=(0, 8))
 
@@ -260,27 +281,18 @@ class Dashboard:
                              (grid, "Faults and recovery"),
                              (self.configuration, "Configuration"), (self.protection, "Protection thresholds")):
             self.tabs.add(panel, text=title)
-        if features.ENABLE_GUI_TEST_CONTROLS:
+        if features.BMS_SW1_TEST_CMD_ENABLED:
             self.soc_test_page = SocTestPage(self.tabs, self.link, self.later, self.note)
             self.tabs.add(self.soc_test_page, text="SOC Testing")
-        if features.ENABLE_DUMMY_FAULT_INJECTION:
-            self.fault_inject_page = FaultInjectionPage(
-                self.tabs, self.link, self.later, self.note, self.show_summary, self.read_log_all,
-            )
-            self.tabs.add(self.fault_inject_page, text="Fault Log Testing")
-        if features.ENABLE_GUI_TEST_CONTROLS:
-            self.storage_test_page = StorageTestPage(self.tabs, self.link, self.later, self.note)
-            self.tabs.add(self.storage_test_page, text="Storage Mode Testing")
-        if features.ENABLE_CURRENT_CALIBRATION:
-            self.calibration_page = CalibrationPanel(
-                self.tabs,
-                self.link,
-                self.later,
-                current_ma=lambda: self.live.state.get("cc3_ma"),
-                on_note=self.note,
-                on_saved=lambda: self.configuration.read(False, "Calibration saved. Live record refreshed."),
-            )
-            self.tabs.add(self.calibration_page, text="Current Calibration")
+        self.calibration_page = CalibrationPanel(
+            self.tabs,
+            self.link,
+            self.later,
+            current_ma=lambda: self.live.state.get("cc3_ma"),
+            on_note=self.note,
+            on_saved=lambda: self.configuration.read(False, "Calibration saved. Live record refreshed."),
+        )
+        self.tabs.add(self.calibration_page, text="Current Calibration")
         self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
         grid.columnconfigure(0, weight=1, uniform="col")
         grid.columnconfigure(1, weight=1, uniform="col")
@@ -441,8 +453,10 @@ class Dashboard:
         if self.capture is not None:
             self.log_event("advertisement", dict(name=name, rssi_dbm=rssi, **(asdict(summary) if summary else {})),
                            device=address)
+        self.adv_latest[address] = (name, rssi, summary, datetime.now())
         text = f"{name or 'unnamed'}  {address}  {rssi} dBm"
         if summary is not None:
+            text = f"{name or 'unnamed'}  [{self.state_name(summary.state)}]  {address}  {rssi} dBm"
             soc = "SOC —" if summary.soc is None else f"SOC {summary.soc}%"
             flag = "  FAULT" if summary.fault else ""
             text += f"  ·  {soc}  {summary.stack_v:.2f} V{flag}"
@@ -465,6 +479,62 @@ class Dashboard:
                 self.device.set(text)
             elif selected in self.scan_by_address:
                 self.device.set(self.scan_by_address[selected])  # keep the chosen board selected on refresh
+        if self.scan_rows.get(self.device.get()) == address:
+            self.show_advert()
+
+    @staticmethod
+    def state_name(state: int) -> str:
+        return "unknown" if state == 15 else CHART_STATES.get(state, f"state {state}")
+
+    def show_advert(self) -> None:
+        """The selected board's latest advert: state chip plus every field of the payload."""
+        entry = self.adv_latest.get(self.scan_rows.get(self.device.get(), ""))
+        if entry is None:
+            return
+        name, rssi, s, at = entry
+        tail = f"{rssi} dBm  ·  last advert {at:%H:%M:%S}"
+        if self.connected and self.address and self.scan_rows.get(self.device.get()) == self.address:
+            tail += "  (adverts pause while connected; a connection also wakes it from Sleep)"
+        if s is None:
+            self.adv_state.configure(text="  no BMS data  ", bg=COLORS["chip_off"], fg=COLORS["muted"])
+            self.adv_text.configure(text=tail, fg=COLORS["muted"])
+            return
+        state = self.state_name(s.state)
+        if s.fault:
+            bg, fg = COLORS["chip_active"], COLORS["bad"]
+        elif s.state in (11, 12):  # Sleep, Storage
+            bg, fg = "#1f3b5c", COLORS["accent"]
+        elif s.state == 0:
+            bg, fg = "#12301b", COLORS["ok"]
+        elif s.state == 15:
+            bg, fg = COLORS["chip_off"], COLORS["muted"]
+        else:
+            bg, fg = COLORS["chip_latched"], COLORS["warn"]
+        self.adv_state.configure(text=f"  {state} ({s.state})" + ("  FAULT  " if s.fault else "  "), bg=bg, fg=fg)
+        parts = ["SOC —" if s.soc is None else f"SOC {s.soc}%", f"{s.stack_v:.2f} V"]
+        if s.measured:
+            parts.append(f"cells {s.min_cell_mv}–{s.max_cell_mv} mV (Δ {s.max_cell_mv - s.min_cell_mv} mV)")
+            if s.cold_c is not None or s.hot_c is not None:
+                parts.append(f"NTC {'—' if s.cold_c is None else s.cold_c}…{'—' if s.hot_c is None else s.hot_c} °C")
+            if s.current_ma is not None:
+                parts.append(f"{s.current_ma / 1000:+.2f} A")
+        else:
+            parts.append("no measurement yet")
+        if s.afe_down:
+            parts.append("AFE not measuring")
+        if s.faults:
+            parts.append(f"faults 0x{s.faults:04X}")
+        if s.peripheral:
+            parts.append(f"peripheral 0x{s.peripheral:02X}")
+        if s.reg2_on:
+            parts.append("REG2 on")
+        if s.product_id is not None:
+            parts.append(p.PRODUCT_IDS.get(s.product_id, f"product {s.product_id}"))
+        if s.capacity_mah is not None:
+            parts.append(f"{s.capacity_mah} mAh")
+        if s.build is not None:
+            parts.append(p.BUILD_VARIANTS.get(s.build, f"build {s.build}"))
+        self.adv_text.configure(text="  ·  ".join(parts) + "  ·  " + tail, fg=COLORS["text"])
 
     def link_changed(self, text: str, connected: bool) -> None:
         was = self.connected
@@ -574,11 +644,9 @@ class Dashboard:
                                   "warn" if body.self_reset[0] else "text")
                 self.recovery.set("Watchdog", "armed (20 s)" if body.watchdog else "NOT armed",
                                   "text" if body.watchdog else "bad")
-                if self.fault_inject_page is not None:
-                    self.fault_inject_page.set_firmware_enabled(body.dummy_fault_enabled)
                 if self.calibration_page is not None:
                     self.calibration_page.set_board_capabilities(body.current_cal_enabled)
-                for panel in (self.soc_test_page, self.storage_test_page, self.sw1_bar):
+                for panel in (self.soc_test_page, self.sw1_bar):
                     if panel is not None:
                         panel.set_firmware_enabled(body.gui_test_enabled)
 

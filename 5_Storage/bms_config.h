@@ -42,7 +42,7 @@ extern "C"
 #endif
 
 #ifndef BMS_CFG_SHUNT_CAL_ENABLE
-#define BMS_CFG_SHUNT_CAL_ENABLE (ENABLE_CURRENT_CALIBRATION) /* 1: calibration writable; 0: read-only, stored shunt still applied */
+#define BMS_CFG_SHUNT_CAL_ENABLE (1) /* 1: calibration writable; 0: read-only, stored shunt still applied */
 #endif
 
 #ifndef BMS_CFG_REQUIRE_SW1_CONFIRM

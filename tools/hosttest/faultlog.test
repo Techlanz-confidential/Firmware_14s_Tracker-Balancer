@@ -401,41 +401,16 @@ int main(void)
     assert(s.lastSeq == 32 && s.stored == 32 && s.status == 0);
     checkOrder(32);
 
-#if (ENABLE_DUMMY_FAULT_INJECTION == 1)
-    /* Dummy fault injection: respects hold lock, preserves pending real fault, varies fault types,
-     * and wraps cleanly through the 125-slot / 25-per-page flash ring keeping >= 100 entries. */
+    /* Without clock sync (epoch == 0), fault logs remain pending in WAIT_CLOCK and never write flash. */
     memset(flash, 0xFF, sizeof(flash));
     memset(appPresent, 0, sizeof(appPresent));
     memset(snvPresent, 0, sizeof(snvPresent));
     BmsFaultLog_Init(0);
-    BmsFaultLog_Step(1u << 0, &r, 0, 60, 0x11, true); /* pending real fault in WAIT_CLOCK */
-    assert(sum().state == BMS_FAULT_LOG_WAIT_CLOCK && sum().pendingFaults == 1u);
-    {
-        uint32_t seenMask = 0u;
-        for (i = 0; i < 16u; i++) {
-            assert(BmsFaultLog_InjectDummy(&r, E0 + 100u + i, 100u + i, 0) == 0u);
-            rec = BmsFaultLog_Read(0);
-            assert(rec != NULL && rec->seq == i + 1u);
-            seenMask |= rec->newFaults;
-            /* Refused while held by readout. */
-            assert(BmsFaultLog_InjectDummy(&r, E0 + 200u, 200u, 0) == 1u);
-            BmsFaultLog_Release();
-        }
-        assert((seenMask & (seenMask - 1u)) != 0u); /* multiple fault types generated */
-    }
-    /* Pending real fault still intact and commits cleanly once clock is supplied. */
-    assert(sum().pendingFaults == 1u);
-    BmsFaultLog_Step(0, NULL, E0 + 300u, 300u, 0, true);
-    assert(sum().state == BMS_FAULT_LOG_IDLE && sum().lastSeq == 17u);
-    /* Inject past 125-slot ring capacity and verify wrap keeps >= BMS_FAULT_LOG_MIN_KEPT (100). */
-    for (i = 0; i < 130u; i++) {
-        assert(BmsFaultLog_InjectDummy(&r2, E0 + 400u + i, 400u + i, 0) == 0u);
-        assert(sum().stored <= DEPTH);
-        assert(i < 110u || sum().stored >= BMS_FAULT_LOG_MIN_KEPT);
-    }
-    BmsFaultLog_Init(0);
-    checkOrder(sum().stored);
-#endif
+    BmsFaultLog_Step(1u << 0, &r, 0u, 60u, 0x11u, true);
+    assert(sum().state == BMS_FAULT_LOG_WAIT_CLOCK && sum().stored == 0u && sum().lastSeq == 0u &&
+           sum().pendingFaults == 1u);
+    BmsFaultLog_Step(0u, NULL, E0 + 300u, 300u, 0u, true);
+    assert(sum().state == BMS_FAULT_LOG_IDLE && sum().stored == 1u && sum().lastSeq == 1u);
 
     /* Page wrap / erase detection: connected BLE defers erase-requiring commits cleanly in RAM
      * and completes them once disconnected. */

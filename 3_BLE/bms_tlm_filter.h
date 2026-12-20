@@ -19,10 +19,12 @@ extern "C"
 {
 #endif
 
+#ifndef BMS_TLM_FILTER_CHANNELS
 #define BMS_TLM_FILTER_CHANNELS (16u)
-#define BMS_TLM_FILTER_DEPTH    (5u)
+#endif
+#define BMS_TLM_FILTER_DEPTH    (3u)
 
-/** Sliding 5-cycle history across all 16 AFE VC channels for BLE telemetry display. */
+/** Sliding 3-cycle history across AFE VC channels for BLE telemetry display. */
 typedef struct
 {
     int16_t  history[BMS_TLM_FILTER_CHANNELS][BMS_TLM_FILTER_DEPTH];

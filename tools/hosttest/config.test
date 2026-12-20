@@ -233,29 +233,6 @@ int main(void)
     assert(BmsConfig_Live()->shuntUohmX10 == (uint16_t)((1100u * 10000u + 6000u) / 12000u));
     assert(put16(BMS_CFG_F_SHUNT, 0, 850u, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK && confirm(&t));
     assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->shuntUohmX10 == 850u);
-#else
-    /* Disabling ENABLE_CURRENT_CALIBRATION must preserve an existing calibrated shunt in NVM! */
-    {
-        uint32_t seqPatch = 99u;
-        uint16_t v3Ver = 3u, v3Len = 156u, calShunt = 850u;
-        uint16_t crc = 0xFFFFu;
-        slot[0][40] ^= 1; /* undo corruption in the synthetic image */
-        memcpy(slot[0], &v3Ver, 2);
-        memcpy(slot[0] + 2, &v3Len, 2);
-        memcpy(slot[0] + 4, &seqPatch, 4);
-        memcpy(slot[0] + 8 + offsetof(BmsConfig, shuntUohmX10), &calShunt, 2);
-        memset(slot[0] + 8 + 154u, 0, 4u); /* V3 reserved[2] + slot reserved[2] */
-        for (size_t i = 0; i < 166u; i++) {
-            crc ^= (uint16_t)slot[0][i] << 8;
-            for (int b = 0; b < 8; b++) crc = (crc & 0x8000u) ? (uint16_t)((crc << 1) ^ 0x1021u) : (uint16_t)(crc << 1);
-        }
-        memcpy(slot[0] + 166, &crc, 2);
-        present[0] = 1;
-        storedLen[0] = 168u;
-        assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->shuntUohmX10 == 850u &&
-               BmsConfig_Live()->covWarnMv == 4360u && BmsConfig_Live()->puvWarn10mV == 4200u &&
-               BmsConfig_Live()->warnDetectMs == 2000u && BmsConfig_Live()->warnRecoveryMs == 2000u);
-    }
 #endif
     return 0;
 }
