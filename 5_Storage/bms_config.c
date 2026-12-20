@@ -329,6 +329,14 @@ static void Cfg_BalanceDefaults(BmsConfig *c)
     c->passiveStopMv = 20u;
 }
 
+/* Uncalibrated shunt: the build default and a neutral calibration pair (1 mA reads as 1 mA). */
+static void Cfg_ShuntDefaults(BmsConfig *c)
+{
+    c->shuntUohmX10 = CFG_SHUNT_DEFAULT;
+    c->currentCalClampMa = 1;
+    c->currentCalAfeMa = 1;
+}
+
 static void Cfg_ProtTimingDefaults(BmsConfig *c)
 {
     c->protRecoveryMs = 10000u; /* 10,000 ms (10 s) BQ76952 Protections:Recovery:Time (0x92AF) */
@@ -519,6 +527,7 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
         }
         Cfg_BalanceDefaults(v); /* Convert the validated V1 copy in RAM. */
         Cfg_ProtTimingDefaults(v);
+        Cfg_ShuntDefaults(v);
         Cfg_WarnDefaults(v);
         (void)memset(v->reserved, 0, sizeof(v->reserved));
     }
@@ -530,6 +539,7 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
             return false;
         }
         Cfg_ProtTimingDefaults(v);
+        Cfg_ShuntDefaults(v);
         Cfg_WarnDefaults(v);
         (void)memset(v->reserved, 0, sizeof(v->reserved));
     }

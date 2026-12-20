@@ -76,6 +76,19 @@ int main(void)
             BmsModels_Step(cells, 0xcfff, t += 10u, 10u, false, 0, &result);
         }
         assert(BmsChart_InSleep());
+        /* Realistic +-2 mV cell jitter across 30 two-second Sleep polls (crossing multiple V003
+         * 10-step decimation boundaries) must stay in Sleep without returning to Standby. */
+        for (n = 0; n < 30; n++) {
+            int16_t v = (int16_t)(3740 + ((n % 3u) == 0u ? -1 : ((n % 3u) == 1u ? 1 : 0)));
+            for (i = 0; i < 16; i++) {
+                if ((0xcfffu & (1u << i)) != 0u) cells[i] = v;
+            }
+            BmsModels_Step(cells, 0xcfff, t += 200u, 200u, false, 0, &result);
+            assert(BmsChart_InSleep() && result.batteryState == 11);
+        }
+        for (i = 0; i < 16; i++) {
+            if ((0xcfffu & (1u << i)) != 0u) cells[i] = 3740;
+        }
         for (n = 0; n < 20 && BmsChart_InSleep(); n++) {
             mv += 2;                                  /* +2 mV per cell every 5 s */
             for (i = 0; i < 16; i++) {

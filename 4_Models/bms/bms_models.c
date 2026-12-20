@@ -380,11 +380,16 @@ static float BmsModels_FilterVoltage(float *pfMean, uint16_t *pu16MinMv, uint16_
     {
         fSleepAnchorV = *pfMean;
         bSleepAnchor  = true;
+        rtVxx_asw_filtered_voltage_deri = 0.0F;
     }
     else if (((rtVnx_asw_batt_stt == 11u) || (rtVnx_asw_batt_stt == 12u)) &&
              (fabsf(*pfMean - fSleepAnchorV) >= BMS_MODELS_SLEEP_WAKE_STEPV))
     {
         rtVxx_asw_filtered_voltage_deri = *pfMean - fSleepAnchorV;
+    }
+    else
+    {
+        rtVxx_asw_filtered_voltage_deri = 0.0F;
     }
 
     return *pfMean;
@@ -564,6 +569,11 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
 
     rtasw_batt_soc_volt_based_est_e = 1.0F;                /* estimator enabled                */
     asw_batt_soc_vol_based_est_V003_step();                /* generated SOC step               */
+    if (periodTicks >= 100u)
+    {
+        /* Keep V003's 10-step decimated Diff from kicking V002 IN_SLEEP (> 0.5 mV) back to Standby. */
+        rtVxx_asw_filtered_voltage_deri = 0.0F;
+    }
     fModelSlope = rtVxx_asw_filtered_voltage_deri;         /* its slope (new on its 1 s rate)  */
 
     /* Require 20 valid samples after reset/gap before declaring SOC ready for UI/beacons. */

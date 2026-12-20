@@ -180,6 +180,9 @@ static BmsThresholds_Source bmsTlm_source;  /* where they came from             
  * configuration record: accepted only in Standby, saved and sent to the AFE only while
  * the state chart is in Configuration confirmation (5). BLE task only. */
 static BmsThresholds bmsTlm_pendingThr;
+#if (ENABLE_GUI_TEST_CONTROLS == 1)
+static BmsThresholds bmsTlm_thrBefore; /* 0x11: the set before the write (BmsTlm_FollowTrip) */
+#endif
 static bool bmsTlm_thrPending;
 static uint32_t bmsTlm_thrPendingMs;        /* uptime when the change was first staged     */
 
@@ -758,6 +761,44 @@ static void BmsTlm_SyncPackForField(BmsThresholds *pstThr, uint8_t u8Id)
     }
 }
 
+#if (ENABLE_GUI_TEST_CONTROLS == 1)
+/**
+ * @brief Bench build: a lowered OV / OT trip drags its recovery (and, for COV, the
+ *        full-charge point) down with it, keeping the old hysteresis, so one 0x11 write
+ *        sets the trip instead of being refused for an ordering the user did not touch.
+ */
+static void BmsTlm_FollowTrip(const BmsThresholds *pstOld, BmsThresholds *pstNew, uint8_t u8Id)
+{
+    if ((u8Id == 0u) && (pstNew->covTripMv <= pstNew->covClearMv)) /* COV trip */
+    {
+        uint16_t u16Hyst = (pstOld->covTripMv > pstOld->covClearMv)
+                               ? (uint16_t)(pstOld->covTripMv - pstOld->covClearMv) : 1u;
+
+        pstNew->covClearMv = (pstNew->covTripMv > u16Hyst) ? (uint16_t)(pstNew->covTripMv - u16Hyst) : 0u;
+        BmsTlm_SyncPackForField(pstNew, 1u);
+    }
+    if ((u8Id == 0u) && (pstNew->fullChargeMv > pstNew->covTripMv))
+    {
+        pstNew->fullChargeMv = pstNew->covTripMv;
+    }
+    if ((u8Id == 7u) && (pstNew->otTripDc <= pstNew->otClearDc)) /* OT trip */
+    {
+        int16_t s16Hyst = (pstOld->otTripDc > pstOld->otClearDc) ? (int16_t)(pstOld->otTripDc - pstOld->otClearDc)
+                                                                 : 1;
+
+        pstNew->otClearDc = (int16_t)(pstNew->otTripDc - s16Hyst);
+    }
+    if ((u8Id == 18u) && (pstNew->packOvTrip10mV <= pstNew->packOvClear10mV)) /* Pack OV trip */
+    {
+        uint16_t u16Hyst = (pstOld->packOvTrip10mV > pstOld->packOvClear10mV)
+                               ? (uint16_t)(pstOld->packOvTrip10mV - pstOld->packOvClear10mV) : 1u;
+
+        pstNew->packOvClear10mV =
+            (pstNew->packOvTrip10mV > u16Hyst) ? (uint16_t)(pstNew->packOvTrip10mV - u16Hyst) : 0u;
+    }
+}
+#endif
+
 /**
  * @brief Stage a validated threshold change until Configuration confirmation (0x11/0x12).
  *
@@ -998,8 +1039,14 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
                 return (uint8_t)BMS_CFG_ERR_STATE;
             }
 
+#if (ENABLE_GUI_TEST_CONTROLS == 1)
+            bmsTlm_thrBefore = candidate;
+#endif
             *field = (uint16_t)((uint16_t)cmd[2] | ((uint16_t)cmd[3] << 8)); /* little endian value */
             BmsTlm_SyncPackForField(&candidate, cmd[1]);
+#if (ENABLE_GUI_TEST_CONTROLS == 1)
+            BmsTlm_FollowTrip(&bmsTlm_thrBefore, &candidate, cmd[1]);
+#endif
             return BmsTlm_StageThresholds(&candidate);
 
         case BMS_TLM_CMD_DEFAULTS: /* 0x12: defaults, staged like 0x11 */
