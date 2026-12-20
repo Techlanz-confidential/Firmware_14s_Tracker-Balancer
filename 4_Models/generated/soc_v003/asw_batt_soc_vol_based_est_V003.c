@@ -240,10 +240,17 @@ void asw_batt_soc_vol_based_est_V003_step(void)
       rtb_abs_voltage = rtDW_l.soc;
     }
 
-    /* Outport: '<Root>/Vnx_asw_soc_percent' incorporates:
-     *  Saturate: '<S1>/SOC_saturation'
-     */
-    rtVnx_asw_soc_percent = (uint8_T)ceilf(rtb_abs_voltage);
+    /* Outport: '<Root>/Vnx_asw_soc_percent' — hold at 99% until genuinely 100%
+     * (4.20 V LiPo / 4.35 V LiHV) instead of ceilf() jumping early near 4.17 V. */
+    if (rtb_abs_voltage >= 99.99F) {
+      rtVnx_asw_soc_percent = 100U;
+    } else if (rtb_abs_voltage >= 99.0F) {
+      rtVnx_asw_soc_percent = 99U;
+    } else if (rtb_abs_voltage <= 0.0F) {
+      rtVnx_asw_soc_percent = 0U;
+    } else {
+      rtVnx_asw_soc_percent = (uint8_T)(rtb_abs_voltage + 0.5F);
+    }
 
     /* RelationalOperator: '<S3>/Relational Operator' incorporates:
      *  Outport: '<Root>/Vnx_asw_soc_percent'
