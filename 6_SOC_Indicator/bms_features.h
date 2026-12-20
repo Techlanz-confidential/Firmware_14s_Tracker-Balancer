@@ -18,7 +18,7 @@
 /* DIO10 is EN on the pack harness but BTN-1 on the LaunchPad.
  * Enable only for a qualified pack/active-balancer assembly with active-high EN. */
 #ifndef BMS_ACTIVE_BALANCER_FITTED
-#define BMS_ACTIVE_BALANCER_FITTED (0)
+#define BMS_ACTIVE_BALANCER_FITTED (1)
 #endif
 
 /* BQ76952 internal passive cell balancing (0x0083 CB_ACTIVE_CELLS / 0x9335), host

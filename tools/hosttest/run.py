@@ -101,7 +101,8 @@ with tempfile.TemporaryDirectory() as tmp:
     models = Path(tmp) / "models.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-I", str(root),
                     "-x", "c", str(here / "models.test"), str(root / "4_Models/bms/bms_models.c"),
-                    str(root / "4_Models/bms/bms_chart.c"), *map(str, sorted(model_dir.glob("*.c"))),
+                    str(root / "4_Models/bms/bms_chart.c"), str(root / "4_Models/bms/bms_ocv.c"),
+                    *map(str, sorted(model_dir.glob("*.c"))),
                     "-lm", "-o", str(models)], check=True)
     subprocess.run([models], check=True)
     print("State chart and SOC tests passed")

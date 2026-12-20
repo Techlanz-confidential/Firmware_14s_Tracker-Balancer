@@ -31,6 +31,8 @@ CMD_INFO = 0x17
 CMD_CFG_READ = 0x18
 CMD_CFG_WRITE = 0x19
 CMD_CFG_COMMIT = 0x1A
+CMD_CUSTOM_OCV = 0x20
+FRAME_CUSTOM_OCV = 0xB6
 CFG_SUMMARY_ONLY = 0xFF
 LOG_SUMMARY_ONLY = 0xFF
 LOG_DEPTH = 125  # bms_fault_log.h from 0.6.32 (100 before, 32 up to 0.6.1); the board reports its own
@@ -702,3 +704,43 @@ class ConfigStatus:
 def config_status(ack: Ack) -> ConfigStatus:
     state, result, source, left, seq, crc, size, parts, pw, shunt, version = struct.unpack_from("<BBBBIHHBBBB", ack.extra, 0)
     return ConfigStatus(state, result, source, left, seq, crc, size, parts, bool(pw), bool(shunt), version)
+
+
+def custom_ocv_write_commands(points_mv: list[int] | tuple[int, ...]) -> list[bytes]:
+    """Build 3 chunked 0x20 write frames for a 21-point OCV table (5% steps, 0..100%)."""
+    if len(points_mv) != 21:
+        raise ValueError("custom OCV table must have 21 millivolt points")
+    for idx, mv in enumerate(points_mv):
+        if not (2000 <= int(mv) <= 4600):
+            raise ValueError(f"point {idx} out of 2000..4600 mV range")
+        if idx > 0 and int(mv) <= int(points_mv[idx - 1]):
+            raise ValueError("custom OCV voltages must be strictly ascending")
+    pages = ((0, points_mv[0:8]), (1, points_mv[8:16]), (2, points_mv[16:21]))
+    cmds: list[bytes] = []
+    for page, chunk in pages:
+        header = bytes((CMD_CUSTOM_OCV, page, len(chunk), 0))
+        payload = struct.pack(f"<{len(chunk)}H", *(int(v) for v in chunk))
+        cmds.append(header + payload)
+    return cmds
+
+
+def custom_ocv_save_command() -> bytes:
+    """Persist previously written 21-point custom OCV curve into NVM."""
+    return command(CMD_CUSTOM_OCV, 0x03)
+
+
+def custom_ocv_read_command() -> bytes:
+    """Request readback of the saved 21-point custom OCV curve (3 x 0xB6 frames)."""
+    return command(CMD_CUSTOM_OCV, 0x10)
+
+
+def decode_custom_ocv_page(raw: bytes) -> tuple[int, list[int]]:
+    """Decode one 20-byte 0xB6 frame -> (page_index, voltages_mv)."""
+    if len(raw) < 20 or raw[0] != FRAME_CUSTOM_OCV:
+        raise ValueError("expected 20-byte 0xB6 frame")
+    page = raw[2]
+    count = raw[3]
+    expected = 5 if page == 2 else 8
+    if page > 2 or count != expected:
+        raise ValueError(f"unexpected custom OCV page={page} count={count}")
+    return page, list(struct.unpack_from(f"<{count}H", raw, 4))

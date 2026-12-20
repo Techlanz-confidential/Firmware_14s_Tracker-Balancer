@@ -8,7 +8,7 @@
 #include "ti/common/nv/nvintf.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 
-static uint8_t slot[2][184];
+static uint8_t slot[2][228];
 static unsigned storedLen[2];
 static int present[2], failWrite, tearWrite, failRead = -1;
 static unsigned writes;
@@ -17,7 +17,7 @@ static unsigned slotOf(unsigned id) { assert(id == BMS_NV_CONFIG_A || id == BMS_
 int osal_snv_read(unsigned id, osalSnvLen_t n, void *out)
 {
     unsigned s = slotOf(id);
-    assert(n == 164 || n == 168 || n == 184);
+    assert(n == 164 || n == 168 || n == 184 || n == 228);
     if ((int)s == failRead) return 1;
     if (!present[s]) return NVINTF_NOTFOUND;
     if (storedLen[s] != 0u && n != storedLen[s]) return 1;
@@ -27,7 +27,7 @@ int osal_snv_read(unsigned id, osalSnvLen_t n, void *out)
 int osal_snv_write(unsigned id, osalSnvLen_t n, void *data)
 {
     unsigned s = slotOf(id);
-    assert(n == 184);
+    assert(n == 228);
     writes++;
     if (failWrite) { failWrite--; return 1; }
     present[s] = 1;
@@ -265,5 +265,41 @@ int main(void)
     assert(BmsConfig_Live()->shuntUohmX10 == BMS_CFG_SHUNT_DEFAULT_X10 && BmsConfig_Live()->currentCalClampMa == 1 &&
            BmsConfig_Live()->currentCalAfeMa == 1 && BmsConfig_Live()->covWarnMv == 4360u &&
            BmsConfig_Live()->warnDetectMs == 2000u && BmsConfig_Live()->warnRecoveryMs == 2000u);
+
+    /* Custom 21-point OCV persistence, ascending validation, V5->V6 migration, and reload preservation. */
+    {
+        uint16_t badOrder[BMS_CFG_CUSTOM_OCV_POINTS];
+        uint16_t good[BMS_CFG_CUSTOM_OCV_POINTS];
+        uint16_t readBack[BMS_CFG_CUSTOM_OCV_POINTS];
+        for (unsigned k = 0; k < BMS_CFG_CUSTOM_OCV_POINTS; k++)
+        {
+            good[k] = (uint16_t)(2500u + (k * 60u));
+            badOrder[k] = good[k];
+        }
+        assert(!BmsConfig_GetCustomOcv(readBack));
+        badOrder[10] = badOrder[9];
+        assert(BmsConfig_SaveCustomOcv(badOrder) == BMS_CFG_ERR_RANGE);
+        assert(BmsConfig_SaveCustomOcv(good) == BMS_CFG_OK);
+        assert(BmsConfig_GetCustomOcv(readBack) && memcmp(readBack, good, sizeof(good)) == 0);
+        assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM);
+        assert(BmsConfig_GetCustomOcv(readBack) && memcmp(readBack, good, sizeof(good)) == 0);
+
+        /* Saving normal BmsConfig record preserves the stored custom OCV curve across reload. */
+        assert(put16(BMS_CFG_F_CAPACITY, 0, 33000, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+        assert(confirm(&t) && BmsConfig_Live()->capacityMah == 33000);
+        assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM);
+        assert(BmsConfig_GetCustomOcv(readBack) && memcmp(readBack, good, sizeof(good)) == 0);
+
+        /* Legacy V5 (184 B) slot migrates cleanly with customOcvValid == 0. */
+        unsigned s = present[0] ? 0u : 1u;
+        present[1u - s] = 0;
+        storedLen[s] = 184u;
+        slot[s][0] = 5u; slot[s][1] = 0u;
+        slot[s][2] = (uint8_t)sizeof(BmsConfig); slot[s][3] = 0u;
+        uint16_t crc = BmsCrc16(slot[s], 182u);
+        slot[s][182] = (uint8_t)crc; slot[s][183] = (uint8_t)(crc >> 8);
+        assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->capacityMah == 33000);
+        assert(!BmsConfig_GetCustomOcv(readBack));
+    }
     return 0;
 }

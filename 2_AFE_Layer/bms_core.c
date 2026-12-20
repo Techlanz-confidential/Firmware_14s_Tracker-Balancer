@@ -590,6 +590,18 @@ static void BmsCore_LeaveStorage(bool bToStandby, uint32_t u32Tick)
 }
 
 /**
+ * @brief Return true when any active AFE fault, thermistor fault, pack fault, or non-app cut-off
+ *        prohibits both balancing and Storage mode (exiting Storage to Standby cleanly).
+ */
+static bool BmsCore_HasDisqualifyingFault(const BmsAfe_Reading *pstSample)
+{
+    return (pstSample->activeAfeFaults != 0u) ||
+           ((pstSample->safety[1] | pstSample->safety[3] | pstSample->safety[5]) != 0u) ||
+           (BmsCore_u32PackActiveMask != 0u) ||
+           (((BmsCore_u8NtcOver | BmsCore_u8NtcUnder) & BmsCore_u8NtcEnabledMask) != 0u);
+}
+
+/**
  * @brief Step the Storage state and set @p pstSample->storageActive (reported as state 12).
  *
  * Entry: chart in Sleep, disconnected, no SW1 wake pending, for autoStorageMinutes, with a
@@ -613,6 +625,10 @@ static void BmsCore_EvalStorage(BmsAfe_Reading *pstSample, uint32_t u32Tick)
         {
             /* no trustworthy state or cells this cycle: hold Storage, balancing is gated off */
         }
+        else if (BmsCore_HasDisqualifyingFault(pstSample) == true)
+        {
+            BmsCore_LeaveStorage(true, u32Tick);
+        }
         else if ((u8State != BMS_CORE_CHART_SLEEP) && (u8State != BMS_CORE_CHART_STANDBY))
         {
             BmsCore_LeaveStorage(false, u32Tick); /* charger or load: the chart's state shows */
@@ -631,8 +647,9 @@ static void BmsCore_EvalStorage(BmsAfe_Reading *pstSample, uint32_t u32Tick)
         return;
     }
 
-    /* Automatic Storage requires delay > 0, valid model, chart in SLEEP (11), disconnected, no SW1 wake. */
+    /* Automatic Storage requires delay > 0, valid model, zero active faults, SLEEP, disconnected, no SW1 wake. */
     bEligible = (BmsCore_u32StorageDelayTicks != 0u) && (pstSample->model.sampleValid == true) &&
+                (BmsCore_HasDisqualifyingFault(pstSample) == false) &&
                 (u8State == BMS_CORE_CHART_SLEEP) && (BmsCore_bConnected == false) &&
                 (BmsCore_bWakePending == false);
 
@@ -861,11 +878,7 @@ static bool BmsCore_IsBalanceSafe(const BmsAfe_Reading *pstSample, int16_t *ps16
         (pstSample->ntcMeasured == false) ||
         (BmsCore_AreNtcsSafeForBalance(pstSample) == false) ||
         (BmsCore_bChargeBlocked == true) ||
-        (BmsCore_u32PackActiveMask != 0u) ||
-        (pstSample->activeAfeFaults != 0u) ||
-        (pstSample->safety[1] != 0u) ||
-        (pstSample->safety[3] != 0u) ||
-        (pstSample->safety[5] != 0u))
+        (BmsCore_HasDisqualifyingFault(pstSample) == true))
     {
         return false;
     }
@@ -911,30 +924,34 @@ static bool BmsCore_IsBalanceSafe(const BmsAfe_Reading *pstSample, int16_t *ps16
  */
 static void BmsCore_StepStaged(const BmsAfe_Reading *pstSample, int16_t s16MinMv, int16_t s16MaxMv)
 {
-    uint16_t u16DeltaMv;
+    uint16_t u16DeltaMv  = (uint16_t)((int32_t)s16MaxMv - (int32_t)s16MinMv);
+    uint16_t u16PassStop = (BmsCore_u8PassiveStopMv >= BMS_CORE_LEVEL_MIN_STOP_MV)
+                               ? (uint16_t)BmsCore_u8PassiveStopMv
+                               : (uint16_t)BMS_CORE_LEVEL_MIN_STOP_MV;
+    uint16_t u16Mask = 0u;
 
     /* Require valid monotonic thresholds and floor voltage above minimum threshold. */
     if ((s16MinMv <= (int16_t)BmsCore_u16BalanceFloorMv) ||
         (BmsCore_u8PassiveStopMv == 0u) ||
         (BmsCore_u8ActiveStartMv <= BmsCore_u8ActiveStopMv) ||
-        (BmsCore_u8ActiveStopMv <= BmsCore_u8PassiveStopMv))
+        (BmsCore_u8ActiveStopMv <= BmsCore_u8PassiveStopMv) ||
+        (BmsCore_u16LevelStartMv <= u16PassStop))
     {
         BmsCore_StopBalance();
         return;
     }
 
-    u16DeltaMv = (uint16_t)((int32_t)s16MaxMv - (int32_t)s16MinMv);
-
-    /* Step Active (high delta) -> Passive (medium delta) -> Idle (converged) state machine. */
+    /* Step Active (high delta, EN HIGH) -> Passive (medium delta) -> Idle (converged) state machine. */
     switch (BmsCore_eBalStage)
     {
         case BMSCORE_BAL_ACTIVE:
-            /* Drop from Active to Passive trickle once cell spread converges to activeStopMv. */
+            /* Drop from Active to Passive trickle (or Idle if already converged) at <= activeStopMv. */
             if (u16DeltaMv <= BmsCore_u8ActiveStopMv)
             {
                 BmsCore_SetActiveEnable(false);
-                BmsCore_eBalStage = BMSCORE_BAL_PASSIVE;
+                BmsCore_eBalStage = (u16DeltaMv <= u16PassStop) ? BMSCORE_BAL_IDLE : BMSCORE_BAL_PASSIVE;
             }
+            BmsCore_u8LevelConfirm = 0u;
             break;
 
         case BMSCORE_BAL_PASSIVE:
@@ -942,28 +959,39 @@ static void BmsCore_StepStaged(const BmsAfe_Reading *pstSample, int16_t s16MinMv
             if (u16DeltaMv >= BmsCore_u8ActiveStartMv)
             {
                 BmsCore_RequestMask(0u);
-                BmsCore_eBalStage = BMSCORE_BAL_IDLE;
-                if (BmsAfe_PassiveOff() == true)
-                {
-                    BmsCore_eBalStage = BMSCORE_BAL_ACTIVE;
-                }
+                BmsCore_eBalStage = (BmsAfe_PassiveOff() == true) ? BMSCORE_BAL_ACTIVE : BMSCORE_BAL_IDLE;
             }
-            else if (u16DeltaMv <= BmsCore_u8PassiveStopMv)
+            else if (u16DeltaMv <= u16PassStop)
             {
                 BmsCore_eBalStage = BMSCORE_BAL_IDLE;
             }
+            BmsCore_u8LevelConfirm = 0u;
             break;
 
         case BMSCORE_BAL_IDLE:
         default:
-            /* Enter Active stage when spread reaches activeStartMv and passive is off. */
+            /* Enter Active stage immediately at >= activeStartMv; else Passive at >= balStartMv after 1 s confirm. */
             if (u16DeltaMv >= BmsCore_u8ActiveStartMv)
             {
+                BmsCore_u8LevelConfirm = 0u;
                 BmsCore_RequestMask(0u);
                 if (BmsAfe_PassiveOff() == true)
                 {
                     BmsCore_eBalStage = BMSCORE_BAL_ACTIVE;
                 }
+            }
+            else if (u16DeltaMv >= BmsCore_u16LevelStartMv)
+            {
+                BmsCore_u8LevelConfirm++;
+                if (BmsCore_u8LevelConfirm >= BMS_CORE_LEVEL_CONFIRM)
+                {
+                    BmsCore_eBalStage      = BMSCORE_BAL_PASSIVE;
+                    BmsCore_u8LevelConfirm = 0u;
+                }
+            }
+            else
+            {
+                BmsCore_u8LevelConfirm = 0u;
             }
             break;
     }
@@ -971,13 +999,18 @@ static void BmsCore_StepStaged(const BmsAfe_Reading *pstSample, int16_t s16MinMv
     /* Drive GPIO active enable or update BQ76952 CB_ACTIVE_CELLS bitmask cleanly. */
     BmsCore_SetActiveEnable(BmsCore_eBalStage == BMSCORE_BAL_ACTIVE);
 #if BMS_PASSIVE_BALANCER_ENABLED
-    BmsCore_RequestMask((BmsCore_eBalStage == BMSCORE_BAL_PASSIVE)
-                              ? BmsCore_SelectPassiveMask(pstSample, (int16_t)(s16MinMv + (int16_t)BmsCore_u8PassiveStopMv),
-                                                          BMS_CORE_LEVEL_MAX_CELLS)
-                              : 0u);
-#else
-    BmsCore_RequestMask(0u);
+    if (BmsCore_eBalStage == BMSCORE_BAL_PASSIVE)
+    {
+        u16Mask = BmsCore_SelectPassiveMask(pstSample, (int16_t)(s16MinMv + (int16_t)u16PassStop),
+                                            BMS_CORE_LEVEL_MAX_CELLS);
+        if (u16Mask == 0u)
+        {
+            BmsCore_eBalStage = BMSCORE_BAL_IDLE;
+        }
+    }
 #endif
+    BmsChart_SetPassiveBalancing(BmsCore_eBalStage != BMSCORE_BAL_IDLE);
+    BmsCore_RequestMask(u16Mask);
 }
 #endif
 
@@ -1910,6 +1943,12 @@ static void BmsCore_SwiHandler(uintptr_t uArg0, uintptr_t uArg1)
         BmsCore_ApplyPostCycleTrims(&BmsCore_stSnapshot);
         BmsCore_bHaveReading = true;
         BmsCore_CheckCharge(&BmsCore_stSnapshot, BmsCore_u32Tick);
+        if ((BmsCore_bStorage == true) && (BmsCore_HasDisqualifyingFault(&BmsCore_stSnapshot) == true))
+        {
+            BmsCore_LeaveStorage(true, BmsCore_u32Tick);
+            BmsCore_stSnapshot.storageActive = false;
+            BmsCore_bWakePending = (BmsCore_bWakePending == true) && (BmsChart_InSleep() == true);
+        }
         BmsCore_UpdateFaultWake(BmsCore_u32Tick);
         BmsCore_UpdateBalanceSm(&BmsCore_stSnapshot, BmsCore_u32Tick);
 

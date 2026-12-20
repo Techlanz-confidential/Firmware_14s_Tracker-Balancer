@@ -57,6 +57,16 @@ void BmsChart_SetPassiveBalancing(bool active);
 void BmsModels_SetCapacity(uint16_t capacityMah);
 
 /**
+ * @brief Select active OCV-to-SOC curve from configuration chemistry name and re-seed on change.
+ */
+void BmsModels_SetChemistry(const char *pcszChemistry);
+
+/**
+ * @brief Trigger an OCV re-seed on the next valid step after updating the Custom OCV table.
+ */
+void BmsModels_NotifyOcvUpdated(void);
+
+/**
  * @brief Validate pack cell voltages/current, execute chart + SOC models, and update @p result.
  *
  * @param[in]  cells          Per-channel AFE cell voltages in mV.

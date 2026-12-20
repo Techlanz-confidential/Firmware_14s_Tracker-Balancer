@@ -33,6 +33,8 @@
 #include "1_Init/bms_version.h"         /* firmware / protocol version (0x17)   */
 #include "6_SOC_Indicator/bms_soc_display.h"     /* SOC display and timed REG2 power */
 #include "6_SOC_Indicator/bms_find.h"            /* find-my-battery (0x1D)           */
+#include "4_Models/bms/bms_models.h"             /* chemistry OCV curve selection    */
+#include "4_Models/bms/bms_ocv.h"                /* Custom 21-point OCV table        */
 #include "5_Storage/bms_config.h"          /* configuration record (0x18..0x1A)    */
 #include "4_Models/bms/bms_models.h"          /* state chart config request input     */
 #include "ti_ble_config.h"       /* attDeviceName (GAP name buffer)      */
@@ -96,6 +98,10 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 #define BMS_TLM_CMD_CFG_COMMIT (0x1Au) /* submit / discard the staged record */
 #define BMS_TLM_CMD_FIND       (0x1Du) /* find-my-battery: 1 start, 0 stop   */
 #define BMS_TLM_CMD_TEST       (0x1Eu) /* bench test triggers: 1=SW1, 2=SOC  */
+#define BMS_TLM_CMD_CUSTOM_OCV (0x20u) /* custom 21-pt OCV write/save/read   */
+#define BMS_TLM_CUSTOM_OCV_SAVE (0x03u)
+#define BMS_TLM_CUSTOM_OCV_READ (0x10u)
+#define BMS_TLM_FRAME_CUSTOM_OCV (0xB6u) /* custom OCV page 0..2 response    */
 #define BMS_TLM_TEST_SW1_CFG   (0x01u)
 #define BMS_TLM_TEST_SOC       (0x02u)
 #define BMS_TLM_FRAME_CFG      (0xAEu) /* configuration record part          */
@@ -103,6 +109,7 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 #define BMS_TLM_CFG_PARTS   ((sizeof(BmsConfig) + 15u) / 16u)
 #define BMS_TLM_CFG_SUMMARY (0xFFu) /* 0x18 argument: summary only, no parts */
 _Static_assert(BMS_TLM_CMD_MAX == 4u + BMS_CFG_WRITE_MAX, "config write fits one command");
+_Static_assert(BMS_CFG_CUSTOM_OCV_POINTS == BMS_OCV_CUSTOM_POINTS, "custom ocv points mismatch");
 #define BMS_TLM_FRAME_INFO  (0xADu) /* advertising counters after 0x17 */
 #define BMS_TLM_FRAME_LOG   (0xACu) /* fault log record part             */
 #define BMS_TLM_LOG_PARTS   (5u)    /* 80-byte record, 16 bytes per frame */
@@ -219,6 +226,11 @@ static bool bmsTlm_logSending;
 static const BmsFaultLog_Record *bmsTlm_logRecord; /* NULL: send one "none" frame */
 static bool bmsTlm_infoDue;                        /* 0xAD after a 0x17 ACK */
 static bool bmsTlm_cfgSending;                     /* 0xAE parts after a 0x18 ACK */
+static bool bmsTlm_ocvSending;                     /* 3 x 0xB6 custom OCV pages after 0x20 0x10 */
+static uint8_t bmsTlm_ocvPart;                     /* next 0xB6 page, 0..2 */
+static uint8_t bmsTlm_ocvLastSub;                  /* last 0x20 subcommand for 0xA6 ACK */
+static uint8_t bmsTlm_ocvPageMask;                 /* bit 0..2: staged custom pages arrived */
+static uint16_t bmsTlm_ocvBuf[BMS_OCV_CUSTOM_POINTS]; /* staged 21-point custom OCV mV */
 static bool bmsTlm_lowPower;                       /* service at BMS_TLM_LP_PERIOD_MS */
 static bool bmsTlm_cfgStaged;                      /* send the staged copy, not the live one */
 static uint8_t bmsTlm_cfgPart;                     /* next 0xAE part, 0..9 */
@@ -271,6 +283,8 @@ static void BmsTlm_ResetStream(void)
     bmsTlm_healthCount = 3u;
     bmsTlm_infoDue = false;
     bmsTlm_cfgSending = false;
+    bmsTlm_ocvSending = false;
+    bmsTlm_ocvPart = 0u;
     bmsTlm_sendThr = false;
     bmsTlm_thrIndex = 0u;
     BmsTlm_StopLog();
@@ -828,6 +842,21 @@ static uint16_t BmsTlm_CommandLength(const uint8_t *cmd, uint16_t len)
         return ((len >= 4u) && (cmd[3] <= BMS_CFG_WRITE_MAX)) ? (uint16_t)(4u + cmd[3]) : 0u;
     }
 
+    if (cmd[0] == BMS_TLM_CMD_CUSTOM_OCV)
+    {
+        if ((len >= 4u) && (cmd[1] <= 2u))
+        {
+            uint8_t  u8ExpectedCount = (cmd[1] == 2u) ? 5u : 8u;
+            uint16_t u16NeedLen      = (uint16_t)(4u + (2u * (uint16_t)cmd[2]));
+            if ((cmd[2] == u8ExpectedCount) && ((len == u16NeedLen) || (len == BMS_TLM_CMD_MAX)))
+            {
+                return len;
+            }
+            return 0u;
+        }
+        return BMS_TLM_CMD_LEN; /* Save (0x03) and Read (0x10) are 4 bytes */
+    }
+
     return BMS_TLM_CMD_LEN; /* every other command is 4 bytes */
 }
 
@@ -925,6 +954,88 @@ static uint8_t BmsTlm_TestCommand(const uint8_t *cmd)
 }
 #endif
 
+/**
+ * @brief Handle 0x20 custom 21-point OCV table writes (pages 0..2), NVM save (0x03), and readback (0x10).
+ */
+static uint8_t BmsTlm_CustomOcvCommand(const uint8_t *cmd, uint16_t len)
+{
+    uint8_t sub = cmd[1];
+    bmsTlm_ocvLastSub = sub;
+
+    if (sub <= 2u)
+    {
+        uint8_t  u8Count  = (sub == 2u) ? 5u : 8u;
+        uint8_t  u8Offset = (uint8_t)(sub * 8u);
+        uint8_t  i;
+        uint16_t au16Page[8];
+
+        if ((len < (uint16_t)(4u + (2u * u8Count))) || (cmd[2] != u8Count) || (cmd[3] != 0u))
+        {
+            return BMS_TLM_ERR_RANGE;
+        }
+        if (BmsTlm_ConfigWindow() == BMS_TLM_CFG_WINDOW_NONE)
+        {
+            return (uint8_t)BMS_CFG_ERR_STATE;
+        }
+
+        for (i = 0u; i < u8Count; i++)
+        {
+            uint16_t mv = (uint16_t)cmd[4u + (2u * i)] | ((uint16_t)cmd[5u + (2u * i)] << 8);
+            if ((mv < BMS_OCV_CUSTOM_MIN_MV) || (mv > BMS_OCV_CUSTOM_MAX_MV))
+            {
+                return BMS_TLM_ERR_RANGE;
+            }
+            au16Page[i] = mv;
+        }
+
+        for (i = 0u; i < u8Count; i++)
+        {
+            bmsTlm_ocvBuf[u8Offset + i] = au16Page[i];
+        }
+        bmsTlm_ocvPageMask |= (uint8_t)(1u << sub);
+        return BMS_TLM_OK;
+    }
+
+    if ((len != BMS_TLM_CMD_LEN) || (cmd[2] != 0u) || (cmd[3] != 0u))
+    {
+        return BMS_TLM_ERR_RANGE;
+    }
+
+    if (sub == BMS_TLM_CUSTOM_OCV_SAVE)
+    {
+        BmsConfig_Answer eAns;
+
+        if ((BmsTlm_ConfigWindow() == BMS_TLM_CFG_WINDOW_NONE) || (bmsTlm_ocvPageMask != 0x07u))
+        {
+            return (uint8_t)BMS_CFG_ERR_STATE;
+        }
+        if (BmsOcv_IsValidCustom(bmsTlm_ocvBuf) == false)
+        {
+            return BMS_TLM_ERR_RANGE;
+        }
+
+        eAns = BmsConfig_SaveCustomOcv(bmsTlm_ocvBuf);
+        if (eAns != BMS_CFG_OK)
+        {
+            return (eAns == BMS_CFG_ERR_DISABLED) ? BMS_TLM_ERR_NVM : (uint8_t)eAns;
+        }
+
+        (void)BmsOcv_SetCustom(bmsTlm_ocvBuf);
+        BmsModels_NotifyOcvUpdated();
+        bmsTlm_ocvPageMask = 0u;
+        return BMS_TLM_OK;
+    }
+
+    if (sub == BMS_TLM_CUSTOM_OCV_READ)
+    {
+        bmsTlm_ocvSending = true;
+        bmsTlm_ocvPart    = 0u;
+        return BMS_TLM_OK;
+    }
+
+    return BMS_TLM_ERR_ID;
+}
+
 static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
 {
     BmsThresholds candidate; /* the thresholds with the requested change */
@@ -956,6 +1067,11 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
         }
 
         return (uint8_t)BmsConfig_Write(cmd[1], cmd[2], &cmd[4], cmd[3], BmsCore_UptimeMs());
+    }
+
+    if (cmd[0] == BMS_TLM_CMD_CUSTOM_OCV)
+    {
+        return BmsTlm_CustomOcvCommand(cmd, len);
     }
 
     if (len != BMS_TLM_CMD_LEN) /* all remaining commands are exactly 4 bytes */
@@ -1267,6 +1383,7 @@ static void BmsTlm_ApplyStorage(void)
     BmsCore_SetWarnLimits(pstCfg->covWarnMv, pstCfg->cuvWarnMv, pstCfg->otWarnDc, pstCfg->utWarnDc,
                           pstCfg->povWarn10mV, pstCfg->puvWarn10mV, pstCfg->warnDetectMs,
                           pstCfg->warnRecoveryMs);
+    BmsModels_SetChemistry(pstCfg->chemistry);
     BmsTlm_CellFilterInit(&bmsTlm_cellFilter); /* reflect updated cell trims immediately */
 }
 
@@ -1372,6 +1489,15 @@ static void BmsTlm_BuildAckFrame(void)
         BmsTlm_Put32(&bmsTlm_dataValue[4], (uint32_t)u64Epoch);
         BmsTlm_Put32(&bmsTlm_dataValue[8], (uint32_t)(u64Epoch >> 32));
     }
+    else if (u8Cmd == BMS_TLM_CMD_CUSTOM_OCV)
+    {
+        uint16_t au16Tmp[BMS_OCV_CUSTOM_POINTS];
+        bmsTlm_dataValue[4] = bmsTlm_ocvLastSub;
+        bmsTlm_dataValue[5] = bmsTlm_ocvPageMask;
+        bmsTlm_dataValue[6] = BmsConfig_GetCustomOcv(au16Tmp) ? 1u : 0u;
+        bmsTlm_dataValue[7] = (uint8_t)BmsOcv_ActiveCurve();
+        bmsTlm_dataValue[8] = ((bmsTlm_ocvLastSub == BMS_TLM_CUSTOM_OCV_READ) && (u8Status == BMS_TLM_OK)) ? 3u : 0u;
+    }
 
     /* Pop complete; next pending command (if queued in burst) runs on next tick. */
 }
@@ -1410,6 +1536,32 @@ static void BmsTlm_BuildNextStreamFrame(void)
 
         bmsTlm_cfgPart++;
         bmsTlm_cfgSending = (bmsTlm_cfgPart < BMS_TLM_CFG_PARTS);
+        return;
+    }
+
+    /* Priority 2b: Stream 3 pages of custom 21-point OCV curve (0xB6) after cmd 0x20 0x10. */
+    if (bmsTlm_ocvSending == true)
+    {
+        uint16_t au16Mv[BMS_OCV_CUSTOM_POINTS];
+        uint8_t  u8Count  = (bmsTlm_ocvPart == 2u) ? 5u : 8u;
+        uint8_t  u8Offset = (uint8_t)(bmsTlm_ocvPart * 8u);
+        uint8_t  i;
+
+        if (BmsConfig_GetCustomOcv(au16Mv) == false)
+        {
+            (void)memset(au16Mv, 0, sizeof(au16Mv));
+        }
+
+        BmsTlm_BeginFrame(BMS_TLM_FRAME_CUSTOM_OCV);
+        bmsTlm_dataValue[2] = bmsTlm_ocvPart;
+        bmsTlm_dataValue[3] = u8Count;
+        for (i = 0u; i < u8Count; i++)
+        {
+            BmsTlm_Put16(&bmsTlm_dataValue[4u + (2u * i)], au16Mv[u8Offset + i]);
+        }
+
+        bmsTlm_ocvPart++;
+        bmsTlm_ocvSending = (bmsTlm_ocvPart < 3u);
         return;
     }
 
@@ -1974,7 +2126,14 @@ uint8_t BmsTelemetry_Start(const BmsThresholds *pstThresholds, BmsThresholds_Sou
         return INVALIDPARAMETER;
     }
 
-    /* Push NV config name and active storage/balance parameters into AFE/core & GAP. */
+    /* Push NV custom OCV curve + config parameters into AFE/core, SOC models & GAP. */
+    {
+        uint16_t au16Custom[BMS_OCV_CUSTOM_POINTS];
+        if (BmsConfig_GetCustomOcv(au16Custom) == true)
+        {
+            (void)BmsOcv_SetCustom(au16Custom);
+        }
+    }
     BmsTlm_ApplyStorage();
     BmsTlm_ApplyName();
 

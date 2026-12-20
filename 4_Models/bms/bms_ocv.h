@@ -1,39 +1,56 @@
+/**
+ * @file  bms_ocv.h
+ * @brief Chemistry-selectable OCV-to-SOC lookup curves (LiPo, LiHV, LiFePO4, Custom).
+ */
 #ifndef BMS_OCV_H
 #define BMS_OCV_H
+
+#include <stdbool.h>
 #include <stdint.h>
 
-/* Production 21-point LiPo default, five percent per interval. */
-static inline float BmsOcv_Percent(float cellVolts)
+/** @brief Number of points in standard 5%-step curves (LiPo, LiFePO4, Custom). */
+#define BMS_OCV_CUSTOM_POINTS (21u)
+
+/** @brief Minimum/maximum per-point mV accepted for a Custom OCV curve. */
+#define BMS_OCV_CUSTOM_MIN_MV (2000u)
+#define BMS_OCV_CUSTOM_MAX_MV (4600u)
+
+/** @brief Supported chemistry OCV curves. */
+typedef enum
 {
-    static const uint16_t mv[] = {3000, 3170, 3220, 3280, 3340, 3400, 3450, 3490, 3530, 3570, 3610,
-                                  3650, 3690, 3730, 3770, 3810, 3850, 3900, 3970, 4050, 4200};
-    /* Convert model volts to the table units (millivolts per cell). */
-    const float voltage = cellVolts * 1000.0F;
-    unsigned lo = 0, hi = sizeof(mv) / sizeof(mv[0]) - 1u;
-    /* Clamp at the low endpoint; this comparison also handles an unordered input. */
-    if (!(voltage > mv[lo]))
-    {
-        return 0.0F;
-    }
-    /* The last knot represents 100 percent SOC. */
-    if (voltage >= mv[hi])
-    {
-        return 100.0F;
-    }
-    /* Keep the adjacent knots bracketing the measurement; no table copy is needed. */
-    while (hi - lo > 1u)
-    {
-        unsigned mid = (lo + hi) / 2u;
-        if (voltage < mv[mid])
-        {
-            hi = mid;
-        }
-        else
-        {
-            lo = mid;
-        }
-    }
-    /* Interpolate the fractional position within one five-percentage-point interval. */
-    return 5.0F * (lo + (voltage - mv[lo]) / (mv[hi] - mv[lo]));
-}
-#endif
+    BMS_OCV_LIPO = 0,
+    BMS_OCV_LIHV = 1,
+    BMS_OCV_LIFEPO4 = 2,
+    BMS_OCV_CUSTOM = 3
+} BmsOcv_Curve;
+
+/**
+ * @brief Select active OCV curve from @p pcszName (case-insensitive: LiPo, LiHV, LiFePO4/LFP, Custom).
+ *
+ * Unknown labels fall back to LiPo. Selecting "Custom" activates the custom curve if a valid
+ * 21-point custom table has been loaded via BmsOcv_SetCustom(), else falls back to LiPo.
+ *
+ * @return Active curve after applying @p pcszName.
+ */
+BmsOcv_Curve BmsOcv_SetChemistry(const char *pcszName);
+
+/**
+ * @brief Validate and store the 21-point Custom OCV curve (5% SOC increments, 0%..100%).
+ *
+ * Each element must lie in [BMS_OCV_CUSTOM_MIN_MV, BMS_OCV_CUSTOM_MAX_MV] and be strictly ascending.
+ */
+bool BmsOcv_SetCustom(const uint16_t pu16Mv[BMS_OCV_CUSTOM_POINTS]);
+
+/** @brief Check whether a candidate 21-point curve is in range and strictly ascending. */
+bool BmsOcv_IsValidCustom(const uint16_t pu16Mv[BMS_OCV_CUSTOM_POINTS]);
+
+/** @brief Copy out the stored Custom curve if valid (returns false if none stored). */
+bool BmsOcv_GetCustom(uint16_t pu16Mv[BMS_OCV_CUSTOM_POINTS]);
+
+/** @brief Return the currently active OCV curve (falls back to LiPo if Custom is unset). */
+BmsOcv_Curve BmsOcv_ActiveCurve(void);
+
+/** @brief Convert single-cell open-circuit voltage (V) into SOC percentage [0.0, 100.0]. */
+float BmsOcv_Percent(float cellVolts);
+
+#endif /* BMS_OCV_H */

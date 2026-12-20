@@ -8,6 +8,7 @@
  * OCV on the first valid sample, and maintains cumulative cycle counts and SOC gained.
  */
 #include "bms_models.h"
+#include "bms_ocv.h"
 
 #include "../generated/soc_current_v001/asw_batt_soc_current_based_est_V001.h"
 
@@ -43,6 +44,9 @@ static volatile uint32_t totalCycles = 1u;
 static uint8_t previousSoc;
 static bool socBaseline;
 static bool socSeeded;              /* One-shot OCV seed applied to Slope Integrator */
+static BmsOcv_Curve activeCurve = BMS_OCV_LIPO;
+static volatile uint32_t ocvEpoch;  /* Bumped by BLE task when active OCV curve changes */
+static uint32_t appliedOcvEpoch;    /* Epoch last synchronized inside BmsModels_Step */
 static uint8_t warmup;              /* Valid contiguous samples since last re-seed  */
 static float history[2];            /* Two previous valid mean voltages (median)    */
 static bool started;                /* Generated Simulink models initialized        */
@@ -188,6 +192,32 @@ void BmsModels_SetCapacity(uint16_t capacityMah)
 }
 
 /**
+ * @brief Select active chemistry OCV curve and schedule OCV re-seed when the active curve changes.
+ */
+void BmsModels_SetChemistry(const char *pcszChemistry)
+{
+    BmsOcv_Curve nextCurve = BmsOcv_SetChemistry(pcszChemistry);
+
+    if (nextCurve != activeCurve)
+    {
+        activeCurve = nextCurve;
+        ocvEpoch++;
+    }
+}
+
+/**
+ * @brief Schedule an OCV re-seed if the Custom OCV curve is currently active.
+ */
+void BmsModels_NotifyOcvUpdated(void)
+{
+    if (BmsOcv_ActiveCurve() == BMS_OCV_CUSTOM)
+    {
+        activeCurve = BMS_OCV_CUSTOM;
+        ocvEpoch++;
+    }
+}
+
+/**
  * @brief Execute one step of the current-based State Machine and Adaptive SOC Estimator.
  */
 void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, uint32_t periodTicks, int32_t currentMa,
@@ -215,6 +245,14 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
         asw_batt_stt_machine_current_based_V001_initialize();
         asw_batt_soc_current_based_est_V001_initialize();
         started = true;
+    }
+
+    if (appliedOcvEpoch != ocvEpoch)
+    {
+        appliedOcvEpoch                   = ocvEpoch;
+        socSeeded                         = false;
+        rtDW_l.Integrator_IC_LOADING      = 1U;
+        rtM_j->Timing.TaskCounters.TID[1] = 0U;
     }
 
     result->sampleValid     = false;
