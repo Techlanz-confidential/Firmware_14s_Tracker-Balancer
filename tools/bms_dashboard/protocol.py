@@ -263,6 +263,11 @@ class Memory:            # 0xA8
     disconnects: int
     last_reason: int
     reset_reason: int
+    heap_free: int = 0
+    heap_min_free: int = 0
+    heap_largest_block: int = 0
+    heap_free_blocks: int = 0
+    heap_allocs: int = 0
 
 
 @dataclass
@@ -339,8 +344,9 @@ def decode(frame: bytes) -> Optional[Frame]:
         ms, cycles, refused = struct.unpack_from("<II6xI", frame, 2)
         body = Health(ms, cycles, refused)
     elif kind == 0xA8:
+        heap_free, heap_min, heap_largest, heap_blocks, heap_allocs = struct.unpack_from("<HHHHH", frame, 2)
         drops, reason, reset = struct.unpack_from("<HBxI", frame, 12)
-        body = Memory(drops, reason, reset)
+        body = Memory(drops, reason, reset, heap_free, heap_min, heap_largest, heap_blocks, heap_allocs)
     elif kind == 0xAA:
         body = Peripheral(frame[15] & 0x0F, frame[15] >> 4)
     elif kind == 0xAB:

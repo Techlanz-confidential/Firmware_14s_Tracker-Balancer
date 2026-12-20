@@ -34,4 +34,15 @@
 #define BMS_STANDBY_LEVELLING_ENABLED (1)
 #endif
 
+/* Telemetry-only 3-sample per-cell median filter (0xA1/0xA2/0xAF). Leaves AFE protections,
+ * fault logging, SOC estimation, and state chart inputs completely raw and untouched. */
+#ifndef BMS_TLM_MEDIAN_FILTER_ENABLED
+#define BMS_TLM_MEDIAN_FILTER_ENABLED (1)
+#endif
+
+/* Optional BLE bench test commands (0x1E 0x01 software SW1 3 s confirm, 0x1E 0x02 SOC indicator). */
+#ifndef BMS_SW1_TEST_CMD_ENABLED
+#define BMS_SW1_TEST_CMD_ENABLED (1)
+#endif
+
 #endif /* BMS_FEATURES_H */

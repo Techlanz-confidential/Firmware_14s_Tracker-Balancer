@@ -202,19 +202,27 @@ static uint8_t SocD_BuildLoad(bool haveReading, bool connected, uint8_t counter)
     load.temp_max_c = (int8_t)-128; /* [11] not available unless measured below */
     load.temp_min_c = (int8_t)-128; /* [12] */
 
-    if (r->ntcMeasured == true) /* NTC values valid */
+    if (r->ntcMeasured == true) /* NTC values valid across all configured sensors */
     {
-        for (channel = 0u; channel < (uint8_t)(sizeof(r->ntcDc) / sizeof(r->ntcDc[0])); channel++) /* 6 pins */
+        uint8_t ntcMask = BmsCore_NtcEnabledMask();
+        bool    anyNtc = false;
+        for (channel = 0u; channel < (uint8_t)(sizeof(r->ntcDc) / sizeof(r->ntcDc[0])); channel++)
         {
-            if (channel != 1u) /* TS2 disabled, as telemetry 0xAA */
+            if (((ntcMask & (uint8_t)(1u << channel)) != 0u) &&
+                (r->ntcDc[channel] > BMS_AFE_NTC_OPEN_DC) &&
+                (r->ntcDc[channel] < BMS_AFE_NTC_SHORT_DC))
             {
                 minDc = (r->ntcDc[channel] < minDc) ? r->ntcDc[channel] : minDc;
                 maxDc = (r->ntcDc[channel] > maxDc) ? r->ntcDc[channel] : maxDc;
+                anyNtc = true;
             }
         }
 
-        load.temp_min_c = SocD_DegC(minDc);
-        load.temp_max_c = SocD_DegC(maxDc);
+        if (anyNtc == true)
+        {
+            load.temp_min_c = SocD_DegC(minDc);
+            load.temp_max_c = SocD_DegC(maxDc);
+        }
     }
 
     load.charging = (r->model.batteryState == 3u) ? 1u : 0u; /* [15] bit 0: chart CHARGE */
@@ -374,6 +382,19 @@ void BmsSocDisplay_Service(bool connected)
         {
             socd_offRequested = false;
         }
+        else if (BmsCore_LowPower() && (rail != BMS_AFE_REG2_LIVE_ON))
+        {
+            /* Never wake the I2C bus every 3 s from Sleep just to re-poll OFF unless REG2 is ON. */
+            return;
+        }
+        else if (socd_offRequested && (rail == BMS_AFE_REG2_LIVE_POWER_UP) &&
+                 ((BmsAfe_Reg2Result() == BMS_AFE_REG2_NOT_UNSEALED) ||
+                  (BmsAfe_Reg2Result() == BMS_AFE_REG2_REG1_UNEXPECTED) ||
+                  (BmsAfe_Reg2Result() == BMS_AFE_REG2_VOLTAGE)))
+        {
+            /* Sealed/OTP-locked AFE cannot toggle REG2 until POR or unseal; avoid 3 s I2C retries. */
+            return;
+        }
         else if (!socd_offRequested || nowMs - socd_lastOffRequest >= BMS_SOCD_OFF_RETRY_MS)
         {
             /* Also covers a POR, a config reload, or a failed/expired OFF request. */
@@ -431,7 +452,7 @@ uint32_t BmsSocDisplay_Sent(void)
     return socd_sent;
 }
 
-#if (ENABLE_GUI_TEST_CONTROLS == 1)
+#if (BMS_SW1_TEST_CMD_ENABLED == 1)
 /**
  * @brief Trigger the existing SOC indicator display sequence without simulating SW1.
  */

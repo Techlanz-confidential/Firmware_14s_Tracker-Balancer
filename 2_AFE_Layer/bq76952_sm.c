@@ -136,17 +136,23 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_DA_USER_AMPS_10MA (0x02u)  /* centiamp userA */
 #define AFE_CC_GAIN_X10      (74768.0F)    /* 7.4768 / Rsense(mOhm) = 74768 / Rsense(0.1 uOhm) */
 #define AFE_CAP_GAIN_FACTOR  (298261.6178F)
-#define AFE_DM_BALANCE_CONFIG   (0x9335u) /* TRM 10.1 / 13.3: Balancing Configuration (CB_SLEEP) */
-#define AFE_DM_BALANCE_INTERVAL (0x9339u) /* TRM 10.1: Cell Balance Interval watchdog (20 s)    */
+#define AFE_DM_POWER_CONFIG       (0x9234u) /* TRM 13.3.2.1: Power Config (0x2982 default; bit 4 CB_LOOP_SLOW_0) */
+#define AFE_DM_POWER_CFG_VALUE    (0x2992u) /* Half-speed ADC scan during cell balancing (SLUAA81A p.13)          */
+#define AFE_DM_BALANCE_CONFIG     (0x9335u) /* TRM 10.1 / 13.3: Balancing Configuration (CB_SLEEP)                */
+#define AFE_DM_BAL_MIN_CELL_TEMP  (0x9336u) /* TRM 13.3: Min Cell Temp (-128 C so disabled TS1/3 don't block 1-6) */
+#define AFE_DM_BAL_MAX_CELL_TEMP  (0x9337u) /* TRM 13.3: Max Cell Temp (+127 C; host validates all 1-6 NTCs)       */
+#define AFE_DM_BAL_MAX_INT_TEMP   (0x9338u) /* TRM 13.3: Max Internal Temp (70 C die thermal safeguard)            */
+#define AFE_DM_BALANCE_INTERVAL   (0x9339u) /* TRM 10.1: Cell Balance Interval watchdog (20 s)                     */
+#define AFE_DM_BAL_MAX_CELLS      (0x933Au) /* TRM 13.3: Max simultaneous cells (4 non-adjacent per SLUAA81A)      */
 /* Enabled: 0x00 = host commands only, never in AFE SLEEP (CB_SLEEP 0: the host balances awake,
  * so an AFE in SLEEP stops at the end of its Cell Balance Interval). Disabled: 0x10 CB_NO_CMD. */
-#define AFE_DM_BAL_CFG_VALUE    (BMS_PASSIVE_BALANCER_ENABLED ? 0x00u : 0x10u)
-#define AFE_SUB_CB_ACTIVE_CELLS (0x0083u) /* TRM 10.1: Host-controlled passive balance mask     */
-#define AFE_BAL_SETTLE_CYCLES   (3u)      /* Cycles required after valid preconditions          */
-#define AFE_BAL_REFRESH_TICKS   (500u)    /* 5 s refresh inside 20 s Cell Balance Interval      */
-#define AFE_BAL_TS1_MIN_DC      (100)     /* 10.0 degC minimum TS1 temperature for balancing    */
-#define AFE_BAL_TS1_MAX_DC      (600)     /* 60.0 degC maximum TS1 temperature for balancing    */
-#define AFE_BAL_CHART_STANDBY   (0u)
+#define AFE_DM_BAL_CFG_VALUE      (BMS_PASSIVE_BALANCER_ENABLED ? 0x00u : 0x10u)
+#define AFE_SUB_CB_ACTIVE_CELLS   (0x0083u) /* TRM 10.1: Host-controlled passive balance mask     */
+#define AFE_BAL_SETTLE_CYCLES     (3u)      /* Cycles required after valid preconditions          */
+#define AFE_BAL_REFRESH_TICKS     (500u)    /* 5 s refresh inside 20 s Cell Balance Interval      */
+#define AFE_BAL_TS1_MIN_DC        (100)     /* 10.0 degC minimum NTC temperature for balancing    */
+#define AFE_BAL_TS1_MAX_DC        (600)     /* 60.0 degC maximum NTC temperature for balancing    */
+#define AFE_BAL_CHART_STANDBY     (0u)
 
 /* Enabled Protections A: CUV (0x04), COV (0x08), OCC (0x10), OCD1 (0x20), OCD2 (0x40); NO SCD (0x80). */
 #define AFE_PROT_A_MASK (0x7Cu)
@@ -256,8 +262,8 @@ typedef struct
 {
     uint16_t addr;         /* data memory address                      */
     uint8_t  len;          /* 1, 2, or 4 bytes                         */
-    uint8_t  defaultValue; /* constant byte when setting is AFE_FIXED  */
     uint8_t  setting;      /* which user value, or AFE_FIXED           */
+    uint16_t defaultValue; /* constant 8/16-bit value when AFE_FIXED   */
 } Afe_Write;
 
 _Static_assert(sizeof(Afe_Write) == 6u, "compact Afe_Write row");
@@ -291,44 +297,49 @@ enum
 static const Afe_Write afe_writes[] = {
     /* Current sense (values from Afe_WriteValue): CC Gain and Capacity Gain for
      * the effective shunt (BmsAfe_SetShunt), then USER_AMPS = 10 mA so CC3 reaches +-327 A. */
-    {AFE_DM_CC_GAIN, 4u, 0u, AFE_FIXED},
-    {AFE_DM_CAP_GAIN, 4u, 0u, AFE_FIXED},
-    {AFE_DM_DA_CONFIG, 1u, 0u, AFE_FIXED},
-    {AFE_DM_VCELL_MODE, 2u, 0u, AFE_CELL_MAP},          /* used cells                   */
-    {AFE_DM_SLEEP_CURR, 2u, 0u, AFE_FIXED},             /* Sleep Current threshold (mA) */
-    {AFE_DM_WAKE_COMP_CURR, 2u, 0u, AFE_FIXED},         /* SRP/SRN Wake Comparator (mA) */
-    {AFE_DM_ALARM_MASK, 2u, 0u, AFE_FIXED},             /* Default Alarm Mask (+ WAKE)  */
-    {AFE_DM_PROT_A, 1u, AFE_PROT_A_MASK, AFE_FIXED},    /* COV/CUV/OCC/OCD1/OCD2 (no SCD) */
-    {AFE_DM_PROT_B, 1u, AFE_PROT_B_OTC, AFE_FIXED},     /* OTC on TS1 (0x07): alarm only, DIO23 uses all six NTCs (bms_core.c) */
-    {AFE_DM_PROT_C, 1u, 0u, AFE_FIXED},                 /* none                         */
-    {AFE_DM_CUV_THRESHOLD, 1u, 0u, AFE_CUV_TRIP},       /* user                         */
-    {AFE_DM_CUV_DELAY, 2u, 0u, AFE_CUV_DELAY},          /* user                         */
-    {AFE_DM_CUV_HYST, 1u, 0u, AFE_CUV_HYST},            /* user                         */
-    {AFE_DM_COV_THRESHOLD, 1u, 0u, AFE_COV_TRIP},       /* user                         */
-    {AFE_DM_COV_DELAY, 2u, 0u, AFE_COV_DELAY},          /* user                         */
-    {AFE_DM_COV_HYST, 1u, 0u, AFE_COV_HYST},            /* user                         */
-    {AFE_DM_OCC_THRESHOLD, 1u, 0u, AFE_OCC_TRIP},   /* Charge OC threshold (2 mV/LSB)   */
-    {AFE_DM_OCC_DELAY, 1u, 0u, AFE_OCC_DELAY},      /* Charge OC delay (3.3 ms/LSB)     */
-    {AFE_DM_OCD1_THRESHOLD, 1u, 0u, AFE_OCD1_TRIP}, /* Discharge OC1 threshold (2 mV)   */
-    {AFE_DM_OCD1_DELAY, 1u, 0u, AFE_OCD1_DELAY},    /* Discharge OC1 delay (3.3 ms/LSB) */
-    {AFE_DM_OCD2_THRESHOLD, 1u, 0u, AFE_OCD2_TRIP}, /* Discharge OC2 threshold (2 mV)   */
-    {AFE_DM_OCD2_DELAY, 1u, 0u, AFE_OCD2_DELAY},    /* Discharge OC2 delay (3.3 ms/LSB) */
-    {AFE_DM_OTC_THRESHOLD, 1u, 0u, AFE_OTC_TRIP},   /* user OT trip (1 degC/LSB)        */
-    {AFE_DM_OTC_DELAY, 1u, 0u, AFE_OTC_DELAY},      /* user OT delay (1 s/LSB)          */
-    {AFE_DM_OTC_RECOVERY, 1u, 0u, AFE_OTC_RECOV},   /* user OT recovery (1 degC)        */
-    {AFE_DM_PROT_RECOVERY_TIME, 1u, 0u, AFE_PROT_RECOV}, /* global HW recovery time (s) */
-    {AFE_DM_SHUT_CELL_MV, 2u, 0u, AFE_FIXED},           /* no cell-voltage shutdown     */
-    {AFE_DM_SHUT_STACK, 2u, 0u, AFE_FIXED},             /* no stack-voltage shutdown    */
-    {AFE_DM_AUTO_SHUT_MIN, 1u, 0u, AFE_FIXED},          /* no automatic shutdown        */
-    {AFE_DM_BALANCE_CONFIG, 1u, AFE_DM_BAL_CFG_VALUE, AFE_FIXED}, /* 0x00 host only, awake; 0x10 CB_NO_CMD */
-    {AFE_DM_BALANCE_INTERVAL, 1u, 20u, AFE_FIXED},   /* stop bleeding after 20 s without host refresh */
-    {0x92FCu, 1u, 0x82u, AFE_FIXED},                    /* ALERT open drain, active low */
-    {0x92FDu, 1u, 0x07u, AFE_FIXED},                    /* TS1 */
-    {0x92FEu, 1u, 0x0Bu, AFE_FIXED},                    /* TS2 thermistor, as TS3 (measured, no AFE protection) */
-    {0x92FFu, 1u, 0x0Bu, AFE_FIXED},                    /* TS3 */
-    {0x92FAu, 1u, 0x0Bu, AFE_FIXED},                    /* CFETOFF */
-    {0x92FBu, 1u, 0x0Bu, AFE_FIXED},                    /* DFETOFF */
-    {0x9301u, 1u, 0x0Bu, AFE_FIXED},                    /* DCHG */
+    {AFE_DM_CC_GAIN, 4u, AFE_FIXED, 0u},
+    {AFE_DM_CAP_GAIN, 4u, AFE_FIXED, 0u},
+    {AFE_DM_DA_CONFIG, 1u, AFE_FIXED, 0u},
+    {AFE_DM_POWER_CONFIG, 2u, AFE_FIXED, AFE_DM_POWER_CFG_VALUE}, /* CB_LOOP_SLOW=1 (half-speed scan) */
+    {AFE_DM_VCELL_MODE, 2u, AFE_CELL_MAP, 0u},                    /* used cells                   */
+    {AFE_DM_SLEEP_CURR, 2u, AFE_FIXED, 0u},                       /* Sleep Current threshold (mA) */
+    {AFE_DM_WAKE_COMP_CURR, 2u, AFE_FIXED, 0u},                   /* SRP/SRN Wake Comparator (mA) */
+    {AFE_DM_ALARM_MASK, 2u, AFE_FIXED, 0u},                       /* Default Alarm Mask (+ WAKE)  */
+    {AFE_DM_PROT_A, 1u, AFE_FIXED, AFE_PROT_A_MASK},              /* COV/CUV/OCC/OCD1/OCD2 (no SCD) */
+    {AFE_DM_PROT_B, 1u, AFE_FIXED, AFE_PROT_B_OTC},               /* OTC on TS1 (0x07): alarm only, DIO23 uses all six NTCs (bms_core.c) */
+    {AFE_DM_PROT_C, 1u, AFE_FIXED, 0u},                           /* none                         */
+    {AFE_DM_CUV_THRESHOLD, 1u, AFE_CUV_TRIP, 0u},                 /* user                         */
+    {AFE_DM_CUV_DELAY, 2u, AFE_CUV_DELAY, 0u},                    /* user                         */
+    {AFE_DM_CUV_HYST, 1u, AFE_CUV_HYST, 0u},                      /* user                         */
+    {AFE_DM_COV_THRESHOLD, 1u, AFE_COV_TRIP, 0u},                 /* user                         */
+    {AFE_DM_COV_DELAY, 2u, AFE_COV_DELAY, 0u},                    /* user                         */
+    {AFE_DM_COV_HYST, 1u, AFE_COV_HYST, 0u},                      /* user                         */
+    {AFE_DM_OCC_THRESHOLD, 1u, AFE_OCC_TRIP, 0u},                 /* Charge OC threshold (2 mV/LSB)   */
+    {AFE_DM_OCC_DELAY, 1u, AFE_OCC_DELAY, 0u},                    /* Charge OC delay (3.3 ms/LSB)     */
+    {AFE_DM_OCD1_THRESHOLD, 1u, AFE_OCD1_TRIP, 0u},               /* Discharge OC1 threshold (2 mV)   */
+    {AFE_DM_OCD1_DELAY, 1u, AFE_OCD1_DELAY, 0u},                  /* Discharge OC1 delay (3.3 ms/LSB) */
+    {AFE_DM_OCD2_THRESHOLD, 1u, AFE_OCD2_TRIP, 0u},               /* Discharge OC2 threshold (2 mV)   */
+    {AFE_DM_OCD2_DELAY, 1u, AFE_OCD2_DELAY, 0u},                  /* Discharge OC2 delay (3.3 ms/LSB) */
+    {AFE_DM_OTC_THRESHOLD, 1u, AFE_OTC_TRIP, 0u},                 /* user OT trip (1 degC/LSB)        */
+    {AFE_DM_OTC_DELAY, 1u, AFE_OTC_DELAY, 0u},                    /* user OT delay (1 s/LSB)          */
+    {AFE_DM_OTC_RECOVERY, 1u, AFE_OTC_RECOV, 0u},                 /* user OT recovery (1 degC)        */
+    {AFE_DM_PROT_RECOVERY_TIME, 1u, AFE_PROT_RECOV, 0u},          /* global HW recovery time (s)      */
+    {AFE_DM_SHUT_CELL_MV, 2u, AFE_FIXED, 0u},                     /* no cell-voltage shutdown     */
+    {AFE_DM_SHUT_STACK, 2u, AFE_FIXED, 0u},                       /* no stack-voltage shutdown    */
+    {AFE_DM_AUTO_SHUT_MIN, 1u, AFE_FIXED, 0u},                    /* no automatic shutdown        */
+    {AFE_DM_BALANCE_CONFIG, 1u, AFE_FIXED, AFE_DM_BAL_CFG_VALUE}, /* 0x00 host only, awake; 0x10 CB_NO_CMD */
+    {AFE_DM_BAL_MIN_CELL_TEMP, 1u, AFE_FIXED, 0x80u},             /* -128 C so disabled TS1/3 don't block 1-6 */
+    {AFE_DM_BAL_MAX_CELL_TEMP, 1u, AFE_FIXED, 0x7Fu},             /* +127 C; host validates all enabled NTCs  */
+    {AFE_DM_BAL_MAX_INT_TEMP, 1u, AFE_FIXED, 70u},                /* 70 C internal die safety cutoff          */
+    {AFE_DM_BALANCE_INTERVAL, 1u, AFE_FIXED, 20u},                /* stop bleeding after 20 s without refresh */
+    {AFE_DM_BAL_MAX_CELLS, 1u, AFE_FIXED, 4u},                    /* max 4 non-adjacent simultaneous cells    */
+    {0x92FCu, 1u, AFE_FIXED, 0x82u},                              /* ALERT open drain, active low */
+    {0x92FDu, 1u, AFE_FIXED, 0x07u},                              /* TS1 */
+    {0x92FEu, 1u, AFE_FIXED, 0x0Bu},                              /* TS2 thermistor, as TS3 (measured, no AFE protection) */
+    {0x92FFu, 1u, AFE_FIXED, 0x0Bu},                              /* TS3 */
+    {0x92FAu, 1u, AFE_FIXED, 0x0Bu},                              /* CFETOFF */
+    {0x92FBu, 1u, AFE_FIXED, 0x0Bu},                              /* DFETOFF */
+    {0x9301u, 1u, AFE_FIXED, 0x0Bu},                              /* DCHG */
 };
 
 #define AFE_WRITE_COUNT (sizeof(afe_writes) / sizeof(afe_writes[0])) /* entries in afe_writes */
@@ -1563,24 +1574,53 @@ void BmsAfe_RequestBalance(uint16_t u16Mask)
  *
  * @return true when all passive balancing safety preconditions pass.
  */
+static volatile uint8_t afe_ntcMask = BMS_AFE_NTC_ALL_MASK;
+
+/**
+ * @brief Update the 6-bit mask of enabled NTC channels checked before passive balancing.
+ */
+void BmsAfe_SetNtcMask(uint8_t u8EnabledMask)
+{
+    afe_ntcMask = (uint8_t)(u8EnabledMask & BMS_AFE_NTC_ALL_MASK);
+}
+
 static bool Afe_IsBalanceEligible(void)
 {
-    /* Awake only (AFE NORMAL mode): Storage, or chart Standby. Low power always writes 0x0000. */
-    bool bModeEligible = (afe_lowPower == false) &&
-                         ((afe_work.storageActive == true) ||
-                          (afe_work.model.batteryState == AFE_BAL_CHART_STANDBY));
+    uint8_t u8Mask = afe_ntcMask;
+    uint8_t u8Ch;
+    bool    bModeEligible;
 
-    /* Require valid AFE data, verified DM config, zero faults, and TS1 inside thermal window. */
-    return (bModeEligible == true) &&
-           (afe_work.model.sampleValid == true) &&
-           (afe_work.ntcMeasured == true) &&
-           ((afe_work.configFlags & BMS_AFE_CFG_VERIFIED) != 0u) &&
-           (afe_work.activeAfeFaults == 0u) &&
-           (afe_work.safety[1] == 0u) &&
-           (afe_work.safety[3] == 0u) &&
-           (afe_work.safety[5] == 0u) &&
-           (afe_work.ntcDc[0] > AFE_BAL_TS1_MIN_DC) &&
-           (afe_work.ntcDc[0] < AFE_BAL_TS1_MAX_DC);
+    /* Awake only (AFE NORMAL mode): Storage, or chart Standby. Low power always writes 0x0000. */
+    bModeEligible = (afe_lowPower == false) &&
+                    ((afe_work.storageActive == true) ||
+                     (afe_work.model.batteryState == AFE_BAL_CHART_STANDBY));
+
+    if ((bModeEligible == false) ||
+        (afe_work.model.sampleValid == false) ||
+        (afe_work.ntcMeasured == false) ||
+        ((afe_work.configFlags & BMS_AFE_CFG_VERIFIED) == 0u) ||
+        (afe_work.activeAfeFaults != 0u) ||
+        (afe_work.safety[1] != 0u) ||
+        (afe_work.safety[3] != 0u) ||
+        (afe_work.safety[5] != 0u) ||
+        (u8Mask == 0u))
+    {
+        return false;
+    }
+
+    for (u8Ch = 0u; u8Ch < BMS_AFE_NTC_COUNT; u8Ch++)
+    {
+        if ((u8Mask & (uint8_t)(1u << u8Ch)) != 0u)
+        {
+            if ((afe_work.ntcDc[u8Ch] <= AFE_BAL_TS1_MIN_DC) ||
+                (afe_work.ntcDc[u8Ch] >= AFE_BAL_TS1_MAX_DC))
+            {
+                return false;
+            }
+        }
+    }
+
+    return true;
 }
 
 /**
@@ -3044,6 +3084,14 @@ BmsAfe_Reg2Live BmsAfe_Reg2State(void)
     return live;
 }
 
+BmsAfe_Reg2Outcome BmsAfe_Reg2Result(void)
+{
+    uintptr_t key = HwiP_disable();
+    BmsAfe_Reg2Outcome outcome = (BmsAfe_Reg2Outcome)afe_work.reg2Outcome;
+    HwiP_restore(key);
+    return outcome;
+}
+
 /**
  * @brief Request enabling or disabling the BQ76952 REG2 5 V external regulator from BLE cmd 0x15.
  *
@@ -3363,6 +3411,11 @@ bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
                     if ((afe_seq == 0u) && (afe_lowPowerReq != afe_lowPower))
                     {
                         afe_lowPower = afe_lowPowerReq;
+                        if (afe_lowPower == false)
+                        {
+                            /* Refresh Safety/NTCs/DASTATUS5 on the very first wake cycle. */
+                            afe_slowCount = AFE_SLOW_EVERY;
+                        }
                         afe_nextCycle = tick;
                         Afe_Enter(BMS_AFE_ST_WAKE);
                         break;

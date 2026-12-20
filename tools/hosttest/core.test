@@ -70,7 +70,9 @@ static uint8_t afeState = BMS_AFE_ST_RUN;
 static uint32_t nextWork, lpRequests, modelPeriod, wakeNows;
 static int32_t  modelCurrentMa;
 static uint16_t balanceMask;
+static uint8_t ntcMask;
 void BmsAfe_RequestBalance(uint16_t mask) { balanceMask = mask; }
+void BmsAfe_SetNtcMask(uint8_t mask) { ntcMask = mask; }
 bool BmsAfe_PassiveOff(void) { return true; }
 bool BmsAfe_Open(uint_least8_t i, const BmsThresholds *t) { (void)i; (void)t; return true; }
 void BmsAfe_SetWakeFn(void (*f)(void)) { (void)f; }
@@ -555,7 +557,32 @@ int main(void)
     for (unsigned c = 0; c < 14; ++c) reading.channelMv[c] = 3790;
     cycle(); assert(!reading.storageActive && !balanceMask);  /* all at the target: Standby */
     cycle();
+
+    /* Standby levelling utilizes 4 simultaneous non-adjacent cells & stops immediately on ANY configured NTC (1..6). */
+    reading.model.batteryState = 0; chartSleep = false; lowPower = false;
+    BmsCore_SetLevelling(50, 20);
+    for (unsigned c = 0; c < 14; ++c) reading.channelMv[c] = 3800;
+    reading.channelMv[1] = 3920; reading.channelMv[3] = 3910;
+    reading.channelMv[5] = 3900; reading.channelMv[7] = 3890;
+    cycles(10);
+    assert(balanceMask == 0x00AA && chartPasBal); /* 4 non-adj cells in Standby levelling */
+    {
+        static const int8_t z[6] = {0};
+        BmsCore_SetNtcConfig(z, 6, 0x1Fu);
+        assert(ntcMask == 0x1Fu && BmsCore_NtcEnabledMask() == 0x1Fu);
+        reading.ntcDc[4] = 650;
+        cycle();
+        assert(!balanceMask && !chartPasBal);
+        reading.ntcDc[4] = 250;
+        reading.ntcDc[5] = 900;
+        cycles(10);
+        assert(balanceMask == 0x00AA && chartPasBal);
+        BmsCore_SetNtcConfig(z, 6, 0x3Fu);
+        reading.ntcDc[5] = 250;
+    }
+
     reading.cellMap = 0xc003; reading.channelMv[14] = 3790; reading.channelMv[15] = 3790;
+    for (unsigned c = 1; c < 14; ++c) if (c != 14 && c != 15) reading.channelMv[c] = 0;
 #endif
 
     /* Charger balance-lead skew (logs bms-20261205-*): adjacent cells read +E / -E around a

@@ -43,6 +43,11 @@ void BmsSocDisplay_Service(bool connected);
 uint32_t BmsSocDisplay_Sent(void);
 uint32_t BmsSocDisplay_Failed(void);
 
+#if (BMS_SW1_TEST_CMD_ENABLED == 1)
+/** @brief Trigger the existing SOC indicator display sequence without simulating SW1 (cmd 0x1E 0x02). */
+bool BmsSocDisplay_TriggerTest(uint32_t nowMs);
+#endif
+
 #else
 
 static inline void BmsSocDisplay_Start(void)

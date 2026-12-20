@@ -16,8 +16,10 @@ static bool have = true;
 static uint32_t presses;
 static UART2_Params used;
 static BmsAfe_Reg2Live rail;
+static BmsAfe_Reg2Outcome railResult = BMS_AFE_REG2_NONE;
 static unsigned onRequests, offRequests;
 BmsAfe_Reg2Live BmsAfe_Reg2State(void) { return rail; }
+BmsAfe_Reg2Outcome BmsAfe_Reg2Result(void) { return railResult; }
 void BmsAfe_RequestReg2(bool on)
 {
     if (on) onRequests++;
@@ -41,8 +43,10 @@ static uint32_t pressMs, serviceMs;
 uint32_t BmsCore_UptimeMs(void) { return serviceMs; }
 uint32_t BmsCore_ButtonPresses(uint32_t *ms) { if (ms) *ms = pressMs; return presses; }
 static uint8_t warnMask;
+static uint8_t ntcMask = 0x3Du;
 static bool lowPowerMode;
 uint8_t BmsCore_WarningMask(void) { return warnMask; }
+uint8_t BmsCore_NtcEnabledMask(void) { return ntcMask; }
 bool BmsCore_LowPower(void) { return lowPowerMode; }
 void BmsBuzzer_Init(void) {}
 void BmsBuzzer_Service(bool bWarningActive, bool bRailOn, uint32_t u32NowMs) { (void)bWarningActive; (void)bRailOn; (void)u32NowMs; }
@@ -232,5 +236,49 @@ int main(void)
         assert(!port.open && offRequests == prevOff + 1u);
         rail = BMS_AFE_REG2_LIVE_OFF;
     }
+
+#if (BMS_SW1_TEST_CMD_ENABLED == 1)
+    {
+        uint32_t prevPresses = presses;
+        uint32_t prevWrites = writes;
+        assert(BmsSocDisplay_TriggerTest(t += 100));
+        rail = BMS_AFE_REG2_LIVE_ON;
+        service(true, ++t);
+        service(true, t += BMS_SOCD_BOOT_MS);
+        assert(writes == prevWrites + 1u && presses == prevPresses);
+        service(false, t += BMS_SOCD_LIVE_MS);
+        assert(!port.open);
+        rail = BMS_AFE_REG2_LIVE_OFF;
+    }
+#endif
+
+    {
+        uint32_t prevOff = offRequests;
+        rail = BMS_AFE_REG2_LIVE_POWER_UP;
+        lowPowerMode = true;
+        service(false, t += 7000u);
+        assert(offRequests == prevOff);
+        rail = BMS_AFE_REG2_LIVE_ON;
+        service(false, t += 200u);
+        assert(offRequests == prevOff + 1u);
+        lowPowerMode = false;
+        railResult = BMS_AFE_REG2_NOT_UNSEALED;
+        rail = BMS_AFE_REG2_LIVE_POWER_UP;
+        service(false, t += 7000u);
+        assert(offRequests == prevOff + 1u);
+        railResult = BMS_AFE_REG2_NONE;
+        rail = BMS_AFE_REG2_LIVE_OFF;
+    }
+
+    ntcMask = 0x3Fu;
+    pressMs = (t += 200u);
+    presses++;
+    service(false, t);
+    rail = BMS_AFE_REG2_LIVE_ON;
+    service(false, ++t);
+    service(false, t += BMS_SOCD_BOOT_MS);
+    assert((int8_t)last[11] == 90 && (int8_t)last[12] == 20);
+    service(false, t += BMS_SOCD_LIVE_MS);
+    rail = BMS_AFE_REG2_LIVE_OFF;
     return 0;
 }

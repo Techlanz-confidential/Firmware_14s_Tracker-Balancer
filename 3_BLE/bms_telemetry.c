@@ -40,6 +40,9 @@
 #include "bms_link_guard.h"      /* stalled-link recovery                */
 #include "bms_tlm_filter.h"      /* telemetry-only cell median filter    */
 #include "7_Recovery/bms_recovery.h"        /* watchdog, reset record, legitimate resets */
+#ifdef FREERTOS
+#include "FreeRTOS.h"
+#endif
 
 /*============================================================================*/
 /*                                CONSTANTS                                   */
@@ -92,6 +95,9 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 #define BMS_TLM_CMD_CFG_WRITE  (0x19u) /* write one configuration field      */
 #define BMS_TLM_CMD_CFG_COMMIT (0x1Au) /* submit / discard the staged record */
 #define BMS_TLM_CMD_FIND       (0x1Du) /* find-my-battery: 1 start, 0 stop   */
+#define BMS_TLM_CMD_TEST       (0x1Eu) /* bench test triggers: 1=SW1, 2=SOC  */
+#define BMS_TLM_TEST_SW1_CFG   (0x01u)
+#define BMS_TLM_TEST_SOC       (0x02u)
 #define BMS_TLM_FRAME_CFG      (0xAEu) /* configuration record part          */
 /* 152-byte record in 16-byte frame payloads: 10 parts (the last half full). */
 #define BMS_TLM_CFG_PARTS   ((sizeof(BmsConfig) + 15u) / 16u)
@@ -130,7 +136,7 @@ static const gattAttrType_t bmsTlm_service = {ATT_BT_UUID_SIZE, bmsTlm_servUuid}
 static uint8 bmsTlm_cmdProps = GATT_PROP_WRITE; /* write with response              */
 static uint8 bmsTlm_cmdValue[BMS_TLM_CMD_MAX];  /* GATT attribute placeholder buffer */
 
-#define BMS_TLM_CMD_QUEUE_SIZE (32u)
+#define BMS_TLM_CMD_QUEUE_SIZE (16u)
 
 typedef struct
 {
@@ -425,9 +431,13 @@ static void BmsTlm_Put32(uint8_t *out, uint32_t value); /* defined below */
  */
 static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *out)
 {
+#if BMS_TLM_MEDIAN_FILTER_ENABLED
     const int16_t *ps16Cells = ((bmsTlm_cellFilter.hasOutput == true) && (bmsTlm_cellFilter.cellMap == r->cellMap))
                                    ? bmsTlm_cellFilter.outputMv
                                    : r->channelMv;
+#else
+    const int16_t *ps16Cells = r->channelMv;
+#endif
     uint32_t uptimeS; /* STATUS only */
 
     switch (type)
@@ -450,8 +460,12 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
         {
             /* Smooth max/min/delta across the telemetry-only 5-sample median window once active,
              * or recompute from corrected cells when core balance-lead skew correction triggered. */
+#if BMS_TLM_MEDIAN_FILTER_ENABLED
             bool    bFilteredStats = (bmsTlm_cellFilter.hasOutput == true) &&
                                      (bmsTlm_cellFilter.cellMap == r->cellMap) && (r->cellStatsCycle != 0u);
+#else
+            bool    bFilteredStats = false;
+#endif
             int16_t maxMv = r->afeMaxCellMv;
             int16_t minMv = r->afeMinCellMv;
             int32_t delta;
@@ -487,6 +501,14 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
             if ((r->configFlags & BMS_AFE_CFG_VERIFIED) != 0u) /* Vcell Mode 0xCFFF on the AFE: 14 cells only */
             {
                 flags |= 0x02u;
+            }
+            if (BmsCore_BalanceMask() != 0u)
+            {
+                flags |= 0x08u; /* passive balancing active */
+            }
+            if (r->model.sampleValid == false)
+            {
+                flags |= 0x10u; /* unsettled / invalid cycle */
             }
 
             BmsTlm_Put16(&out[2], (uint16_t)maxMv); /* [2..3] max cell, mV (signed)  */
@@ -541,7 +563,38 @@ static void BmsTlm_BuildMemory(void)
 {
     bmsTlm_dataValue[0] = BMS_TLM_FRAME_MEMORY;                            /* [0] 0xA8                   */
     bmsTlm_dataValue[1] = bmsTlm_setSeq;                                   /* [1] set sequence           */
-    
+#ifdef FREERTOS
+    {
+        HeapStats_t stHeap;
+        uint16_t    u16Free;
+        uint16_t    u16MinFree;
+        uint16_t    u16Largest;
+        uint16_t    u16Blocks;
+        uint16_t    u16Allocs;
+
+        vPortGetHeapStats(&stHeap);
+        u16Free    = (stHeap.xAvailableHeapSpaceInBytes > UINT16_MAX) ? UINT16_MAX
+                                                                       : (uint16_t)stHeap.xAvailableHeapSpaceInBytes;
+        u16MinFree = (stHeap.xMinimumEverFreeBytesRemaining > UINT16_MAX)
+                         ? UINT16_MAX
+                         : (uint16_t)stHeap.xMinimumEverFreeBytesRemaining;
+        u16Largest = (stHeap.xSizeOfLargestFreeBlockInBytes > UINT16_MAX)
+                         ? UINT16_MAX
+                         : (uint16_t)stHeap.xSizeOfLargestFreeBlockInBytes;
+        u16Blocks  = (stHeap.xNumberOfFreeBlocks > UINT16_MAX) ? UINT16_MAX : (uint16_t)stHeap.xNumberOfFreeBlocks;
+        u16Allocs  = (stHeap.xNumberOfSuccessfulAllocations > UINT16_MAX)
+                         ? UINT16_MAX
+                         : (uint16_t)stHeap.xNumberOfSuccessfulAllocations;
+
+        BmsTlm_Put16(&bmsTlm_dataValue[2], u16Free);
+        BmsTlm_Put16(&bmsTlm_dataValue[4], u16MinFree);
+        BmsTlm_Put16(&bmsTlm_dataValue[6], u16Largest);
+        BmsTlm_Put16(&bmsTlm_dataValue[8], u16Blocks);
+        BmsTlm_Put16(&bmsTlm_dataValue[10], u16Allocs);
+    }
+#else
+    (void)memset(&bmsTlm_dataValue[2], 0, 10u);
+#endif
     BmsTlm_Put16(&bmsTlm_dataValue[12], bmsTlm_disconnects);    /* [12..13] disconnects since boot   */
     
     bmsTlm_dataValue[14] = bmsTlm_lastReason;                   /* [14] last GAP reason              */
@@ -681,22 +734,7 @@ static uint8_t BmsTlm_Apply(const BmsThresholds *candidate)
  */
 static uint8_t BmsTlm_ConfigWindow(void)
 {
-    /* Own copy: BmsTlm_stReading must stay the one reading a cell set (A1..A3) was built from. */
-    static BmsAfe_Reading stCfgReading;
-
-    if ((BmsCore_GetReading(&stCfgReading) == false) || (stCfgReading.model.sampleValid == false) ||
-        (stCfgReading.model.ready == 0u) || (stCfgReading.storageActive == true))
-    {
-        return BMS_TLM_CFG_WINDOW_NONE;
-    }
-
-    if (stCfgReading.model.batteryState == BMS_TLM_CHART_STANDBY)
-    {
-        return BMS_TLM_CFG_WINDOW_STANDBY;
-    }
-
-    return (stCfgReading.model.batteryState == BMS_TLM_CHART_CONFIRM) ? BMS_TLM_CFG_WINDOW_CONFIRM
-                                                                     : BMS_TLM_CFG_WINDOW_NONE;
+    return BmsCore_ConfigWindowState();
 }
 
 /**
@@ -854,6 +892,39 @@ static uint8_t BmsTlm_CycleReset(const uint8_t *cmd)
  *
  * @return ACK status byte written into 0xA6[3] (0 = OK).
  */
+#if (BMS_SW1_TEST_CMD_ENABLED == 1)
+static uint8_t BmsTlm_TestCommand(const uint8_t *cmd)
+{
+    switch (cmd[1])
+    {
+        case BMS_TLM_TEST_SW1_CFG:
+            if ((cmd[2] != 0u) || (cmd[3] != 0u))
+            {
+                return BMS_TLM_ERR_RANGE;
+            }
+            if ((BmsConfig_Awaiting() == false) && (bmsTlm_thrPending == false))
+            {
+                return (uint8_t)BMS_CFG_ERR_STATE;
+            }
+            return BmsCore_TriggerSw1Confirm() ? BMS_TLM_OK : (uint8_t)BMS_CFG_ERR_STATE;
+
+        case BMS_TLM_TEST_SOC:
+            if ((cmd[2] != 0u) || (cmd[3] != 0u))
+            {
+                return BMS_TLM_ERR_RANGE;
+            }
+#if BMS_SOC_DISPLAY_UART
+            return BmsSocDisplay_TriggerTest(BmsCore_UptimeMs()) ? BMS_TLM_OK : (uint8_t)BMS_CFG_ERR_DISABLED;
+#else
+            return (uint8_t)BMS_CFG_ERR_DISABLED;
+#endif
+
+        default:
+            return BMS_TLM_ERR_COMMAND;
+    }
+}
+#endif
+
 static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
 {
     BmsThresholds candidate; /* the thresholds with the requested change */
@@ -1040,6 +1111,11 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
             }
 
             return BMS_TLM_OK;
+
+#if (BMS_SW1_TEST_CMD_ENABLED == 1)
+        case BMS_TLM_CMD_TEST:
+            return BmsTlm_TestCommand(cmd);
+#endif
 
         default: /* unknown command id */
             return BMS_TLM_ERR_COMMAND;
@@ -1359,7 +1435,14 @@ static void BmsTlm_BuildNextStreamFrame(void)
         bmsTlm_dataValue[16] = pstLast->code;
         bmsTlm_dataValue[17] = pstLast->sub;
         bmsTlm_dataValue[18] = pstLast->uptimeMin;
-        bmsTlm_dataValue[19] = (uint8_t)(0x80u | (bmsTlm_wdtRunning ? 1u : 0u));
+        bmsTlm_dataValue[19] = (uint8_t)(0x80u | (bmsTlm_wdtRunning ? 1u : 0u)
+#if (BMS_CFG_SHUNT_CAL_ENABLE == 1)
+                                         | 0x04u
+#endif
+#if (BMS_SW1_TEST_CMD_ENABLED == 1)
+                                         | 0x08u
+#endif
+        );
         return;
     }
 
@@ -1581,12 +1664,14 @@ static void BmsTlm_BuildNextStreamFrame(void)
         return;
     }
 
-    if (bmsTlm_slot == 0u)
+#if BMS_TLM_MEDIAN_FILTER_ENABLED
+    if ((bmsTlm_slot == 0u) && (BmsTlm_stReading.model.sampleValid == true))
     {
         BmsTlm_CellFilterPush(&bmsTlm_cellFilter, BmsTlm_stReading.cycles, BmsTlm_stReading.cellMap,
                               BmsTlm_stReading.channelMv);
         BmsTlm_CellFilterLatch(&bmsTlm_cellFilter, BmsTlm_stReading.cellMap);
     }
+#endif
 
     /* Final slot of a 5-frame cycle: send full link/fault health summary (0xA7). */
     if (bmsTlm_slot == (BMS_TLM_SET_SLOTS - 1u))

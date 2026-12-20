@@ -15,6 +15,7 @@
 
 #include "bq76952_sm.h"
 #include "5_Storage/bms_thresholds.h"
+#include "6_SOC_Indicator/bms_features.h"
 
 #ifdef __cplusplus
 extern "C"
@@ -266,6 +267,32 @@ uint32_t BmsCore_UptimeMs(void);
  * @return Uptime in seconds.
  */
 uint32_t BmsCore_UptimeSeconds(void);
+
+/**
+ * @brief Return the last passive cell-balancing VC channel bitmask requested from the AFE.
+ */
+uint16_t BmsCore_BalanceMask(void);
+
+/**
+ * @brief Return the active 6-bit bitmask of configured temperature sensors (bits 0..5).
+ */
+uint8_t BmsCore_NtcEnabledMask(void);
+
+/**
+ * @brief Return 0 (unavailable), 1 (Standby), or 2 (Configuration confirmation) without copying BmsAfe_Reading.
+ */
+uint8_t BmsCore_ConfigWindowState(void);
+
+#if (BMS_SW1_TEST_CMD_ENABLED == 1)
+/**
+ * @brief Simulate a 3 s SW1 hold strictly for configuration confirmation in Standby.
+ *
+ * Does not increment display presses, wake Sleep, exit Storage, or arm cycle reset.
+ *
+ * @return true if accepted in Standby; false otherwise.
+ */
+bool BmsCore_TriggerSw1Confirm(void);
+#endif
 
 /**
  * @brief Service task-context AFE operations (reopening wedged I2C driver) safely.
