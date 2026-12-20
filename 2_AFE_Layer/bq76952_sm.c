@@ -134,7 +134,7 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_DM_BAL_MAX_CELL_TEMP  (0x9337u) /* TRM 13.3: Max Cell Temp (+127 C; host validates all 1-6 NTCs)       */
 #define AFE_DM_BAL_MAX_INT_TEMP   (0x9338u) /* TRM 13.3: Max Internal Temp (70 C die thermal safeguard)            */
 #define AFE_DM_BALANCE_INTERVAL   (0x9339u) /* TRM 10.1: Cell Balance Interval watchdog (20 s)                     */
-#define AFE_DM_BAL_MAX_CELLS      (0x933Au) /* TRM 13.3: Max simultaneous cells (4 non-adjacent per SLUAA81A)      */
+#define AFE_DM_BAL_MAX_CELLS      (0x933Au) /* TRM 13.3: Max simultaneous non-adjacent cells (14S max 7; die-temp guarded) */
 /* When passive balancing is disabled, set CB_NO_CMD (0x10) with CB_SLEEP/CB_RLX/CB_CHG all 0. */
 /* Enabled: 0x00 = host commands only, never in AFE SLEEP (CB_SLEEP 0: the host balances awake,
  * so an AFE in SLEEP stops at the end of its Cell Balance Interval). Disabled: 0x10 CB_NO_CMD. */
@@ -302,7 +302,7 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_BAL_MAX_CELL_TEMP, 1u, AFE_FIXED, 0x7Fu},             /* +127 C; host validates all enabled NTCs  */
     {AFE_DM_BAL_MAX_INT_TEMP, 1u, AFE_FIXED, 70u},                /* 70 C internal die safety cutoff          */
     {AFE_DM_BALANCE_INTERVAL, 1u, AFE_FIXED, 20u},                /* stop bleeding after 20 s without refresh */
-    {AFE_DM_BAL_MAX_CELLS, 1u, AFE_FIXED, 4u},                    /* max 4 non-adjacent simultaneous cells    */
+    {AFE_DM_BAL_MAX_CELLS, 1u, AFE_FIXED, 7u},                    /* max 7 non-adjacent simultaneous cells    */
     {0x92FCu, 1u, AFE_FIXED, 0x82u},                              /* ALERT open drain, active low */
     {0x92FDu, 1u, AFE_FIXED, 0x07u},                              /* TS1 */
     {0x92FEu, 1u, AFE_FIXED, 0x0Bu},                              /* TS2 thermistor, as TS3 (measured, no AFE protection) */

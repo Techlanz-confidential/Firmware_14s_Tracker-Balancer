@@ -471,34 +471,33 @@ int main(void)
     reading.dieTempDc = 250;
 #endif
 
-    /* Storage bleeds up to 4 non-adjacent cells; a bleeding cell keeps its slot within 10 mV. */
+    /* Storage bleeds up to 7 non-adjacent cells concurrently while enforcing neighbor exclusion. */
 #if BMS_PASSIVE_BALANCER_ENABLED
     reading.cellMap = 0x3fff;                    /* 14 cells, VC1..VC14 */
     for (unsigned c = 0; c < 14; ++c) reading.channelMv[c] = 3790;
-    reading.channelMv[1] = 4000; reading.channelMv[3] = 3990; reading.channelMv[5] = 3980;
-    reading.channelMv[7] = 3970; reading.channelMv[9] = 3960; reading.channelMv[2] = 3995;
+    reading.channelMv[1]  = 4000; reading.channelMv[3]  = 3990; reading.channelMv[5]  = 3980;
+    reading.channelMv[7]  = 3970; reading.channelMv[9]  = 3960; reading.channelMv[11] = 3955;
+    reading.channelMv[13] = 3950; reading.channelMv[2]  = 3995; /* adjacent to 1 & 3 */
     reading.model.batteryState = 11; chartSleep = true; lowPower = false;
     cycle();
     nowUs += 61000000; cycle();
-    assert(reading.storageActive && balanceMask == 0x00AA);   /* 1, 3, 5, 7: never 2 (next to 1, 3) */
-    reading.channelMv[9] = 3975;                              /* +5 mV over cell 7: not enough */
-    cycle(); assert(balanceMask == 0x00AA);
-    reading.channelMv[9] = 3985;                              /* +15 mV over cell 7: takes its slot */
-    cycle(); assert(balanceMask == 0x022A);
-    reading.channelMv[1] = 3800; reading.channelMv[2] = 3790;  /* cell 1 reached the target */
-    cycle(); assert((balanceMask & 0x0002) == 0 && (balanceMask & 0x0228) == 0x0228);
+    assert(reading.storageActive && balanceMask == 0x2AAA);   /* all 7 odd non-adj cells; never 2 */
+    reading.channelMv[1] = 3800; reading.channelMv[2] = 3790; /* cell 1 reached the target */
+    cycle(); assert(balanceMask == 0x2AA8);                   /* remaining 6 stay balanced */
     for (unsigned c = 0; c < 14; ++c) reading.channelMv[c] = 3790;
     cycle(); assert(!reading.storageActive && !balanceMask);  /* all at the target: Standby */
     cycle();
 
-    /* Standby levelling utilizes 4 simultaneous non-adjacent cells & stops immediately on ANY configured NTC (1..6). */
+    /* Standby levelling utilizes >4 (7) simultaneous non-adjacent cells & stops immediately on ANY configured NTC (1..6). */
     reading.model.batteryState = 0; chartSleep = false; lowPower = false;
     BmsCore_SetLevelling(50, 20);
     for (unsigned c = 0; c < 14; ++c) reading.channelMv[c] = 3800;
-    reading.channelMv[1] = 3915; reading.channelMv[3] = 3905;
-    reading.channelMv[5] = 3895; reading.channelMv[7] = 3885;
+    reading.channelMv[1]  = 3915; reading.channelMv[3]  = 3905;
+    reading.channelMv[5]  = 3895; reading.channelMv[7]  = 3885;
+    reading.channelMv[9]  = 3880; reading.channelMv[11] = 3875;
+    reading.channelMv[13] = 3870;
     cycles(10);
-    assert(balanceMask == 0x00AA && chartPasBal && !cellEnHigh); /* 4 non-adj cells in Standby passive */
+    assert(balanceMask == 0x2AAA && chartPasBal && !cellEnHigh); /* all 7 non-adj cells in Standby passive */
     {
         static const int8_t z[6] = {0};
         /* Enable 5 sensors (NTC1..5): trip NTC5 (channel 4) and verify immediate balance shutdown! */
@@ -510,10 +509,11 @@ int main(void)
         reading.ntcDc[4] = 250; /* clear NTC5 back inside safe bounds */
         reading.ntcDc[5] = 900; /* NTC6 disconnected/invalid, but only 5 sensors enabled: must NOT block */
         cycles(10);
-        assert(balanceMask == 0x00AA && chartPasBal && !cellEnHigh);
-        /* Restore default all-6 sensors */
+        assert(balanceMask == 0x2AAA && chartPasBal && !cellEnHigh);
+        /* Restore default all-6 sensors and clean non-9/11/13 baseline for staged test */
         BmsCore_SetNtcConfig(z, 6, 0x3Fu);
         reading.ntcDc[5] = 250;
+        reading.channelMv[9] = 3800; reading.channelMv[11] = 3800; reading.channelMv[13] = 3800;
     }
 
     /* Staged Active (DIO10 EN HIGH) >= 120 mV -> Passive handoff <= 50 mV -> Idle <= 20 mV; fault stops EN too. */

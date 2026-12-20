@@ -57,8 +57,8 @@
 #define BMS_CORE_BAL_MIN_TEMP_DC  (100)
 #define BMS_CORE_BAL_MAX_TEMP_DC  (600)
 #define BMS_CORE_BAL_MAX_CELL_MV  (4250)
-#define BMS_CORE_LEVEL_MAX_CELLS  (4u)  /* Standby levelling: up to 4 non-adj cells (SLUAA81A +26 C) */
-#define BMS_CORE_STORAGE_MAX_CELLS (4u) /* Storage: at most 4 (~0.4 W in the AFE, ~+26 C, SLUAA81) */
+#define BMS_CORE_LEVEL_MAX_CELLS  (7u)  /* Standby levelling: up to 7 non-adj cells (14S max; die/NTC protected) */
+#define BMS_CORE_STORAGE_MAX_CELLS (7u) /* Storage: up to 7 non-adjacent cells (guarded by 70 C die & NTC OT)    */
 #define BMS_CORE_BAL_HOLD_MV      (10)  /* a bleeding cell keeps its slot unless beaten by 10 mV  */
 #define BMS_CORE_DIE_HOT_DC       (700) /* AFE die >= 70.0 C: pause all balancing               */
 #define BMS_CORE_DIE_COOL_DC      (600) /* ... until it is back <= 60.0 C                         */
