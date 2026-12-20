@@ -1918,10 +1918,10 @@ void BmsTelemetry_ServiceFaultLog(uint32_t u32NowMs)
         bHave = BmsCore_GetReading(&BmsTlm_stReading);
     }
 
-    /* Fault-log state machine: capture, wait for clock, and defer multi-ms flash erase while BLE is live. */
+    /* Fault-log state machine: capture & merge in RAM; flush all flash writes only while BLE is disconnected. */
     BmsFaultLog_Step(u32Risen, bHave ? &BmsTlm_stReading : NULL, BmsUsage_Epoch(), u32UptimeS,
                      (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()),
-                     (bmsTlm_slot == 0u) && ((linkDB_NumActive() == 0u) || (BmsFaultLog_NeedsErase() == false)));
+                     (bmsTlm_slot == 0u) && (linkDB_NumActive() == 0u));
 }
 
 /**

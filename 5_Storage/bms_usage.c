@@ -17,7 +17,7 @@
 #define USAGE_ID           BMS_NV_USAGE      /* customer NV item for the checkpoint            */
 #define RTC_MASK           0xFFFFFFFFFFFFULL /* the RTC counter is 48 bits: wrap-safe deltas  */
 #define TICKS_PER_SECOND   125000u           /* 8 us RTC units per second                     */
-#define CHECKPOINT_SECONDS 3600u             /* NV write once an hour (flash wear)            */
+#define CHECKPOINT_SECONDS 21600u            /* NV write every 6 hours (gentle flash wear)    */
 
 /* NV record: 8 bytes (4 seconds + 2 version + 2 CRC), no padding (asserted). */
 typedef struct

@@ -428,10 +428,17 @@ void asw_batt_soc_current_based_est_V001_step(void)
 
     /* End of DiscreteIntegrator: '<S6>/Integrator' */
 
-    /* Outport: '<Root>/Vnx_asw_soc_percent' incorporates:
-     *  Saturate: '<S1>/soc_c_saturation'
-     */
-    rtVnx_asw_soc_percent = (uint8_T)ceilf(rtDW_l.Integrator);
+    /* Outport: '<Root>/Vnx_asw_soc_percent' — hold at 99% until genuinely 100%
+     * (4.20 V LiPo / 4.35 V LiHV) instead of ceilf() jumping early near 4.17 V. */
+    if (rtDW_l.Integrator >= 99.99F) {
+      rtVnx_asw_soc_percent = 100U;
+    } else if (rtDW_l.Integrator >= 99.0F) {
+      rtVnx_asw_soc_percent = 99U;
+    } else if (rtDW_l.Integrator <= 0.0F) {
+      rtVnx_asw_soc_percent = 0U;
+    } else {
+      rtVnx_asw_soc_percent = (uint8_T)(rtDW_l.Integrator + 0.5F);
+    }
 
     /* RelationalOperator: '<S5>/Relational Operator' incorporates:
      *  Outport: '<Root>/Vnx_asw_soc_percent'

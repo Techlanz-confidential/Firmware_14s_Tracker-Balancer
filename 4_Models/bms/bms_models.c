@@ -360,7 +360,22 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
         rtDW_l.Integrator             = fSeed;
         rtDW_l.Coulomb_Counter_DSTATE = fSeed;
         rtDW_l.Coulomb_Counter        = fSeed;
-        rtVnx_asw_soc_percent         = (uint8_T)ceilf(fSeed);
+        if (fSeed >= 99.99F)
+        {
+            rtVnx_asw_soc_percent = 100U;
+        }
+        else if (fSeed >= 99.0F)
+        {
+            rtVnx_asw_soc_percent = 99U;
+        }
+        else if (fSeed <= 0.0F)
+        {
+            rtVnx_asw_soc_percent = 0U;
+        }
+        else
+        {
+            rtVnx_asw_soc_percent = (uint8_T)(fSeed + 0.5F);
+        }
         rtDW_l.UnitDelay_DSTATE       = rtVnx_asw_soc_percent;
         socSeeded                     = true;
     }
