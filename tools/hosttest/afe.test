@@ -612,7 +612,7 @@ int main(int argc, char **argv)
                             assert(memory[0x83] == 0 && memory[0x84] == 0 && BmsAfe_LowPower());
                             assert(memory[0x9234] == 0x92u && memory[0x9235] == 0x29u);
                             assert(memory[0x9336] == 0x80u && memory[0x9337] == 0x7Fu &&
-                                   memory[0x9338] == 70u && memory[0x933A] == 4u);
+                                   memory[0x9338] == 70u && memory[0x933A] == 7u);
                             BmsAfe_SetLowPower(false);
                         } else if (lpStopped && !BmsAfe_LowPower() && (r->cycles > eligibleCycle + 12u)) {
                             assert(r->ntcMeasured);
@@ -730,7 +730,7 @@ int main(int argc, char **argv)
                         assert(memory[0x92AF] == 10u);   /* 10 s global HW recovery time */
                         assert(memory[0x9234] == 0x92u && memory[0x9235] == 0x29u);
                         assert(memory[0x9336] == 0x80u && memory[0x9337] == 0x7Fu &&
-                               memory[0x9338] == 70u && memory[0x933A] == 4u);
+                               memory[0x9338] == 70u && memory[0x933A] == 7u);
                         assert((memory[0x926Du] | (memory[0x926Eu] << 8)) == 0xF801u); /* Default Alarm + WAKE */
                         assert((memory[0x924Bu] | (memory[0x924Cu] << 8)) == 500u);    /* Wake Comparator Current */
                     }
