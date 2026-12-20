@@ -44,7 +44,13 @@ static GPIO_CallbackFxn buttonFn, alertFn;
 static GPIO_PinConfig alertConfig = 0x1234;   /* "SysConfig" setting */
 static bool alertIntOn = true;
 static bool mosHigh = true; /* SysConfig startup level */
-void GPIO_write(unsigned pin, unsigned level) { assert(pin == CONFIG_GPIO_MOS_SW); mosHigh = level; }
+static bool cellEnHigh = false;
+void GPIO_write(unsigned pin, unsigned level)
+{
+    if (pin == CONFIG_GPIO_MOS_SW) { mosHigh = (level != 0u); }
+    else if (pin == CONFIG_GPIO_CELL_EN) { cellEnHigh = (level != 0u); }
+    else { assert(0); }
+}
 static unsigned buttonLevel = 1;
 unsigned GPIO_read(unsigned pin) { return pin == CONFIG_GPIO_PUSH_IN ? buttonLevel : 1; }
 void GPIO_setCallback(unsigned pin, GPIO_CallbackFxn f)
@@ -56,7 +62,12 @@ void GPIO_clearInt(unsigned pin) { (void)pin; }
 void GPIO_enableInt(unsigned pin) { if (pin == CONFIG_GPIO_ALERT_IN) alertIntOn = true; }
 void GPIO_disableInt(unsigned pin) { if (pin == CONFIG_GPIO_ALERT_IN) alertIntOn = false; }
 void GPIO_getConfig(unsigned pin, GPIO_PinConfig *c) { assert(pin == CONFIG_GPIO_ALERT_IN); *c = alertConfig; }
-void GPIO_setConfig(unsigned pin, unsigned c) { assert(pin == CONFIG_GPIO_ALERT_IN); alertConfig = c; }
+void GPIO_setConfig(unsigned pin, unsigned c)
+{
+    if (pin == CONFIG_GPIO_ALERT_IN) { alertConfig = c; }
+    else if (pin == CONFIG_GPIO_CELL_EN) { (void)c; }
+    else { assert(0); }
+}
 
 /* --- engine and models --- */
 static BmsAfe_Reading reading;
@@ -484,10 +495,10 @@ int main(void)
     reading.model.batteryState = 0; chartSleep = false; lowPower = false;
     BmsCore_SetLevelling(50, 20);
     for (unsigned c = 0; c < 14; ++c) reading.channelMv[c] = 3800;
-    reading.channelMv[1] = 3920; reading.channelMv[3] = 3910;
-    reading.channelMv[5] = 3900; reading.channelMv[7] = 3890;
+    reading.channelMv[1] = 3915; reading.channelMv[3] = 3905;
+    reading.channelMv[5] = 3895; reading.channelMv[7] = 3885;
     cycles(10);
-    assert(balanceMask == 0x00AA && chartPasBal); /* 4 non-adj cells in Standby levelling */
+    assert(balanceMask == 0x00AA && chartPasBal && !cellEnHigh); /* 4 non-adj cells in Standby passive */
     {
         static const int8_t z[6] = {0};
         /* Enable 5 sensors (NTC1..5): trip NTC5 (channel 4) and verify immediate balance shutdown! */
@@ -495,14 +506,65 @@ int main(void)
         assert(ntcMask == 0x1Fu && BmsCore_NtcEnabledMask() == 0x1Fu);
         reading.ntcDc[4] = 650; /* overtemp on NTC5 (> 600 dC), even while TS1 (ntcDc[0]) stays safe at 250 dC */
         cycle();
-        assert(!balanceMask && !chartPasBal);
+        assert(!balanceMask && !chartPasBal && !cellEnHigh);
         reading.ntcDc[4] = 250; /* clear NTC5 back inside safe bounds */
         reading.ntcDc[5] = 900; /* NTC6 disconnected/invalid, but only 5 sensors enabled: must NOT block */
         cycles(10);
-        assert(balanceMask == 0x00AA && chartPasBal);
+        assert(balanceMask == 0x00AA && chartPasBal && !cellEnHigh);
         /* Restore default all-6 sensors */
         BmsCore_SetNtcConfig(z, 6, 0x3Fu);
         reading.ntcDc[5] = 250;
+    }
+
+    /* Staged Active (DIO10 EN HIGH) >= 120 mV -> Passive handoff <= 50 mV -> Idle <= 20 mV; fault stops EN too. */
+    reading.channelMv[1] = 3940;
+    cycle();
+    assert(cellEnHigh && balanceMask == 0u && chartPasBal);
+    reading.safety[3] = 0x10; /* AFE OT stops active & passive balancing immediately */
+    cycle();
+    assert(!cellEnHigh && !balanceMask && !chartPasBal);
+    reading.safety[3] = 0u;
+    cycle();
+    assert(cellEnHigh && balanceMask == 0u);
+    reading.channelMv[1] = 3845; reading.channelMv[3] = 3840;
+    reading.channelMv[5] = 3800; reading.channelMv[7] = 3800;
+    cycle();
+    assert(!cellEnHigh && balanceMask == 0x000A && chartPasBal);
+    reading.channelMv[1] = 3815; reading.channelMv[3] = 3810;
+    cycle();
+    assert(!cellEnHigh && !balanceMask && !chartPasBal);
+
+    /* Storage exits to Standby (and stops passive bleed) on AFE OT or NTC OT fault. */
+    for (unsigned c = 0; c < 14; ++c) reading.channelMv[c] = 4000;
+    reading.model.batteryState = 11; chartSleep = true; lowPower = false;
+    cycle();
+    nowUs += 61000000; cycle();
+    assert(reading.storageActive && balanceMask != 0u);
+    reading.safety[3] = 0x10; /* AFE OT */
+    cycle();
+    assert(!reading.storageActive && !balanceMask && !cellEnHigh);
+    cycle();
+    assert(!chartSleep && !reading.storageActive);
+    reading.safety[3] = 0u;
+
+    /* Re-enter Storage, then verify configured NTC OT also exits Storage to Standby immediately. */
+    {
+        BmsAfe_Reading snap;
+        reading.model.batteryState = 11; chartSleep = true;
+        cycle();
+        nowUs += 61000000; cycle();
+        assert(BmsCore_GetReading(&snap) && snap.storageActive && balanceMask != 0u);
+        reading.ntcDc[0] = 700;
+        cycle();
+        nowUs += 15000000;
+        cycle();
+        assert(BmsCore_GetReading(&snap) && !snap.storageActive && !balanceMask && !cellEnHigh);
+        cycle();
+        assert(!chartSleep && BmsCore_GetReading(&snap) && !snap.storageActive);
+        reading.ntcDc[0] = 250;
+        cycle();
+        nowUs += 15000000;
+        cycle();
     }
 
     reading.cellMap = 0xc003; reading.channelMv[14] = 3790; reading.channelMv[15] = 3790;

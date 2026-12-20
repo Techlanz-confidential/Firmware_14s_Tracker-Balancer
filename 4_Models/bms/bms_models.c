@@ -9,6 +9,7 @@
  * cell burst. Target spacing is 100 ms awake and 2 s in low power.
  */
 #include "bms_models.h"
+#include "bms_ocv.h"
 #include "../generated/soc_v003/asw_batt_soc_vol_based_est_V003.h" /* SOC model API and its state */
 #include <math.h>                                                  /* fabsf                       */
 #include <stddef.h>                                                /* NULL                        */
@@ -49,6 +50,30 @@ void BmsModels_RestoreCycles(uint32_t count)
 uint32_t BmsModels_TotalCycles(void)
 {
     return totalCycles;
+}
+
+static BmsOcv_Curve activeCurve = BMS_OCV_LIPO;
+static volatile uint32_t ocvEpoch;
+static uint32_t appliedOcvEpoch;
+
+void BmsModels_SetChemistry(const char *pcszChemistry)
+{
+    BmsOcv_Curve nextCurve = BmsOcv_SetChemistry(pcszChemistry);
+
+    if (nextCurve != activeCurve)
+    {
+        activeCurve = nextCurve;
+        ocvEpoch++;
+    }
+}
+
+void BmsModels_NotifyOcvUpdated(void)
+{
+    if (BmsOcv_ActiveCurve() == BMS_OCV_CUSTOM)
+    {
+        activeCurve = BMS_OCV_CUSTOM;
+        ocvEpoch++;
+    }
 }
 static uint8_t previousSoc;
 static bool socBaseline;
@@ -497,6 +522,13 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
         asw_batt_soc_vol_based_est_V003_initialize();
         asw_batt_stt_machine_V002_initialize();
         started = true;
+    }
+
+    if (appliedOcvEpoch != ocvEpoch)
+    {
+        appliedOcvEpoch                        = ocvEpoch;
+        rtM_j->Timing.TaskCounters.TID[1]      = 0U;
+        rtDW_l.is_active_c3_asw_batt_soc_vol_b = 0U;
     }
 
     /* Convert sum of valid cells into pack-average single-cell voltage in Volts. */

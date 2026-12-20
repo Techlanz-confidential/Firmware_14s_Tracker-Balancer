@@ -51,8 +51,11 @@
 #define CFG_WARN_DELAY_MAX_MS    (60000u)
 
 /* NV: two alternating slots. */
-#define CFG_SLOT_FIRST (BMS_NV_CONFIG_A)
-#define CFG_SLOTS      (2u)
+#define CFG_SLOT_FIRST        (BMS_NV_CONFIG_A)
+#define CFG_SLOTS             (2u)
+#define CFG_SLOT_VERSION      (6u)
+#define CFG_CUSTOM_OCV_MIN_MV (2000u)
+#define CFG_CUSTOM_OCV_MAX_MV (4600u)
 
 _Static_assert(sizeof(BmsConfig) == 172u, "config record is 172 bytes on the wire");
 _Static_assert(offsetof(BmsConfig, cellOffsetMv) == 36u, "config layout");
@@ -91,16 +94,29 @@ typedef struct
     int32_t max;    /* largest allowed element value                     */
 } Cfg_FieldInfo;
 
-/* NV: 8-byte header + 172-byte record + 2 reserved + 2 CRC = 184 bytes. */
+/* NV V6: 8 B header + 172 B BmsConfig + 2 B reserved + 42 B customOcvMv + 1 B valid + 1 B pad + 2 B CRC = 228 B. */
 typedef struct
 {
-    uint16_t version;  /* BMS_CFG_VERSION: older V1..V4 records migrate    */
-    uint16_t length;   /* sizeof(BmsConfig) for V5                         */
-    uint32_t sequence; /* generation: the higher valid slot is the newest  */
-    BmsConfig values;  /* the record                                       */
-    uint16_t reserved; /* zero; keeps the CRC 4-byte aligned               */
-    uint16_t crc;      /* CRC16 over the 182 bytes before it               */
+    uint16_t version;                                  /* CFG_SLOT_VERSION: V1..V5 migrate automatically */
+    uint16_t length;                                   /* sizeof(BmsConfig) for V5/V6                    */
+    uint32_t sequence;                                 /* generation: the higher valid slot is newest    */
+    BmsConfig values;                                  /* the 172-byte config record                     */
+    uint16_t reserved;                                 /* zero                                           */
+    uint16_t customOcvMv[BMS_CFG_CUSTOM_OCV_POINTS];   /* V6: 21-point custom OCV curve (5% steps)       */
+    uint8_t  customOcvValid;                           /* V6: 1 if customOcvMv is valid, else 0          */
+    uint8_t  customPad;                                /* zero; keeps struct 4-byte aligned              */
+    uint16_t crc;                                      /* CRC16 over the 226 bytes before it             */
 } Cfg_Slot;
+
+typedef struct
+{
+    uint16_t version;
+    uint16_t length;
+    uint32_t sequence;
+    BmsConfig values;
+    uint16_t reserved;
+    uint16_t crc;
+} Cfg_SlotV5;
 
 typedef struct
 {
@@ -124,7 +140,8 @@ typedef struct
 
 _Static_assert(sizeof(Cfg_SlotV2) == 164u && offsetof(Cfg_SlotV2, crc) == 162u, "config v2 slot layout");
 _Static_assert(sizeof(Cfg_SlotV3) == 168u && offsetof(Cfg_SlotV3, crc) == 166u, "config v3 slot layout");
-_Static_assert(sizeof(Cfg_Slot) == 184u && offsetof(Cfg_Slot, crc) == 182u, "config slot layout");
+_Static_assert(sizeof(Cfg_SlotV5) == 184u && offsetof(Cfg_SlotV5, crc) == 182u, "config v5 slot layout");
+_Static_assert(sizeof(Cfg_Slot) == 228u && offsetof(Cfg_Slot, crc) == 226u, "config slot layout");
 
 /* Field table row from a BmsConfig member name. */
 #define F(member, kind, count, flags, lo, hi)                                                                          \
@@ -184,6 +201,8 @@ static const Cfg_FieldInfo cfg_fields[BMS_CFG_FIELD_COUNT] = {
 
 static BmsConfig cfg_live;          /* the record in use                      */
 static BmsConfig cfg_staged;        /* BLE writes go here until confirmed      */
+static uint16_t  cfg_customOcvMv[BMS_CFG_CUSTOM_OCV_POINTS];
+static uint8_t   cfg_customOcvValid;
 static uint32_t cfg_sequence;       /* NV generation of cfg_live (0 = defaults) */
 static uint8_t cfg_source;          /* BmsThresholds_Source numbering          */
 static BmsConfig_State cfg_state;   /* IDLE / EDITING / AWAITING               */
@@ -509,6 +528,25 @@ typedef struct
 /**
  * @brief Verify length, CRC16, version migration (V1->V2), and all value ranges inside @p slot.
  */
+static bool Cfg_CustomOcvValid(const uint16_t mv[BMS_CFG_CUSTOM_OCV_POINTS])
+{
+    uint8_t i;
+
+    for (i = 0u; i < BMS_CFG_CUSTOM_OCV_POINTS; i++)
+    {
+        if ((mv[i] < CFG_CUSTOM_OCV_MIN_MV) || (mv[i] > CFG_CUSTOM_OCV_MAX_MV))
+        {
+            return false;
+        }
+        if ((i > 0u) && (mv[i] <= mv[i - 1u]))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 static bool Cfg_SlotOk(Cfg_Slot *slot)
 {
     if (slot->crc != Cfg_SlotCrc(slot))
@@ -516,7 +554,7 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
         return false;
     }
 
-    /* Migrate V1/V2 (152 B) and V3 (156 B) NV records cleanly inside Cfg_Slot. */
+    /* Migrate V1/V2 (152 B), V3/V4 (156 B), and V5 (172 B) NV records cleanly inside Cfg_Slot. */
     if (slot->version == 1u)
     {
         BmsConfig *v = &slot->values;
@@ -553,9 +591,37 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
         Cfg_WarnDefaults(v);
         (void)memset(v->reserved, 0, sizeof(v->reserved));
     }
-    else if ((slot->version != BMS_CFG_VERSION) || (slot->length != sizeof(BmsConfig)))
+    else if ((slot->version == BMS_CFG_VERSION) && (slot->length == sizeof(BmsConfig)))
+    {
+        /* V5 172 B record: customOcvMv/Valid zeroed by migration below. */
+    }
+    else if ((slot->version != CFG_SLOT_VERSION) || (slot->length != sizeof(BmsConfig)))
     {
         return false;
+    }
+
+    if ((slot->reserved != 0u) || (slot->customPad != 0u) || (slot->customOcvValid > 1u))
+    {
+        return false;
+    }
+
+    if (slot->customOcvValid == 1u)
+    {
+        if (Cfg_CustomOcvValid(slot->customOcvMv) == false)
+        {
+            return false;
+        }
+    }
+    else
+    {
+        uint8_t i;
+        for (i = 0u; i < BMS_CFG_CUSTOM_OCV_POINTS; i++)
+        {
+            if (slot->customOcvMv[i] != 0u)
+            {
+                return false;
+            }
+        }
     }
 
     if (slot->values.ntcEnabledMask > BMS_CFG_NTCS)
@@ -575,7 +641,7 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
 }
 
 /**
- * @brief Read one NV slot, migrating valid V1/V2 (164 B) or V3 (168 B) images into V4 Cfg_Slot.
+ * @brief Read one NV slot, migrating valid V1..V5 images into V6 Cfg_Slot.
  */
 static int Cfg_ReadMigrated(uint8_t slotIndex, Cfg_Slot *scratch)
 {
@@ -591,9 +657,20 @@ static int Cfg_ReadMigrated(uint8_t slotIndex, Cfg_Slot *scratch)
     {
         union
         {
+            Cfg_SlotV5 v5;
             Cfg_SlotV3 v3;
             Cfg_SlotV2 v2;
         } leg;
+
+        if ((osal_snv_read(id, (osalSnvLen_t)sizeof(leg.v5), &leg.v5) == SUCCESS) &&
+            (leg.v5.version == BMS_CFG_VERSION) && (leg.v5.length == sizeof(BmsConfig)) &&
+            (leg.v5.crc == BmsCrc16(&leg.v5, offsetof(Cfg_SlotV5, crc))))
+        {
+            (void)memset(scratch, 0, sizeof(*scratch));
+            (void)memcpy(scratch, &leg.v5, offsetof(Cfg_SlotV5, crc));
+            scratch->crc = Cfg_SlotCrc(scratch);
+            return SUCCESS;
+        }
 
         if ((osal_snv_read(id, (osalSnvLen_t)sizeof(leg.v3), &leg.v3) == SUCCESS) &&
             ((leg.v3.version == 3u) || (leg.v3.version == 4u)) && (leg.v3.length == 156u) &&
@@ -618,7 +695,18 @@ static int Cfg_ReadMigrated(uint8_t slotIndex, Cfg_Slot *scratch)
         return rc;
     }
 
-    if (((scratch->version == 3u) || (scratch->version == 4u)) && (scratch->length == 156u))
+    if ((scratch->version == BMS_CFG_VERSION) && (scratch->length == sizeof(BmsConfig)))
+    {
+        Cfg_SlotV5 v5;
+        (void)memcpy(&v5, scratch, sizeof(v5));
+        if (v5.crc == BmsCrc16(&v5, offsetof(Cfg_SlotV5, crc)))
+        {
+            (void)memset(scratch, 0, sizeof(*scratch));
+            (void)memcpy(scratch, &v5, offsetof(Cfg_SlotV5, crc));
+            scratch->crc = Cfg_SlotCrc(scratch);
+        }
+    }
+    else if (((scratch->version == 3u) || (scratch->version == 4u)) && (scratch->length == 156u))
     {
         Cfg_SlotV3 v3;
         (void)memcpy(&v3, scratch, sizeof(v3));
@@ -692,10 +780,10 @@ static void Cfg_Select(Cfg_Selection *sel, Cfg_Slot *scratch)
  *
  * @return true if NV write + read-back verification matched; false otherwise (live slot untouched).
  */
-static bool Cfg_Save(const BmsConfig *c)
+static bool Cfg_SaveWithCustom(const BmsConfig *c, const uint16_t *customMv, uint8_t customValid)
 {
-    Cfg_Selection sel;     /* where to write                              */
-    Cfg_Slot      scratch; /* transient NV record buffer (kept off .bss)  */
+    Cfg_Selection sel;      /* where to write                              */
+    Cfg_Slot      scratch;  /* transient NV record buffer (kept off .bss)  */
     uint32_t      sequence; /* generation written                          */
     uint16_t      crc;      /* CRC written                                 */
 
@@ -710,12 +798,17 @@ static bool Cfg_Save(const BmsConfig *c)
     /* Increment generation sequence, populate version/length header, and append CRC16. */
     sequence = (sel.found == true) ? (sel.sequence + 1u) : 1u; /* one newer than the newest valid */
     (void)memset(&scratch, 0, sizeof(scratch));                /* reserved = 0                    */
-    scratch.version = BMS_CFG_VERSION;
-    scratch.length = (uint16_t)sizeof(BmsConfig); /* 152                             */
+    scratch.version  = CFG_SLOT_VERSION;
+    scratch.length   = (uint16_t)sizeof(BmsConfig);
     scratch.sequence = sequence;
-    scratch.values = *c;
+    scratch.values   = *c;
+    if ((customValid == 1u) && (customMv != NULL))
+    {
+        (void)memcpy(scratch.customOcvMv, customMv, sizeof(scratch.customOcvMv));
+        scratch.customOcvValid = 1u;
+    }
     scratch.crc = Cfg_SlotCrc(&scratch); /* last */
-    crc = scratch.crc;                   /* kept for the read-back check */
+    crc         = scratch.crc;           /* kept for the read-back check */
 
     /* Write inactive alternate slot so power loss during programming preserves existing live slot. */
     if (osal_snv_write((osalSnvId_t)(CFG_SLOT_FIRST + sel.next), (osalSnvLen_t)sizeof(scratch), &scratch) !=
@@ -730,7 +823,8 @@ static bool Cfg_Save(const BmsConfig *c)
     if ((osal_snv_read((osalSnvId_t)(CFG_SLOT_FIRST + sel.next), (osalSnvLen_t)sizeof(scratch), &scratch) !=
          SUCCESS) ||
         (Cfg_SlotOk(&scratch) == false) || (scratch.sequence != sequence) || (scratch.crc != crc) ||
-        (memcmp(&scratch.values, c, sizeof(*c)) != 0))
+        (memcmp(&scratch.values, c, sizeof(*c)) != 0) || (scratch.customOcvValid != customValid) ||
+        ((customValid == 1u) && (memcmp(scratch.customOcvMv, customMv, sizeof(scratch.customOcvMv)) != 0)))
     {
         return false;
     }
@@ -738,6 +832,11 @@ static bool Cfg_Save(const BmsConfig *c)
     cfg_sequence = sequence; /* reported in the 0x18 summary */
 
     return true;
+}
+
+static bool Cfg_Save(const BmsConfig *c)
+{
+    return Cfg_SaveWithCustom(c, cfg_customOcvMv, cfg_customOcvValid);
 }
 
 /*============================================================================*/
@@ -762,12 +861,23 @@ BmsThresholds_Source BmsConfig_Load(void)
         (Cfg_SlotOk(&scratch) == true)) /* re-read the newest slot and apply it */
     {
         cfg_live = scratch.values;
+        cfg_customOcvValid = scratch.customOcvValid;
+        if (cfg_customOcvValid == 1u)
+        {
+            (void)memcpy(cfg_customOcvMv, scratch.customOcvMv, sizeof(cfg_customOcvMv));
+        }
+        else
+        {
+            (void)memset(cfg_customOcvMv, 0, sizeof(cfg_customOcvMv));
+        }
         cfg_sequence = scratch.sequence;
         cfg_source = (uint8_t)BMS_THRESHOLDS_FROM_NVM;
     }
     else /* blank or damaged store: defaults (nothing written until a confirmed change) */
     {
         BmsConfig_Defaults(&cfg_live);
+        cfg_customOcvValid = 0u;
+        (void)memset(cfg_customOcvMv, 0, sizeof(cfg_customOcvMv));
         cfg_sequence = 0u;
         cfg_source = (uint8_t)BMS_THRESHOLDS_FROM_DEFAULTS;
     }
@@ -1049,4 +1159,38 @@ void BmsConfig_GetStatus(BmsConfig_Status *out, uint32_t nowMs)
         out->secondsLeft =
             (elapsed >= BMS_CFG_CONFIRM_MS) ? 0u : (uint8_t)((BMS_CFG_CONFIRM_MS - elapsed + 999u) / 1000u);
     }
+}
+
+bool BmsConfig_GetCustomOcv(uint16_t outMv[BMS_CFG_CUSTOM_OCV_POINTS])
+{
+    if ((cfg_customOcvValid == 0u) || (outMv == NULL))
+    {
+        return false;
+    }
+
+    (void)memcpy(outMv, cfg_customOcvMv, sizeof(cfg_customOcvMv));
+    return true;
+}
+
+BmsConfig_Answer BmsConfig_SaveCustomOcv(const uint16_t inMv[BMS_CFG_CUSTOM_OCV_POINTS])
+{
+    if (cfg_state == BMS_CFG_AWAITING)
+    {
+        return BMS_CFG_ERR_STATE;
+    }
+
+    if ((inMv == NULL) || (Cfg_CustomOcvValid(inMv) == false))
+    {
+        return BMS_CFG_ERR_RANGE;
+    }
+
+    if (Cfg_SaveWithCustom(&cfg_live, inMv, 1u) == false)
+    {
+        return BMS_CFG_ERR_DISABLED;
+    }
+
+    (void)memcpy(cfg_customOcvMv, inMv, sizeof(cfg_customOcvMv));
+    cfg_customOcvValid = 1u;
+    cfg_source         = (uint8_t)BMS_THRESHOLDS_FROM_NVM;
+    return BMS_CFG_OK;
 }

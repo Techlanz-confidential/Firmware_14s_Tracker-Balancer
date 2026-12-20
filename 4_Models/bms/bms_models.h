@@ -40,6 +40,12 @@ void BmsChart_SetConfigRequest(bool request, bool autoConfirm);
 void BmsModels_RestoreCycles(uint32_t count);
 uint32_t BmsModels_TotalCycles(void);
 
+/** @brief Select active OCV-to-SOC curve from configuration chemistry name and re-seed on change. */
+void BmsModels_SetChemistry(const char *pcszChemistry);
+
+/** @brief Schedule an OCV re-seed on the next valid step after updating the Custom OCV table. */
+void BmsModels_NotifyOcvUpdated(void);
+
 /** @brief Any task: true while the state chart is in Sleep or Storage (its
  *  battery state output 11 or 12). Reads the generated chart's output only. */
 bool BmsChart_InSleep(void);

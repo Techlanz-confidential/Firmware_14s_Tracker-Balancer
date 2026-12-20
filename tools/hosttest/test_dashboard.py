@@ -484,9 +484,21 @@ def test_excel_export():
         assert board["Records in this file"] == 3 and board["Firmware"] == "0.4.0 · protocol 2"
 
 
+def test_custom_ocv_commands():
+    pts = [2800 + (i * 50) for i in range(21)]
+    cmds = p.custom_ocv_write_commands(pts)
+    assert len(cmds) == 3 and len(cmds[0]) == 20 and len(cmds[1]) == 20 and len(cmds[2]) == 14
+    assert cmds[0][:4] == b"\x20\x00\x08\x00" and cmds[1][:4] == b"\x20\x01\x08\x00" and cmds[2][:4] == b"\x20\x02\x05\x00"
+    assert p.custom_ocv_save_command() == b"\x20\x03\x00\x00"
+    assert p.custom_ocv_read_command() == b"\x20\x10\x00\x00"
+    frame2 = struct.pack("<BBBB5H6x", 0xB6, 1, 2, 5, *pts[16:21])
+    assert p.decode_custom_ocv_page(frame2) == (2, pts[16:21])
+
+
 if __name__ == "__main__":
     test_layouts_match_firmware()
     test_commands_and_frames()
+    test_custom_ocv_commands()
     test_dashboard_view()
     test_excel_export()
     test_current_calibration_pair()

@@ -239,6 +239,15 @@ bool BmsConfig_Awaiting(void);
 /* Snapshot the live generation, CRC and remaining confirmation window for the GUI. */
 void BmsConfig_GetStatus(BmsConfig_Status *out, uint32_t nowMs);
 
+/** Number of custom OCV curve points stored alongside configuration in NVM. */
+#define BMS_CFG_CUSTOM_OCV_POINTS (21u)
+
+/** @brief Read saved 21-point custom OCV curve (mV); returns false if none stored. */
+bool BmsConfig_GetCustomOcv(uint16_t outMv[BMS_CFG_CUSTOM_OCV_POINTS]);
+
+/** @brief Validate and save a 21-point custom OCV curve to alternating NV slot. */
+BmsConfig_Answer BmsConfig_SaveCustomOcv(const uint16_t inMv[BMS_CFG_CUSTOM_OCV_POINTS]);
+
 #ifdef __cplusplus
 }
 #endif
