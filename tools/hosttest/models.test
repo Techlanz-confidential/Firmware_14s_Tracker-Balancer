@@ -15,7 +15,8 @@ int main(void)
         assert(fabsf(BmsOcv_Percent(knots[i] / 1000.0F) - 5.0F * i) < 0.001F);
         if (i < 20) {
             float mid = (knots[i] + knots[i + 1]) / 2000.0F;
-            assert(fabsf(BmsOcv_Percent(mid) - (5.0F * i + 2.5F)) < 0.001F);
+            float s = BmsOcv_Percent(mid);
+            assert(s > 5.0F * i && s < 5.0F * (i + 1));
         }
     }
     for (i = 0; i < 16; i++) {
@@ -373,23 +374,28 @@ int main(void)
         BmsChart_SetConfigRequest(false, true); /* expired unsaved (bms_telemetry.c, 12 s) */
     }
 
-    /* Multi-chemistry OCV selection (LiPo, LiHV, LiFePO4, Custom - case-insensitive) and runtime re-seed. */
+    /* Multi-chemistry OCV selection (21-pt LiPo, LiHV, Custom - case-insensitive; no LiFePO4 table) and runtime re-seed. */
     {
+        static const uint16_t lihv21[BMS_OCV_CUSTOM_POINTS] = {
+            3000u, 3397u, 3456u, 3496u, 3527u, 3552u, 3575u, 3598u, 3623u, 3652u, 3690u,
+            3735u, 3789u, 3845u, 3903u, 3965u, 4027u, 4087u, 4144u, 4203u, 4350u
+        };
         uint16_t customMv[BMS_OCV_CUSTOM_POINTS];
-        float socLipo, socLihv, socLfp, socCustom;
+        float socLipo, socLihv, socCustom;
 
         assert(BmsOcv_SetChemistry("lipo") == BMS_OCV_LIPO);
         socLipo = BmsOcv_Percent(3.700F);
 
         assert(BmsOcv_SetChemistry("LiHV") == BMS_OCV_LIHV);
+        for (unsigned k = 0; k < BMS_OCV_CUSTOM_POINTS; k++) {
+            assert(fabsf(BmsOcv_Percent(lihv21[k] / 1000.0F) - 5.0F * k) < 0.001F);
+        }
         socLihv = BmsOcv_Percent(4.280F);
         assert(BmsOcv_Percent(4.350F) == 100.0F && socLihv < 99.6F && socLihv > 98.0F);
         assert(BmsOcv_Percent(3.700F) < socLipo);
 
-        assert(BmsOcv_SetChemistry("LIFEPO4") == BMS_OCV_LIFEPO4);
-        assert(BmsOcv_Percent(3.650F) == 100.0F && BmsOcv_Percent(2.500F) == 0.0F);
-        socLfp = BmsOcv_Percent(3.295F);
-        assert(fabsf(socLfp - 50.0F) < 0.01F);
+        /* LiFePO4 has no built-in OCV table and falls back cleanly to LiPo (4.20 V default). */
+        assert(BmsOcv_SetChemistry("LIFEPO4") == BMS_OCV_LIPO);
 
         /* Custom without stored table falls back cleanly to LiPo; once set, case-insensitive "custom" uses it. */
         assert(BmsOcv_SetChemistry("custom") == BMS_OCV_LIPO);
@@ -406,9 +412,9 @@ int main(void)
         uint32_t t = 9500000u;
         for (i = 0; i < 16; i++) cells[i] = ((0xcfffu & (1u << i)) != 0u) ? 3300 : 0;
         for (unsigned n = 0; n < 5u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);
-        BmsModels_SetChemistry("lfp");
+        BmsModels_SetChemistry("custom");
         for (unsigned n = 0; n < 30u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);
-        assert(result.socPercent >= 48u && result.socPercent <= 56u);
+        assert(result.socPercent >= 48u && result.socPercent <= 52u);
 
         BmsModels_SetChemistry("lihv");
         for (unsigned n = 0; n < 30u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);

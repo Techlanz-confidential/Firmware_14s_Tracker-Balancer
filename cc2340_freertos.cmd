@@ -24,7 +24,7 @@
 /* of the regions                                                            */
 #include "ti_utils_build_linker.cmd.genmap"
 
---stack_size=1536
+--stack_size=1024
 --heap_size=0
 --entry_point resetISR
 
