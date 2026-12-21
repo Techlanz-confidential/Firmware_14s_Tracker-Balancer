@@ -204,6 +204,7 @@ static uint32_t               BmsCore_u32WarnDetectTicks   = 2000u / BMS_CORE_TI
 static uint32_t               BmsCore_u32WarnRecoveryTicks = 2000u / BMS_CORE_TICK_MS;
 static BmsCore_PackDebounce_t BmsCore_astWarnDebounce[BMS_CORE_WARN_COUNT];
 static volatile uint8_t       BmsCore_u8WarnMask;
+static volatile bool          BmsCore_bActiveFault;
 
 /* Runtime cell and pack voltage trims from BmsConfig (SWI reads, BLE task writes under IRQ lock). */
 static int16_t                BmsCore_as16CellOffsetMv[BMS_AFE_CHANNELS];
@@ -1943,7 +1944,8 @@ static void BmsCore_SwiHandler(uintptr_t uArg0, uintptr_t uArg1)
         BmsCore_ApplyPostCycleTrims(&BmsCore_stSnapshot);
         BmsCore_bHaveReading = true;
         BmsCore_CheckCharge(&BmsCore_stSnapshot, BmsCore_u32Tick);
-        if ((BmsCore_bStorage == true) && (BmsCore_HasDisqualifyingFault(&BmsCore_stSnapshot) == true))
+        BmsCore_bActiveFault = BmsCore_HasDisqualifyingFault(&BmsCore_stSnapshot);
+        if ((BmsCore_bStorage == true) && (BmsCore_bActiveFault == true))
         {
             BmsCore_LeaveStorage(true, BmsCore_u32Tick);
             BmsCore_stSnapshot.storageActive = false;
@@ -2290,6 +2292,14 @@ void BmsCore_SetWarnLimits(uint16_t u16CovWarnMv, uint16_t u16CuvWarnMv, int16_t
         BmsCore_astWarnDebounce[u8Idx].u8Pending = BmsCore_astWarnDebounce[u8Idx].bActive ? 1u : 0u;
     }
     HwiP_restore(uKey);
+}
+
+/**
+ * @brief Return true when any active protection/trip fault is present.
+ */
+bool BmsCore_HasActiveFault(void)
+{
+    return BmsCore_bActiveFault;
 }
 
 /**

@@ -21,23 +21,44 @@ extern "C"
 {
 #endif
 
-/** Slow watch-out warning beep timing (200 ms chirp every 2.0 s). */
-#define BMS_BUZZER_WARN_PERIOD_MS (2000u)
-#define BMS_BUZZER_WARN_ON_MS     (200u)
+/** Warning cadence: 200 ms ON / 1800 ms OFF. */
+#define BMS_BUZZER_WARN_PERIOD_MS   (2000u)
+#define BMS_BUZZER_WARN_ON_MS       (200u)
 
-/** @brief REG2 is on: start the find-my-battery sound (pattern still to be written). */
+/** Fault/trip cadence: 200 ms ON / 200 ms OFF. */
+#define BMS_BUZZER_FAULT_PERIOD_MS  (400u)
+#define BMS_BUZZER_FAULT_ON_MS      (200u)
+
+/** Find-my-battery cadence: repeating 1 s Short-Short-Long-Short for 5 s. */
+#define BMS_BUZZER_FIND_DURATION_MS (5000u)
+#define BMS_BUZZER_FIND_PERIOD_MS   (1000u)
+
+/** Active buzzer alert selection (priority: FAULT > WARNING > FIND > NONE). */
+typedef enum
+{
+    BMS_BUZZER_ALERT_NONE = 0,
+    BMS_BUZZER_ALERT_WARNING,
+    BMS_BUZZER_ALERT_FAULT,
+    BMS_BUZZER_ALERT_FIND
+} BmsBuzzer_Alert;
+
+/** @brief Request the 5 s find-my-battery tune (ignored while sleeping or in fault/warning). */
 void BmsBuzzer_Start(void);
 
-/** @brief Silence the buzzer: DIO low (Q4 off). */
+/** @brief Cancel find-my-battery without interrupting an active fault or warning. */
+void BmsBuzzer_StopFind(void);
+
+/** @brief Silence the buzzer immediately and clear all alert states (DIO low, Q4 off). */
 void BmsBuzzer_Stop(void);
 
 /**
- * @brief Step slow warning beep cadence from the 200 ms display/find task.
+ * @brief Step the buzzer alert state machine from the 100 ms active task.
  *
- * Emits a 200 ms pulse every 2000 ms while @p bWarningActive and @p bRailOn are true,
- * and drives CONFIG_GPIO_BUZZER low whenever both are not satisfied.
+ * Rules:
+ *   - Sleep (@p bActive == false) or REG2 off (@p bRailOn == false): always OFF, clears alerts.
+ *   - Priority: FAULT (200/200 ms) > WARNING (200/1800 ms) > FIND (5 s rhythm) > NONE (OFF).
  */
-void BmsBuzzer_Service(bool bWarningActive, bool bRailOn, uint32_t u32NowMs);
+void BmsBuzzer_Service(bool bActive, bool bRailOn, bool bFaultActive, bool bWarnActive, uint32_t u32NowMs);
 
 #ifdef __cplusplus
 }

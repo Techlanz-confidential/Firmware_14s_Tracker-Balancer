@@ -45,7 +45,7 @@ void BmsFind_Stop(uint32_t u32NowMs)
 {
     if (find_buzzing == true)
     {
-        BmsBuzzer_Stop();
+        BmsBuzzer_StopFind();
     }
 
     find_buzzing = false;
@@ -59,7 +59,7 @@ void BmsFind_Stop(uint32_t u32NowMs)
 #endif
 }
 
-void BmsFind_Service(uint32_t u32NowMs)
+void BmsFind_Service(uint32_t u32NowMs, bool bActive)
 {
     bool bRailOn;
 
@@ -74,17 +74,21 @@ void BmsFind_Service(uint32_t u32NowMs)
         return;
     }
 
-    /* The buzzer is on +3.3V_LOAD: drive it only while REG2 is confirmed on. */
+    /* Drive the find tune only while the BMS is ACTIVE and REG2 (+3.3V_LOAD) is confirmed on. */
     bRailOn = (BmsAfe_Reg2State() == BMS_AFE_REG2_LIVE_ON);
 
-    if ((bRailOn == true) && (find_buzzing == false))
+    if ((bActive == true) && (bRailOn == true) && (find_buzzing == false))
     {
         BmsBuzzer_Start();
         find_buzzing = true;
     }
+    else if ((bActive == false) && (find_buzzing == true)) /* re-entered Sleep: cancel find */
+    {
+        BmsFind_Stop(u32NowMs);
+    }
     else if ((bRailOn == false) && (find_buzzing == true)) /* REG2 dropped (AFE reset, POR) */
     {
-        BmsBuzzer_Stop();
+        BmsBuzzer_StopFind();
         find_buzzing = false;
     }
     else

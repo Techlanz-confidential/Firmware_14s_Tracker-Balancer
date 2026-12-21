@@ -37,8 +37,8 @@ void BmsFind_Start(BmsFind_Source eSource, uint32_t u32NowMs);
 /** @brief End a find now: buzzer off. REG2 follows its own session. */
 void BmsFind_Stop(uint32_t u32NowMs);
 
-/** @brief Scheduler (every 200 ms): start the buzzer once REG2 is on, end the window. */
-void BmsFind_Service(uint32_t u32NowMs);
+/** @brief Scheduler (every 200 ms): start the buzzer once active and REG2 is on, end the window. */
+void BmsFind_Service(uint32_t u32NowMs, bool bActive);
 
 /** @brief True while a find window is running. */
 bool BmsFind_Active(void);

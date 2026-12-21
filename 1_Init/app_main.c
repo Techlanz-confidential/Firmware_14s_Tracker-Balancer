@@ -140,6 +140,12 @@ static void App_TaskAfeRecovery(uint32_t u32NowMs)
 {
     (void)u32NowMs;
     BmsCore_ServiceFromTask();
+    /* Step buzzer state machine at 100 ms resolution (hits every Short-Short-Long-Short edge). */
+    BmsBuzzer_Service(BmsCore_LowPower() == false,
+                      BmsAfe_Reg2State() == BMS_AFE_REG2_LIVE_ON,
+                      BmsCore_HasActiveFault(),
+                      BmsCore_WarningMask() != 0u,
+                      BmsCore_UptimeMs());
 }
 
 /**
@@ -165,10 +171,8 @@ static void App_TaskSocDisplay(uint32_t u32NowMs)
 
     (void)u32NowMs;
     BmsSocDisplay_Service(linkDB_NumActive() != 0u);
-    /* Find-my-battery and warning buzzer share this 200 ms task (the scheduler table is full). */
-    BmsFind_Service(u32UptimeMs);
-    BmsBuzzer_Service((BmsCore_WarningMask() != 0u) && (BmsCore_LowPower() == false),
-                      (BmsAfe_Reg2State() == BMS_AFE_REG2_LIVE_ON), u32UptimeMs);
+    /* Find-my-battery shares this 200 ms task (the scheduler table is full). */
+    BmsFind_Service(u32UptimeMs, BmsCore_LowPower() == false);
 }
 
 /*============================================================================*/

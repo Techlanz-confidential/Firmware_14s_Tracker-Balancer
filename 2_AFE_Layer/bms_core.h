@@ -227,6 +227,12 @@ void BmsCore_SetWarnLimits(uint16_t u16CovWarnMv, uint16_t u16CuvWarnMv, int16_t
                            uint16_t u16RecoveryMs);
 
 /**
+ * @brief Return true when any active protection/trip fault is present
+ *        (AFE fault, safety status A/B/C, pack OV/UV, or enabled NTC OT/UT).
+ */
+bool BmsCore_HasActiveFault(void);
+
+/**
  * @brief Return active warning bitmask (BMS_CORE_WARN_* bits 0..5).
  */
 uint8_t BmsCore_WarningMask(void);
