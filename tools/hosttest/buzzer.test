@@ -1,4 +1,4 @@
-/* Slow warning buzzer cadence (6_SOC_Indicator/bms_buzzer.c). */
+/* Buzzer state machine tests (6_SOC_Indicator/bms_buzzer.c). */
 #include <assert.h>
 #include <stdio.h>
 #include "6_SOC_Indicator/bms_buzzer.h"
@@ -18,32 +18,102 @@ int main(void)
 {
     uint32_t t = 5000u;
 
-    /* Idle or rail off keeps DIO low. */
-    BmsBuzzer_Service(false, false, t);
+    /* Rule 1: Sleep or REG2 off keeps buzzer ALWAYS OFF, even with fault & warning active. */
+    BmsBuzzer_Service(false, false, false, false, t);
     assert(pinLevel == 0u);
-    BmsBuzzer_Service(true, false, t += 200u);
+    BmsBuzzer_Service(false, true, true, true, t += 100u);
     assert(pinLevel == 0u);
-
-    /* Warning + rail ON emits a slow 200 ms chirp every 2000 ms. */
-    BmsBuzzer_Service(true, true, t);
-    assert(pinLevel == 1u);
-    BmsBuzzer_Service(true, true, t + 200u);
+    BmsBuzzer_Start(); /* find request during fault/sleep stays silent */
+    BmsBuzzer_Service(false, true, true, true, t += 100u);
     assert(pinLevel == 0u);
-    BmsBuzzer_Service(true, true, t + 1800u);
-    assert(pinLevel == 0u);
-    BmsBuzzer_Service(true, true, t + 2000u);
-    assert(pinLevel == 1u);
-    BmsBuzzer_Service(true, true, t + 2200u);
+    BmsBuzzer_Service(true, false, true, true, t += 100u);
     assert(pinLevel == 0u);
 
-    /* Clearing mid-chirp immediately silences DIO. */
-    BmsBuzzer_Service(true, true, t + 4000u);
+    /* Exiting Sleep with fault still present immediately plays 200 ms ON / 200 ms OFF. */
+    t = 10000u;
+    BmsBuzzer_Service(true, true, true, true, t);
     assert(pinLevel == 1u);
-    BmsBuzzer_Service(false, true, t + 4100u);
+    BmsBuzzer_Service(true, true, true, true, t + 100u);
+    assert(pinLevel == 1u);
+    BmsBuzzer_Service(true, true, true, true, t + 200u);
     assert(pinLevel == 0u);
+    BmsBuzzer_Service(true, true, true, true, t + 300u);
+    assert(pinLevel == 0u);
+    BmsBuzzer_Service(true, true, true, true, t + 400u);
+    assert(pinLevel == 1u);
+
+    /* Find start & StopFind do not disturb an active fault. */
+    BmsBuzzer_Start();
+    BmsBuzzer_StopFind();
+    BmsBuzzer_Service(true, true, true, false, t + 500u);
+    assert(pinLevel == 1u);
+
+    /* Fault clears while warning active -> warning pattern (200 ms ON / 1800 ms OFF). */
+    t = 20000u;
+    BmsBuzzer_Service(true, true, false, true, t);
+    assert(pinLevel == 1u);
+    BmsBuzzer_Service(true, true, false, true, t + 200u);
+    assert(pinLevel == 0u);
+    BmsBuzzer_Service(true, true, false, true, t + 1800u);
+    assert(pinLevel == 0u);
+    BmsBuzzer_Service(true, true, false, true, t + 2000u);
+    assert(pinLevel == 1u);
+    BmsBuzzer_Service(true, true, false, true, t + 2200u);
+    assert(pinLevel == 0u);
+
+    /* StopFind does not silence an active warning. */
+    BmsBuzzer_Start();
+    BmsBuzzer_StopFind();
+    BmsBuzzer_Service(true, true, false, true, t + 4000u);
+    assert(pinLevel == 1u);
+
+    /* Warning clears -> buzzer OFF. */
+    BmsBuzzer_Service(true, true, false, false, t + 4100u);
+    assert(pinLevel == 0u);
+
+    /* Find-my-battery: repeating 1 s Short-Short-Long-Short for exactly 5 s. */
+    t = 30000u;
+    BmsBuzzer_Start();
+    static const uint8_t expected[10] = { 1, 0, 1, 0, 1, 1, 1, 0, 1, 0 };
+    for (uint32_t s = 0u; s < 5u; s++)
+    {
+        for (uint32_t i = 0u; i < 10u; i++)
+        {
+            BmsBuzzer_Service(true, true, false, false, t + s * 1000u + i * 100u);
+            assert(pinLevel == expected[i]);
+        }
+    }
+    BmsBuzzer_Service(true, true, false, false, t + 5000u);
+    assert(pinLevel == 0u);
+
+    /* Fault during Find preempts Find immediately and clears it when fault ends. */
+    t = 40000u;
+    BmsBuzzer_Start();
+    BmsBuzzer_Service(true, true, false, false, t);
+    assert(pinLevel == 1u);
+    BmsBuzzer_Service(true, true, true, false, t + 500u);
+    assert(pinLevel == 1u);
+    BmsBuzzer_Service(true, true, true, false, t + 700u);
+    assert(pinLevel == 0u);
+    BmsBuzzer_Service(true, true, false, false, t + 800u);
+    assert(pinLevel == 0u);
+
+    /* Entering Sleep mid-Find silences buzzer and clears Find so waking stays quiet. */
+    t = 50000u;
+    BmsBuzzer_Start();
+    BmsBuzzer_Service(true, true, false, false, t);
+    assert(pinLevel == 1u);
+    BmsBuzzer_Service(false, true, false, false, t + 100u);
+    assert(pinLevel == 0u);
+    BmsBuzzer_Service(true, true, false, false, t + 200u);
+    assert(pinLevel == 0u);
+
+    /* Explicit Stop silences everything. */
+    BmsBuzzer_Service(true, true, true, false, t + 300u);
+    assert(pinLevel == 1u);
     BmsBuzzer_Stop();
     assert(pinLevel == 0u && writeCount > 0u);
 
-    printf("Slow warning buzzer cadence tests passed\n");
+    printf("Buzzer state machine (sleep, fault, warning, find) tests passed\n");
     return 0;
 }

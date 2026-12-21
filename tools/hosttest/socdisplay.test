@@ -41,9 +41,11 @@ static uint32_t pressMs, serviceMs;
 uint32_t BmsCore_UptimeMs(void) { return serviceMs; }
 uint32_t BmsCore_ButtonPresses(uint32_t *ms) { if (ms) *ms = pressMs; return presses; }
 static uint8_t warnMask;
+static bool activeFault;
 static uint8_t ntcMask = 0x3Du; /* initially TS1 + TS3..6 enabled, TS2 (bit 1) off */
 static bool lowPowerMode;
 uint8_t BmsCore_WarningMask(void) { return warnMask; }
+bool BmsCore_HasActiveFault(void) { return activeFault; }
 uint8_t BmsCore_NtcEnabledMask(void) { return ntcMask; }
 bool BmsCore_LowPower(void) { return lowPowerMode; }
 static void service(bool connected, uint32_t now)
@@ -279,5 +281,26 @@ int main(void)
     assert((int8_t)last[11] == 90 && (int8_t)last[12] == 20);
     service(false, t += BMS_SOCD_LIVE_MS);
     rail = BMS_AFE_REG2_LIVE_OFF;
+
+    /* Active fault keeps REG2 ON while awake, and turns REG2 OFF on entering Sleep. */
+    {
+        uint32_t prevOn = onRequests, prevOff = offRequests;
+        activeFault = true;
+        lowPowerMode = true;
+        service(false, t += 200u);
+        assert(onRequests == prevOn); /* Sleep never powers REG2 for a fault */
+        lowPowerMode = false;
+        service(false, t += 200u);
+        assert(onRequests == prevOn + 1u); /* waking with fault powers REG2 for buzzer */
+        rail = BMS_AFE_REG2_LIVE_ON;
+        service(false, t += 200u);
+        assert(offRequests == prevOff);
+        lowPowerMode = true;
+        service(false, t += 200u);
+        assert(offRequests == prevOff + 1u); /* returning to Sleep powers REG2 off */
+        activeFault = false;
+        lowPowerMode = false;
+        rail = BMS_AFE_REG2_LIVE_OFF;
+    }
     return 0;
 }
