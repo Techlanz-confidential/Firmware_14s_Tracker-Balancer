@@ -1364,6 +1364,7 @@ static void BmsTlm_ApplyStorage(void)
     BmsAfe_SetTiming(pstCfg->protRecoveryMs, pstCfg->otDelayMs);
     BmsAfe_SetShunt(pstCfg->shuntUohmX10);
     BmsCore_SetTempDelay(pstCfg->otDelayMs); /* same delay for the NTC OT/UT cut-off */
+    BmsCore_SetRecoveryDelay(pstCfg->protRecoveryMs); /* exact COV/CUV software recovery delay */
     BmsCore_SetVoltageOffsets(pstCfg->cellOffsetMv, BMS_CFG_CELLS, pstCfg->packOffsetMv);
     BmsCore_SetNtcConfig(pstCfg->ntcOffsetC, BMS_CFG_NTCS, BmsTlm_NtcMask(pstCfg->ntcEnabledMask));
     BmsCore_SetWarnLimits(pstCfg->covWarnMv, pstCfg->cuvWarnMv, pstCfg->otWarnDc, pstCfg->utWarnDc,

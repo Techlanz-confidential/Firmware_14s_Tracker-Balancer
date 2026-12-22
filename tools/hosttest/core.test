@@ -860,6 +860,56 @@ int main(void)
         assert(BmsCore_WarningMask() == 0u);
     }
 
+    /* Exact 1 mV COV/CUV recovery when hardware AFE flag stays held by coarse hysteresis
+     * (e.g. BQ76952 50.6 mV step + 101.2 mV min hyst: trip 4110, clear 4100, cell 4087). */
+    {
+        static const uint8_t ch14[14] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15};
+        BmsThresholds ovt = t;
+        BmsCore_ChargeStatus cs;
+
+        ovt.covTripMv = 4110u; ovt.covClearMv = 4100u;
+        ovt.cuvTripMv = 2800u; ovt.cuvClearMv = 2820u;
+        BmsCore_SetPackLimits(&ovt);
+        BmsCore_SetRecoveryDelay(10000u);
+        reading.cellMap = 0xCFFF;
+        for (unsigned i = 0; i < 14; ++i) reading.channelMv[ch14[i]] = 4080;
+        reading.channelMv[14] = 4087;
+        reading.safety[1] = 0x08u; /* AFE COV still held (4087 > 3997.4 on BQ76952) */
+        reading.activeAfeFaults = (1u << 0);
+        cycle(); assert(!mosHigh && BmsCore_HasActiveFault());
+        nowUs += 9900000; cycle(); assert(!mosHigh && BmsCore_HasActiveFault());
+        nowUs += 200000; cycle(); /* 10.1 s <= 4100 mV: recovers despite stuck SSA[COV] */
+        BmsCore_GetChargeStatus(&cs);
+        assert(mosHigh && (cs.cutReasons == 0u) && !BmsCore_HasActiveFault());
+        /* Inside user hysteresis band (4105): stays open. */
+        reading.channelMv[14] = 4105; cycle(); assert(mosHigh);
+        /* Reaches trip (4110): re-cuts immediately. */
+        reading.channelMv[14] = 4110; cycle(); assert(!mosHigh && BmsCore_HasActiveFault());
+        /* Hardware COVL latch is never overridden by software recovery. */
+        reading.channelMv[14] = 4087;
+        reading.safety[5] = 0x10u;
+        cycle(); nowUs += 10500000; cycle();
+        assert(!mosHigh && BmsCore_HasActiveFault());
+        reading.safety[5] = 0u;
+        /* Timer resets if cell goes back above clear before 10 s elapses. */
+        reading.safety[1] = 0u; reading.activeAfeFaults = 0u; cycle();
+        reading.safety[1] = 0x08u; reading.activeAfeFaults = (1u << 0);
+        reading.channelMv[14] = 4087; cycle();
+        nowUs += 6000000; cycle(); assert(!mosHigh);
+        reading.channelMv[14] = 4105; cycle();
+        reading.channelMv[14] = 4087; cycle();
+        nowUs += 6000000; cycle(); assert(!mosHigh);
+        nowUs += 4200000; cycle(); assert(mosHigh);
+        /* CUV exact recovery clears active fault (buzzer/balancing) while SSA[CUV] stays held. */
+        reading.safety[1] = 0x04u; reading.activeAfeFaults = (1u << 1);
+        for (unsigned i = 0; i < 14; ++i) reading.channelMv[ch14[i]] = 2825;
+        cycle(); assert(mosHigh && BmsCore_HasActiveFault());
+        nowUs += 10100000; cycle(); assert(mosHigh && !BmsCore_HasActiveFault());
+        reading.channelMv[0] = 2800; cycle(); assert(BmsCore_HasActiveFault());
+        reading.safety[1] = 0u; reading.activeAfeFaults = 0u;
+        BmsCore_SetPackLimits(&t);
+    }
+
     /* Active-low SW1 polarity check: released is HIGH (1), sub-30 ms LOW glitch is rejected. */
     {
         uint32_t basePresses = BmsCore_ButtonPresses(NULL);
