@@ -213,6 +213,14 @@ void BmsCore_SetTempLimits(const BmsThresholds *pstThresholds);
 void BmsCore_SetTempDelay(uint16_t u16DelayMs);
 
 /**
+ * @brief Set how long all enabled cells must stay past covClearMv / cuvClearMv (config protRecoveryMs)
+ *        before software clears an AFE-quantized COV/CUV flag (hardware protection remains armed).
+ *
+ * @param[in] u16DelayMs  Recovery delay in milliseconds (0 = act on the first valid reading).
+ */
+void BmsCore_SetRecoveryDelay(uint16_t u16DelayMs);
+
+/**
  * @brief Configure firmware Pack OV and Pack UV protection limits and delays.
  *
  * @param[in] pstThresholds  Validated threshold snapshot (packOv/packUv trip, clear, delay).

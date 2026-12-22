@@ -48,6 +48,7 @@
 #define BMS_CORE_BTN_DEBOUNCE_TK  (3u)
 #define BMS_CORE_WAKE_FAST_TICKS  (100u)
 
+#define BMS_CORE_AFE_SSA_CUV_BIT  (0x04u)
 #define BMS_CORE_AFE_SSA_COV_BIT  (0x08u)
 #define BMS_CORE_AFE_SSA_OCC_BIT  (0x10u)
 #define BMS_CORE_AFE_SSC_COVL_BIT (0x10u) /* Safety Status C COVL only                    */
@@ -168,6 +169,24 @@ static volatile uint8_t       BmsCore_u8NtcOver;      /* bit n: ntcDc[n] charge 
 static volatile uint8_t       BmsCore_u8NtcUnder;     /* bit n: ntcDc[n] charge undertemperature  */
 static uint8_t                BmsCore_au8NtcPending[BMS_AFE_NTC_COUNT]; /* state it is heading to */
 static uint32_t               BmsCore_au32NtcSince[BMS_AFE_NTC_COUNT];  /* tick it started heading */
+
+/* Exact 1 mV software recovery state for AFE-quantized COV/CUV flags:
+ * - BQ76907 (6S): 0x9035/0x9031 hysteresis steps are 50/100/200 mV (min 50 mV).
+ * - BQ76952 (14S): 0x9278/0x9275 step in 50.6 mV and 0x927C/0x927B clamp to >= 101.2 mV. */
+typedef struct
+{
+    bool     bTiming;
+    bool     bRecovered;
+    uint32_t u32SinceTick;
+} BmsCore_HwRecover_t;
+
+static uint16_t               BmsCore_u16CovTripMv         = 4250u;
+static uint16_t               BmsCore_u16CovClearMv        = 4210u;
+static uint16_t               BmsCore_u16CuvTripMv         = 2800u;
+static uint16_t               BmsCore_u16CuvClearMv        = 3000u;
+static uint32_t               BmsCore_u32ProtRecoveryTicks = 10000u / BMS_CORE_TICK_MS;
+static BmsCore_HwRecover_t    BmsCore_stCovRecov;
+static BmsCore_HwRecover_t    BmsCore_stCuvRecov;
 
 /* Firmware Pack OV / UV state (BQ76952 lacks hardware pack-voltage protection registers). */
 typedef struct
@@ -596,8 +615,23 @@ static void BmsCore_LeaveStorage(bool bToStandby, uint32_t u32Tick)
  */
 static bool BmsCore_HasDisqualifyingFault(const BmsAfe_Reading *pstSample)
 {
-    return (pstSample->activeAfeFaults != 0u) ||
-           ((pstSample->safety[1] | pstSample->safety[3] | pstSample->safety[5]) != 0u) ||
+    uint8_t  u8Ssa       = pstSample->safety[1];
+    uint32_t u32Afe      = pstSample->activeAfeFaults;
+    bool     bCovLatched = ((pstSample->safety[5] & BMS_CORE_AFE_SSC_COVL_BIT) != 0u);
+
+    if ((BmsCore_stCovRecov.bRecovered == true) && (bCovLatched == false))
+    {
+        u8Ssa  &= (uint8_t)~BMS_CORE_AFE_SSA_COV_BIT;
+        u32Afe &= ~(1u << 0);
+    }
+    if (BmsCore_stCuvRecov.bRecovered == true)
+    {
+        u8Ssa  &= (uint8_t)~BMS_CORE_AFE_SSA_CUV_BIT;
+        u32Afe &= ~(1u << 1);
+    }
+
+    return (u32Afe != 0u) ||
+           ((u8Ssa | pstSample->safety[3] | pstSample->safety[5]) != 0u) ||
            (BmsCore_u32PackActiveMask != 0u) ||
            (((BmsCore_u8NtcOver | BmsCore_u8NtcUnder) & BmsCore_u8NtcEnabledMask) != 0u);
 }
@@ -1518,17 +1552,107 @@ static BMS_CORE_NOINLINE void BmsCore_StepWarnings(const BmsAfe_Reading *pstRead
  * @param[in] pstReading  Latest completed AFE reading snapshot.
  * @param[in] u32Tick     Current 10 ms tick.
  */
+/**
+ * @brief Return min/max mV across all enabled cell channels; false if any enabled cell is missing/invalid.
+ */
+static bool BmsCore_ReadCellBounds(const BmsAfe_Reading *pstReading, bool bOpenWire,
+                                   int16_t *ps16MinMv, int16_t *ps16MaxMv)
+{
+    int16_t s16Min = INT16_MAX;
+    int16_t s16Max = INT16_MIN;
+    uint8_t u8Ch;
+
+    if ((bOpenWire == true) || (pstReading->cellMap == 0u))
+    {
+        return false;
+    }
+
+    for (u8Ch = 0u; u8Ch < BMS_AFE_CHANNELS; u8Ch++)
+    {
+        if ((pstReading->cellMap & (uint16_t)(1u << u8Ch)) != 0u)
+        {
+            int16_t s16Mv = pstReading->channelMv[u8Ch];
+
+            if (s16Mv <= 0)
+            {
+                return false;
+            }
+            if (s16Mv < s16Min)
+            {
+                s16Min = s16Mv;
+            }
+            if (s16Mv > s16Max)
+            {
+                s16Max = s16Mv;
+            }
+        }
+    }
+
+    *ps16MinMv = s16Min;
+    *ps16MaxMv = s16Max;
+    return true;
+}
+
+/**
+ * @brief Track exact 1 mV software recovery while an AFE COV/CUV bit stays held by coarse hardware hysteresis.
+ */
+static void BmsCore_StepVoltRecover(BmsCore_HwRecover_t *pstState, bool bAfeFault, bool bCellsValid,
+                                    bool bAtClear, bool bAtTrip, uint32_t u32Tick)
+{
+    if ((bAfeFault == false) || (bCellsValid == false) || (bAtTrip == true))
+    {
+        pstState->bTiming    = false;
+        pstState->bRecovered = false;
+        return;
+    }
+
+    if (bAtClear == false)
+    {
+        pstState->bTiming = false; /* inside user hysteresis band: hold current state */
+        return;
+    }
+
+    if (pstState->bRecovered == false)
+    {
+        if (pstState->bTiming == false)
+        {
+            pstState->bTiming      = true;
+            pstState->u32SinceTick = u32Tick;
+        }
+        if ((u32Tick - pstState->u32SinceTick) >= BmsCore_u32ProtRecoveryTicks)
+        {
+            pstState->bRecovered = true;
+        }
+    }
+}
+
 static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading, uint32_t u32Tick)
 {
-    bool bOpenWire = ((pstReading->activeAfeFaults & (1u << 13)) != 0u) ||
-                     ((pstReading->safety[1] & 0x0Cu) == 0x0Cu);
-    uint8_t u8Cut = 0u;
+    bool    bOpenWire    = ((pstReading->activeAfeFaults & (1u << 13)) != 0u) ||
+                           ((pstReading->safety[1] & 0x0Cu) == 0x0Cu);
+    bool    bAfeCovLatch = (bOpenWire == false) && ((pstReading->safety[5] & BMS_CORE_AFE_SSC_COVL_BIT) != 0u);
+    bool    bAfeCov      = (bOpenWire == false) &&
+                           (((pstReading->safety[1] & BMS_CORE_AFE_SSA_COV_BIT) != 0u) ||
+                            (((pstReading->activeAfeFaults & BMS_CORE_AFE_FAULT_BLOCK_MASK) != 0u) &&
+                             (bAfeCovLatch == false)));
+    bool    bAfeCuv      = (bOpenWire == false) &&
+                           (((pstReading->safety[1] & BMS_CORE_AFE_SSA_CUV_BIT) != 0u) ||
+                            ((pstReading->activeAfeFaults & (1u << 1)) != 0u));
+    int16_t s16MinMv     = 0;
+    int16_t s16MaxMv     = 0;
+    bool    bCellsValid  = BmsCore_ReadCellBounds(pstReading, bOpenWire, &s16MinMv, &s16MaxMv);
+    uint8_t u8Cut        = 0u;
+
+    BmsCore_StepVoltRecover(&BmsCore_stCovRecov, bAfeCov, bCellsValid,
+                            (s16MaxMv <= (int16_t)BmsCore_u16CovClearMv),
+                            (s16MaxMv >= (int16_t)BmsCore_u16CovTripMv), u32Tick);
+    BmsCore_StepVoltRecover(&BmsCore_stCuvRecov, bAfeCuv, bCellsValid,
+                            (s16MinMv >= (int16_t)BmsCore_u16CuvClearMv),
+                            (s16MinMv <= (int16_t)BmsCore_u16CuvTripMv), u32Tick);
 
     if (bOpenWire == false)
     {
-        if (((pstReading->safety[1] & BMS_CORE_AFE_SSA_COV_BIT) != 0u) ||
-            ((pstReading->safety[5] & BMS_CORE_AFE_SSC_COVL_BIT) != 0u) ||
-            ((pstReading->activeAfeFaults & BMS_CORE_AFE_FAULT_BLOCK_MASK) != 0u))
+        if ((bAfeCovLatch == true) || ((bAfeCov == true) && (BmsCore_stCovRecov.bRecovered == false)))
         {
             u8Cut |= BMS_CORE_CUT_CELL_OV;
         }
@@ -2246,6 +2370,19 @@ void BmsCore_SetTempDelay(uint16_t u16DelayMs)
 }
 
 /**
+ * @brief Set software COV/CUV recovery debounce delay (config protRecoveryMs).
+ */
+void BmsCore_SetRecoveryDelay(uint16_t u16DelayMs)
+{
+    uintptr_t uKey = HwiP_disable();
+
+    BmsCore_u32ProtRecoveryTicks  = (uint32_t)u16DelayMs / BMS_CORE_TICK_MS;
+    BmsCore_stCovRecov.bTiming    = false;
+    BmsCore_stCuvRecov.bTiming    = false;
+    HwiP_restore(uKey);
+}
+
+/**
  * @brief Configure firmware Pack OV and Pack UV protection limits and delays.
  */
 void BmsCore_SetPackLimits(const BmsThresholds *pstThresholds)
@@ -2258,6 +2395,14 @@ void BmsCore_SetPackLimits(const BmsThresholds *pstThresholds)
     }
 
     uKey = HwiP_disable();
+    BmsCore_u16CovTripMv          = pstThresholds->covTripMv;
+    BmsCore_u16CovClearMv         = pstThresholds->covClearMv;
+    BmsCore_u16CuvTripMv          = pstThresholds->cuvTripMv;
+    BmsCore_u16CuvClearMv         = pstThresholds->cuvClearMv;
+    BmsCore_stCovRecov.bTiming    = false;
+    BmsCore_stCovRecov.bRecovered = false;
+    BmsCore_stCuvRecov.bTiming    = false;
+    BmsCore_stCuvRecov.bRecovered = false;
     BmsCore_u32PackOvTripMv      = (uint32_t)pstThresholds->packOvTrip10mV * 10u;
     BmsCore_u32PackOvClearMv     = (uint32_t)pstThresholds->packOvClear10mV * 10u;
     BmsCore_u32PackUvTripMv      = (uint32_t)pstThresholds->packUvTrip10mV * 10u;
