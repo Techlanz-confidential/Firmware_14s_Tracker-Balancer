@@ -144,7 +144,8 @@ static const gattAttrType_t bmsTlm_service = {ATT_BT_UUID_SIZE, bmsTlm_servUuid}
 static uint8 bmsTlm_cmdProps = GATT_PROP_WRITE; /* write with response              */
 static uint8 bmsTlm_cmdValue[BMS_TLM_CMD_MAX];  /* GATT attribute placeholder buffer */
 
-#define BMS_TLM_CMD_QUEUE_SIZE (8u)
+#define BMS_TLM_CMD_QUEUE_SIZE       (16u)
+#define BMS_TLM_AFE_CFG_PAUSE_MAX_MS (4000u) /* cap stream pause below BmsLinkGuard 10 s limit */
 
 typedef struct
 {
@@ -237,6 +238,8 @@ static bool bmsTlm_cfgStaged;                      /* send the staged copy, not 
 static uint8_t bmsTlm_cfgPart;                     /* next 0xAE part, 0..9 */
 static BmsLinkGuard bmsTlm_guard;                  /* stalled-link recovery (bms_link_guard.h) */
 static bool bmsTlm_wdtRunning;                     /* hardware watchdog armed (0xAD [19] bit 0) */
+static bool bmsTlm_cfgPauseActive;                 /* background stream paused for AFE CONFIG_UPDATE */
+static uint32_t bmsTlm_cfgPauseSinceMs;            /* start time of current pause window */
 static uint8_t BmsTlm_u8BleTaskId = 0xFFu;
 static BmsAfe_Reading BmsTlm_stReading;            /* shared reading snapshot (BLE task only) */
 #if BMS_TLM_MEDIAN_FILTER_ENABLED
@@ -271,6 +274,7 @@ static void BmsTlm_ResetStream(void)
     /* Cancel any pending two-step cycle counter reset and BLE transmit retries. */
     cycleResetArmed = false;
     bmsTlm_txAttemptsLeft = 0u;
+    bmsTlm_cfgPauseActive = false;
     /* Restart frame carousel at slot 0 and clear one-shot diagnostic frame requests. */
     bmsTlm_slot = 0u;
     bmsTlm_modelDue = false;
@@ -799,11 +803,7 @@ static uint8_t BmsTlm_StageThresholds(const BmsThresholds *candidate)
         return BMS_TLM_ERR_RANGE;
     }
 
-    if (bmsTlm_thrPending == false) /* the confirmation window runs from the first change */
-    {
-        bmsTlm_thrPendingMs = BmsCore_UptimeMs();
-    }
-
+    bmsTlm_thrPendingMs = BmsCore_UptimeMs(); /* refresh 12 s window on every accepted write */
     bmsTlm_pendingThr = *candidate;
     bmsTlm_thrPending = true;
 
@@ -1499,7 +1499,26 @@ static void BmsTlm_BuildAckFrame(void)
 /**
  * @brief Populate the next regular or slow telemetry frame into bmsTlm_dataValue.
  */
-static void BmsTlm_BuildNextStreamFrame(void)
+static bool BmsTlm_AfeConfigPaused(uint32_t u32NowMs)
+{
+    uint8_t u8State = BmsAfe_EngineState();
+
+    if ((u8State != (uint8_t)BMS_AFE_ST_CONFIG) && (u8State != (uint8_t)BMS_AFE_ST_VERIFY))
+    {
+        bmsTlm_cfgPauseActive = false;
+        return false;
+    }
+
+    if (bmsTlm_cfgPauseActive == false)
+    {
+        bmsTlm_cfgPauseActive  = true;
+        bmsTlm_cfgPauseSinceMs = u32NowMs;
+    }
+
+    return (uint32_t)(u32NowMs - bmsTlm_cfgPauseSinceMs) < BMS_TLM_AFE_CFG_PAUSE_MAX_MS;
+}
+
+static bool BmsTlm_BuildNextStreamFrame(uint32_t u32NowMs)
 {
     uint8_t u8Type;
 
@@ -1507,7 +1526,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
     if (bmsTlm_cmdCount != 0u)
     {
         BmsTlm_BuildAckFrame();
-        return;
+        return true;
     }
 
     /* Priority 2: Stream 10 parts of BmsConfig (0xAE, masking password bytes). */
@@ -1530,7 +1549,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
 
         bmsTlm_cfgPart++;
         bmsTlm_cfgSending = (bmsTlm_cfgPart < BMS_TLM_CFG_PARTS);
-        return;
+        return true;
     }
 
     /* Priority 2b: Stream 3 pages of custom 21-point OCV curve (0xB6) after cmd 0x20 0x10. */
@@ -1556,7 +1575,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
 
         bmsTlm_ocvPart++;
         bmsTlm_ocvSending = (bmsTlm_ocvPart < 3u);
-        return;
+        return true;
     }
 
     /* Priority 3: Transmit 0xAD advertising + recovery health diagnostics after 0x17 ACK. */
@@ -1589,7 +1608,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
                                          | 0x08u
 #endif
         );
-        return;
+        return true;
     }
 
     /* Priority 4: Transmit 5 x 16 B slices (0xAC) of a requested fault log record. */
@@ -1602,7 +1621,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
         {
             bmsTlm_dataValue[3] = BMS_TLM_LOG_NONE;
             bmsTlm_logSending   = false;
-            return;
+            return true;
         }
 
         bmsTlm_dataValue[3] = (uint8_t)(BMS_TLM_LOG_PART_ID | bmsTlm_logPart);
@@ -1612,7 +1631,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
         {
             BmsTlm_StopLog();
         }
-        return;
+        return true;
     }
 
     /* Priority 5: Transmit thresholds group (0xA4, 0xA5, then 0xB5) requested by cmd 0x10. */
@@ -1630,7 +1649,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
             bmsTlm_thrIndex = 0u;
             bmsTlm_sendThr  = false;
         }
-        return;
+        return true;
     }
 
 #if BMS_AFE_OTP_PROVISION
@@ -1655,9 +1674,16 @@ static void BmsTlm_BuildNextStreamFrame(void)
         bmsTlm_dataValue[17] = 0xCDu;
         bmsTlm_dataValue[18] = 0x01u;
         bmsTlm_dataValue[19] = BmsAfe_EngineState();
-        return;
+        return true;
     }
 #endif
+
+    /* Pause background streaming while the AFE is inside CONFIG_UPDATE / VERIFY (capped below
+     * BmsLinkGuard's 10 s timeout). Priorities 1..5 (ACKs & readbacks) stay live above. */
+    if (BmsTlm_AfeConfigPaused(u32NowMs) == true)
+    {
+        return false;
+    }
 
     /* Priority 7a: Send the current-sense frame (0xB4), from the reading snapshot.
      * [2..3] CC3 userA, [4..7] CC3 raw counts, [8] userA unit 1..4 (0 unknown),
@@ -1675,7 +1701,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
         BmsTlm_Put16(&bmsTlm_dataValue[9], BmsAfe_ShuntUohm());
         bmsTlm_dataValue[11] = (BmsTlm_stReading.currentsCycle == 0u) ? 0xFFu
                              : ((u32Age > 254u) ? 254u : (uint8_t)u32Age);
-        return;
+        return true;
     }
 
     /* Priority 7: Send bench coulomb-counter & CHG FET state debug frame (0xB3). */
@@ -1703,7 +1729,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
             bmsTlm_dataValue[15] = BmsCore_WarningMask(); /* bits 0..5: COV/CUV/OT/UT/POV/PUV warn */
             (void)memset(&bmsTlm_dataValue[16], 0, BMS_TLM_FRAME_LEN - 16u);
         }
-        return;
+        return true;
     }
 
     /* Priority 8: Send cycle count & capacity integrator diagnostic frame (0xB1). */
@@ -1718,7 +1744,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
         BmsTlm_Put32(&bmsTlm_dataValue[14], BmsTlm_stReading.cycles);
         bmsTlm_dataValue[18] = BmsTlm_stReading.model.cycleChartState;
         bmsTlm_dataValue[19] = (uint8_t)(BmsTlm_stReading.model.sampleValid ? 1u : 0u);
-        return;
+        return true;
     }
 
     /* Priority 9: Send active/latched AFE fault bitmap and REG2 live state frame (0xAB). */
@@ -1737,7 +1763,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
         bmsTlm_dataValue[17] = BmsTlm_stReading.reg12Sent;
         BmsFaultLog_GetSummary(&stSummary);
         BmsTlm_Put16(&bmsTlm_dataValue[18], (uint16_t)stSummary.lastSeq);
-        return;
+        return true;
     }
 
     /* Priority 10: Send 6-channel thermistor / die temperature & peripheral fault frame (0xAA). */
@@ -1756,7 +1782,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
                                    : 0u;
         bmsTlm_dataValue[15] = bmsTlm_faults | BmsAfe_FaultBits();
         BmsTlm_Put32(&bmsTlm_dataValue[16], BmsTlm_stReading.cycles);
-        return;
+        return true;
     }
 
     /* Priority 11: Send SOC percent, Simulink state, storage flag, and uptime frame (0xA9). */
@@ -1772,7 +1798,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
         BmsTlm_Put16(&bmsTlm_dataValue[10], BmsCore_BalanceMask());
         BmsTlm_Put16(&bmsTlm_dataValue[12], BmsConfig_Live()->storageMv);
         BmsTlm_Put32(&bmsTlm_dataValue[16], BmsUsage_Seconds());
-        return;
+        return true;
     }
 
     /* Priority 12: After 4 health frames, insert SRAM/FreeRTOS heap watermark frame (0xA8). */
@@ -1781,7 +1807,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
         BmsTlm_BuildMemory();
         bmsTlm_modelDue    = true;
         bmsTlm_healthCount = 0u;
-        return;
+        return true;
     }
 
     /* Fallback while AFE has not yet published a complete cycle: alternate STATUS & HEALTH. */
@@ -1799,7 +1825,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
             bmsTlm_healthCount++;
         }
         bmsTlm_liveStatusNext = (bmsTlm_liveStatusNext == false);
-        return;
+        return true;
     }
 
 #if BMS_TLM_MEDIAN_FILTER_ENABLED
@@ -1817,7 +1843,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
         BmsTlm_BuildHealth(&BmsTlm_stReading);
         bmsTlm_healthCount++;
         bmsTlm_slot = 0u;
-        return;
+        return true;
     }
 
     /* Normal cycle slots 0..3: step through CELLS_A (0xA1), CELLS_B (0xA2), STATUS (0xA3), STATS (0xAF). */
@@ -1841,6 +1867,7 @@ static void BmsTlm_BuildNextStreamFrame(void)
     BmsTlm_BeginFrame(u8Type);
     BmsTlm_BuildReading(u8Type, &BmsTlm_stReading, bmsTlm_dataValue);
     bmsTlm_slot = (uint8_t)((bmsTlm_slot + 1u) % BMS_TLM_SET_SLOTS);
+    return true;
 }
 
 /**
@@ -1917,17 +1944,19 @@ void BmsTelemetry_ServiceConfig(uint32_t u32NowMs)
 
     (void)u32NowMs;
 
-    /* Save the submitted config record only while the chart is in Configuration confirmation. */
+    /* Save at most one record per 100 ms tick so two NV writes never stall the BLE task together. */
     if (BmsConfig_Step(u32Now, bConfirming, bConnected) == true)
     {
         BmsTlm_ApplyStorage();
         BmsTlm_ApplyName();
-        BmsAfe_RequestConfig(&bmsTlm_thresholds); /* push updated recoveryS / otDelayS to AFE */
+        if (bmsTlm_thrPending == false)
+        {
+            BmsAfe_RequestConfig(&bmsTlm_thresholds); /* push updated recoveryS / otDelayS to AFE */
+        }
     }
-
     /* Staged thresholds: saved and sent to the AFE in Configuration confirmation, else dropped
      * on link loss or after the same window as the record (the chart left Standby). */
-    if (bmsTlm_thrPending == true)
+    else if (bmsTlm_thrPending == true)
     {
         if ((bConnected == false) || ((u32Now - bmsTlm_thrPendingMs) >= BMS_CFG_CONFIRM_MS))
         {
@@ -2042,9 +2071,12 @@ void BmsTelemetry_ServiceBle(uint32_t u32NowMs)
                               BmsTlm_stReading.channelMv);
     }
 #endif
-    bmsTlm_txAttemptsLeft = BMS_TLM_TX_ATTEMPTS;
     (void)memset(bmsTlm_dataValue, 0, sizeof(bmsTlm_dataValue));
-    BmsTlm_BuildNextStreamFrame();
+    if (BmsTlm_BuildNextStreamFrame(u32RtcMs) == false)
+    {
+        return;
+    }
+    bmsTlm_txAttemptsLeft = BMS_TLM_TX_ATTEMPTS;
     BmsTlm_Notify();
 }
 
