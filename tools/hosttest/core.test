@@ -261,6 +261,8 @@ int main(void)
 
         for (unsigned i = 0; i < 6; ++i) reading.ntcDc[i] = 250;
         cycle(); assert(mosHigh);
+        assert(BmsCore_TakePackFaultEdges() == (BMS_CORE_FAULT_NTC_OT | BMS_CORE_FAULT_NTC_UT));
+        assert(BmsCore_TakePackFaultClearEdges() == (BMS_CORE_FAULT_NTC_OT | BMS_CORE_FAULT_NTC_UT));
     }
 
     /* Firmware Pack OV / UV (stackMv vs packOv/packUv defaults: 59500/58940 mV, 39200/42000 mV, 6700 ms). */
@@ -867,6 +869,62 @@ int main(void)
         reading.channelMv[0] = 2800; cycle(); assert(BmsCore_HasActiveFault());
         reading.safety[1] = 0u; reading.activeAfeFaults = 0u;
         BmsCore_SetPackLimits(&t);
+    }
+
+    /* NTC OT/UT fault-log edges follow the enabled mask (default all 6 = 0x3F, or 5/4/etc.). */
+    {
+        BmsAfe_Reading snap;
+        reading.ntcMeasured = true;
+        for (unsigned i = 0; i < 6u; ++i) reading.ntcDc[i] = 250;
+        BmsCore_SetNtcConfig(NULL, 0u, BMS_AFE_NTC_ALL_MASK);
+        BmsCore_SetTempLimits(&t);
+        BmsCore_SetTempDelay(10000u);
+        cycle(); nowUs += 10500000; cycle();
+        (void)BmsCore_TakePackFaultEdges();
+        (void)BmsCore_TakePackFaultClearEdges();
+
+        /* All 6 enabled: NTC6 OT raises and clears bit 6. */
+        reading.ntcDc[5] = 600;
+        cycle(); nowUs += 9900000; cycle();
+        assert(BmsCore_TakePackFaultEdges() == 0u);
+        nowUs += 200000; cycle();
+        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_NTC_OT);
+        assert(BmsCore_GetReading(&snap) &&
+               ((snap.activeAfeFaults & BMS_CORE_FAULT_NTC_OT) != 0u) &&
+               ((snap.latchedAfeFaults & BMS_CORE_FAULT_NTC_OT) != 0u));
+        reading.ntcDc[5] = 550;
+        cycle(); nowUs += 10100000; cycle();
+        assert(BmsCore_TakePackFaultClearEdges() == BMS_CORE_FAULT_NTC_OT);
+        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_NTC_OT) == 0u));
+
+        /* All 6 enabled: NTC4 UT raises and clears bit 7. */
+        reading.ntcDc[3] = 0;
+        cycle(); nowUs += 10100000; cycle();
+        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_NTC_UT);
+        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_NTC_UT) != 0u));
+        reading.ntcDc[3] = 50;
+        cycle(); nowUs += 10100000; cycle();
+        assert(BmsCore_TakePackFaultClearEdges() == BMS_CORE_FAULT_NTC_UT);
+
+        /* Disable NTC6 (5 enabled = 0x1F): NTC6 OT raises no edge; disabling a faulted NTC5 clears bit 6. */
+        BmsCore_SetNtcConfig(NULL, 0u, 0x1Fu);
+        reading.ntcDc[5] = 650;
+        cycle(); nowUs += 10500000; cycle();
+        assert(BmsCore_TakePackFaultEdges() == 0u);
+        reading.ntcDc[4] = 650;
+        cycle(); nowUs += 10100000; cycle();
+        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_NTC_OT);
+        BmsCore_SetNtcConfig(NULL, 0u, 0x0Fu); /* 4 enabled: NTC5 disabled -> clears active OT */
+        cycle();
+        assert(BmsCore_TakePackFaultClearEdges() == BMS_CORE_FAULT_NTC_OT);
+        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_NTC_OT) == 0u));
+
+        reading.ntcDc[4] = 250;
+        reading.ntcDc[5] = 250;
+        BmsCore_SetNtcConfig(NULL, 0u, BMS_AFE_NTC_ALL_MASK);
+        cycle();
+        (void)BmsCore_TakePackFaultEdges();
+        (void)BmsCore_TakePackFaultClearEdges();
     }
 
     /* Active-low SW1 polarity check: released is HIGH (1), sub-30 ms LOW glitch is rejected. */

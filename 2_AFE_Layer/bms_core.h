@@ -168,6 +168,8 @@ bool BmsCore_ChargeHigh(void);
 /** Unified fault-map bits (0xAB / fault log / advertising [13..14]) owned by bms_core. */
 #define BMS_CORE_FAULT_PACK_OV (1u << 4) /**< Pack overvoltage active / edge.         */
 #define BMS_CORE_FAULT_PACK_UV (1u << 5) /**< Pack undervoltage active / edge.        */
+#define BMS_CORE_FAULT_NTC_OT  (1u << 6) /**< Enabled NTC overtemperature active/edge.*/
+#define BMS_CORE_FAULT_NTC_UT  (1u << 7) /**< Enabled NTC undertemperature active/edge*/
 
 /** Early warning bitmap bits (BmsCore_WarningMask(), 0xB3[15] and 0xAF[17]). */
 #define BMS_CORE_WARN_COV (1u << 0) /**< Cell overvoltage warning active.  */
@@ -246,12 +248,12 @@ bool BmsCore_HasActiveFault(void);
 uint8_t BmsCore_WarningMask(void);
 
 /**
- * @brief Consume and clear rising Pack OV/UV fault bits for flash fault logging (0x10/0x20).
+ * @brief Consume and clear rising Pack OV/UV and NTC OT/UT fault bits for flash fault logging (0x10/0x20/0x40/0x80).
  */
 uint32_t BmsCore_TakePackFaultEdges(void);
 
 /**
- * @brief Consume and clear falling Pack OV/UV fault bits for flash fault logging (0x10/0x20).
+ * @brief Consume and clear falling Pack OV/UV and NTC OT/UT fault bits for flash fault logging (0x10/0x20/0x40/0x80).
  */
 uint32_t BmsCore_TakePackFaultClearEdges(void);
 
