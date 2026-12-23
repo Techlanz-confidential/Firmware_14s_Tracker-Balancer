@@ -81,6 +81,8 @@
 #define BMS_CORE_SKEW_CHARGE_MA   (50)
 
 #define BMS_CORE_CHART_STANDBY    (0u)
+#define BMS_CORE_CHART_DISCHARGE  (2u)
+#define BMS_CORE_CHART_CHARGE     (3u)
 #define BMS_CORE_CHART_SLEEP      (11u)
 #define BMS_CORE_CHART_STORAGE    (12u)
 #if (BMS_SW1_TEST_CMD_ENABLED == 1)
@@ -153,6 +155,7 @@ static bool                   BmsCore_bChargeBlocked;
 static bool                   BmsCore_bChargeRequested = true;
 static volatile bool          BmsCore_bChargeHigh      = true;
 static bool                   BmsCore_bFaultCharge;   /* any charge-side fault: AFE or thermistor */
+static bool                   BmsCore_bOpenWireCut;   /* open-wire cutoff latched while charging  */
 static uint8_t                BmsCore_u8CutAfe;       /* BMS_CORE_CUT_CELL_OV / _OCC from the AFE */
 static volatile uint8_t       BmsCore_u8CutReasons;   /* BMS_CORE_CUT_* while DIO23 is Low        */
 
@@ -1202,9 +1205,9 @@ static BMS_CORE_NOINLINE void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstS
 /*============================================================================*/
 
 /**
- * @brief Refresh DIO23 charge blocking mask from active charge/overtemp faults (COV, OCC, OT).
+ * @brief Refresh DIO23 charge blocking mask from active charge-safety faults (COV, OCC, Pack OV, OT/UT, charge open-wire).
  *
- * Discharge, cold ambient, open-wire, AFE chip peripheral, and I2C lost faults never drop DIO23.
+ * Discharge, cold ambient, standby/discharge open-wire, AFE peripheral, and I2C lost faults never drop DIO23.
  */
 static void BmsCore_ApplyCharge(void)
 {
@@ -1716,6 +1719,7 @@ static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading, uint32_t u32Ti
 
     if (bOpenWire == false)
     {
+        BmsCore_bOpenWireCut = false;
         if ((bAfeCovLatch == true) || ((bAfeCov == true) && (BmsCore_stCovRecov.bRecovered == false)) ||
             (BmsCore_stCovSw.bActive == true))
         {
@@ -1726,6 +1730,17 @@ static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading, uint32_t u32Ti
         {
             u8Cut |= BMS_CORE_CUT_OCC;
         }
+    }
+    else if (pstReading->model.batteryState == BMS_CORE_CHART_DISCHARGE)
+    {
+        BmsCore_bOpenWireCut = false;
+    }
+    else if ((pstReading->model.batteryState == BMS_CORE_CHART_CHARGE) ||
+             ((pstReading->currentsCycle != 0u) && (BmsCore_ReadingCurrentMa(pstReading) >= BMS_CORE_SKEW_CHARGE_MA)) ||
+             (BmsCore_bOpenWireCut == true))
+    {
+        BmsCore_bOpenWireCut = true;
+        u8Cut |= BMS_CORE_CUT_OPEN_WIRE;
     }
     BmsCore_u8CutAfe = u8Cut;
     BmsCore_StepNtc(pstReading, u32Tick);

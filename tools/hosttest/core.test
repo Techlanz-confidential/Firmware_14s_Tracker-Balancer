@@ -151,11 +151,27 @@ int main(void)
     reading.safety[1] = 0x10; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     reading.safety[1] = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
-    /* Open wire (bit 13 / COV+CUV together) keeps DIO23 High (drone flight fail-safe). */
+    /* Open wire (bit 13 / COV+CUV together) keeps DIO23 High outside charging (drone flight fail-safe). */
     reading.safety[1] = 0x0C; reading.activeAfeFaults = (1u << 13) | (1u << 0);
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    reading.safety[1] = 0; reading.activeAfeFaults = 0;
-    cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    /* During charging, open wire cuts DIO23 Low and stays latched if state drops to Standby. */
+    {
+        BmsCore_ChargeStatus cs;
+        reading.model.batteryState = 3u;
+        cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+        BmsCore_GetChargeStatus(&cs); assert(cs.cutReasons == BMS_CORE_CUT_OPEN_WIRE);
+        reading.model.batteryState = 0u; /* charger cut off -> Standby while open wire remains */
+        cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+        reading.model.batteryState = 2u; /* Discharge releases charge-only open-wire latch */
+        cycleDone = true; swiFn(0, 0); assert(mosHigh);
+        reading.model.batteryState = 0u;
+        reading.currentsCycle = 1u; reading.currentUnit = 2u; reading.cc3Current = 500; /* +500 mA charge */
+        cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+        reading.currentsCycle = 0u; reading.cc3Current = 0;
+        reading.safety[1] = 0; reading.activeAfeFaults = 0;
+        cycleDone = true; swiFn(0, 0); assert(mosHigh);
+        BmsCore_GetChargeStatus(&cs); assert(cs.cutReasons == 0u);
+    }
 
     /* CUV, discharge faults, and AFE peripheral faults (PF, VREF/VSS, WDT, Die OT, HWDF, PTOS)
      * keep DIO23 High; HW COVL/COV and OCC drop DIO23 Low. The AFE's TS1 OTC alarm (0x10 in SSB) no
