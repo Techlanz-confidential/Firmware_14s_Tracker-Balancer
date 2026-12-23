@@ -54,7 +54,7 @@ int main(void)
 {
     BmsAfe_Reading r; uint8_t adv[20]; unsigned i;
     memset(&r, 0, sizeof(r));
-    r.cellMap = 0x0003; r.channelMv[0] = 3321; r.channelMv[1] = 3456; r.stackMv = 6777;
+    r.cellMap = 0x0003; r.channelMv[0] = 3321; r.channelMv[1] = 3456; r.afeCellSumMv = 6777; r.stackMv = 6800;
     r.activeAfeFaults = 0x00000102u; r.batteryStatus = 0x0208; r.alarmStatus = 0xA55A;
     r.safety[1] = 0x04; r.safety[3] = 0x40; r.safety[5] = 0x02; r.dieTempDc = -15;
     r.ntcMeasured = 1; r.ntcDc[0] = -55; r.ntcDc[2] = 301; r.ntcDc[3] = 0; r.ntcDc[4] = 1; r.ntcDc[5] = 2;

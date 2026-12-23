@@ -200,6 +200,11 @@ static uint32_t               BmsCore_u32PackUvTripMv  = 39200u;
 static uint32_t               BmsCore_u32PackUvClearMv = 42000u;
 static uint32_t               BmsCore_u32PackOvTicks   = 6700u / BMS_CORE_TICK_MS;
 static uint32_t               BmsCore_u32PackUvTicks   = 6700u / BMS_CORE_TICK_MS;
+static uint32_t               BmsCore_u32CovDelayTicks = 6700u / BMS_CORE_TICK_MS;
+static uint32_t               BmsCore_u32CuvDelayTicks = 6700u / BMS_CORE_TICK_MS;
+static BmsCore_PackDebounce_t BmsCore_stCovSw;
+static BmsCore_PackDebounce_t BmsCore_stCuvSw;
+static volatile uint32_t      BmsCore_u32SwVoltActiveMask;
 static BmsCore_PackDebounce_t BmsCore_stPackOv;
 static BmsCore_PackDebounce_t BmsCore_stPackUv;
 static volatile uint32_t      BmsCore_u32PackActiveMask;
@@ -631,6 +636,7 @@ static bool BmsCore_HasDisqualifyingFault(const BmsAfe_Reading *pstSample)
     return (u32Afe != 0u) ||
            ((u8Ssa | pstSample->safety[3] | pstSample->safety[5]) != 0u) ||
            (BmsCore_u32PackActiveMask != 0u) ||
+           (BmsCore_u32SwVoltActiveMask != 0u) ||
            (((BmsCore_u8NtcOver | BmsCore_u8NtcUnder) & BmsCore_u8NtcEnabledMask) != 0u);
 }
 
@@ -1385,22 +1391,22 @@ static void BmsCore_StepPackDebounce(BmsCore_PackDebounce_t *pstState, bool bWan
  */
 static BMS_CORE_NOINLINE void BmsCore_StepPackVolt(const BmsAfe_Reading *pstReading, uint32_t u32Tick)
 {
-    uint32_t u32StackMv = pstReading->stackMv;
+    uint32_t u32SumMv = pstReading->afeCellSumMv;
     bool     bWantOv;
     bool     bWantUv;
     uint32_t u32NextMask;
     uint32_t u32Risen;
     uint32_t u32Cleared;
 
-    if (u32StackMv == 0u)
+    if (u32SumMv == 0u)
     {
         return;
     }
 
-    bWantOv = (BmsCore_stPackOv.bActive == true) ? (u32StackMv > BmsCore_u32PackOvClearMv)
-                                                 : (u32StackMv >= BmsCore_u32PackOvTripMv);
-    bWantUv = (BmsCore_stPackUv.bActive == true) ? (u32StackMv < BmsCore_u32PackUvClearMv)
-                                                 : (u32StackMv <= BmsCore_u32PackUvTripMv);
+    bWantOv = (BmsCore_stPackOv.bActive == true) ? (u32SumMv > BmsCore_u32PackOvClearMv)
+                                                 : (u32SumMv >= BmsCore_u32PackOvTripMv);
+    bWantUv = (BmsCore_stPackUv.bActive == true) ? (u32SumMv < BmsCore_u32PackUvClearMv)
+                                                 : (u32SumMv <= BmsCore_u32PackUvTripMv);
 
     BmsCore_StepPackDebounce(&BmsCore_stPackOv, bWantOv, BmsCore_u32PackOvTicks, u32Tick);
     BmsCore_StepPackDebounce(&BmsCore_stPackUv, bWantUv, BmsCore_u32PackUvTicks, u32Tick);
@@ -1519,17 +1525,17 @@ static BMS_CORE_NOINLINE void BmsCore_StepWarnings(const BmsAfe_Reading *pstRead
         }
     }
 
-    if (pstReading->stackMv > 0u)
+    if (pstReading->afeCellSumMv > 0u)
     {
-        uint32_t u32StackMv  = pstReading->stackMv;
+        uint32_t u32SumMv    = pstReading->afeCellSumMv;
         uint32_t u32PovClear = (BmsCore_u32PovWarnMv > BMS_CORE_WARN_PACK_HYST_MV)
                                    ? (BmsCore_u32PovWarnMv - BMS_CORE_WARN_PACK_HYST_MV)
                                    : 0u;
         uint32_t u32PuvClear = BmsCore_u32PuvWarnMv + BMS_CORE_WARN_PACK_HYST_MV;
-        bool     bWantPov    = BmsCore_astWarnDebounce[4u].bActive ? (u32StackMv > u32PovClear)
-                                                                   : (u32StackMv >= BmsCore_u32PovWarnMv);
-        bool     bWantPuv    = BmsCore_astWarnDebounce[5u].bActive ? (u32StackMv < u32PuvClear)
-                                                                   : (u32StackMv <= BmsCore_u32PuvWarnMv);
+        bool     bWantPov    = BmsCore_astWarnDebounce[4u].bActive ? (u32SumMv > u32PovClear)
+                                                                   : (u32SumMv >= BmsCore_u32PovWarnMv);
+        bool     bWantPuv    = BmsCore_astWarnDebounce[5u].bActive ? (u32SumMv < u32PuvClear)
+                                                                   : (u32SumMv <= BmsCore_u32PuvWarnMv);
 
         BmsCore_StepWarnBit(4u, bWantPov, u32Tick);
         BmsCore_StepWarnBit(5u, bWantPuv, u32Tick);
@@ -1656,9 +1662,43 @@ static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading, uint32_t u32Ti
                             (s16MinMv >= (int16_t)BmsCore_u16CuvClearMv),
                             (s16MinMv <= (int16_t)BmsCore_u16CuvTripMv), u32Tick);
 
+    /* Exact 1 mV software COV/CUV fallback covers BQ76952 50.6 mV rounding & 4048 mV CUV clamp. */
+    if (bCellsValid == true)
+    {
+        bool     bWantCovSw = BmsCore_stCovSw.bActive ? (s16MaxMv > (int16_t)BmsCore_u16CovClearMv)
+                                                      : (s16MaxMv >= (int16_t)BmsCore_u16CovTripMv);
+        bool     bWantCuvSw = BmsCore_stCuvSw.bActive ? (s16MinMv < (int16_t)BmsCore_u16CuvClearMv)
+                                                      : (s16MinMv <= (int16_t)BmsCore_u16CuvTripMv);
+        uint32_t u32NextSw;
+        uint32_t u32RisenSw;
+        uint32_t u32ClearedSw;
+
+        BmsCore_StepPackDebounce(&BmsCore_stCovSw, bWantCovSw,
+                                 BmsCore_stCovSw.bActive ? BmsCore_u32ProtRecoveryTicks : BmsCore_u32CovDelayTicks,
+                                 u32Tick);
+        BmsCore_StepPackDebounce(&BmsCore_stCuvSw, bWantCuvSw,
+                                 BmsCore_stCuvSw.bActive ? BmsCore_u32ProtRecoveryTicks : BmsCore_u32CuvDelayTicks,
+                                 u32Tick);
+        u32NextSw    = (BmsCore_stCovSw.bActive ? (1u << 0) : 0u) |
+                       (BmsCore_stCuvSw.bActive ? (1u << 1) : 0u);
+        u32RisenSw   = u32NextSw & ~BmsCore_u32SwVoltActiveMask;
+        u32ClearedSw = BmsCore_u32SwVoltActiveMask & ~u32NextSw;
+        BmsCore_u32SwVoltActiveMask = u32NextSw;
+        BmsCore_u32PackLatchedMask |= u32NextSw;
+        if (u32RisenSw != 0u)
+        {
+            BmsCore_u32PackFaultEdges |= u32RisenSw;
+        }
+        if (u32ClearedSw != 0u)
+        {
+            BmsCore_u32PackFaultClearEdges |= u32ClearedSw;
+        }
+    }
+
     if (bOpenWire == false)
     {
-        if ((bAfeCovLatch == true) || ((bAfeCov == true) && (BmsCore_stCovRecov.bRecovered == false)))
+        if ((bAfeCovLatch == true) || ((bAfeCov == true) && (BmsCore_stCovRecov.bRecovered == false)) ||
+            (BmsCore_stCovSw.bActive == true))
         {
             u8Cut |= BMS_CORE_CUT_CELL_OV;
         }
@@ -2402,6 +2442,10 @@ void BmsCore_SetPackLimits(const BmsThresholds *pstThresholds)
     BmsCore_u32PackUvClearMv     = (uint32_t)pstThresholds->packUvClear10mV * 10u;
     BmsCore_u32PackOvTicks       = (uint32_t)pstThresholds->packOvDelayMs / BMS_CORE_TICK_MS;
     BmsCore_u32PackUvTicks       = (uint32_t)pstThresholds->packUvDelayMs / BMS_CORE_TICK_MS;
+    BmsCore_u32CovDelayTicks     = (uint32_t)pstThresholds->covDelayMs / BMS_CORE_TICK_MS;
+    BmsCore_u32CuvDelayTicks     = (uint32_t)pstThresholds->cuvDelayMs / BMS_CORE_TICK_MS;
+    BmsCore_stCovSw.u8Pending    = BmsCore_stCovSw.bActive ? 1u : 0u;
+    BmsCore_stCuvSw.u8Pending    = BmsCore_stCuvSw.bActive ? 1u : 0u;
     BmsCore_stPackOv.u8Pending   = BmsCore_stPackOv.bActive ? 1u : 0u;
     BmsCore_stPackUv.u8Pending   = BmsCore_stPackUv.bActive ? 1u : 0u;
     HwiP_restore(uKey);
@@ -2501,7 +2545,7 @@ bool BmsCore_GetReading(BmsAfe_Reading *pstOut)
 
         __atomic_signal_fence(__ATOMIC_SEQ_CST);
         *pstOut        = BmsCore_stSnapshot;
-        u32PackActive  = BmsCore_u32PackActiveMask | BmsCore_u32NtcActiveMask;
+        u32PackActive  = BmsCore_u32PackActiveMask | BmsCore_u32NtcActiveMask | BmsCore_u32SwVoltActiveMask;
         u32PackLatched = BmsCore_u32PackLatchedMask;
         __atomic_signal_fence(__ATOMIC_SEQ_CST);
 

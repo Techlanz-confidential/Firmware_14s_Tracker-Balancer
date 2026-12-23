@@ -108,7 +108,8 @@ static BmsAfe_Reading reading(int16_t base)
     r.cellMap = 0x3FFF; /* 14 cells on VC1..VC14 */
     for (ch = 0; ch < 16; ch++) r.channelMv[ch] = (int16_t)(base + ch);
     r.channelMv[5] = -12; /* clamps to 0 */
-    r.stackMv = 52000;
+    r.afeCellSumMv = 52000;
+    r.stackMv = 51000; /* fault log stack field uses afeCellSumMv */
     r.activeAfeFaults = 0x8002;
     r.batteryStatus = 0x0208; r.alarmStatus = 0x1234;
     r.safety[1] = 0x04; r.safety[3] = 0x40; r.safety[5] = 0x02;

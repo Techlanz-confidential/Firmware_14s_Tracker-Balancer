@@ -87,7 +87,8 @@ static BmsAfe_Reading reading(void)
     memset(&r, 0, sizeof(r));
     r.cellMap = 0x0007;
     r.channelMv[0] = 3301; r.channelMv[1] = 3299; r.channelMv[2] = 3410; r.channelMv[5] = 4999;
-    r.stackMv = 10010;
+    r.afeCellSumMv = 10010;
+    r.stackMv = 12340; /* advertising must send afeCellSumMv, not stackMv */
     r.state = BMS_AFE_ST_RUN;
     r.model.ready = 1; r.model.socPercent = 57; r.model.batteryState = 3;
     r.ntcMeasured = true;

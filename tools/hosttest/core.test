@@ -662,21 +662,23 @@ int main(void)
     }
     BmsCore_SetConnected(false);
 #endif
-    /* Firmware Pack OV & Pack UV (stackMv from AFE 0x34): debounce, hysteresis, DIO23, Sleep wake, edges. */
+    /* Firmware Pack OV & Pack UV (afeCellSumMv = sum of cells): debounce, hysteresis, DIO23, Sleep wake, edges. */
     {
         BmsAfe_Reading snap;
         BmsCore_ChargeStatus cs;
         BmsThresholds custom = t;
 
-        /* Unset stackMv (0) never falsely trips Pack UV. */
-        reading.stackMv = 0u;
+        /* Unset afeCellSumMv (0) never falsely trips Pack UV even if stackMv is low. */
+        reading.afeCellSumMv = 0u;
+        reading.stackMv = 30000u;
         cycle(); nowUs += 10000000; cycle();
         assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & (BMS_CORE_FAULT_PACK_OV | BMS_CORE_FAULT_PACK_UV)) == 0u);
 
         /* Pack OV: 61600 mV (default 14 x 4400 mV) held 6700 ms -> cuts DIO23 (BMS_CORE_CUT_PACK_OV), wakes Sleep, sets edge/fault. */
         (void)BmsCore_TakePackFaultEdges();
         chartSleep = true;
-        reading.stackMv = 61600u;
+        reading.afeCellSumMv = 61600u;
+        reading.stackMv = 50000u; /* prove stackMv is ignored */
         cycle(); nowUs += 6600000; cycle(); assert(mosHigh);
         nowUs += 200000; cycle();
         assert(!mosHigh);
@@ -689,14 +691,14 @@ int main(void)
         assert(!chartSleep); /* charge-side Pack OV wakes Sleep once */
 
         /* Holds inside hysteresis (61000 > 60900) and even if an open-wire indication appears. */
-        reading.stackMv = 61000u;
+        reading.afeCellSumMv = 61000u;
         reading.safety[1] = 0x0Cu;
         nowUs += 10000000; cycle();
         assert(!mosHigh);
         reading.safety[1] = 0u;
 
         /* Clears only after <= 60900 mV for 6700 ms. */
-        reading.stackMv = 60900u;
+        reading.afeCellSumMv = 60900u;
         cycle(); nowUs += 6600000; cycle(); assert(!mosHigh);
         nowUs += 200000; cycle(); assert(mosHigh);
         assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_CORE_FAULT_PACK_OV) == 0u);
@@ -704,15 +706,16 @@ int main(void)
 
         /* Pack UV: 39200 mV held 6700 ms -> faults & raises edge, never cuts DIO23 or wakes Sleep. */
         chartSleep = true;
-        reading.stackMv = 39200u;
+        reading.afeCellSumMv = 39200u;
+        reading.stackMv = 55000u; /* prove stackMv is ignored */
         cycle(); nowUs += 6800000; cycle();
         assert(mosHigh && chartSleep);
         assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) != 0u);
         assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_PACK_UV);
         /* Holds inside hysteresis (41900 < 42000) and recovers after >= 42000 for 6700 ms. */
-        reading.stackMv = 41900u; nowUs += 10000000; cycle();
+        reading.afeCellSumMv = 41900u; nowUs += 10000000; cycle();
         assert((snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) != 0u);
-        reading.stackMv = 42000u; cycle(); nowUs += 6800000; cycle();
+        reading.afeCellSumMv = 42000u; cycle(); nowUs += 6800000; cycle();
         assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) == 0u);
 
         /* Custom Pack limits take effect dynamically. */
@@ -720,11 +723,12 @@ int main(void)
         custom.packOvClear10mV = 5300u;
         custom.packOvDelayMs = 1000u;
         BmsCore_SetPackLimits(&custom);
-        reading.stackMv = 54000u; cycle(); nowUs += 1100000; cycle();
+        reading.afeCellSumMv = 54000u; cycle(); nowUs += 1100000; cycle();
         assert(!mosHigh);
-        reading.stackMv = 51000u; cycle(); nowUs += 1100000; cycle();
+        reading.afeCellSumMv = 51000u; cycle(); nowUs += 1100000; cycle();
         assert(mosHigh);
         BmsCore_SetPackLimits(&t);
+        reading.afeCellSumMv = 0u;
         reading.stackMv = 0u;
     }
     /* Voltage offsets: logical cells 0..13 map across 0xCFFF (skipping VC13/14) and stackMv. */
@@ -797,7 +801,8 @@ int main(void)
         for (unsigned c = 0; c < 12u; c++) reading.channelMv[c] = 3800;
         reading.channelMv[14] = 3800;
         reading.channelMv[15] = 3800;
-        reading.stackMv = 53200u;
+        reading.afeCellSumMv = 53200u;
+        reading.stackMv = 50000u;
         reading.ntcMeasured = true;
         for (unsigned n = 0; n < 6u; n++) reading.ntcDc[n] = 250;
         BmsCore_SetWarnLimits(4220u, 3000u, 550, 50, 6104u, 4200u, 0u, 0u);
@@ -823,14 +828,14 @@ int main(void)
         reading.ntcDc[0] = 540; reading.ntcDc[1] = 60; cycle();
         assert(BmsCore_WarningMask() == 0u);
 
-        reading.stackMv = 61040u; cycle();
+        reading.afeCellSumMv = 61040u; reading.stackMv = 50000u; cycle();
         assert(BmsCore_WarningMask() == BMS_CORE_WARN_POV);
-        reading.stackMv = 60940u; cycle();
+        reading.afeCellSumMv = 60940u; cycle();
         assert(BmsCore_WarningMask() == 0u);
 
-        reading.stackMv = 42000u; cycle();
+        reading.afeCellSumMv = 42000u; reading.stackMv = 55000u; cycle();
         assert(BmsCore_WarningMask() == BMS_CORE_WARN_PUV);
-        reading.stackMv = 42100u; cycle();
+        reading.afeCellSumMv = 42100u; cycle();
         assert(BmsCore_WarningMask() == 0u);
 
         /* Open-wire hides spurious low cells; open NTC never triggers UT warning. */
@@ -907,7 +912,27 @@ int main(void)
         nowUs += 10100000; cycle(); assert(mosHigh && !BmsCore_HasActiveFault());
         reading.channelMv[0] = 2800; cycle(); assert(BmsCore_HasActiveFault());
         reading.safety[1] = 0u; reading.activeAfeFaults = 0u;
+        /* Exact 1 mV software COV/CUV fallback trips & clears even when HW SSA bits stay 0. */
+        ovt.covTripMv = 4130u; ovt.covClearMv = 4120u; ovt.covDelayMs = 1000u;
+        ovt.cuvTripMv = 2800u; ovt.cuvClearMv = 2820u; ovt.cuvDelayMs = 1000u;
+        BmsCore_SetPackLimits(&ovt);
+        BmsCore_SetRecoveryDelay(1000u);
+        for (unsigned i = 0; i < 14; ++i) reading.channelMv[ch14[i]] = 3700;
+        cycle(); nowUs += 1100000; cycle();
+        (void)BmsCore_TakePackFaultEdges(); (void)BmsCore_TakePackFaultClearEdges();
+        reading.channelMv[14] = 4130; cycle(); nowUs += 900000; cycle(); assert(mosHigh);
+        nowUs += 200000; cycle();
+        assert(!mosHigh && BmsCore_HasActiveFault() && (BmsCore_TakePackFaultEdges() == (1u << 0)));
+        reading.channelMv[14] = 4125; nowUs += 2000000; cycle(); assert(!mosHigh); /* inside band */
+        reading.channelMv[14] = 4120; cycle(); nowUs += 1100000; cycle();
+        assert(mosHigh && !BmsCore_HasActiveFault() && (BmsCore_TakePackFaultClearEdges() == (1u << 0)));
+        reading.channelMv[0] = 2800; cycle(); nowUs += 1100000; cycle();
+        assert(mosHigh && BmsCore_HasActiveFault() && (BmsCore_TakePackFaultEdges() == (1u << 1)));
+        reading.channelMv[0] = 2820; cycle(); nowUs += 1100000; cycle();
+        assert(!BmsCore_HasActiveFault() && (BmsCore_TakePackFaultClearEdges() == (1u << 1)));
+        for (unsigned i = 0; i < 14; ++i) reading.channelMv[ch14[i]] = 3700;
         BmsCore_SetPackLimits(&t);
+        BmsCore_SetRecoveryDelay(10000u);
     }
 
     /* NTC OT/UT fault-log edges follow the enabled mask (default all 6 = 0x3F, or 5/4/etc.). */
