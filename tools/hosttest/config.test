@@ -104,7 +104,16 @@ int main(void)
     assert(put16(BMS_CFG_F_SHUNT, 0, 1300, t) == BMS_CFG_ERR_DISABLED);
     assert(BmsConfig_Write(BMS_CFG_F_CAL_CLAMP, 0, four, 4, t) == BMS_CFG_ERR_DISABLED);
 #endif
-    assert(text(BMS_CFG_F_PASSWORD, 0, "secret", t) == BMS_CFG_ERR_DISABLED);
+    assert(text(BMS_CFG_F_PASSWORD, 0, "12345678901", t) == BMS_CFG_ERR_LENGTH); /* 11 > max 10 */
+    assert(BmsConfig_Write(BMS_CFG_F_PASSWORD, 1, four, 0, t) == BMS_CFG_ERR_LENGTH); /* clear only at index 0 */
+    assert(BmsConfig_Write(BMS_CFG_F_NAME, 0, four, 0, t) == BMS_CFG_ERR_LENGTH);
+    assert(text(BMS_CFG_F_PASSWORD, 0, "vouwl@1", t) == BMS_CFG_OK);
+    assert(strcmp(BmsConfig_View(true)->password, "vouwl@1") == 0);
+    assert(text(BMS_CFG_F_PASSWORD, 0, "bad\x01pw", t) == BMS_CFG_OK);
+    assert(BmsConfig_Submit(&thr, t) == BMS_CFG_ERR_RANGE); /* non-printable rejected at submit */
+    assert(BmsConfig_Write(BMS_CFG_F_PASSWORD, 0, NULL, 0, t) == BMS_CFG_OK); /* clear staged password */
+    assert(BmsConfig_View(true)->password[0] == '\0');
+    BmsConfig_Discard();
     assert(text(BMS_CFG_F_NAME, 5, "1234567890123456", t) == BMS_CFG_ERR_LENGTH); /* 5 + 16 > 20 */
     assert(BmsConfig_Write(BMS_CFG_F_NAME, 0, four, 17, t) == BMS_CFG_ERR_LENGTH);
     BmsConfig_GetStatus(&st, t);
@@ -269,6 +278,14 @@ int main(void)
         slot[s][182] = (uint8_t)crc; slot[s][183] = (uint8_t)(crc >> 8);
         assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->capacityMah == 33000);
         assert(!BmsConfig_GetCustomOcv(readBack));
+
+        /* Password persistence and clearing via 19 0F 00 00. */
+        assert(text(BMS_CFG_F_PASSWORD, 0, "1234", t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+        assert(confirm(&t) && strcmp(BmsConfig_Live()->password, "1234") == 0);
+        assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && strcmp(BmsConfig_Live()->password, "1234") == 0);
+        assert(BmsConfig_Write(BMS_CFG_F_PASSWORD, 0, NULL, 0, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+        assert(confirm(&t) && BmsConfig_Live()->password[0] == '\0');
+        assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->password[0] == '\0');
     }
     return 0;
 }

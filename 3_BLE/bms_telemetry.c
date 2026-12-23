@@ -121,11 +121,17 @@ _Static_assert(sizeof(BmsFaultLog_Record) == BMS_TLM_LOG_PARTS * 16u, "log recor
 
 /* ACK result codes (byte 3 of 0xA6); 6 and 7 come from bms_config. */
 #define BMS_TLM_OK          (0u)
-#define BMS_TLM_ERR_LENGTH  (1u)
-#define BMS_TLM_ERR_ID      (2u)
-#define BMS_TLM_ERR_RANGE   (3u)
-#define BMS_TLM_ERR_NVM     (4u)
-#define BMS_TLM_ERR_COMMAND (5u)
+#define BMS_TLM_ERR_LENGTH    (1u)
+#define BMS_TLM_ERR_ID        (2u)
+#define BMS_TLM_ERR_RANGE     (3u)
+#define BMS_TLM_ERR_NVM       (4u)
+#define BMS_TLM_ERR_COMMAND   (5u)
+#define BMS_TLM_ERR_PASSWORD  (8u) /* wrong 0x12 password, or none sent while one is stored */
+#define BMS_TLM_ERR_LOCKED    (9u) /* 3 wrong 0x12 tries in a row: locked for 60 s          */
+
+#define BMS_TLM_PW_MAX_LEN    (BMS_CFG_PASSWORD_LEN - 1u) /* 10 chars max */
+#define BMS_TLM_PW_MAX_TRIES  (3u)
+#define BMS_TLM_PW_LOCK_MS    (60000u)
 
 #define BMS_TLM_VTG_FIELDS  (12u) /* cell/temp/map fields 0..11 */
 #define BMS_TLM_PACK_FIRST  (18u) /* Pack OV/UV fields 18..23 (12..17 reserved for current build) */
@@ -240,6 +246,10 @@ static BmsLinkGuard bmsTlm_guard;                  /* stalled-link recovery (bms
 static bool bmsTlm_wdtRunning;                     /* hardware watchdog armed (0xAD [19] bit 0) */
 static bool bmsTlm_cfgPauseActive;                 /* background stream paused for AFE CONFIG_UPDATE */
 static uint32_t bmsTlm_cfgPauseSinceMs;            /* start time of current pause window */
+static bool bmsTlm_afeDeferred;                    /* timing/shunt committed while thresholds await next tick */
+static uint8_t bmsTlm_pwFails;                     /* consecutive wrong 0x12 attempts (kept across disconnect) */
+static uint32_t bmsTlm_pwLockSinceMs;              /* uptime ms when 60 s lockout started */
+static bool bmsTlm_pwLocked;                       /* true while 0x12 is locked out */
 static uint8_t BmsTlm_u8BleTaskId = 0xFFu;
 static BmsAfe_Reading BmsTlm_stReading;            /* shared reading snapshot (BLE task only) */
 #if BMS_TLM_MEDIAN_FILTER_ENABLED
@@ -707,31 +717,58 @@ static void BmsTlm_Notify(void)
 /*                                COMMANDS                                    */
 /*============================================================================*/
 
-static void BmsTlm_ApplyStorage(void);
+static void BmsTlm_ApplyStorage(bool bPushAfe);
+
+static void BmsTlm_PushAfeConfig(const BmsThresholds *pstThr)
+{
+    const BmsConfig *pstCfg = BmsConfig_Live();
+    uintptr_t        uKey   = HwiP_disable();
+
+    BmsAfe_SetTiming(pstCfg->protRecoveryMs, pstCfg->otDelayMs);
+    BmsAfe_SetShunt(pstCfg->shuntUohmX10);
+    BmsAfe_RequestConfig(pstThr);
+    HwiP_restore(uKey);
+}
 
 /**
  * @brief Validate, persist to NVOCMP, and push updated protection thresholds into the AFE engine.
  *
  * @param[in] candidate  Edited BmsThresholds copy prepared by BmsTlm_Command().
+ * @param[in] bPushCfg   True when deferred timing/shunt from BmsConfig must be pushed atomically with @p candidate.
  *
  * @return BMS_TLM_OK on success, or BMS_TLM_ERR_RANGE / BMS_TLM_ERR_NVM on failure.
  */
-static uint8_t BmsTlm_Apply(const BmsThresholds *candidate)
+static uint8_t BmsTlm_Apply(const BmsThresholds *candidate, bool bPushCfg)
 {
     if (BmsThresholds_Valid(candidate) == false) /* whole set checked, not just the changed field */
     {
+        if (bPushCfg == true)
+        {
+            BmsTlm_PushAfeConfig(&bmsTlm_thresholds);
+        }
         return BMS_TLM_ERR_RANGE;
     }
 
     if (BmsThresholds_Save(candidate) == false) /* stored before it is applied */
     {
+        if (bPushCfg == true)
+        {
+            BmsTlm_PushAfeConfig(&bmsTlm_thresholds);
+        }
         return BMS_TLM_ERR_NVM;
     }
 
     bmsTlm_thresholds = *candidate;
     bmsTlm_storedCrc = BmsThresholds_Crc(candidate);
     bmsTlm_source = BMS_THRESHOLDS_FROM_NVM;
-    BmsAfe_RequestConfig(candidate); /* written in CONFIG_UPDATE and read back by the engine */
+    if (bPushCfg == true)
+    {
+        BmsTlm_PushAfeConfig(candidate);
+    }
+    else
+    {
+        BmsAfe_RequestConfig(candidate); /* written in CONFIG_UPDATE and read back by the engine */
+    }
     BmsCore_SetTempLimits(candidate); /* the DIO23 charge temperature window on all six NTCs */
     BmsCore_SetPackLimits(candidate); /* firmware Pack OV / Pack UV stack limits & delays    */
 
@@ -823,6 +860,11 @@ static uint16_t BmsTlm_CommandLength(const uint8_t *cmd, uint16_t len)
     if (cmd[0] == BMS_TLM_SYNC_TIME) /* 1 + 8 bytes of Unix seconds */
     {
         return BMS_TLM_SYNC_LEN;
+    }
+
+    if (cmd[0] == BMS_TLM_CMD_DEFAULTS) /* 4 header bytes + pw[len]; validated in command handler for ACK 0x01 */
+    {
+        return len;
     }
 
     if (cmd[0] == BMS_TLM_CMD_CFG_WRITE) /* 4 header bytes + cmd[3] data bytes (at most 16) */
@@ -1026,6 +1068,75 @@ static uint8_t BmsTlm_CustomOcvCommand(const uint8_t *cmd, uint16_t len)
     return BMS_TLM_ERR_ID;
 }
 
+static bool BmsTlm_PasswordMatches(const char *pcStored, const uint8_t *pu8Input, uint8_t u8Len)
+{
+    uint8_t u8StoredLen = 0u;
+    uint8_t u8Diff;
+    uint8_t u8Idx;
+
+    while ((u8StoredLen < BMS_TLM_PW_MAX_LEN) && (pcStored[u8StoredLen] != '\0'))
+    {
+        u8StoredLen++;
+    }
+
+    if (u8StoredLen == 0u) /* no password stored */
+    {
+        return true;
+    }
+
+    u8Diff = (uint8_t)(u8StoredLen ^ u8Len);
+    for (u8Idx = 0u; u8Idx < BMS_TLM_PW_MAX_LEN; u8Idx++)
+    {
+        uint8_t u8A = (u8Idx < u8StoredLen) ? (uint8_t)pcStored[u8Idx] : 0u;
+        uint8_t u8B = (u8Idx < u8Len) ? pu8Input[u8Idx] : 0u;
+        u8Diff |= (uint8_t)(u8A ^ u8B);
+    }
+
+    return (u8Diff == 0u);
+}
+
+static uint8_t BmsTlm_DefaultsCommand(const uint8_t *cmd, uint16_t len)
+{
+    BmsThresholds stCandidate;
+    uint32_t      u32NowMs = BmsCore_UptimeMs();
+
+    if ((len < BMS_TLM_CMD_LEN) || (cmd[3] > BMS_TLM_PW_MAX_LEN) ||
+        (len != (uint16_t)(BMS_TLM_CMD_LEN + cmd[3])))
+    {
+        return BMS_TLM_ERR_LENGTH;
+    }
+
+    if (bmsTlm_pwLocked == true)
+    {
+        if ((uint32_t)(u32NowMs - bmsTlm_pwLockSinceMs) < BMS_TLM_PW_LOCK_MS)
+        {
+            return BMS_TLM_ERR_LOCKED;
+        }
+        bmsTlm_pwLocked = false;
+        bmsTlm_pwFails  = 0u;
+    }
+
+    if (BmsTlm_ConfigWindow() == BMS_TLM_CFG_WINDOW_NONE)
+    {
+        return (uint8_t)BMS_CFG_ERR_STATE;
+    }
+
+    if (BmsTlm_PasswordMatches(BmsConfig_Live()->password, &cmd[4], cmd[3]) == false)
+    {
+        bmsTlm_pwFails++;
+        if (bmsTlm_pwFails >= BMS_TLM_PW_MAX_TRIES)
+        {
+            bmsTlm_pwLocked      = true;
+            bmsTlm_pwLockSinceMs = u32NowMs;
+        }
+        return BMS_TLM_ERR_PASSWORD;
+    }
+
+    bmsTlm_pwFails = 0u;
+    BmsThresholds_Defaults(&stCandidate);
+    return BmsTlm_StageThresholds(&stCandidate);
+}
+
 static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
 {
     BmsThresholds candidate; /* the thresholds with the requested change */
@@ -1057,6 +1168,11 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
         }
 
         return (uint8_t)BmsConfig_Write(cmd[1], cmd[2], &cmd[4], cmd[3], BmsCore_UptimeMs());
+    }
+
+    if (cmd[0] == BMS_TLM_CMD_DEFAULTS)
+    {
+        return BmsTlm_DefaultsCommand(cmd, len);
     }
 
     if (cmd[0] == BMS_TLM_CMD_CUSTOM_OCV)
@@ -1095,16 +1211,6 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
 
             *field = (uint16_t)((uint16_t)cmd[2] | ((uint16_t)cmd[3] << 8)); /* little endian value */
             BmsTlm_SyncPackForField(&candidate, cmd[1]);
-            return BmsTlm_StageThresholds(&candidate);
-
-        case BMS_TLM_CMD_DEFAULTS: /* 0x12: defaults, staged like 0x11 */
-            if (BmsTlm_ConfigWindow() == BMS_TLM_CFG_WINDOW_NONE)
-            {
-                return (uint8_t)BMS_CFG_ERR_STATE;
-            }
-
-            BmsThresholds_Defaults(&candidate);
-
             return BmsTlm_StageThresholds(&candidate);
 
         case BMS_TLM_CMD_FAULT_LOG:
@@ -1164,7 +1270,8 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
                 return (uint8_t)BMS_CFG_ERR_STATE;
             }
 
-            return (uint8_t)BmsConfig_Submit(&bmsTlm_thresholds, BmsCore_UptimeMs());
+            return (uint8_t)BmsConfig_Submit((bmsTlm_thrPending == true) ? &bmsTlm_pendingThr : &bmsTlm_thresholds,
+                                             BmsCore_UptimeMs());
 
         case BMS_TLM_CMD_INFO:
             /* Read only: 0x17 0 0 0. */
@@ -1355,14 +1462,17 @@ static uint8_t BmsTlm_NtcMask(uint8_t u8Count)
     return (u8Count >= BMS_CFG_NTCS) ? BMS_AFE_NTC_ALL_MASK : (uint8_t)((1u << u8Count) - 1u);
 }
 
-static void BmsTlm_ApplyStorage(void)
+static void BmsTlm_ApplyStorage(bool bPushAfe)
 {
     const BmsConfig *pstCfg = BmsConfig_Live();
     BmsCore_SetBalanceThresholds(pstCfg->activeStartMv, pstCfg->activeStopMv, pstCfg->passiveStopMv);
     BmsCore_SetLevelling(pstCfg->balStartMv, pstCfg->balStopMv);
     BmsCore_SetStorage(pstCfg->autoStorageMinutes, pstCfg->storageMv, pstCfg->balMinCellMv);
-    BmsAfe_SetTiming(pstCfg->protRecoveryMs, pstCfg->otDelayMs);
-    BmsAfe_SetShunt(pstCfg->shuntUohmX10);
+    if (bPushAfe == true)
+    {
+        BmsAfe_SetTiming(pstCfg->protRecoveryMs, pstCfg->otDelayMs);
+        BmsAfe_SetShunt(pstCfg->shuntUohmX10);
+    }
     BmsCore_SetTempDelay(pstCfg->otDelayMs); /* same delay for the NTC OT/UT cut-off */
     BmsCore_SetRecoveryDelay(pstCfg->protRecoveryMs); /* exact COV/CUV software recovery delay */
     BmsCore_SetVoltageOffsets(pstCfg->cellOffsetMv, BMS_CFG_CELLS, pstCfg->packOffsetMv);
@@ -1947,9 +2057,14 @@ void BmsTelemetry_ServiceConfig(uint32_t u32NowMs)
     /* Save at most one record per 100 ms tick so two NV writes never stall the BLE task together. */
     if (BmsConfig_Step(u32Now, bConfirming, bConnected) == true)
     {
-        BmsTlm_ApplyStorage();
+        bool bDeferAfe = (bmsTlm_thrPending == true);
+        BmsTlm_ApplyStorage(bDeferAfe == false);
         BmsTlm_ApplyName();
-        if (bmsTlm_thrPending == false)
+        if (bDeferAfe == true)
+        {
+            bmsTlm_afeDeferred = true;
+        }
+        else
         {
             BmsAfe_RequestConfig(&bmsTlm_thresholds); /* push updated recoveryS / otDelayS to AFE */
         }
@@ -1961,16 +2076,28 @@ void BmsTelemetry_ServiceConfig(uint32_t u32NowMs)
         if ((bConnected == false) || ((u32Now - bmsTlm_thrPendingMs) >= BMS_CFG_CONFIRM_MS))
         {
             bmsTlm_thrPending = false;
+            if (bmsTlm_afeDeferred == true)
+            {
+                bmsTlm_afeDeferred = false;
+                BmsTlm_PushAfeConfig(&bmsTlm_thresholds);
+            }
         }
         else if (bConfirming == true)
         {
-            bmsTlm_thrPending = false;
-            (void)BmsTlm_Apply(&bmsTlm_pendingThr); /* stored, then applied; 0x10 reads it back */
+            bool bPushCfg      = bmsTlm_afeDeferred;
+            bmsTlm_thrPending  = false;
+            bmsTlm_afeDeferred = false;
+            (void)BmsTlm_Apply(&bmsTlm_pendingThr, bPushCfg); /* stored, then applied; 0x10 reads it back */
         }
         else
         {
             /* Standby: the chart is asked below and enters Configuration confirmation. */
         }
+    }
+    else if (bmsTlm_afeDeferred == true)
+    {
+        bmsTlm_afeDeferred = false;
+        BmsTlm_PushAfeConfig(&bmsTlm_thresholds);
     }
 
     /* Ask the chart for Configuration confirmation while anything waits; without the SW1
@@ -2143,7 +2270,7 @@ uint8_t BmsTelemetry_Start(const BmsThresholds *pstThresholds, BmsThresholds_Sou
             (void)BmsOcv_SetCustom(au16Custom);
         }
     }
-    BmsTlm_ApplyStorage();
+    BmsTlm_ApplyStorage(true);
     BmsTlm_ApplyName();
 
     /* Cache thresholds, CRC, and initialize stalled-link recovery monitor. */

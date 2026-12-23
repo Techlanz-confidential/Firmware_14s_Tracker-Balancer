@@ -20,11 +20,11 @@
  * Stored in two alternating NV slots with a sequence number and CRC16; each
  * save is read back. A damaged or older-format record is ignored (defaults).
  *
- * Written now: everything except the shunt/current calibration fields
- * (BMS_CFG_SHUNT_CAL_ENABLE 0) and the password (no login session yet: a
- * password that is not checked would only mislead). Used now: the device
- * name (GAP name and scan response), automatic storage delay, storage target,
- * and minimum bleed voltage.
+ * Written now: everything except the shunt/current calibration fields when
+ * BMS_CFG_SHUNT_CAL_ENABLE is 0. Password (field 15) is writable, never read
+ * back in 0xAE frames, and gates threshold reset-to-defaults (0x12). Used now:
+ * the device name (GAP name and scan response), automatic storage delay,
+ * storage target, and minimum bleed voltage.
  */
 #ifndef BMS_CONFIG_H
 #define BMS_CONFIG_H
