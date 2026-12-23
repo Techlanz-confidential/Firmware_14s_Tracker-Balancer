@@ -59,6 +59,13 @@ with tempfile.TemporaryDirectory() as tmp:
                     str(root / "5_Storage/bms_fault_log.c"), "-o", str(faultlog)], check=True)
     subprocess.run([faultlog], check=True)
     print("Fault log wear, merge, wrap, reboot and damage tests passed")
+    for dummy_flag in (1, 0):
+        flightlog = Path(tmp) / f"flightlog_{dummy_flag}.exe"
+        subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", f"-DBMS_FLIGHT_LOG_DUMMY={dummy_flag}",
+                        "-I", str(here), "-I", str(root), "-x", "c", str(here / "flightlog.test"),
+                        str(root / "5_Storage/bms_flight_log.c"), "-o", str(flightlog)], check=True)
+        subprocess.run([flightlog], check=True)
+    print("Flight log dummy seeding, persistence, dedup, wrap and CRC tests passed")
     # Disabled-flags builds: optional SW1/SOC test commands must compile out cleanly when BMS_SW1_TEST_CMD_ENABLED=0.
     fl_dis_obj = Path(tmp) / "faultlog_dis.o"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror",

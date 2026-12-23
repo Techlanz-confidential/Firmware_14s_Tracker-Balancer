@@ -28,6 +28,7 @@
 
 #include "2_AFE_Layer/bms_core.h"            /* readings, uptime, button, low power  */
 #include "5_Storage/bms_fault_log.h"       /* fault log (0x16 / 0xAC)              */
+#include "5_Storage/bms_flight_log.h"      /* flight history (0x21 / 0xB7)         */
 #include "bms_advertise.h"       /* advertising data and name            */
 #include "3_BLE/Profiles/app_oad.h"
 #include "1_Init/bms_version.h"         /* firmware / protocol version (0x17)   */
@@ -100,9 +101,16 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 #define BMS_TLM_CMD_FIND       (0x1Du) /* find-my-battery: 1 start, 0 stop   */
 #define BMS_TLM_CMD_TEST       (0x1Eu) /* bench test triggers: 1=SW1, 2=SOC  */
 #define BMS_TLM_CMD_CUSTOM_OCV (0x20u) /* custom 21-pt OCV write/save/read   */
+#define BMS_TLM_CMD_FLIGHT_LOG (0x21u) /* read a flight history record       */
 #define BMS_TLM_CUSTOM_OCV_SAVE (0x03u)
 #define BMS_TLM_CUSTOM_OCV_READ (0x10u)
 #define BMS_TLM_FRAME_CUSTOM_OCV (0xB6u) /* custom OCV page 0..2 response    */
+#define BMS_TLM_FRAME_FLIGHT_LOG (0xB7u) /* flight log record part (2 x 16 B)*/
+#define BMS_TLM_FLIGHT_PARTS     (2u)    /* 28-byte record: 16 B + 12 B      */
+#define BMS_TLM_FLIGHT_PART_ID   (0x20u) /* part byte: 0x20 | part (0..1)    */
+#define BMS_TLM_FLIGHT_NONE      (0x80u) /* part byte: missing or corrupt    */
+#define BMS_TLM_FLIGHT_SUMMARY   (0xFFu) /* age: summary in the ACK only     */
+_Static_assert(sizeof(BmsFlightLog_Record) <= (BMS_TLM_FLIGHT_PARTS * 16u), "flight record fits 2 frames");
 #define BMS_TLM_TEST_SW1_CFG   (0x01u)
 #define BMS_TLM_TEST_SOC       (0x02u)
 #define BMS_TLM_FRAME_CFG      (0xAEu) /* configuration record part          */
@@ -236,6 +244,11 @@ static bool bmsTlm_infoDue;                        /* 0xAD after a 0x17 ACK */
 static bool bmsTlm_cfgSending;                     /* 0xAE parts after a 0x18 ACK */
 static bool bmsTlm_ocvSending;                     /* 3 x 0xB6 custom OCV pages after 0x20 0x10 */
 static uint8_t bmsTlm_ocvPart;                     /* next 0xB6 page, 0..2 */
+static bool bmsTlm_flightSending;                  /* 2 x 0xB7 flight record frames after 0x21 */
+static bool bmsTlm_flightValid;                    /* true when bmsTlm_flightRec holds data */
+static uint8_t bmsTlm_flightAge;                   /* requested flight age (0 = newest) */
+static uint8_t bmsTlm_flightPart;                  /* next 0xB7 part, 0..1 */
+static BmsFlightLog_Record bmsTlm_flightRec;       /* snapshot so parts 0 and 1 match */
 static uint8_t bmsTlm_ocvLastSub;                  /* last 0x20 subcommand for 0xA6 ACK */
 static uint8_t bmsTlm_ocvPageMask;                 /* bit 0..2: staged custom pages arrived */
 static uint16_t bmsTlm_ocvBuf[BMS_OCV_CUSTOM_POINTS]; /* staged 21-point custom OCV mV */
@@ -302,6 +315,9 @@ static void BmsTlm_ResetStream(void)
     bmsTlm_cfgSending = false;
     bmsTlm_ocvSending = false;
     bmsTlm_ocvPart = 0u;
+    bmsTlm_flightSending = false;
+    bmsTlm_flightValid = false;
+    bmsTlm_flightPart = 0u;
     bmsTlm_sendThr = false;
     bmsTlm_thrIndex = 0u;
     BmsTlm_StopLog();
@@ -1233,6 +1249,26 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
 
             return BMS_TLM_OK;
 
+        case BMS_TLM_CMD_FLIGHT_LOG:
+            /* 0x21 age 0 0: age 0 newest .. depth-1, or 0xFF for the summary only. */
+            if (((cmd[1] >= BMS_FLIGHT_LOG_DEPTH) && (cmd[1] != BMS_TLM_FLIGHT_SUMMARY)) ||
+                (cmd[2] != 0u) || (cmd[3] != 0u))
+            {
+                return BMS_TLM_ERR_RANGE;
+            }
+
+            bmsTlm_flightSending = false;
+            bmsTlm_flightValid   = false;
+            if (cmd[1] != BMS_TLM_FLIGHT_SUMMARY)
+            {
+                bmsTlm_flightAge     = cmd[1];
+                bmsTlm_flightPart    = 0u;
+                bmsTlm_flightValid   = BmsFlightLog_Read(cmd[1], &bmsTlm_flightRec);
+                bmsTlm_flightSending = true;
+            }
+
+            return BMS_TLM_OK;
+
         case BMS_TLM_CMD_CFG_READ:
             /* 0x18 w 0 0: w 0 live, 1 staged (live when nothing is staged), 0xFF summary only. */
             if (((cmd[1] > 1u) && (cmd[1] != BMS_TLM_CFG_SUMMARY)) || (cmd[2] != 0u) || (cmd[3] != 0u))
@@ -1602,6 +1638,14 @@ static void BmsTlm_BuildAckFrame(void)
         bmsTlm_dataValue[7] = (uint8_t)BmsOcv_ActiveCurve();
         bmsTlm_dataValue[8] = ((bmsTlm_ocvLastSub == BMS_TLM_CUSTOM_OCV_READ) && (u8Status == BMS_TLM_OK)) ? 3u : 0u;
     }
+    else if ((u8Cmd == BMS_TLM_CMD_FLIGHT_LOG) && (u8Status == BMS_TLM_OK))
+    {
+        bmsTlm_dataValue[4] = BmsFlightLog_Count();
+        bmsTlm_dataValue[5] = (uint8_t)BMS_FLIGHT_LOG_DEPTH;
+        bmsTlm_dataValue[6] = (uint8_t)BMS_TLM_FLIGHT_PARTS;
+        bmsTlm_dataValue[7] = (uint8_t)sizeof(BmsFlightLog_Record);
+        bmsTlm_dataValue[8] = (uint8_t)BMS_FLIGHT_LOG_DUMMY;
+    }
 
     /* Pop complete; next pending command (if queued in burst) runs on next tick. */
 }
@@ -1740,6 +1784,36 @@ static bool BmsTlm_BuildNextStreamFrame(uint32_t u32NowMs)
         if (bmsTlm_logPart >= BMS_TLM_LOG_PARTS)
         {
             BmsTlm_StopLog();
+        }
+        return true;
+    }
+
+    /* Priority 4b: Transmit 2 frames (0xB7) of a requested flight log record. */
+    if (bmsTlm_flightSending == true)
+    {
+        uint16_t u16Offset = (uint16_t)(16u * bmsTlm_flightPart);
+        uint16_t u16Remain = (u16Offset < sizeof(BmsFlightLog_Record))
+                                 ? (uint16_t)(sizeof(BmsFlightLog_Record) - u16Offset)
+                                 : 0u;
+        uint16_t u16Copy   = (u16Remain > 16u) ? 16u : u16Remain;
+
+        BmsTlm_BeginFrame(BMS_TLM_FRAME_FLIGHT_LOG);
+        bmsTlm_dataValue[2] = bmsTlm_flightAge;
+
+        if (bmsTlm_flightValid == false)
+        {
+            bmsTlm_dataValue[3]  = BMS_TLM_FLIGHT_NONE;
+            bmsTlm_flightSending = false;
+            return true;
+        }
+
+        bmsTlm_dataValue[3] = (uint8_t)(BMS_TLM_FLIGHT_PART_ID | bmsTlm_flightPart);
+        (void)memcpy(&bmsTlm_dataValue[4], (const uint8_t *)&bmsTlm_flightRec + u16Offset, u16Copy);
+        bmsTlm_flightPart++;
+        if (bmsTlm_flightPart >= BMS_TLM_FLIGHT_PARTS)
+        {
+            bmsTlm_flightSending = false;
+            bmsTlm_flightValid   = false;
         }
         return true;
     }
