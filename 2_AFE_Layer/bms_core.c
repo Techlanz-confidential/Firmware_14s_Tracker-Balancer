@@ -1356,8 +1356,7 @@ static BMS_CORE_NOINLINE void BmsCore_StepNtc(const BmsAfe_Reading *pstReading, 
     BmsCore_u8NtcUnder = u8Under;
 
     {
-        uint32_t u32NextNtc    = (((u8Over & u8Mask) != 0u) ? BMS_CORE_FAULT_NTC_OT : 0u) |
-                                 (((u8Under & u8Mask) != 0u) ? BMS_CORE_FAULT_NTC_UT : 0u);
+        uint32_t u32NextNtc    = (((u8Over | u8Under) & u8Mask) != 0u) ? BMS_CORE_FAULT_THERM : 0u;
         uint32_t u32NtcRisen   = u32NextNtc & ~BmsCore_u32NtcActiveMask;
         uint32_t u32NtcCleared = BmsCore_u32NtcActiveMask & ~u32NextNtc;
 

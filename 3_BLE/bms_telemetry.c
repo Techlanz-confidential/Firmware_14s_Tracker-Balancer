@@ -2054,6 +2054,11 @@ void BmsTelemetry_ServiceFaultLog(uint32_t u32NowMs)
     if ((u32Risen != 0u) || (u32Cleared != 0u))
     {
         bHave = BmsCore_GetReading(&BmsTlm_stReading);
+        if (bHave == true)
+        {
+            /* Bit 12 is shared by AFE TS1 and CC2340 NTC1..6; log clear only once both sources clear. */
+            u32Cleared &= ~(BmsTlm_stReading.activeAfeFaults & BMS_CORE_FAULT_THERM);
+        }
     }
 
     /* Fault-log state machine: capture & merge in RAM; flush all flash writes only while BLE is disconnected. */
