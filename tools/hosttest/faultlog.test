@@ -435,5 +435,43 @@ int main(void)
         BmsFaultLog_Step(0u, NULL, E0 + nowS + 1u, nowS + 1u, 0x04u, true);
         assert(erases == prevErases + 1u && sum().state == BMS_FAULT_LOG_IDLE);
     }
+
+    /* Paired Pack OV occurred (11:12) and cleared (11:27) while BLE connected + clock synced later:
+     * both records survive in RAM and flush in chronological seq order on disconnect. */
+    {
+        BmsAfe_Reading rOcc = r, rClr = r;
+        rOcc.activeAfeFaults = (1u << 4); /* Pack OV active */
+        rClr.activeAfeFaults = 0u;        /* Pack OV cleared */
+        memset(flash, 0xFF, sizeof(flash));
+        memset(appPresent, 0, sizeof(appPresent));
+        memset(snvPresent, 0, sizeof(snvPresent));
+        for (seq = 1; seq <= 5; seq++) oldRecord(seq, 32);
+        BmsFaultLog_Init(0u);
+        assert(sum().lastSeq == 5u);
+        /* Occurred at t=60 (clock unset, BLE connected), cleared at t=960 (15 min later). */
+        BmsFaultLog_StepWithClear(1u << 4, 0u, &rOcc, 0u, 60u, 0u, false);
+        BmsFaultLog_StepWithClear(0u, 1u << 4, &rClr, 0u, 960u, 0u, false);
+        assert(sum().state == BMS_FAULT_LOG_WAIT_CLOCK && sum().pendingFaults == (1u << 4));
+        /* Clock synced at t=1140 while still connected -> WAIT_SLOT. */
+        BmsFaultLog_StepWithClear(0u, 0u, NULL, E0 + 1140u, 1140u, 0u, false);
+        assert(sum().state == BMS_FAULT_LOG_WAIT_SLOT && sum().lastSeq == 5u);
+        /* Disconnect at t=1141: occurred writes first (seq 6), cleared writes next (seq 7). */
+        BmsFaultLog_StepWithClear(0u, 0u, NULL, E0 + 1141u, 1141u, 0u, true);
+        assert(sum().lastSeq == 6u && sum().state == BMS_FAULT_LOG_WAIT_SLOT);
+        BmsFaultLog_StepWithClear(0u, 0u, NULL, E0 + 1142u, 1142u, 0u, true);
+        assert(sum().lastSeq == 7u && sum().state == BMS_FAULT_LOG_IDLE && sum().pendingFaults == 0u);
+        rec = BmsFaultLog_Read(0); /* newest: cleared at t=960 */
+        assert(rec && (rec->format >> 4) == BMS_FAULT_LOG_FORMAT_CLEARED && rec->seq == 7u &&
+               rec->epoch == E0 + 960u && rec->newFaults == (1u << 4) && rec->activeFaults == 0u);
+        BmsFaultLog_Release();
+        rec = BmsFaultLog_Read(1); /* older: occurred at t=60 */
+        assert(rec && (rec->format >> 4) == BMS_FAULT_LOG_FORMAT_FULL && rec->seq == 6u &&
+               rec->epoch == E0 + 60u && rec->newFaults == (1u << 4) && rec->activeFaults == (1u << 4));
+        BmsFaultLog_Release();
+        /* Reboot with FORMAT_CLEARED newest: must NOT re-copy legacy NVOCMP records. */
+        nvReads = 0;
+        BmsFaultLog_Init(0u);
+        assert(nvReads == 0 && sum().lastSeq == 7u);
+    }
     return 0;
 }

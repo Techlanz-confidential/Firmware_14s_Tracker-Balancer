@@ -52,8 +52,11 @@ extern "C"
 /** @brief Record format: the 48-byte record of firmware up to 0.6.31, verbatim. */
 #define BMS_FAULT_LOG_FORMAT_V1       (1u)
 
-/** @brief Record format: full snapshot (this firmware). */
+/** @brief Record format: full snapshot, fault occurred (this firmware). */
 #define BMS_FAULT_LOG_FORMAT_FULL     (2u)
+
+/** @brief Record format: full snapshot, fault cleared (epoch = clear time, newFaults = bits cleared). */
+#define BMS_FAULT_LOG_FORMAT_CLEARED  (3u)
 
 /** @brief Maximum accumulated write tokens in the wear-limiting bucket. */
 #define BMS_FAULT_LOG_BURST           (8u)
@@ -183,6 +186,16 @@ void BmsFaultLog_Init(uint32_t u32NowS);
  */
 void BmsFaultLog_Step(uint32_t u32Risen, const BmsAfe_Reading *pstReading, uint64_t u64Epoch, uint32_t u32NowS,
                       uint8_t u8Periph, bool bMayWrite);
+
+/**
+ * @brief Advance the state machine with both rising and clearing fault edges.
+ *
+ * Rising edges are stored as BMS_FAULT_LOG_FORMAT_FULL (2) and clearing edges as
+ * BMS_FAULT_LOG_FORMAT_CLEARED (3) in separate RAM pending slots, flushed in
+ * chronological order so occurred and cleared timestamps are both preserved.
+ */
+void BmsFaultLog_StepWithClear(uint32_t u32Risen, uint32_t u32Cleared, const BmsAfe_Reading *pstReading,
+                               uint64_t u64Epoch, uint32_t u32NowS, uint8_t u8Periph, bool bMayWrite);
 
 /**
  * @brief Record by age from newest (0 = newest), read in place from flash.

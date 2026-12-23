@@ -317,6 +317,11 @@ void BmsAfe_SetNtcMask(uint8_t u8EnabledMask);
 uint32_t BmsAfe_TakeFaultEdges(void);
 
 /**
+ * @brief BLE task: fault-map bits that cleared since the last call, cleared as they are taken.
+ */
+uint32_t BmsAfe_TakeFaultClearEdges(void);
+
+/**
  * @brief BLE task: low power on/off (state chart in Sleep). On: the AFE is
  *        allowed into its SLEEP mode (SLEEP_ENABLE, 24..41 uA; it keeps
  *        measuring every 5 s and leaves SLEEP by itself on a fault or a

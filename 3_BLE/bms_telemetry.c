@@ -2027,20 +2027,21 @@ void BmsTelemetry_ServiceFaultLog(uint32_t u32NowMs)
 {
     uint32_t u32UptimeS = BmsCore_UptimeSeconds();
     uint32_t u32Risen   = BmsAfe_TakeFaultEdges() | BmsCore_TakePackFaultEdges();
+    uint32_t u32Cleared = BmsAfe_TakeFaultClearEdges() | BmsCore_TakePackFaultClearEdges();
     bool     bHave      = false;
 
     (void)u32NowMs;
 
-    /* Snapshot the pack only when a fault rose: the log captures it as it was then. */
-    if (u32Risen != 0u)
+    /* Snapshot the pack only when a fault rose or cleared: the log captures it as it was then. */
+    if ((u32Risen != 0u) || (u32Cleared != 0u))
     {
         bHave = BmsCore_GetReading(&BmsTlm_stReading);
     }
 
     /* Fault-log state machine: capture & merge in RAM; flush all flash writes only while BLE is disconnected. */
-    BmsFaultLog_Step(u32Risen, bHave ? &BmsTlm_stReading : NULL, BmsUsage_Epoch(), u32UptimeS,
-                     (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()),
-                     (bmsTlm_slot == 0u) && (linkDB_NumActive() == 0u));
+    BmsFaultLog_StepWithClear(u32Risen, u32Cleared, bHave ? &BmsTlm_stReading : NULL, BmsUsage_Epoch(), u32UptimeS,
+                              (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()),
+                              (bmsTlm_slot == 0u) && (linkDB_NumActive() == 0u));
 }
 
 /**
