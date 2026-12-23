@@ -240,7 +240,7 @@ int main(void)
     }
 
     /* A fault every second for a day: writes bounded, nothing lost, pages erased
-     * once per 25 records, and the ring keeps at least 100 in order. */
+     * once per 21 records, and the ring keeps at least 84 in order. */
     before = programs;
     for (t = 5000; t < 5000 + 86400; t++) {
         uint32_t bit = 1u << (t % 29);
@@ -256,7 +256,7 @@ int main(void)
     s = sum();
     assert((logged | s.pendingFaults) == noted && s.mergedTotal > 1000);
     assert(s.lastSeq > DEPTH && s.stored >= BMS_FAULT_LOG_MIN_KEPT && s.stored <= DEPTH);
-    assert(erases >= (s.lastSeq - DEPTH) / 25 && erases <= s.lastSeq / 25 + 1);
+    assert(erases >= (s.lastSeq - DEPTH) / 21 && erases <= s.lastSeq / 21 + 1);
     checkOrder(s.stored);
 
     /* Reboot: same newest, same count, same order; the pending capture is lost. */
@@ -295,7 +295,7 @@ int main(void)
     assert(sum().lastSeq == seq + 1 && sum().stored == i);
     checkOrder(i);
 
-    /* A fresh ring fills all 125 slots without an erase; the first wrap erases the
+    /* A fresh ring fills all 105 slots without an erase; the first wrap erases the
      * oldest page. A failed erase writes nothing and is retried at the same page. */
     memset(flash, 0xFF, sizeof(flash));
     BmsFaultLog_Init(0);
@@ -320,29 +320,30 @@ int main(void)
     checkOrder(BMS_FAULT_LOG_MIN_KEPT + 1);
 
     /* Upgrade from 0.6.31: old records (100-slot NVOCMP ring 61..170, shadowed BLE
-     * items) are copied once, oldest first, the newest 100: 71..170. */
+     * items) are copied once, oldest first, the newest 84: 87..170. */
     memset(flash, 0xFF, sizeof(flash));
     for (seq = 61; seq <= 170; seq++) oldRecord(seq, 100);
     for (seq = 20; seq <= 63; seq++) oldRecord(seq, 44);
     before = programs;
     BmsFaultLog_Init(0);
     s = sum();
-    assert(s.lastSeq == 170 && s.stored == 100 && programs - before == 100 && s.status == 0);
-    checkOrder(100);
-    rec = BmsFaultLog_Read(99);
-    assert(rec->seq == 71 && rec->format == (BMS_FAULT_LOG_FORMAT_V1 << 4));
+    assert(s.lastSeq == 170 && s.stored == 84 && programs - before == 84 && s.status == 0);
+    checkOrder(84);
+    rec = BmsFaultLog_Read(83);
+    assert(rec->seq == 87 && rec->format == (BMS_FAULT_LOG_FORMAT_V1 << 4));
     {
         const BmsFaultLog_V1Record *v1 = (const BmsFaultLog_V1Record *)(const void *)rec;
-        assert(v1->seq == 71 && v1->uptimeS == 7100 && v1->minCellMv == 3071 && v1->version == 1 &&
+        assert(v1->seq == 87 && v1->uptimeS == 8700 && v1->minCellMv == 3087 && v1->version == 1 &&
                v1->crc == BmsCrc16(v1, offsetof(BmsFaultLog_V1Record, crc)));
         for (i = 48; i < 77; i++) assert(((const uint8_t *)rec)[i] == 0xFF);
+        for (i = 78; i < 94; i++) assert(((const uint8_t *)rec)[i] == 0xFF);
     }
     BmsFaultLog_Release();
 
     /* Next boot: nothing copied again (only looked up). */
     before = programs;
     BmsFaultLog_Init(0);
-    assert(programs == before && sum().lastSeq == 170 && sum().stored == 100);
+    assert(programs == before && sum().lastSeq == 170 && sum().stored == 84);
 
     /* New records continue the sequence; after one, old NVOCMP is not even read. */
     BmsFaultLog_Step(1u << 10, &r, E0 + 60, 60, 0, true);
@@ -352,10 +353,10 @@ int main(void)
     BmsFaultLog_Release();
     nvReads = 0;
     BmsFaultLog_Init(0);
-    assert(nvReads == 0 && sum().lastSeq == 171 && sum().stored == 101);
-    checkOrder(101);
+    assert(nvReads == 0 && sum().lastSeq == 171 && sum().stored == 85);
+    checkOrder(85);
 
-    /* New records push the old ones out a page at a time, never below 100 kept. */
+    /* New records push the old ones out a page at a time, never below 84 kept. */
     for (t = 0; t < 200; t++) {
         logOne(1u << 11, 60 + t * 600, &r);
         assert(sum().stored >= BMS_FAULT_LOG_MIN_KEPT);
@@ -374,17 +375,17 @@ int main(void)
     BmsFaultLog_Step(1u << 2, &r, E0 + 600, 600, 0, false);
     tearProgram = 1;
     BmsFaultLog_Step(0, NULL, E0 + 600, 600, 0, true);
-    assert(sum().lastSeq == 1 && flash[80] != 0xFF); /* slot 1 holds torn bytes */
+    assert(sum().lastSeq == 1 && flash[96] != 0xFF); /* slot 1 holds torn bytes */
     BmsFaultLog_Init(0);
     BmsFaultLog_Step(1u << 3, &r2, E0 + 60, 60, 0, true);
     s = sum();
     assert(s.lastSeq == 2 && s.writeFailures == 0 && s.stored == 2);
-    assert((const uint8_t *)BmsFaultLog_Read(0) == &flash[160]);
+    assert((const uint8_t *)BmsFaultLog_Read(0) == &flash[192]);
     BmsFaultLog_Release();
     checkOrder(2);
 
     /* A duplicate of an older record ahead of the newest is never read twice. */
-    memcpy(&flash[240], &flash[0], 80);
+    memcpy(&flash[288], &flash[0], 96);
     BmsFaultLog_Init(0);
     checkOrder(2);
 
@@ -439,24 +440,26 @@ int main(void)
         BmsFaultLog_Init(0u);
         assert(sum().lastSeq == 5u);
         /* Occurred at t=60 (clock unset, BLE connected), cleared at t=960 (15 min later). */
-        BmsFaultLog_StepWithClear(1u << 4, 0u, &rOcc, 0u, 60u, 0u, false);
-        BmsFaultLog_StepWithClear(0u, 1u << 4, &rClr, 0u, 960u, 0u, false);
+        BmsFaultLog_StepWithClear(1u << 4, 0u, &rOcc, 0u, 60u, 0u, false, 312u);
+        BmsFaultLog_StepWithClear(0u, 1u << 4, &rClr, 0u, 960u, 0u, false, 313u);
         assert(sum().state == BMS_FAULT_LOG_WAIT_CLOCK && sum().pendingFaults == (1u << 4));
         /* Clock synced at t=1140 while still connected -> WAIT_SLOT. */
-        BmsFaultLog_StepWithClear(0u, 0u, NULL, E0 + 1140u, 1140u, 0u, false);
+        BmsFaultLog_StepWithClear(0u, 0u, NULL, E0 + 1140u, 1140u, 0u, false, 313u);
         assert(sum().state == BMS_FAULT_LOG_WAIT_SLOT && sum().lastSeq == 5u);
         /* Disconnect at t=1141: occurred writes first (seq 6), cleared writes next (seq 7). */
-        BmsFaultLog_StepWithClear(0u, 0u, NULL, E0 + 1141u, 1141u, 0u, true);
+        BmsFaultLog_StepWithClear(0u, 0u, NULL, E0 + 1141u, 1141u, 0u, true, 313u);
         assert(sum().lastSeq == 6u && sum().state == BMS_FAULT_LOG_WAIT_SLOT);
-        BmsFaultLog_StepWithClear(0u, 0u, NULL, E0 + 1142u, 1142u, 0u, true);
+        BmsFaultLog_StepWithClear(0u, 0u, NULL, E0 + 1142u, 1142u, 0u, true, 313u);
         assert(sum().lastSeq == 7u && sum().state == BMS_FAULT_LOG_IDLE && sum().pendingFaults == 0u);
         rec = BmsFaultLog_Read(0); /* newest: cleared at t=960 */
         assert(rec && (rec->format >> 4) == BMS_FAULT_LOG_FORMAT_CLEARED && rec->seq == 7u &&
-               rec->epoch == E0 + 960u && rec->newFaults == (1u << 4) && rec->activeFaults == 0u);
+               rec->epoch == E0 + 960u && rec->newFaults == (1u << 4) && rec->activeFaults == 0u &&
+               rec->cycleCount == 313u);
         BmsFaultLog_Release();
         rec = BmsFaultLog_Read(1); /* older: occurred at t=60 */
         assert(rec && (rec->format >> 4) == BMS_FAULT_LOG_FORMAT_FULL && rec->seq == 6u &&
-               rec->epoch == E0 + 60u && rec->newFaults == (1u << 4) && rec->activeFaults == (1u << 4));
+               rec->epoch == E0 + 60u && rec->newFaults == (1u << 4) && rec->activeFaults == (1u << 4) &&
+               rec->cycleCount == 312u);
         BmsFaultLog_Release();
         /* Reboot with FORMAT_CLEARED newest: must NOT re-copy legacy NVOCMP records. */
         nvReads = 0;

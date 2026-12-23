@@ -71,10 +71,10 @@ int main(void)
     }
     memset(flash, 0xFF, sizeof(flash));
     BmsFaultLog_Init(0);
-    BmsFaultLog_Step(0x80000001u, &r, 0, 60, 0x21, 1);        /* captured, clock not set */
-    BmsFaultLog_Step(0x2u, &r, 1700000123ull, 70, 0, 1);      /* merged, clock set: written */
-    if (flash[80] == 0xFF) return 1;
-    for (i = 80; i < 160; i++) printf("%02x", flash[i]);
+    BmsFaultLog_StepWithClear(0x80000001u, 0u, &r, 0, 60, 0x21, 1, 312u);   /* captured, clock not set */
+    BmsFaultLog_StepWithClear(0x2u, 0u, &r, 1700000123ull, 70, 0, 1, 313u); /* merged, clock set: written */
+    if (flash[96] == 0xFF) return 1;
+    for (i = 96; i < 192; i++) printf("%02x", flash[i]);
     printf("\n");
     BmsAdv_Encode(adv, &r, 0x12, 22000u);
     for (i = 0; i < 20; i++) printf("%02x", adv[i]);
@@ -86,7 +86,7 @@ int main(void)
         for (i = 0; i < sizeof(c); i++) printf("%02x", ((const unsigned char *)&c)[i]);
         printf("\n");
     }
-    for (i = 0; i < 80; i++) printf("%02x", flash[i]);
+    for (i = 0; i < 96; i++) printf("%02x", flash[i]);
     printf("\n");
     return 0;
 }
@@ -123,7 +123,7 @@ def test_layouts_match_firmware():
     assert p.config_record(cfg_bytes[:156])["otDelayMs"] == 10000
     # Full snapshot (firmware 0.6.32+): written once the clock was set, stamped when the fault rose.
     record = p.log_record(record_bytes)
-    assert len(record_bytes) == 80 and record.full and record.crc_ok
+    assert len(record_bytes) == 96 and record.full and record.crc_ok and record.cycle_count == 312
     assert record.seq == 6 and record.epoch == 1700000123 - 10 and record.uptime_s == 0
     assert record.new_faults == 0x80000003 and record.merged == 1 and record.active_faults == 0x102
     assert record.battery_status == 0x0208 and record.alarm_status == 0xA55A
@@ -139,21 +139,21 @@ def test_layouts_match_firmware():
     assert not p.log_record(bytes(damaged)).crc_ok
     # A record of older firmware, as the board copied it at its first boot: decoded as before.
     old = p.log_record(old_bytes)
-    assert len(old_bytes) == 80 and not old.full and old.crc_ok and old.seq == 5 and old.uptime_s == 300
+    assert len(old_bytes) == 96 and not old.full and old.crc_ok and old.seq == 5 and old.uptime_s == 300
     assert (old.min_cell_mv, old.max_cell_mv, old.min_ntc_dc, old.max_ntc_dc) == (3301, 3302, 201, 222)
     assert old.epoch == 1600000000 and old.cells == [] and old.current_ca is None
     damaged = bytearray(old_bytes)
     damaged[60] ^= 1  # outside the old record, inside the ring record's CRC
     assert not p.log_record(bytes(damaged)).crc_ok
-    # Five 0xAC parts (protocol 9) and three (protocol <= 8) assemble; mixed sizes do not.
-    for raw, tag, count in ((record_bytes, 0x50, 5), (old_bytes[:48], 0x00, 3)):
+    # Six 0xAC parts (96 B) and three (48 B) assemble; mixed sizes do not.
+    for raw, tag, count in ((record_bytes, 0x60, 6), (old_bytes[:48], 0x00, 3)):
         assembler = p.LogAssembler(7)
         done = [assembler.add(p.decode(bytes((0xAC, 1, 7, tag | i)) + raw[16 * i:16 * i + 16]).body)
                 for i in range(count)]
         assert done == [False] * (count - 1) + [True] and assembler.record().seq in (5, 6)
     assembler = p.LogAssembler(7)
-    assembler.add(p.decode(bytes((0xAC, 1, 7, 0x50)) + record_bytes[:16]).body)
-    assert not assembler.add(p.decode(bytes((0xAC, 1, 7, 0x01)) + record_bytes[16:32]).body)
+    assembler.add(p.decode(bytes((0xAC, 1, 7, 0x60)) + record_bytes[:16]).body)
+    assert not assembler.add(p.decode(bytes((0xAC, 1, 7, 0x51)) + record_bytes[16:32]).body)
     assert p.decode(bytes((0xAC, 1, 7, 0x80)) + bytes(16)).body.part is None
 
     summary = p.advert({p.COMPANY_ID: adv_bytes})
@@ -428,10 +428,10 @@ def test_current_calibration_pair():
         raise AssertionError((meter, samples))
 
 
-def full_record(seq, faults, epoch, cells=(3301, 3302, 3303), ntcs=(250, -450, 260, 200, 1400, -5)):
+def full_record(seq, faults, epoch, cells=(3301, 3302, 3303), ntcs=(250, -450, 260, 200, 1400, -5), cycles=0):
     channels = list(cells) + [p.NO_CELL] * (16 - len(cells))
-    raw = struct.pack("<IIII16H6hhHHHh3sBBBBB", seq, epoch, faults, faults, *channels, *ntcs, -1234, 990,
-                      0x0208, 0x1234, 315, bytes((4, 0x40, 2)), 4, 0, 0, 1, 0x2B)
+    raw = struct.pack("<IIII16H6hhHHHh3sBBBBB2xI10x", seq, epoch, faults, faults, *channels, *ntcs, -1234, 990,
+                      0x0208, 0x1234, 315, bytes((4, 0x40, 2)), 4, 0, 0, 1, 0x2B, cycles)
     raw += struct.pack("<H", p.crc16_ccitt(raw))
     return p.log_record(raw)
 

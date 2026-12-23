@@ -105,7 +105,7 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 #define BMS_TLM_CUSTOM_OCV_READ (0x10u)
 #define BMS_TLM_FRAME_CUSTOM_OCV (0xB6u) /* custom OCV page 0..2 response    */
 #define BMS_TLM_FRAME_FLIGHT_LOG (0xB7u) /* flight log record part (2 x 16 B)*/
-#define BMS_TLM_FLIGHT_PARTS     (2u)    /* 28-byte record: 16 B + 12 B      */
+#define BMS_TLM_FLIGHT_PARTS     (2u)    /* 32-byte record: 16 B + 16 B      */
 #define BMS_TLM_FLIGHT_PART_ID   (0x20u) /* part byte: 0x20 | part (0..1)    */
 #define BMS_TLM_FLIGHT_NONE      (0x80u) /* part byte: missing or corrupt    */
 #define BMS_TLM_FLIGHT_SUMMARY   (0xFFu) /* age: summary in the ACK only     */
@@ -120,8 +120,8 @@ _Static_assert(BMS_TLM_CMD_MAX == 4u + BMS_CFG_WRITE_MAX, "config write fits one
 _Static_assert(BMS_CFG_CUSTOM_OCV_POINTS == BMS_OCV_CUSTOM_POINTS, "custom ocv points mismatch");
 #define BMS_TLM_FRAME_INFO  (0xADu) /* advertising counters after 0x17 */
 #define BMS_TLM_FRAME_LOG   (0xACu) /* fault log record part             */
-#define BMS_TLM_LOG_PARTS   (5u)    /* 80-byte record, 16 bytes per frame */
-#define BMS_TLM_LOG_PART_ID (0x50u) /* part byte: 0x50 | part (5 parts; protocol 8 sent 0..2 of 3) */
+#define BMS_TLM_LOG_PARTS   (6u)    /* 96-byte record, 16 bytes per frame */
+#define BMS_TLM_LOG_PART_ID (0x60u) /* part byte: 0x60 | part (6 parts; 0x50 = 5, 0x00 = 3) */
 #define BMS_TLM_LOG_NONE    (0x80u) /* part byte: record missing or damaged */
 #define BMS_TLM_LOG_SUMMARY (0xFFu) /* age: summary in the ACK only */
 _Static_assert(sizeof(BmsFaultLog_Record) == BMS_TLM_LOG_PARTS * 16u, "log record frames");
@@ -1248,7 +1248,7 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
 
             BmsTlm_StopLog(); /* a newer request replaces a read-out in progress */
 
-            if (cmd[1] != BMS_TLM_LOG_SUMMARY) /* a record: five 0xAC frames follow the ACK */
+            if (cmd[1] != BMS_TLM_LOG_SUMMARY) /* a record: six 0xAC frames follow the ACK */
             {
                 bmsTlm_logAge = cmd[1];
                 bmsTlm_logPart = 0u;
@@ -1651,6 +1651,7 @@ static void BmsTlm_BuildAckFrame(void)
         bmsTlm_dataValue[6] = (uint8_t)BMS_TLM_FLIGHT_PARTS;
         bmsTlm_dataValue[7] = (uint8_t)sizeof(BmsFlightLog_Record);
         bmsTlm_dataValue[8] = (uint8_t)BMS_FLIGHT_LOG_DUMMY;
+        BmsTlm_Put32(&bmsTlm_dataValue[9], BmsFlightLog_LastSeq());
     }
 
     /* Pop complete; next pending command (if queued in burst) runs on next tick. */
@@ -1771,7 +1772,7 @@ static bool BmsTlm_BuildNextStreamFrame(uint32_t u32NowMs)
         return true;
     }
 
-    /* Priority 4: Transmit 5 x 16 B slices (0xAC) of a requested fault log record. */
+    /* Priority 4: Transmit 6 x 16 B slices (0xAC) of a requested fault log record. */
     if (bmsTlm_logSending == true)
     {
         BmsTlm_BeginFrame(BMS_TLM_FRAME_LOG);
@@ -2120,6 +2121,7 @@ void BmsTelemetry_ServiceFaultLog(uint32_t u32NowMs)
     uint32_t u32UptimeS = BmsCore_UptimeSeconds();
     uint32_t u32Risen   = BmsAfe_TakeFaultEdges() | BmsCore_TakePackFaultEdges();
     uint32_t u32Cleared = BmsAfe_TakeFaultClearEdges() | BmsCore_TakePackFaultClearEdges();
+    uint32_t u32Cycles  = 0u;
     bool     bHave      = false;
 
     (void)u32NowMs;
@@ -2127,7 +2129,8 @@ void BmsTelemetry_ServiceFaultLog(uint32_t u32NowMs)
     /* Snapshot the pack only when a fault rose or cleared: the log captures it as it was then. */
     if ((u32Risen != 0u) || (u32Cleared != 0u))
     {
-        bHave = BmsCore_GetReading(&BmsTlm_stReading);
+        u32Cycles = BmsUsage_Cycles(BmsModels_TotalCycles());
+        bHave     = BmsCore_GetReading(&BmsTlm_stReading);
         if (bHave == true)
         {
             /* Bits 0/1/12 can be driven by both AFE and CC2340; log clear only once both sources clear. */
@@ -2138,7 +2141,7 @@ void BmsTelemetry_ServiceFaultLog(uint32_t u32NowMs)
     /* Fault-log state machine: capture & merge in RAM; flush all flash writes only while BLE is disconnected. */
     BmsFaultLog_StepWithClear(u32Risen, u32Cleared, bHave ? &BmsTlm_stReading : NULL, BmsUsage_Epoch(), u32UptimeS,
                               (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()),
-                              (bmsTlm_slot == 0u) && (linkDB_NumActive() == 0u));
+                              (bmsTlm_slot == 0u) && (linkDB_NumActive() == 0u), u32Cycles);
 }
 
 /**

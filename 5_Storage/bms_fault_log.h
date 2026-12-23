@@ -1,11 +1,11 @@
 /**
  * @file  bms_fault_log.h
- * @brief Fault log: one 80-byte record per fault, with every cell and thermistor
- *        as they were when the fault rose (BLE task only).
+ * @brief Fault log: one 96-byte record per fault, with every cell, thermistor, and
+ *        MATLAB charge cycle count as they were when the fault rose (BLE task only).
  *
- * Storage: a ring of BMS_FAULT_LOG_DEPTH (125) slots in its own five flash pages
- * (bms_flash.h), 25 records per page. The oldest page is erased only when the ring
- * comes round, so at least BMS_FAULT_LOG_MIN_KEPT (100) records are always kept.
+ * Storage: a ring of BMS_FAULT_LOG_DEPTH (105) slots in its own five flash pages
+ * (bms_flash.h), 21 records per page. The oldest page is erased only when the ring
+ * comes round, so at least BMS_FAULT_LOG_MIN_KEPT (84) records are always kept.
  * Records are read in place from flash (no RAM copy).
  *
  * State machine (BmsFaultLog_Step, every scheduler tick):
@@ -22,7 +22,7 @@
  *              -> IDLE when written and verified; stays here after a failed write.
  *
  * Flash wear: a token bucket allows BMS_FAULT_LOG_BURST records, then one per
- * BMS_FAULT_LOG_REFILL_S; a page is erased once per 25 records.
+ * BMS_FAULT_LOG_REFILL_S; a page is erased once per 21 records.
  *
  * Upgrade: records of firmware up to 0.6.31 (48-byte, NVOCMP) are copied once into
  * the ring, oldest first, as format-1 records (the old record verbatim), so they
@@ -42,11 +42,11 @@ extern "C"
 {
 #endif
 
-/** @brief Ring slots (5 pages x 25 records). Ages 0 .. DEPTH - 1. */
-#define BMS_FAULT_LOG_DEPTH           (125u)
+/** @brief Ring slots (5 pages x 21 records). Ages 0 .. DEPTH - 1. */
+#define BMS_FAULT_LOG_DEPTH           (105u)
 
-/** @brief Records always kept after the oldest page is erased (4 pages x 25). */
-#define BMS_FAULT_LOG_MIN_KEPT        (100u)
+/** @brief Records always kept after the oldest page is erased (4 pages x 21). */
+#define BMS_FAULT_LOG_MIN_KEPT        (84u)
 
 /** @brief Record format: the 48-byte record of firmware up to 0.6.31, verbatim. */
 #define BMS_FAULT_LOG_FORMAT_V1       (1u)
@@ -92,7 +92,7 @@ extern "C"
 #define BMS_FAULT_LOG_F_REG2_SHIFT    (1u)      /**< bits 2..1: REG2 live state      */
 #define BMS_FAULT_LOG_F_NTC           (1u << 3) /**< ntcDc valid                     */
 
-/** @brief One fault-log record (80 bytes, little endian, no padding, 5 x 16 on BLE). */
+/** @brief One fault-log record (96 bytes, little endian, no implicit padding, 6 x 16 on BLE). */
 typedef struct
 {
     uint32_t seq;           /**<  0 Sequence 1.., never 0 or 0xFFFFFFFF in a valid record. */
@@ -112,11 +112,14 @@ typedef struct
     uint8_t  periphFaults;  /**< 75 Peripheral fault byte (telemetry 0xAA[15]).            */
     uint8_t  merged;        /**< 76 Extra fault batches folded into this record.           */
     uint8_t  format;        /**< 77 bits 7..4 BMS_FAULT_LOG_FORMAT_*, 3..0 F_* flags.      */
-    uint16_t crc;           /**< 78 CRC16-CCITT over bytes 0..77.                          */
+    uint8_t  pad[2];        /**< 78 Alignment padding (0 in FULL/CLEARED, 0xFF in V1).     */
+    uint32_t cycleCount;    /**< 80 MATLAB whole charge cycle count at capture.            */
+    uint8_t  reserved[10];  /**< 84 Reserved (0 in FULL/CLEARED, 0xFF in V1).              */
+    uint16_t crc;           /**< 94 CRC16-CCITT over bytes 0..93.                          */
 } BmsFaultLog_Record;
 
 /** @brief Record of firmware up to 0.6.31 (48 bytes); a FORMAT_V1 record holds one
- *         verbatim in its first 48 bytes (bytes 48..76 are 0xFF). */
+ *         verbatim in its first 48 bytes (bytes 48..76 and 78..93 are 0xFF). */
 typedef struct
 {
     uint32_t seq;
@@ -194,7 +197,8 @@ void BmsFaultLog_Step(uint32_t u32Risen, const BmsAfe_Reading *pstReading, uint6
  * chronological order so occurred and cleared timestamps are both preserved.
  */
 void BmsFaultLog_StepWithClear(uint32_t u32Risen, uint32_t u32Cleared, const BmsAfe_Reading *pstReading,
-                               uint64_t u64Epoch, uint32_t u32NowS, uint8_t u8Periph, bool bMayWrite);
+                               uint64_t u64Epoch, uint32_t u32NowS, uint8_t u8Periph, bool bMayWrite,
+                               uint32_t u32CycleCount);
 
 /**
  * @brief Record by age from newest (0 = newest), read in place from flash.

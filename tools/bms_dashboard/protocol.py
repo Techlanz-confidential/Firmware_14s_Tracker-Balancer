@@ -35,7 +35,7 @@ CMD_CUSTOM_OCV = 0x20
 FRAME_CUSTOM_OCV = 0xB6
 CFG_SUMMARY_ONLY = 0xFF
 LOG_SUMMARY_ONLY = 0xFF
-LOG_DEPTH = 125  # bms_fault_log.h from 0.6.32 (100 before, 32 up to 0.6.1); the board reports its own
+LOG_DEPTH = 105  # bms_fault_log.h (96-byte record: 5 x 21; 125 for 80-byte, 100 before, 32 up to 0.6.1)
 LOG_AGE_MAX = 0xFE  # any age the command can carry; the board answers "none" past its oldest
 
 ACK_RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range",
@@ -306,7 +306,7 @@ class LogPart:           # 0xAC
     age: int
     part: Optional[int]  # 0.., or None when the record is missing
     data: bytes
-    total: int = 3       # parts in the record: 3 (48-byte, protocol <= 8) or 5 (80-byte, protocol 9)
+    total: int = 3       # parts in the record: 3 (48 B), 5 (80 B), or 6 (96 B)
 
 
 @dataclass
@@ -358,7 +358,7 @@ def decode(frame: bytes) -> Optional[Frame]:
     elif kind == 0xA6:
         body = Ack(frame[2], frame[3], bytes(frame[4:]))
     elif kind == 0xAC:
-        tag = frame[3]  # 0x80 none; 0..2 of 3 (protocol <= 8); 0x50 | part of 5 (protocol 9)
+        tag = frame[3]  # 0x80 none; 0..2 of 3; 0x50 | part of 5 (80 B); 0x60 | part of 6 (96 B)
         body = LogPart(frame[2], None if tag == 0x80 else tag & 0x0F, bytes(frame[4:]), (tag >> 4) or 3)
     elif kind == 0xAD:
         published, refused, reenabled, status, attached = struct.unpack_from("<HHHBB", frame, 2)
@@ -464,6 +464,7 @@ class LogRecord:
     cells_mv: tuple = ()        # VC1..VC16 mV, None where the channel is not a cell
     ntc_dc: tuple = ()          # TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG, 0.1 degC (empty: not measured)
     current_ca: Optional[int] = None  # pack current, 10 mA (+ charging)
+    cycle_count: int = 0              # MATLAB whole charge cycle count (96-byte records)
 
     @property
     def measured(self) -> bool:
@@ -488,19 +489,25 @@ def crc16_ccitt(data: bytes) -> int:
     return crc
 
 
-FULL_FMT = "<IIII16H6hhHHHh3sBBBBBH"
-assert struct.calcsize(FULL_FMT) == 80
+FULL_FMT_80 = "<IIII16H6hhHHHh3sBBBBBH"
+FULL_FMT = "<IIII16H6hhHHHh3sBBBBB2xI10xH"
+assert struct.calcsize(FULL_FMT_80) == 80
+assert struct.calcsize(FULL_FMT) == 96
 NTC_NAMES = ("TS1", "TS2", "TS3", "CFETOFF", "DFETOFF", "DCHG")
 NTC_OPEN_DC, NTC_SHORT_DC = -450, 1400  # bq76952_sm.h: at or past these a thermistor is open / shorted
 NO_CELL, NO_CURRENT = 0xFFFF, -32768
 
 
-def _full_record(raw: bytes) -> LogRecord:
-    v = struct.unpack(FULL_FMT, raw)
+def _full_record(raw: bytes, fmt_str: str = FULL_FMT) -> LogRecord:
+    v = struct.unpack(fmt_str, raw)
     seq, epoch, new, active = v[0:4]
     cells = tuple(None if mv == NO_CELL else mv for mv in v[4:20])
     ntcs = v[20:26]
-    current, stack, battery, alarm, die, safety, afe, error, periph, merged, fmt, crc = v[26:38]
+    current, stack, battery, alarm, die, safety, afe, error, periph, merged, fmt = v[26:37]
+    if len(v) == 39:
+        cycle_count, crc = v[37], v[38]
+    else:
+        cycle_count, crc = 0, v[37]
     flags = fmt & 0x0F
     measured_ntc = bool(flags & 8)
     present = [mv for mv in cells if mv is not None]
@@ -510,30 +517,31 @@ def _full_record(raw: bytes) -> LogRecord:
                      min(valid_ntc) if valid_ntc else 0, max(valid_ntc) if valid_ntc else 0,
                      safety, afe, error, periph, 0, merged, fmt >> 4, flags & 7, crc,
                      full=True, cells_mv=cells, ntc_dc=tuple(ntcs) if measured_ntc else (),
-                     current_ca=None if current == NO_CURRENT else current)
+                     current_ca=None if current == NO_CURRENT else current,
+                     cycle_count=cycle_count)
 
 
 def log_record(raw: bytes) -> LogRecord:
-    """A 48-byte record (protocol <= 8) or an 80-byte one (protocol 9: format 2 full
-    snapshot, or format 1 holding a 48-byte record copied from older firmware)."""
+    """A 48-byte, 80-byte, or 96-byte fault log record (formats 1 V1, 2 occurred, 3 cleared)."""
     if len(raw) == 48:
         record = LogRecord(*struct.unpack(LOG_FMT, raw))
         record.crc_ok = crc16_ccitt(raw[:46]) == record.crc
         return record
-    if len(raw) != 80:
-        raise ValueError("a fault log record is 48 or 80 bytes")
-    outer_ok = crc16_ccitt(raw[:78]) == struct.unpack_from("<H", raw, 78)[0]
+    if len(raw) not in (80, 96):
+        raise ValueError("a fault log record is 48, 80, or 96 bytes")
+    crc_off = len(raw) - 2
+    outer_ok = crc16_ccitt(raw[:crc_off]) == struct.unpack_from("<H", raw, crc_off)[0]
     if raw[77] >> 4 == 1:
         record = log_record(raw[:48])
         record.crc_ok = record.crc_ok and outer_ok
         return record
-    record = _full_record(raw)
-    record.crc_ok = outer_ok and raw[77] >> 4 == 2
+    record = _full_record(raw, FULL_FMT if len(raw) == 96 else FULL_FMT_80)
+    record.crc_ok = outer_ok and (raw[77] >> 4 in (2, 3))
     return record
 
 
 class LogAssembler:
-    """Collects the 0xAC parts of one record (3 or 5); rejects mixed or missing parts."""
+    """Collects the 0xAC parts of one record (3, 5, or 6); rejects mixed or missing parts."""
 
     def __init__(self, age: int):
         self.age = age
@@ -548,7 +556,7 @@ class LogAssembler:
         if part.part is None:
             self.missing = True
             return True
-        if part.total not in (3, 5) or (self.parts and part.total != self.total):
+        if part.total not in (3, 5, 6) or (self.parts and part.total != self.total):
             return False
         self.total = part.total
         if 0 <= part.part < part.total:
