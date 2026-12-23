@@ -58,8 +58,8 @@
 #define BMS_CORE_BAL_MIN_TEMP_DC  (100)
 #define BMS_CORE_BAL_MAX_TEMP_DC  (600)
 #define BMS_CORE_BAL_MAX_CELL_MV  (4250)
-#define BMS_CORE_LEVEL_MAX_CELLS  (7u)  /* Standby levelling: up to 7 non-adj cells (14S max; die/NTC protected) */
-#define BMS_CORE_STORAGE_MAX_CELLS (7u) /* Storage: up to 7 non-adjacent cells (guarded by 70 C die & NTC OT)    */
+#define BMS_CORE_LEVEL_MAX_CELLS   (6u) /* Standby levelling: up to 6 non-adj cells (12S max; die/NTC protected) */
+#define BMS_CORE_STORAGE_MAX_CELLS (6u) /* Storage: up to 6 non-adjacent cells (guarded by 70 C die & NTC OT)    */
 #define BMS_CORE_BAL_HOLD_MV      (10)  /* a bleeding cell keeps its slot unless beaten by 10 mV  */
 #define BMS_CORE_DIE_HOT_DC       (700) /* AFE die >= 70.0 C: pause all balancing               */
 #define BMS_CORE_DIE_COOL_DC      (600) /* ... until it is back <= 60.0 C                         */
@@ -197,10 +197,10 @@ typedef struct
     uint32_t u32SinceTick;
 } BmsCore_PackDebounce_t;
 
-static uint32_t               BmsCore_u32PackOvTripMv  = 59500u;
-static uint32_t               BmsCore_u32PackOvClearMv = 58940u;
-static uint32_t               BmsCore_u32PackUvTripMv  = 39200u;
-static uint32_t               BmsCore_u32PackUvClearMv = 42000u;
+static uint32_t               BmsCore_u32PackOvTripMv  = 52800u;
+static uint32_t               BmsCore_u32PackOvClearMv = 52200u;
+static uint32_t               BmsCore_u32PackUvTripMv  = 33600u;
+static uint32_t               BmsCore_u32PackUvClearMv = 36000u;
 static uint32_t               BmsCore_u32PackOvTicks   = 6700u / BMS_CORE_TICK_MS;
 static uint32_t               BmsCore_u32PackUvTicks   = 6700u / BMS_CORE_TICK_MS;
 static uint32_t               BmsCore_u32CovDelayTicks = 6700u / BMS_CORE_TICK_MS;
@@ -225,8 +225,8 @@ static uint16_t               BmsCore_u16CovWarnMv       = 4360u;
 static uint16_t               BmsCore_u16CuvWarnMv       = 3000u;
 static int16_t                BmsCore_s16OtWarnDc        = 550;
 static int16_t                BmsCore_s16UtWarnDc        = 50;
-static uint32_t               BmsCore_u32PovWarnMv       = 61040u;
-static uint32_t               BmsCore_u32PuvWarnMv       = 42000u;
+static uint32_t               BmsCore_u32PovWarnMv       = 52320u;
+static uint32_t               BmsCore_u32PuvWarnMv       = 36000u;
 static uint32_t               BmsCore_u32WarnDetectTicks   = 2000u / BMS_CORE_TICK_MS;
 static uint32_t               BmsCore_u32WarnRecoveryTicks = 2000u / BMS_CORE_TICK_MS;
 static BmsCore_PackDebounce_t BmsCore_astWarnDebounce[BMS_CORE_WARN_COUNT];

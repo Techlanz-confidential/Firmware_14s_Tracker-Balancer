@@ -585,7 +585,7 @@ int main(int argc, char **argv)
                             assert(memory[0x83] == 0 && memory[0x84] == 0 && BmsAfe_LowPower());
                             assert(memory[0x9234] == 0x92u && memory[0x9235] == 0x29u);
                             assert(memory[0x9336] == 0x80u && memory[0x9337] == 0x7Fu &&
-                                   memory[0x9338] == 70u && memory[0x933A] == 7u);
+                                   memory[0x9338] == 70u && memory[0x933A] == 6u);
                             /* Wake from low power must refresh Safety/NTC/DASTATUS5 on the very first wake cycle. */
                             BmsAfe_SetLowPower(false);
                         } else if (lpStopped && !BmsAfe_LowPower() && (r->cycles > eligibleCycle + 12u)) {
@@ -692,7 +692,7 @@ int main(int argc, char **argv)
                             assert(memory[0x92AF] == expRecov); /* global HW recovery time */
                             assert(memory[0x9234] == 0x92u && memory[0x9235] == 0x29u);
                             assert(memory[0x9336] == 0x80u && memory[0x9337] == 0x7Fu &&
-                                   memory[0x9338] == 70u && memory[0x933A] == 7u);
+                                   memory[0x9338] == 70u && memory[0x933A] == 6u);
                             if (mode("timing")) assert(configEntries == 1u);
                         }
                         if (r->configFlags == 3)

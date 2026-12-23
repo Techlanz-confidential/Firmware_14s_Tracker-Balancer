@@ -83,7 +83,7 @@ static uint8_t Bms_Thr_BitCount(uint16_t bms_value)
 /*============================================================================*/
 
 /**
- * @brief Populate caller BmsThresholds structure with factory-safe 14S lithium limits.
+ * @brief Populate caller BmsThresholds structure with factory-safe 12S lithium limits.
  *
  * @param[out] out  Caller threshold buffer (from BmsThresholds_Load or BLE 0x12).
  */
@@ -97,7 +97,7 @@ void BmsThresholds_Defaults(BmsThresholds *out)
 
     (void)memset(out, 0, sizeof(*out));
 
-    /* Apply proven production pack limits (mV, ms, 0.1 degC, 14S VC mask 0xCFFF). */
+    /* Apply proven production pack limits (mV, ms, 0.1 degC, 12S VC mask 0xC3FF: VC1..VC10, VC15..VC16). */
     out->covTripMv = 4400u;
     out->covClearMv = 4350u;
     out->cuvTripMv = 2800u;
@@ -109,12 +109,12 @@ void BmsThresholds_Defaults(BmsThresholds *out)
     out->otClearDc = 550;
     out->utTripDc = 0;
     out->utClearDc = 50;
-    out->cellMap = BMS_THRESHOLDS_CELL_MAP_14S;
-    /* 14S pack OV/UV equivalents of cell COV/CUV defaults (4400/4350/2800/3000 mV x 14, 10 mV units). */
-    out->packOvTrip10mV = 6160u;
-    out->packOvClear10mV = 6090u;
-    out->packUvTrip10mV = 3920u;
-    out->packUvClear10mV = 4200u;
+    out->cellMap = BMS_THRESHOLDS_CELL_MAP_12S;
+    /* 12S pack OV/UV equivalents of cell COV/CUV defaults (4400/4350/2800/3000 mV x 12, 10 mV units). */
+    out->packOvTrip10mV = 5280u;
+    out->packOvClear10mV = 5220u;
+    out->packUvTrip10mV = 3360u;
+    out->packUvClear10mV = 3600u;
     out->packOvDelayMs = 6700u;
     out->packUvDelayMs = 6700u;
 }

@@ -535,7 +535,7 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
                 flags |= 0x01u;
             }
 
-            if ((r->configFlags & BMS_AFE_CFG_VERIFIED) != 0u) /* Vcell Mode 0xCFFF on the AFE: 14 cells only */
+            if ((r->configFlags & BMS_AFE_CFG_VERIFIED) != 0u) /* Vcell Mode 0xC3FF on the AFE: 12 cells only */
             {
                 flags |= 0x02u;
             }

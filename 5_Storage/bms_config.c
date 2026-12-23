@@ -363,7 +363,7 @@ static void Cfg_ProtTimingDefaults(BmsConfig *c)
 }
 
 /**
- * @brief Populate default 14S warning thresholds (slow buzzer watch-out band).
+ * @brief Populate default 12S warning thresholds (slow buzzer watch-out band).
  */
 static void Cfg_WarnDefaults(BmsConfig *c)
 {
@@ -371,8 +371,8 @@ static void Cfg_WarnDefaults(BmsConfig *c)
     c->cuvWarnMv      = 3000u; /* 3.00 V                                        */
     c->otWarnDc       = 550;   /* 55.0 degC                                     */
     c->utWarnDc       = 50;    /*  5.0 degC                                     */
-    c->povWarn10mV    = 6104u; /* 61.04 V (14S x 4.36 V)                        */
-    c->puvWarn10mV    = 4200u; /* 42.00 V (14S x 3.00 V)                        */
+    c->povWarn10mV    = 5232u; /* 52.32 V (12S x 4.36 V)                        */
+    c->puvWarn10mV    = 3600u; /* 36.00 V (12S x 3.00 V)                        */
     c->warnDetectMs   = 2000u; /* 2.0 s warning detection debounce              */
     c->warnRecoveryMs = 2000u; /* 2.0 s warning recovery debounce               */
 }
@@ -389,7 +389,7 @@ void BmsConfig_Defaults(BmsConfig *out)
     /* The old firmware's defaults (BSW/CONFIG/bms_config.c). */
     (void)memset(out, 0, sizeof(*out));                              /* reserved and unset fields 0 */
     (void)memcpy(out->chemistry, "LiPo", 4u);                        /* terminator from the memset  */
-    out->cellCount = (uint8_t)BMS_CFG_CELLS;                           /* 14S                         */
+    out->cellCount = (uint8_t)BMS_CFG_DEFAULT_CELLS;                   /* 12S                         */
     
     out->capacityMah = 30000u;                                         /* 30 Ah                       */
     out->maxChargeCurrentMa = 35000u;                                  /* informational (no shunt)    */
@@ -406,9 +406,9 @@ void BmsConfig_Defaults(BmsConfig *out)
     out->balMinCellMv = 3400u;
     out->storageMv = 3800u;       /* per cell                    */
     out->autoStorageMinutes = 0u; /* auto storage off            */
-    /* 4.35 V and 3.35 V per cell, as the old defaults (14S: 60.9 V, 46.9 V). */
-    out->lvl1LandingDv = (uint16_t)(((261u * BMS_CFG_CELLS) + 3u) / 6u);
-    out->lvl2LandingDv = (uint16_t)(((201u * BMS_CFG_CELLS) + 3u) / 6u);
+    /* 4.35 V and 3.35 V per cell (12S: 52.2 V, 40.2 V). */
+    out->lvl1LandingDv = (uint16_t)(((261u * BMS_CFG_DEFAULT_CELLS) + 3u) / 6u);
+    out->lvl2LandingDv = (uint16_t)(((201u * BMS_CFG_DEFAULT_CELLS) + 3u) / 6u);
    
     (void)memcpy(out->deviceName, "VouwlBatt", 9u);                              /* GAP name + scan response */
     (void)memcpy(out->batteryId, "VOUWL_Batt_01", 13u);                          /* 13 chars + terminator  */

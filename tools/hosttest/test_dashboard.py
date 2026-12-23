@@ -110,14 +110,14 @@ def test_layouts_match_firmware():
     record_bytes, adv_bytes, cfg_bytes, old_bytes = c_bytes()
     cfg = p.config_record(cfg_bytes)
     assert cfg["deviceName"] == "VouwlBatt" and cfg["batteryId"] == "VOUWL_Batt_01" and cfg["chemistry"] == "LiPo"
-    assert cfg["cellCount"] == 14 and cfg["capacityMah"] == 30000 and cfg["maxDischargeCurrentMa"] == 110000
+    assert cfg["cellCount"] == 12 and cfg["capacityMah"] == 30000 and cfg["maxDischargeCurrentMa"] == 110000
     assert cfg["cellOffsetMv"][13] == -9 and cfg["ntcOffsetC"][5] == -3 and cfg["currentCalAfeMa"] == 2
     assert cfg["ntcNominalR"] == [10000] * 6 and cfg["ntcEnabledMask"] == 6 and cfg["shuntUohmX10"] == 1100
-    assert cfg["lvl1LandingDv"] == 609 and cfg["lvl2LandingDv"] == 469 and cfg["password"] == ""
+    assert cfg["lvl1LandingDv"] == 522 and cfg["lvl2LandingDv"] == 402 and cfg["password"] == ""
     assert cfg["protRecoveryMs"] == 10000 and cfg["otDelayMs"] == 10000
     assert cfg["covWarnMv"] == 4360 and cfg["cuvWarnMv"] == 3000
     assert cfg["otWarnDc"] == 550 and cfg["utWarnDc"] == 50
-    assert cfg["povWarn10mV"] == 6104 and cfg["puvWarn10mV"] == 4200
+    assert cfg["povWarn10mV"] == 5232 and cfg["puvWarn10mV"] == 3600
     assert cfg["warnDetectMs"] == 2000 and cfg["warnRecoveryMs"] == 2000
     assert p.config_record(cfg_bytes[:152])["passiveStopMv"] == cfg["passiveStopMv"]
     assert p.config_record(cfg_bytes[:156])["otDelayMs"] == 10000

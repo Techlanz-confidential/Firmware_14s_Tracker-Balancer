@@ -50,7 +50,8 @@ extern "C"
 #endif
 
 #define BMS_CFG_VERSION        (5u)
-#define BMS_CFG_CELLS          (14u)
+#define BMS_CFG_CELLS          (14u) /* Wire array size kept at 14 for 172 B BmsConfig compatibility. */
+#define BMS_CFG_DEFAULT_CELLS  (12u) /* 12S pack default (VC1..VC10, VC15..VC16; VC11..VC14 shorted). */
 #define BMS_CFG_NTCS           (6u)
 #define BMS_CFG_CHEMISTRY_LEN  (11u) /* buffers include the terminator */
 #define BMS_CFG_NAME_LEN       (21u)
