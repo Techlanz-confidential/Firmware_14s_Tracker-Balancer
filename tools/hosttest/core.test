@@ -922,41 +922,41 @@ int main(void)
         (void)BmsCore_TakePackFaultEdges();
         (void)BmsCore_TakePackFaultClearEdges();
 
-        /* All 6 enabled: NTC6 OT raises and clears bit 6. */
+        /* All 6 enabled: NTC6 OT raises and clears shared bit 12 (Thermistor protection). */
         reading.ntcDc[5] = 600;
         cycle(); nowUs += 9900000; cycle();
         assert(BmsCore_TakePackFaultEdges() == 0u);
         nowUs += 200000; cycle();
-        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_NTC_OT);
+        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_THERM);
         assert(BmsCore_GetReading(&snap) &&
-               ((snap.activeAfeFaults & BMS_CORE_FAULT_NTC_OT) != 0u) &&
-               ((snap.latchedAfeFaults & BMS_CORE_FAULT_NTC_OT) != 0u));
+               ((snap.activeAfeFaults & BMS_CORE_FAULT_THERM) != 0u) &&
+               ((snap.latchedAfeFaults & BMS_CORE_FAULT_THERM) != 0u));
         reading.ntcDc[5] = 550;
         cycle(); nowUs += 10100000; cycle();
-        assert(BmsCore_TakePackFaultClearEdges() == BMS_CORE_FAULT_NTC_OT);
-        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_NTC_OT) == 0u));
+        assert(BmsCore_TakePackFaultClearEdges() == BMS_CORE_FAULT_THERM);
+        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_THERM) == 0u));
 
-        /* All 6 enabled: NTC4 UT raises and clears bit 7. */
+        /* All 6 enabled: NTC4 UT raises and clears shared bit 12 (zero app changes needed). */
         reading.ntcDc[3] = 0;
         cycle(); nowUs += 10100000; cycle();
-        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_NTC_UT);
-        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_NTC_UT) != 0u));
+        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_THERM);
+        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_THERM) != 0u));
         reading.ntcDc[3] = 50;
         cycle(); nowUs += 10100000; cycle();
-        assert(BmsCore_TakePackFaultClearEdges() == BMS_CORE_FAULT_NTC_UT);
+        assert(BmsCore_TakePackFaultClearEdges() == BMS_CORE_FAULT_THERM);
 
-        /* Disable NTC6 (5 enabled = 0x1F): NTC6 OT raises no edge; disabling a faulted NTC5 clears bit 6. */
+        /* Disable NTC6 (5 enabled = 0x1F): NTC6 OT raises no edge; disabling a faulted NTC5 clears bit 12. */
         BmsCore_SetNtcConfig(NULL, 0u, 0x1Fu);
         reading.ntcDc[5] = 650;
         cycle(); nowUs += 10500000; cycle();
         assert(BmsCore_TakePackFaultEdges() == 0u);
         reading.ntcDc[4] = 650;
         cycle(); nowUs += 10100000; cycle();
-        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_NTC_OT);
+        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_THERM);
         BmsCore_SetNtcConfig(NULL, 0u, 0x0Fu); /* 4 enabled: NTC5 disabled -> clears active OT */
         cycle();
-        assert(BmsCore_TakePackFaultClearEdges() == BMS_CORE_FAULT_NTC_OT);
-        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_NTC_OT) == 0u));
+        assert(BmsCore_TakePackFaultClearEdges() == BMS_CORE_FAULT_THERM);
+        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_THERM) == 0u));
 
         reading.ntcDc[4] = 250;
         reading.ntcDc[5] = 250;
