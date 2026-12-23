@@ -164,8 +164,8 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
         (uint8_t)((r->storageActive ? 12u : (r->model.batteryState < ADV_STATE_UNKNOWN) ? r->model.batteryState : ADV_STATE_UNKNOWN) | flags);
     /* [2] SOC 0..100 once the estimator has 20 valid readings */
     out[2] = ((r->model.ready != 0u) && (r->model.socPercent <= 100u)) ? r->model.socPercent : ADV_SOC_UNKNOWN;
-    /* [3..4] stack in 10 mV: 16 bits reach 655 V (14S max 61 V) */
-    Adv_Put16(&out[3], (uint16_t)(((r->stackMv / 10u) > 0xFFFFu) ? 0xFFFFu : (r->stackMv / 10u)));
+    /* [3..4] sum of cells in 10 mV: 16 bits reach 655 V (14S max 61 V) */
+    Adv_Put16(&out[3], (uint16_t)(((r->afeCellSumMv / 10u) > 0xFFFFu) ? 0xFFFFu : (r->afeCellSumMv / 10u)));
 
     /* [5..6] pack current (CC3) in signed 10 mA units once read (leave 0x8000 if not yet or unscaled). */
     if ((r->currentsCycle != 0u) && (r->currentUnit >= 1u) && (r->currentUnit <= 4u))

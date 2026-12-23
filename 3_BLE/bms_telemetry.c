@@ -488,8 +488,8 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
     {
         case BMS_TLM_FRAME_CELLS_A:
             BmsTlm_PackCells(ps16Cells, r->cellMap, 0u, 8u, &out[2]); /* [2..17] cells 1..8, mV */
-            /* [18..19] stack in 10 mV: 16 bits reach 655 V */
-            BmsTlm_Put16(&out[18], (uint16_t)((r->stackMv / 10u > 65535u) ? 65535u : r->stackMv / 10u));
+            /* [18..19] sum of cells in 10 mV: 16 bits reach 655 V */
+            BmsTlm_Put16(&out[18], (uint16_t)((r->afeCellSumMv / 10u > 65535u) ? 65535u : r->afeCellSumMv / 10u));
             break;
 
         case BMS_TLM_FRAME_CELLS_B:
@@ -559,7 +559,7 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
             BmsTlm_Put16(&out[4], (uint16_t)minMv); /* [4..5] min cell, mV (signed)  */
             /* [6..7] delta V = max - min, mV, 0..65535 */
             BmsTlm_Put16(&out[6], (uint16_t)((delta < 0) ? 0 : ((delta > 65535) ? 65535 : delta)));
-            BmsTlm_Put32(&out[8], r->afeCellSumMv);    /* [8..11] AFE sum of cells, mV        */
+            BmsTlm_Put32(&out[8], r->stackMv);         /* [8..11] AFE Stack() voltage, mV     */
             
             BmsTlm_Put32(&out[12], r->cellStatsCycle); /* [12..15] cycle of these, 0 = none  */
             out[16] = flags;
@@ -2130,8 +2130,8 @@ void BmsTelemetry_ServiceFaultLog(uint32_t u32NowMs)
         bHave = BmsCore_GetReading(&BmsTlm_stReading);
         if (bHave == true)
         {
-            /* Bit 12 is shared by AFE TS1 and CC2340 NTC1..6; log clear only once both sources clear. */
-            u32Cleared &= ~(BmsTlm_stReading.activeAfeFaults & BMS_CORE_FAULT_THERM);
+            /* Bits 0/1/12 can be driven by both AFE and CC2340; log clear only once both sources clear. */
+            u32Cleared &= ~(BmsTlm_stReading.activeAfeFaults & ((1u << 0) | (1u << 1) | BMS_CORE_FAULT_THERM));
         }
     }
 

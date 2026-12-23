@@ -692,8 +692,9 @@ static uint32_t Afe_WriteValue(const Afe_Write *write)
 static void Afe_EncodeThresholds(const BmsThresholds *t, uint16_t otDelayMs, uint16_t recoveryMs,
                                  uint32_t shuntX10, uint16_t valuesOut[AFE_SETTING_COUNT - 1u])
 {
-    uint32_t cuv = ((uint32_t)t->cuvTripMv * 10u + 253u) / 506u;                       /* nearest 50.6 mV step */
-    uint32_t cov = ((uint32_t)t->covTripMv * 10u + 253u) / 506u;                       /* nearest step         */
+    /* Round HW COV up / CUV down so 50.6 mV steps never false-trip early; bms_core enforces exact 1 mV trip/recovery. */
+    uint32_t cuv = ((uint32_t)t->cuvTripMv * 10u) / 506u;                              /* floor 50.6 mV step   */
+    uint32_t cov = ((uint32_t)t->covTripMv * 10u + 505u) / 506u;                       /* ceil 50.6 mV step    */
     uint32_t cuvHyst = (((uint32_t)t->cuvClearMv - t->cuvTripMv) * 10u + 505u) / 506u; /* rounded up           */
     uint32_t covHyst = (((uint32_t)t->covTripMv - t->covClearMv) * 10u + 505u) / 506u; /* rounded up           */
     /* TRM 13.6.1.2: 3.3 ms units with a 6.6 ms offset (1 = 10 ms); 0 disables. */

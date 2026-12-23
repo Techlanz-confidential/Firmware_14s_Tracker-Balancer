@@ -400,7 +400,7 @@ static void BmsFaultLog_Capture(uint8_t u8Slot, uint32_t u32Edges, const BmsAfe_
 
     if (pstReading != NULL)
     {
-        u32Stack = pstReading->stackMv / 10u;
+        u32Stack = pstReading->afeCellSumMv / 10u;
 
         for (u8Ch = 0u; u8Ch < BMS_AFE_CHANNELS; u8Ch++)
         {
