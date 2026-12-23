@@ -170,7 +170,7 @@ static const Cfg_FieldInfo cfg_fields[BMS_CFG_FIELD_COUNT] = {
     F(lvl2LandingDv, CFG_U16, 1u, 0u, 0, CFG_LANDING_MAX_DV),
     F(deviceName, CFG_STR, BMS_CFG_NAME_LEN, 0u, 0, 0),
     F(batteryId, CFG_STR, BMS_CFG_BATTERY_ID_LEN, 0u, 0, 0),
-    F(password, CFG_STR, BMS_CFG_PASSWORD_LEN, CFG_ROFF, 0, 0),
+    F(password, CFG_STR, BMS_CFG_PASSWORD_LEN, 0u, 0, 0),
     F(cellOffsetMv, CFG_I16, BMS_CFG_CELLS, 0u, -CFG_CELL_OFFSET_MV, CFG_CELL_OFFSET_MV),
     F(packOffsetMv, CFG_I16, 1u, 0u, -CFG_PACK_OFFSET_MV, CFG_PACK_OFFSET_MV),
     F(shuntUohmX10, CFG_U16, 1u, CFG_SHUNT_FLAGS, CFG_SHUNT_MIN, CFG_SHUNT_MAX),
@@ -925,6 +925,8 @@ BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *da
     uint8_t *at;            /* field's first byte in the staged copy */
     uint8_t size;           /* bytes per element                 */
 
+    bool bClearPassword;
+
     if (field >= (uint8_t)BMS_CFG_FIELD_COUNT) /* no such field */
     {
         return BMS_CFG_ERR_ID;
@@ -932,7 +934,7 @@ BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *da
 
     f = &cfg_fields[field];
 
-    if ((f->flags & CFG_ROFF) != 0u) /* password, shunt calibration: not writable in this build */
+    if ((f->flags & CFG_ROFF) != 0u) /* shunt calibration: not writable in this build */
     {
         return BMS_CFG_ERR_DISABLED;
     }
@@ -942,7 +944,8 @@ BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *da
         return BMS_CFG_ERR_STATE; /* discard first: what was submitted is what gets confirmed */
     }
 
-    if ((data == NULL) || (len == 0u) || (len > BMS_CFG_WRITE_MAX)) /* 1..16 data bytes per command */
+    bClearPassword = (field == (uint8_t)BMS_CFG_F_PASSWORD) && (index == 0u) && (len == 0u);
+    if (((bClearPassword == false) && ((data == NULL) || (len == 0u))) || (len > BMS_CFG_WRITE_MAX)) /* 1..16 bytes; 0 clears password */
     {
         return BMS_CFG_ERR_LENGTH;
     }
@@ -965,7 +968,10 @@ BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *da
             (void)memset(at, 0, f->count);
         }
 
-        (void)memcpy(at + index, data, len); /* printable check at submit */
+        if (len > 0u)
+        {
+            (void)memcpy(at + index, data, len); /* printable check at submit */
+        }
 
         return BMS_CFG_OK;
     }

@@ -20,8 +20,8 @@
  * Stored in two alternating NV slots with a sequence number and CRC16; each
  * save is read back. A damaged or older-format record is ignored (defaults).
  *
- * Written now: everything except the password (no login session yet: a
- * password that is not checked would only mislead); the shunt/current
+ * Written now: everything including password (field 15, never read back
+ * in 0xAE frames, gates threshold reset-to-defaults 0x12); the shunt/current
  * calibration fields only when BMS_CFG_SHUNT_CAL_ENABLE is 1. Used now: the
  * device name (GAP name and scan response), automatic storage delay, storage
  * target, minimum bleed voltage, and the effective shunt (AFE CC Gain and the
