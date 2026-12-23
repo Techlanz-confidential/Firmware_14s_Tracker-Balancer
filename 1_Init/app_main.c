@@ -248,6 +248,7 @@ static void App_InitNonBleHardware(const BmsThresholds *pstThresholds)
     bool bWdtActive;
 
     /* Start the 10 ms ClockP/SwiP BMS acquisition, DIO23 cutoff, and balancing core. */
+    /* On failure the core owns the DIO23 inhibit and reports BMS_CORE_CUT_STARTUP. */
     (void)BmsCore_Start(pstThresholds);
     /* Start the 20 s LFCLK hardware watchdog that keeps running during standby. */
     bWdtActive = BmsRecovery_StartWatchdog();

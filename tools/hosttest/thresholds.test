@@ -39,6 +39,10 @@ int main(void)
     assert(a.cellMap == BMS_THRESHOLDS_CELL_MAP_12S);
     assert(a.packOvDelayMs == 6700u && a.packUvDelayMs == 6700u);
     assert(BmsThresholds_Valid(&a));
+    /* This board has 12 wired inputs. Neither enabling a short nor omitting VC16 is valid. */
+    b = a; b.cellMap = 0xCFFFu; assert(!BmsThresholds_Valid(&b));
+    b = a; b.cellMap = 0x83FFu; assert(!BmsThresholds_Valid(&b));
+    b = a; b.cellMap = 0x43FFu; assert(!BmsThresholds_Valid(&b));
     /* Pack OV/UV range and ordering validation checks. */
     b = a; b.packOvTrip10mV = 7201u; assert(!BmsThresholds_Valid(&b));
     b = a; b.packOvClear10mV = a.packOvTrip10mV; assert(!BmsThresholds_Valid(&b));
@@ -113,5 +117,16 @@ int main(void)
     assert(loaded.covTripMv == a.covTripMv && loaded.packOvTrip10mV == 5280u && loaded.packUvTrip10mV == 3360u);
     assert(BmsThresholds_Save(&b) && present[3] && storedLen[3] == 42u);
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.packOvTrip10mV == 5320u);
+    /* A CRC-valid 14S A/B record must not put the previous harness back into service. */
+    memset(present, 0, sizeof(present));
+    present[3] = 1;
+    b = a; b.cellMap = 0xCFFFu; b.packOvTrip10mV = 6160u; b.packOvClear10mV = 6090u;
+    memcpy(records[3]+4u, &b, sizeof(b));
+    crc = BmsCrc16(records[3], 40u);
+    memcpy(records[3]+40u, &crc, 2u);
+    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_DEFAULTS);
+    assert(loaded.cellMap == 0xC3FFu && loaded.packOvTrip10mV == 5280u);
+    assert(BmsThresholds_Save(&a));
+    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.cellMap == 0xC3FFu);
     return 0;
 }

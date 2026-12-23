@@ -155,6 +155,7 @@ bool BmsCore_ChargeHigh(void);
 #define BMS_CORE_CUT_UNDER_T  (0x08u) /**< A thermistor under the UT trip.         */
 #define BMS_CORE_CUT_APP      (0x10u) /**< App command 0x1B 0.                     */
 #define BMS_CORE_CUT_PACK_OV   (0x20u) /**< Firmware Pack overvoltage (stack V).    */
+#define BMS_CORE_CUT_STARTUP   (0x80u) /**< Protection clock or SWI unavailable.      */
 #define BMS_CORE_CUT_OPEN_WIRE (0x40u) /**< Open-wire fault occurred while charging.*/
 
 /** Unified fault-map bits (0xAB / fault log / advertising [13..14]) owned by bms_core. */

@@ -104,6 +104,12 @@ static void BmsFlightLog_SeedDummy(void)
                                                               270u, 150u, 330u, 225u, 260u };
     static const uint16_t au16W[BMS_FLIGHT_LOG_DEPTH]     = { 700u, 695u, 720u, 667u, 720u,
                                                               675u, 750u, 660u, 710u, 678u };
+#elif defined(BMS_CFG_DEFAULT_CELLS) && (BMS_CFG_DEFAULT_CELLS == 12u)
+    /* 12S dummy values (12/14 of 14S; 660 Wh still exercises u32 centi-Wh > 655.35 Wh). */
+    static const uint16_t au16Wh[BMS_FLIGHT_LOG_DEPTH]    = { 420u, 510u, 360u, 600u, 480u,
+                                                              540u, 300u, 660u, 450u, 520u };
+    static const uint16_t au16W[BMS_FLIGHT_LOG_DEPTH]     = { 1400u, 1390u, 1440u, 1333u, 1440u,
+                                                              1350u, 1500u, 1320u, 1420u, 1356u };
 #else
     /* 14S values exceed 655.35 Wh to exercise the u32 centi-Wh encoding without overflow. */
     static const uint16_t au16Wh[BMS_FLIGHT_LOG_DEPTH]    = { 490u, 595u, 420u, 700u, 560u,

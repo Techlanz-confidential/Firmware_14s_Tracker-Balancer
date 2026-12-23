@@ -40,8 +40,6 @@
 #define BMS_THR_PACK_UV_MAX_10MV   (6300u)  /* 63.00 V (14S x 4.50 V)                */
 #define BMS_THR_PACK_HYST_MAX_10MV (1500u)  /* <= 15.00 V hysteresis                 */
 #define BMS_THR_PACK_DELAY_MAX_MS  (60000u) /* 10..60000 ms                          */
-/* VC1, VC2 and VC16 always carry a cell on the BQ76952. */
-#define BMS_THR_CELL_MAP_REQUIRED (0x8003u)
 
 #define BMS_THR_V1_SIZE (24u) /* legacy V1/V2 BmsThresholds payload size (12 x 2 bytes) */
 
@@ -52,31 +50,6 @@ typedef struct
     uint8_t  values[BMS_THR_V1_SIZE];
     uint16_t crc;
 } Bms_ThrRecordV1;
-
-/*============================================================================*/
-/*                                 HELPERS                                    */
-/*============================================================================*/
-
-/**
- * @brief Count set cell channels inside a 16-bit VCell Mode bitmask.
- *
- * @param[in] bms_value  16-bit channel mask passed from BmsThresholds_Valid().
- *
- * @return Number of enabled series cells (0..16).
- */
-static uint8_t Bms_Thr_BitCount(uint16_t bms_value)
-{
-    uint8_t bms_count = 0u;
-
-    /* Each iteration counts one selected VC input and consumes its bit. */
-    while (bms_value != 0u)
-    {
-        bms_count = (uint8_t)(bms_count + (uint8_t)(bms_value & 1u));
-        bms_value = (uint16_t)(bms_value >> 1);
-    }
-
-    return bms_count;
-}
 
 /*============================================================================*/
 /*                                   API                                      */
@@ -194,8 +167,8 @@ bool BmsThresholds_Valid(const BmsThresholds *t)
         return false;
     }
 
-    /* Require the mandatory physical channels and at least three active inputs. */
-    if (((t->cellMap & BMS_THR_CELL_MAP_REQUIRED) != BMS_THR_CELL_MAP_REQUIRED) || (Bms_Thr_BitCount(t->cellMap) < 3u))
+    /* The 12S PCB shorts VC11..14. Never enable them or omit a wired cell via BLE. */
+    if (t->cellMap != BMS_THRESHOLDS_CELL_MAP_12S)
     {
         return false;
     }
@@ -373,6 +346,16 @@ static void SelectSlots(SlotSelection *selection)
             selection->readError = true;
             continue;
         }
+        /* A valid record from another harness is not an NV read error. Leave it
+         * alone on boot and allow an explicit 12S save to use the alternate slot. */
+        if (record.values.cellMap != BMS_THRESHOLDS_CELL_MAP_12S)
+        {
+            if (!selection->valid)
+            {
+                selection->next = (uint8_t)(1u - i);
+            }
+            continue;
+        }
         /* A valid checksum alone cannot establish that the protection values are usable. */
         if (!BmsThresholds_Valid(&record.values))
         {
@@ -425,6 +408,10 @@ static int ReadLegacy(BmsThresholds *out)
     memset(&migrated, 0, sizeof(migrated));
     memcpy(&migrated, record.values, BMS_THR_V1_SIZE);
     Thr_FillPackDefaults(&migrated);
+    if (migrated.cellMap != BMS_THRESHOLDS_CELL_MAP_12S)
+    {
+        return NVINTF_NOTFOUND; /* legacy item belongs to another board */
+    }
     if (!BmsThresholds_Valid(&migrated))
     {
         return -1;

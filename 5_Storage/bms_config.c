@@ -156,7 +156,7 @@ _Static_assert(sizeof(Cfg_Slot) == 228u && offsetof(Cfg_Slot, crc) == 226u, "con
 /* Order = BmsConfig_Field (the BLE field ids). Ranges from the old firmware. */
 static const Cfg_FieldInfo cfg_fields[BMS_CFG_FIELD_COUNT] = {
     F(chemistry, CFG_STR, BMS_CFG_CHEMISTRY_LEN, 0u, 0, 0),
-    F(cellCount, CFG_U8, 1u, 0u, 1, 16),
+    F(cellCount, CFG_U8, 1u, 0u, BMS_CFG_DEFAULT_CELLS, BMS_CFG_DEFAULT_CELLS),
     F(capacityMah, CFG_U16, 1u, 0u, CFG_CAPACITY_MIN_MAH, CFG_CAPACITY_MAX_MAH),
     F(maxChargeCurrentMa, CFG_U32, 1u, 0u, 1, CFG_CHARGE_MAX_MA),
     F(maxDischargeCurrentMa, CFG_U32, 1u, 0u, 1, CFG_DISCHARGE_MAX_MA),
@@ -624,9 +624,23 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
         }
     }
 
+    /* A CRC-validated 14S record may carry credentials, sensor settings and
+     * custom OCV data. Retain them and translate the old factory pack defaults
+     * in RAM. User-edited warning and landing limits are kept verbatim. */
+    if (slot->values.cellCount == 14u)
+    {
+        BmsConfig *v = &slot->values;
+        v->cellCount = BMS_CFG_DEFAULT_CELLS;
+        if (v->povWarn10mV == 6104u) { v->povWarn10mV = 5232u; }
+        if (v->puvWarn10mV == 4200u) { v->puvWarn10mV = 3600u; }
+        if (v->lvl1LandingDv == 609u) { v->lvl1LandingDv = 522u; }
+        if (v->lvl2LandingDv == 469u) { v->lvl2LandingDv = 402u; }
+    }
+
     if (slot->values.ntcEnabledMask > BMS_CFG_NTCS)
     {
-        /* Migrate legacy 6-bit mask (e.g. 0x3F -> 6) into 0..6 active sensor count. */
+        /* The BLE count enables TS1 through TSN. Cover the highest legacy
+         * channel so a sparse mask (e.g. TS1+TS3+TS5) cannot drop TS5. */
         uint8_t m     = (uint8_t)(slot->values.ntcEnabledMask & ((1u << BMS_CFG_NTCS) - 1u));
         uint8_t count = 0u;
         while (m != 0u)
@@ -1192,7 +1206,7 @@ BmsConfig_Answer BmsConfig_SaveCustomOcv(const uint16_t inMv[BMS_CFG_CUSTOM_OCV_
 
     if (Cfg_SaveWithCustom(&cfg_live, inMv, 1u) == false)
     {
-        return BMS_CFG_ERR_DISABLED;
+        return BMS_CFG_ERR_NVM;
     }
 
     (void)memcpy(cfg_customOcvMv, inMv, sizeof(cfg_customOcvMv));

@@ -18,7 +18,8 @@ static bool active;
 static uint64_t deadline;
 uint32_t Test_NowUs(void) { return (uint32_t)nowUs; }
 uint64_t ClockP_getSystemTicks64(void) { return nowUs; }
-uint32_t ClockP_getSystemTickPeriod(void) { return 1u; }
+static uint32_t tickPeriodUs = 1u;
+uint32_t ClockP_getSystemTickPeriod(void) { return tickPeriodUs; }
 void ClockP_Params_init(ClockP_Params *p) { memset(p, 0, sizeof(*p)); }
 ClockP_Struct *ClockP_construct(ClockP_Struct *c, void (*cb)(uintptr_t), uint32_t t, ClockP_Params *p)
 { tickFn = cb; timeout = t; period = p->period; active = p->startFlag; return c; }
@@ -119,6 +120,12 @@ int main(void)
 {
     BmsThresholds t;
     BmsThresholds_Defaults(&t);
+    /* A failed protection clock must keep the MOSFET off, even after a BLE enable request. */
+    tickPeriodUs = 0;
+    assert(!BmsCore_Start(&t) && !mosHigh && !BmsCore_ChargeHigh());
+    BmsCore_RequestCharge(true);
+    assert(!mosHigh && !BmsCore_ChargeHigh());
+    tickPeriodUs = 1u;
     assert(BmsCore_Start(&t) && active && period == 10000u && buttonFn != NULL);
 
     assert(BmsCore_ChargeHigh());
@@ -912,7 +919,7 @@ int main(void)
     /* Exact 1 mV COV/CUV recovery when hardware AFE flag stays held by coarse hysteresis
      * (e.g. BQ76952 50.6 mV step + 101.2 mV min hyst: trip 4110, clear 4100, cell 4087). */
     {
-        static const uint8_t ch14[14] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15};
+        static const uint8_t ch12[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 14, 15};
         BmsThresholds ovt = t;
         BmsCore_ChargeStatus cs;
 
@@ -920,16 +927,33 @@ int main(void)
         ovt.cuvTripMv = 2800u; ovt.cuvClearMv = 2820u;
         BmsCore_SetPackLimits(&ovt);
         BmsCore_SetRecoveryDelay(10000u);
-        reading.cellMap = 0xCFFF;
-        for (unsigned i = 0; i < 14; ++i) reading.channelMv[ch14[i]] = 4080;
+        reading.cellMap = BMS_THRESHOLDS_CELL_MAP_12S;
+        /* VC11..14 must not affect protection decisions or the recovery clock. */
+        reading.channelMv[10] = 0; reading.channelMv[11] = 4450;
+        reading.channelMv[12] = 0; reading.channelMv[13] = 0;
+        reading.afeCellSumMv = 48967u;
+        for (unsigned i = 0; i < 12; ++i) reading.channelMv[ch12[i]] = 4080;
         reading.channelMv[14] = 4087;
         reading.safety[1] = 0x08u; /* AFE COV still held (4087 > 3997.4 on BQ76952) */
         reading.activeAfeFaults = (1u << 0);
         cycle(); assert(!mosHigh && BmsCore_HasActiveFault());
         nowUs += 9900000; cycle(); assert(!mosHigh && BmsCore_HasActiveFault());
-        nowUs += 200000; cycle(); /* 10.1 s <= 4100 mV: recovers despite stuck SSA[COV] */
+        nowUs += 100000; cycle(); /* 10.0 s <= 4100 mV: recovers despite stuck SSA[COV] */
         BmsCore_GetChargeStatus(&cs);
         assert(mosHigh && (cs.cutReasons == 0u) && !BmsCore_HasActiveFault());
+        /* Substituting a high/low pair with its mean is for display. It cannot clear COV. */
+        reading.currentsCycle = 1u; reading.currentUnit = 2u; reading.cc3Current = 500;
+        for (unsigned k = 0; k < 2; ++k) {
+            reading.channelMv[9] = 4300;
+            reading.channelMv[14] = 3860;
+            cycle();
+            assert((reading.skewMask & 0x4200u) == 0x4200u && !mosHigh);
+            nowUs += 10100000u;
+        }
+        reading.currentsCycle = 0u; reading.cc3Current = 0;
+        reading.channelMv[9] = 4080;
+        reading.channelMv[14] = 4087; cycle(); assert(!mosHigh);
+        nowUs += 10000000u; cycle(); assert(mosHigh);
         /* Inside user hysteresis band (4105): stays open. */
         reading.channelMv[14] = 4105; cycle(); assert(mosHigh);
         /* Reaches trip (4110): re-cuts immediately. */
@@ -951,7 +975,7 @@ int main(void)
         nowUs += 4200000; cycle(); assert(mosHigh);
         /* CUV exact recovery clears active fault (buzzer/balancing) while SSA[CUV] stays held. */
         reading.safety[1] = 0x04u; reading.activeAfeFaults = (1u << 1);
-        for (unsigned i = 0; i < 14; ++i) reading.channelMv[ch14[i]] = 2825;
+        for (unsigned i = 0; i < 12; ++i) reading.channelMv[ch12[i]] = 2825;
         cycle(); assert(mosHigh && BmsCore_HasActiveFault());
         nowUs += 10100000; cycle(); assert(mosHigh && !BmsCore_HasActiveFault());
         reading.channelMv[0] = 2800; cycle(); assert(BmsCore_HasActiveFault());
@@ -961,20 +985,25 @@ int main(void)
         ovt.cuvTripMv = 2800u; ovt.cuvClearMv = 2820u; ovt.cuvDelayMs = 1000u;
         BmsCore_SetPackLimits(&ovt);
         BmsCore_SetRecoveryDelay(1000u);
-        for (unsigned i = 0; i < 14; ++i) reading.channelMv[ch14[i]] = 3700;
+        for (unsigned i = 0; i < 12; ++i) reading.channelMv[ch12[i]] = 3700;
         cycle(); nowUs += 1100000; cycle();
         (void)BmsCore_TakePackFaultEdges(); (void)BmsCore_TakePackFaultClearEdges();
         reading.channelMv[14] = 4130; cycle(); nowUs += 900000; cycle(); assert(mosHigh);
         nowUs += 200000; cycle();
         assert(!mosHigh && BmsCore_HasActiveFault() && (BmsCore_TakePackFaultEdges() == (1u << 0)));
         reading.channelMv[14] = 4125; nowUs += 2000000; cycle(); assert(!mosHigh); /* inside band */
-        reading.channelMv[14] = 4120; cycle(); nowUs += 1100000; cycle();
+        /* Loss of a fitted cell interrupts recovery even without an AFE open-wire indication. */
+        reading.channelMv[14] = 4120; cycle();
+        nowUs += 700000; reading.channelMv[15] = 0; cycle();
+        nowUs += 600000; reading.channelMv[15] = 3700; cycle(); assert(!mosHigh);
+        nowUs += 990000; cycle(); assert(!mosHigh);
+        nowUs += 10000; cycle();
         assert(mosHigh && !BmsCore_HasActiveFault() && (BmsCore_TakePackFaultClearEdges() == (1u << 0)));
         reading.channelMv[0] = 2800; cycle(); nowUs += 1100000; cycle();
         assert(mosHigh && BmsCore_HasActiveFault() && (BmsCore_TakePackFaultEdges() == (1u << 1)));
         reading.channelMv[0] = 2820; cycle(); nowUs += 1100000; cycle();
         assert(!BmsCore_HasActiveFault() && (BmsCore_TakePackFaultClearEdges() == (1u << 1)));
-        for (unsigned i = 0; i < 14; ++i) reading.channelMv[ch14[i]] = 3700;
+        for (unsigned i = 0; i < 12; ++i) reading.channelMv[ch12[i]] = 3700;
         BmsCore_SetPackLimits(&t);
         BmsCore_SetRecoveryDelay(10000u);
     }
@@ -1046,6 +1075,75 @@ int main(void)
         buttonLevel = 1u;
         runTo(nowUs + 40000u);
         assert(BmsCore_ButtonPresses(NULL) == basePresses && BmsCore_ButtonSeconds() == 0u);
+    }
+
+    /* Audit regressions:
+     * 1) COVL and OCC keep DIO23 LOW even during open-wire (both Standby and Discharge).
+     * 2) Open-wire with depressed afeCellSumMv must NOT falsely trip Pack UV or PUV warning.
+     * 3) BmsCore_GetReading().activeAfeFaults clears COV bit 0 after SW COV recovery. */
+    {
+        BmsAfe_Reading snap;
+        BmsCore_ChargeStatus cs;
+        reading.cellMap = 0xC3FFu;
+        for (unsigned c = 0; c < 16u; ++c) {
+            reading.channelMv[c] = ((0xC3FFu & (1u << c)) != 0u) ? 3700 : 0;
+        }
+        reading.afeCellSumMv = 44400u;
+        reading.safety[1] = 0x0Cu; /* open-wire signature: COV + CUV */
+        reading.safety[5] = 0x10u; /* COVL */
+        reading.activeAfeFaults = (1u << 13);
+        reading.model.batteryState = 0u; /* Standby */
+        cycle();
+        BmsCore_GetChargeStatus(&cs);
+        assert(!mosHigh && (cs.cutReasons & BMS_CORE_CUT_CELL_OV) != 0u);
+        reading.model.batteryState = 2u; /* Discharge */
+        cycle();
+        BmsCore_GetChargeStatus(&cs);
+        assert(!mosHigh && (cs.cutReasons & BMS_CORE_CUT_CELL_OV) != 0u);
+        reading.safety[5] = 0u;
+        reading.safety[1] = 0x1Cu; /* open-wire + OCC */
+        cycle();
+        BmsCore_GetChargeStatus(&cs);
+        assert(!mosHigh && (cs.cutReasons & BMS_CORE_CUT_OCC) != 0u);
+        /* Depressed afeCellSumMv during open-wire must NOT trip Pack UV or PUV warning. */
+        reading.safety[1] = 0x0Cu;
+        reading.afeCellSumMv = 20000u;
+        cycle(); nowUs += 10000000; cycle();
+        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) == 0u));
+        assert((BmsCore_WarningMask() & BMS_CORE_WARN_PUV) == 0u);
+        /* Clear open-wire, verify GetReading() masks COV bit 0 after SW recovery. */
+        reading.afeCellSumMv = 44400u;
+        reading.activeAfeFaults = (1u << 0);
+        reading.safety[1] = 0x08u; /* HW COV */
+        reading.safety[5] = 0u;
+        BmsCore_SetRecoveryDelay(1000u);
+        cycle();
+        assert(!mosHigh);
+        cycle(); nowUs += 1100000; cycle();
+        assert(mosHigh && !BmsCore_HasActiveFault());
+        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & (1u << 0)) == 0u));
+        reading.activeAfeFaults = 0u;
+        reading.safety[1] = 0u;
+        BmsCore_SetRecoveryDelay(10000u);
+        cycle();
+    }
+    /* Recovery time never includes the open-wire interval. A manual cut remains independent. */
+    {
+        BmsCore_ChargeStatus cs;
+        reading.cellMap = BMS_THRESHOLDS_CELL_MAP_12S;
+        reading.afeCellSumMv = 53000u;
+        cycle(); nowUs += 6700000; cycle(); assert(!mosHigh);
+        reading.afeCellSumMv = 51500u;
+        cycle(); nowUs += 5000000;
+        reading.activeAfeFaults = 1u << 13; cycle();
+        nowUs += 12000000; reading.activeAfeFaults = 0u; cycle();
+        BmsCore_GetChargeStatus(&cs);
+        assert(!mosHigh && (cs.cutReasons & BMS_CORE_CUT_PACK_OV));
+        nowUs += 6690000; cycle(); assert(!mosHigh);
+        BmsCore_RequestCharge(false);
+        nowUs += 10000; cycle(); BmsCore_GetChargeStatus(&cs);
+        assert(!mosHigh && cs.cutReasons == BMS_CORE_CUT_APP);
+        BmsCore_RequestCharge(true); assert(mosHigh);
     }
     return 0;
 }

@@ -9,15 +9,17 @@ int main(void)
     BmsModel_Result result = {0};
     BmsModels_RestoreCycles(17);
     unsigned i;
-    const unsigned knots[] = {3000,3170,3220,3280,3340,3400,3450,3490,3530,3570,3610,3650,3690,3730,3770,3810,3850,3900,3970,4050,4200};
-    assert(BmsOcv_Percent(2.0F) == 0 && BmsOcv_Percent(5.0F) == 100);
-    for (i = 0; i < 21; i++) {
-        assert(fabsf(BmsOcv_Percent(knots[i] / 1000.0F) - 5.0F * i) < 0.001F);
-        if (i < 20) {
-            float mid = (knots[i] + knots[i + 1]) / 2000.0F;
-            float s = BmsOcv_Percent(mid);
-            assert(s > 5.0F * i && s < 5.0F * (i + 1));
-        }
+    const float lipo111EndMv[] = {2815.60707F, 3602.26536F, 3792.43183F, 4116.17899F, 4200.0F};
+    const float lipo111EndSoc[] = {0.224041075F, 43.2955055F, 64.3102112F, 99.6627731F, 100.0F};
+    float prevSoc = -1.0F;
+    assert(BmsOcv_Percent(2.0F) == 0.0F && BmsOcv_Percent(2.8156F) == 0.0F && BmsOcv_Percent(5.0F) == 100.0F);
+    for (i = 0; i < 5u; i++) {
+        assert(fabsf(BmsOcv_Percent(lipo111EndMv[i] / 1000.0F) - lipo111EndSoc[i]) < 0.01F);
+    }
+    for (i = 2816u; i <= 4200u; i++) {
+        float s = BmsOcv_Percent((float)i / 1000.0F);
+        assert(s >= prevSoc && s <= 100.0F);
+        prevSoc = s;
     }
     for (i = 0; i < 16; i++) {
         if ((0xcfffu & (1u << i)) != 0u) cells[i] = 3740;
@@ -374,12 +376,8 @@ int main(void)
         BmsChart_SetConfigRequest(false, true); /* expired unsaved (bms_telemetry.c, 12 s) */
     }
 
-    /* Multi-chemistry OCV selection (21-pt LiPo, LiHV, Custom - case-insensitive; no LiFePO4 table) and runtime re-seed. */
+    /* Multi-chemistry OCV selection (111-pt LiPo, 71-pt LiHV, 21-pt Custom - case-insensitive) and runtime re-seed. */
     {
-        static const uint16_t lihv21[BMS_OCV_CUSTOM_POINTS] = {
-            3000u, 3397u, 3456u, 3496u, 3527u, 3552u, 3575u, 3598u, 3623u, 3652u, 3690u,
-            3735u, 3789u, 3845u, 3903u, 3965u, 4027u, 4087u, 4144u, 4203u, 4350u
-        };
         uint16_t customMv[BMS_OCV_CUSTOM_POINTS];
         float socLipo, socLihv, socCustom;
 
@@ -387,8 +385,14 @@ int main(void)
         socLipo = BmsOcv_Percent(3.700F);
 
         assert(BmsOcv_SetChemistry("LiHV") == BMS_OCV_LIHV);
-        for (unsigned k = 0; k < BMS_OCV_CUSTOM_POINTS; k++) {
-            assert(fabsf(BmsOcv_Percent(lihv21[k] / 1000.0F) - 5.0F * k) < 0.001F);
+        assert(BmsOcv_Percent(3.000F) == 0.0F);
+        assert(fabsf(BmsOcv_Percent(3.6031172F) - 36.140511F) < 0.01F);
+        assert(fabsf(BmsOcv_Percent(3.8946154F) - 69.242425F) < 0.01F);
+        prevSoc = -1.0F;
+        for (i = 3000u; i <= 4350u; ++i) {
+            float s = BmsOcv_Percent((float)i / 1000.0F);
+            assert(s >= prevSoc && s <= 100.0F);
+            prevSoc = s;
         }
         socLihv = BmsOcv_Percent(4.280F);
         assert(BmsOcv_Percent(4.350F) == 100.0F && socLihv < 99.6F && socLihv > 98.0F);
@@ -433,6 +437,84 @@ int main(void)
         for (i = 0; i < 16; i++) cells[i] = ((0xcfffu & (1u << i)) != 0u) ? 4200 : 0;
         for (unsigned n = 0; n < 30u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, true, 0, &result);
         assert(result.socPercent == 100u);
+
+        /* Post-discharge rebound (+50 mV, ~5% raw jump) & post-charge relaxation (-50 mV, ~5% raw drop)
+         * must stay held during the 30 s window and converge smoothly instead of jumping immediately. */
+        {
+            uint8_t socAtExit;
+            float mv = 3750.0F;
+            uint16_t map12 = 0xC3FFu;
+            BmsModels_SetChemistry("LiPo");
+            for (i = 0; i < 16; i++) cells[i] = ((map12 & (1u << i)) != 0u) ? 3750 : 0;
+            for (unsigned n = 0; n < 400u; n++) BmsModels_Step(cells, map12, t += 10u, 10u, true, 0, &result);
+            assert(result.batteryState == 0u);
+            /* Enter Discharge */
+            for (unsigned n = 0; n < 10u; n++) {
+                mv -= 4.5F;
+                for (i = 0; i < 16; i++) if ((map12 & (1u << i)) != 0u) cells[i] = (int16_t)mv;
+                BmsModels_Step(cells, map12, t += 10u, 10u, true, 0, &result);
+            }
+            for (unsigned n = 0; n < 100u; n++) {
+                mv -= 0.1F;
+                for (i = 0; i < 16; i++) if ((map12 & (1u << i)) != 0u) cells[i] = (int16_t)mv;
+                BmsModels_Step(cells, map12, t += 10u, 10u, true, 0, &result);
+            }
+            assert(result.batteryState == 2u);
+            uint8_t socUnderLoad = result.socPercent;
+            /* Load off: +50 mV rebound over ~5 s (would jump raw OCV SOC ~+5%). */
+            float base = mv;
+            for (unsigned n = 0; n < 200u; n++) {
+                mv = base + 50.0F * (1.0F - expf(-(float)n / 30.0F));
+                for (i = 0; i < 16; i++) if ((map12 & (1u << i)) != 0u) cells[i] = (int16_t)mv;
+                BmsModels_Step(cells, map12, t += 10u, 10u, true, 0, &result);
+                if (result.batteryState == 0u) break;
+            }
+            assert(result.batteryState == 0u);
+            socAtExit = result.socPercent;
+            assert(socAtExit <= socUnderLoad + 1u);
+            /* During the next 20 s at the rebounded voltage, displayed SOC must NOT jump up. */
+            for (unsigned n = 0; n < 200u; n++) {
+                mv = base + 50.0F;
+                for (i = 0; i < 16; i++) if ((map12 & (1u << i)) != 0u) cells[i] = (int16_t)mv;
+                BmsModels_Step(cells, map12, t += 10u, 10u, true, 0, &result);
+                assert(result.socPercent <= socAtExit + 1u);
+            }
+            /* After the 210 s relaxation window completes, SOC converges to the settled OCV. */
+            for (unsigned n = 0; n < 2200u; n++) BmsModels_Step(cells, map12, t += 10u, 10u, true, 0, &result);
+            assert(result.socPercent > socAtExit + 2u);
+            /* Enter Charge, then remove charger (-50 mV relaxation): must NOT drop suddenly. */
+            for (unsigned n = 0; n < 200u; n++) {
+                mv += 0.2F;
+                for (i = 0; i < 16; i++) if ((map12 & (1u << i)) != 0u) cells[i] = (int16_t)mv;
+                BmsModels_Step(cells, map12, t += 10u, 10u, true, 0, &result);
+            }
+            assert(result.batteryState == 3u);
+            /* A larger relaxation leaves more than 5.4 points to settle. The end of the
+             * nominal window must not release the remaining difference in a single step. */
+            uint8_t socOnCharger = result.socPercent;
+            base = mv - 80.0F;
+            for (unsigned n = 0; n < 100u; n++) {
+                for (i = 0; i < 16; i++) if ((map12 & (1u << i)) != 0u) cells[i] = (int16_t)base;
+                BmsModels_Step(cells, map12, t += 10u, 10u, true, 0, &result);
+                if (result.batteryState == 0u) break;
+            }
+            assert(result.batteryState == 0u);
+            socAtExit = result.socPercent;
+            assert(socAtExit + 1u >= socOnCharger);
+            for (unsigned n = 0; n < 200u; n++) {
+                BmsModels_Step(cells, map12, t += 10u, 10u, true, 0, &result);
+                assert(result.socPercent + 1u >= socAtExit);
+            }
+            assert(result.socPercent == socAtExit);
+            for (unsigned n = 0; n < 4200u; n++) {
+                uint8_t previous = result.socPercent;
+                BmsModels_Step(cells, map12, t += 10u, 10u, true, 0, &result);
+                assert(result.socPercent + 1u >= previous);
+                if (n < 100u) assert(result.socPercent == socAtExit);
+            }
+            assert((int)result.socPercent + 5 < (int)socAtExit);
+            assert(fabsf((float)result.socPercent - BmsOcv_Percent((float)(int16_t)base / 1000.0F)) < 0.6F);
+        }
     }
     return 0;
 }

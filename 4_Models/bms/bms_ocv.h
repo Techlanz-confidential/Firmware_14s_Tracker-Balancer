@@ -1,6 +1,6 @@
 /**
  * @file  bms_ocv.h
- * @brief Chemistry-selectable 21-point OCV-to-SOC lookup curves (LiPo, LiHV, Custom).
+ * @brief OCV-to-SOC curves for LiPo (111 points), LiHV (71) and Custom (21).
  */
 #ifndef BMS_OCV_H
 #define BMS_OCV_H
@@ -8,14 +8,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/** @brief Number of points in every 5%-step curve (LiPo, LiHV, Custom). */
+/** @brief Point count of the custom 5%-step BLE curve. */
 #define BMS_OCV_CUSTOM_POINTS (21u)
 
 /** @brief Minimum/maximum per-point mV accepted for a Custom OCV curve. */
 #define BMS_OCV_CUSTOM_MIN_MV (2000u)
 #define BMS_OCV_CUSTOM_MAX_MV (4600u)
 
-/** @brief Supported chemistry OCV curves (all 21-point). */
+/** @brief Supported chemistry OCV curves. */
 typedef enum
 {
     BMS_OCV_LIPO = 0,

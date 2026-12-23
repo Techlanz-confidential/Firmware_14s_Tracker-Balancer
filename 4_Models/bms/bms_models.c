@@ -139,6 +139,12 @@ static float    fSleepAnchorV;
 #define BMS_MODELS_CHG_DIP_V        (0.003F)   /* a fall under 3 mV from the peak is a dip ... */
 #define BMS_MODELS_CHG_FALL_STEPS   (50u)      /* ... held for at most 5 s                     */
 
+/* Post-charge / post-discharge SOC relaxation damping: prevent 4-5% jumps from IR rebound. */
+#define BMS_SOC_HOLD_TICKS      (3000u)   /* 30 s from the transition to Standby */
+#define BMS_SOC_WINDOW_TICKS    (21000u)  /* damp smaller reversals for 210 s */
+#define BMS_SOC_SLEW_PER_TICK   (0.0003F) /* 0.03 percentage points/s, 10 ms ticks */
+#define BMS_SOC_RESEED_PCT      (12.0F)   /* large changes are outside the relaxation model */
+
 static uint8_t  u8DsgRiseSteps;    /* consecutive rising readings while in Discharge   */
 static uint8_t  u8DsgFlatSteps;    /* consecutive flat readings while in Discharge     */
 static uint16_t u16ChgFlatSteps;   /* flat readings in Charge since the last 1 mV rise */
@@ -147,6 +153,10 @@ static float    fChgPeakV;         /* highest filtered voltage in this Charge   
 static uint8_t  u8ChgFallSteps;    /* consecutive held falling readings in Charge      */
 static uint16_t u16ReboundSteps;   /* readings left in the post-discharge guard        */
 static uint16_t u16RelaxSteps;     /* readings left in the post-charge guard           */
+static bool     bDisplaySocInit;   /* fDisplaySoc seeded from OCV model                */
+static float    fDisplaySoc;       /* relaxation-damped SOC (%) reported in telemetry  */
+static uint32_t u32SocExitTick;    /* 10 ms time base, independent of sampling rate     */
+static uint8_t  u8SocRelaxDir;     /* 1 = post-charge (damp drop), 2 = post-dsg (rise) */
 /* The SOC model's own slope output. It publishes rtVxx_asw_filtered_voltage_deri
  * only on its 1 s sub-rate and the chart reads the held value in between, so the
  * guarded value is written just for the chart step and the model's value is put
@@ -443,11 +453,64 @@ static float median(float a, float b, float c)
     return c < a ? a : (c > b ? b : c);
 }
 
+/* Smooth only the reported percentage. Protection, the chart and the generated
+ * cycle integrator still see the underlying measurements. A voltage rebound can
+ * reach the estimator before the chart's slope guard has decided to exit. */
+static uint8_t BmsModels_DisplaySoc(float target, uint32_t tick, uint32_t interval)
+{
+    float diff;
+    bool  fallingAfterCharge;
+    bool  risingAfterLoad;
+
+    target = (target < 0.0F) ? 0.0F : ((target > 100.0F) ? 100.0F : target);
+    diff = target - fDisplaySoc;
+    fallingAfterCharge = (diff < 0.0F) && ((rtVnx_asw_batt_stt == 3u) || (u8SocRelaxDir == 1u));
+    risingAfterLoad    = (diff > 0.0F) && ((rtVnx_asw_batt_stt == 2u) || (u8SocRelaxDir == 2u));
+
+    if (!bDisplaySocInit || (fabsf(diff) > BMS_SOC_RESEED_PCT) || (target <= 0.0F) ||
+        ((target >= 99.99F) && (fDisplaySoc >= 99.0F)))
+    {
+        fDisplaySoc     = target;
+        bDisplaySocInit = true;
+        u8SocRelaxDir   = 0u;
+    }
+    else if (!fallingAfterCharge && !risingAfterLoad)
+    {
+        fDisplaySoc = target;
+    }
+    else if (u8SocRelaxDir != 0u)
+    {
+        uint32_t elapsed = tick - u32SocExitTick;
+        if (elapsed > BMS_SOC_HOLD_TICKS)
+        {
+            uint32_t moving = elapsed - BMS_SOC_HOLD_TICKS;
+            /* Do not catch up a long acquisition gap in a single sample. */
+            uint32_t dt = (interval < moving) ? interval : moving;
+            float limit = BMS_SOC_SLEW_PER_TICK * (float)((dt > 200u) ? 200u : dt);
+            fDisplaySoc += (diff > limit) ? limit : ((diff < -limit) ? -limit : diff);
+        }
+    }
+    /* Continue the ramp past 210 s if necessary. Expiring while a difference
+     * remains would reintroduce a visible jump at the timeout. */
+    if ((u8SocRelaxDir != 0u) && ((tick - u32SocExitTick) >= BMS_SOC_WINDOW_TICKS) &&
+        (fabsf(target - fDisplaySoc) < 0.001F))
+    {
+        u8SocRelaxDir = 0u;
+    }
+
+    /* Match V003's full-charge rounding and keep 99.x below 100. */
+    if (fDisplaySoc >= 99.99F)
+    {
+        return 100u;
+    }
+    return (fDisplaySoc >= 99.0F) ? 99u : (uint8_t)(fDisplaySoc + 0.5F);
+}
+
 /**
  * @brief Execute one BMS SOC/cycle/chart step using a completed BQ76952 cell reading burst.
  *
  * @param[in]  cells          16 raw AFE channel voltages in mV (from BmsAfe_Reading.channelMv).
- * @param[in]  cellMap        Bitmask of populated VC channels (0xCFFF on 14S).
+ * @param[in]  cellMap        Bitmask of populated VC channels (0xC3FF on 12S).
  * @param[in]  tick           Current 10 ms core tick count (from bms_core.c).
  * @param[in]  periodTicks    Active sampling cadence in ticks (10 = 100 ms awake, 500 = 5 s sleep).
  * @param[in]  connected      True while a BLE central is connected (from bms_core.c).
@@ -458,7 +521,7 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
                     uint16_t buttonSeconds, BmsModel_Result *result)
 {
     uint16_t minMv = UINT16_MAX, maxMv = 0; /* lowest / highest used cell, mV         */
-    uint32_t sum = 0;                       /* sum of used cells, mV (14 x 5500 fits) */
+    uint32_t sum = 0;                       /* sum of used cells, mV (16 x 5500 fits) */
     uint8_t count = 0, i;                   /* used cells, channel index              */
     float mean, filtered;                   /* mean cell voltage, after the median    */
     uint8_t previousState;
@@ -488,7 +551,7 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     /* Validate every populated channel and extract min, max, and sum for mean cell voltage. */
     for (i = 0; i < 16; i++) /* the 16 AFE channels */
     {
-        /* Skip unpopulated BQ76952 pins (e.g. VC13/VC14 shorted on 14S). */
+        /* Skip unpopulated BQ76952 pins (e.g. VC11..VC14 shorted on 12S). */
         if ((cellMap & (1u << i)) == 0u) /* channel not used on this pack */
         {
             continue;
@@ -529,11 +592,19 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
         appliedOcvEpoch                        = ocvEpoch;
         rtM_j->Timing.TaskCounters.TID[1]      = 0U;
         rtDW_l.is_active_c3_asw_batt_soc_vol_b = 0U;
+        bDisplaySocInit                        = false;
+        u8SocRelaxDir                          = 0u;
     }
 
     /* Convert sum of valid cells into pack-average single-cell voltage in Volts. */
     mean = (float)sum / ((float)count * 1000.0F); /* mean cell voltage, volts */
     bool bReseeded = false;
+    /* Re-seed display SOC only on real cell-map change or long gap (> 60 s), never on Sleep cadence switch. */
+    if ((lastMap != 0u) && ((cellMap != lastMap) || ((tick - lastTick) > 6000u)))
+    {
+        bDisplaySocInit  = false;
+        u8SocRelaxDir   = 0u;
+    }
     /* Re-seed filter/differentiators on warmup, gap > 2 periods, rate switch, or cell-map change
      * so entering/leaving low-power mode cannot look like a voltage slope step. */
     if (warmup == 0 || (tick - lastTick) > (2u * periodTicks) || periodTicks != lastPeriod || cellMap != lastMap)
@@ -588,13 +659,22 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     if (previousState == 3u && rtVnx_asw_batt_stt == 0u)
     {
         /* V002 can leave Charge on a falling slope or a sustained flat voltage. */
-        lastChargeExit = result->chartSlope < -0.0005F ? 2u : 1u;
-        u16RelaxSteps  = (periodTicks < 100u) ? BMS_MODELS_CHG_RELAX_STEPS : 0u; /* relaxation guard */
+        lastChargeExit   = result->chartSlope < -0.0005F ? 2u : 1u;
+        u16RelaxSteps    = (periodTicks < 100u) ? BMS_MODELS_CHG_RELAX_STEPS : 0u; /* relaxation guard */
+        u32SocExitTick   = tick;
+        u8SocRelaxDir    = 1u; /* post-charge: damp sudden downward voltage relaxation */
     }
 
     if ((previousState == 2u) && (rtVnx_asw_batt_stt == 0u))
     {
-        u16ReboundSteps = (periodTicks < 100u) ? BMS_MODELS_DSG_REBOUND_STEPS : 0u; /* rebound guard */
+        u16ReboundSteps  = (periodTicks < 100u) ? BMS_MODELS_DSG_REBOUND_STEPS : 0u; /* rebound guard */
+        u32SocExitTick   = tick;
+        u8SocRelaxDir    = 2u; /* post-discharge: damp sudden upward IR rebound */
+    }
+
+    if ((rtVnx_asw_batt_stt == 2u) || (rtVnx_asw_batt_stt == 3u))
+    {
+        u8SocRelaxDir   = 0u;
     }
     /* Feed spike-filtered cell mean voltage into V003 SOC estimator and step it. */
     rtVxx_bsw_batt_voltage = filtered;                     /* SOC model input                  */
@@ -618,7 +698,7 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     result->steps = ++validSteps;
     result->lastChargeExit = lastChargeExit;
     result->ready = (uint8_t)(warmup >= 20u);         /* SOC trusted after 20 readings  */
-    result->socPercent = rtVnx_asw_soc_percent;       /* generated SOC output, 0..100   */
+    result->socPercent = BmsModels_DisplaySoc(rtDW_l.soc, tick, interval);
     /* Accumulate positive SOC increments once warmup completes (for frame 0xB3 tracking). */
     if (result->ready)
     {

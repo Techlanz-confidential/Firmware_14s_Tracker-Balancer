@@ -315,6 +315,7 @@ static void BmsTlm_ResetStream(void)
     bmsTlm_cfgSending = false;
     bmsTlm_ocvSending = false;
     bmsTlm_ocvPart = 0u;
+    bmsTlm_ocvPageMask = 0u;
     bmsTlm_flightSending = false;
     bmsTlm_flightValid = false;
     bmsTlm_flightPart = 0u;
@@ -1065,7 +1066,7 @@ static uint8_t BmsTlm_CustomOcvCommand(const uint8_t *cmd, uint16_t len)
         eAns = BmsConfig_SaveCustomOcv(bmsTlm_ocvBuf);
         if (eAns != BMS_CFG_OK)
         {
-            return (eAns == BMS_CFG_ERR_DISABLED) ? BMS_TLM_ERR_NVM : (uint8_t)eAns;
+            return (uint8_t)eAns; /* BMS_CFG_ERR_NVM is the wire error 4. */
         }
 
         (void)BmsOcv_SetCustom(bmsTlm_ocvBuf);
@@ -1297,6 +1298,7 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
             {
                 BmsConfig_Discard();
                 bmsTlm_thrPending = false;
+                bmsTlm_ocvPageMask = 0u;
 
                 return BMS_TLM_OK;
             }
@@ -2275,7 +2277,7 @@ void BmsTelemetry_ServiceBle(uint32_t u32NowMs)
 
     /* Build one fresh 20-byte frame (ACK > slow metadata > cells/stats/health) and transmit. */
 #if BMS_TLM_MEDIAN_FILTER_ENABLED
-    if (BmsCore_GetReading(&BmsTlm_stReading) == true)
+    if ((BmsCore_GetReading(&BmsTlm_stReading) == true) && (BmsTlm_stReading.model.sampleValid == true))
     {
         BmsTlm_CellFilterPush(&bmsTlm_cellFilter, BmsTlm_stReading.cycles, BmsTlm_stReading.cellMap,
                               BmsTlm_stReading.channelMv);

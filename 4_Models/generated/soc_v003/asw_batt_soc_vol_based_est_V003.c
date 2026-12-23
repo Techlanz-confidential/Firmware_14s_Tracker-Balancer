@@ -223,7 +223,8 @@ void asw_batt_soc_vol_based_est_V003_step(void)
         break;
       }
 
-      if (guard1) {
+      if (guard1) 
+      {
         rtDW_l.is_c3_asw_batt_soc_vol_based_es = IN_ACTIVE_STATE;
         rtDW_l.count += 0.1F;
       }
@@ -232,23 +233,32 @@ void asw_batt_soc_vol_based_est_V003_step(void)
     /* End of Chart: '<S1>/ocv_based_soc' */
 
     /* Saturate: '<S1>/SOC_saturation' */
-    if (rtDW_l.soc > 100.0F) {
+    if (rtDW_l.soc > 100.0F) 
+    {
       rtb_abs_voltage = 100.0F;
-    } else if (rtDW_l.soc < 0.0F) {
+    } else if (rtDW_l.soc < 0.0F) 
+    {
       rtb_abs_voltage = 0.0F;
-    } else {
+    } else 
+    {
       rtb_abs_voltage = rtDW_l.soc;
     }
 
     /* Outport: '<Root>/Vnx_asw_soc_percent' — hold at 99% until genuinely 100%
      * (4.20 V LiPo / 4.35 V LiHV) instead of ceilf() jumping early near 4.17 V. */
-    if (rtb_abs_voltage >= 99.99F) {
+    if (rtb_abs_voltage >= 99.99F) 
+    {
       rtVnx_asw_soc_percent = 100U;
-    } else if (rtb_abs_voltage >= 99.0F) {
+    } else if (rtb_abs_voltage >= 99.0F) 
+    
+    {
       rtVnx_asw_soc_percent = 99U;
-    } else if (rtb_abs_voltage <= 0.0F) {
+    } else if (rtb_abs_voltage <= 0.0F) 
+    {
       rtVnx_asw_soc_percent = 0U;
-    } else {
+    } else 
+    
+    {
       rtVnx_asw_soc_percent = (uint8_T)(rtb_abs_voltage + 0.5F);
     }
 

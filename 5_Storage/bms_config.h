@@ -188,6 +188,7 @@ typedef enum
     BMS_CFG_ERR_LENGTH = 1,
     BMS_CFG_ERR_ID = 2,
     BMS_CFG_ERR_RANGE = 3,
+    BMS_CFG_ERR_NVM = 4,      /**< Custom curve persistence failed.              */
     BMS_CFG_ERR_DISABLED = 6, /**< Field cannot be written in this build.        */
     BMS_CFG_ERR_STATE = 7     /**< Not now (waiting for confirmation, or idle).  */
 } BmsConfig_Answer;
