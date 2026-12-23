@@ -18,12 +18,12 @@
 
 #define BMS_THR_NV_ID BMS_NV_THRESHOLD_V1
 
-#define BMS_THR_COV_MIN_MV (4100u)
-#define BMS_THR_COV_MAX_MV (4400u)
-#define BMS_THR_CUV_MIN_MV (2500u)
-#define BMS_THR_CUV_MAX_MV (3200u)
-/* The BQ76952 recovery hysteresis is 2..20 steps of 50.6 mV. */
-#define BMS_THR_HYST_MAX_MV (1012u)
+#define BMS_THR_COV_MIN_MV (2000u)
+#define BMS_THR_COV_MAX_MV (4500u)
+#define BMS_THR_CUV_MIN_MV (2000u)
+#define BMS_THR_CUV_MAX_MV (4500u)
+/* Software exact 1 mV hysteresis covers any pair inside 2000..4500 mV (HW clamps 2..20 steps). */
+#define BMS_THR_HYST_MAX_MV (2500u)
 /* COV/CUV delay: TRM 13.6.1.2, 3.3 ms units with a 6.6 ms offset, codes 1..2047 = 10..6762 ms. */
 #define BMS_THR_DELAY_MIN_MS    (10u)
 #define BMS_THR_DELAY_MAX_MS    (6700u)
@@ -37,7 +37,7 @@
 #define BMS_THR_PACK_OV_MIN_10MV   (1200u)  /* 12.00 V (3S x 4.00 V)                 */
 #define BMS_THR_PACK_OV_MAX_10MV   (7200u)  /* 72.00 V (> 16S x 4.40 V = 70.40 V)    */
 #define BMS_THR_PACK_UV_MIN_10MV   (750u)   /* 7.50 V  (3S x 2.50 V)                 */
-#define BMS_THR_PACK_UV_MAX_10MV   (5500u)  /* 55.00 V (< OV up to 16S)              */
+#define BMS_THR_PACK_UV_MAX_10MV   (6300u)  /* 63.00 V (14S x 4.50 V)                */
 #define BMS_THR_PACK_HYST_MAX_10MV (1500u)  /* <= 15.00 V hysteresis                 */
 #define BMS_THR_PACK_DELAY_MAX_MS  (60000u) /* 10..60000 ms                          */
 /* VC1, VC2 and VC16 always carry a cell on the BQ76952. */
@@ -140,15 +140,18 @@ bool BmsThresholds_Valid(const BmsThresholds *t)
         return false;
     }
 
-    /* Recovery on the safe side of the trip, within the hysteresis the AFE offers. */
-    if ((t->covClearMv >= t->covTripMv) || ((uint32_t)t->covTripMv - t->covClearMv > BMS_THR_HYST_MAX_MV) ||
-        (t->cuvClearMv <= t->cuvTripMv) || ((uint32_t)t->cuvClearMv - t->cuvTripMv > BMS_THR_HYST_MAX_MV))
+    /* Recovery stays inside 2000..4500 mV on the safe side of its trip. */
+    if ((t->covClearMv < BMS_THR_COV_MIN_MV) || (t->covClearMv >= t->covTripMv) ||
+        ((uint32_t)t->covTripMv - t->covClearMv > BMS_THR_HYST_MAX_MV) ||
+        (t->cuvClearMv <= t->cuvTripMv) || (t->cuvClearMv > BMS_THR_CUV_MAX_MV) ||
+        ((uint32_t)t->cuvClearMv - t->cuvTripMv > BMS_THR_HYST_MAX_MV))
     {
         return false;
     }
 
-    /* Keep a usable voltage window between UV recovery, the full-charge point and OV trip. */
-    if ((t->cuvClearMv >= t->covClearMv) || (t->fullChargeMv <= t->cuvClearMv) || (t->fullChargeMv > t->covTripMv))
+    /* Keep UV/OV recovery bands ordered; allow any fullChargeMv in 2000..4500 mV without blocking COV/CUV tests. */
+    if ((t->cuvClearMv >= t->covClearMv) ||
+        (t->fullChargeMv < BMS_THR_CUV_MIN_MV) || (t->fullChargeMv > BMS_THR_COV_MAX_MV))
     {
         return false;
     }

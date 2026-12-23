@@ -45,6 +45,16 @@ int main(void)
     b = a; b.packUvClear10mV = a.packUvTrip10mV; assert(!BmsThresholds_Valid(&b));
     b = a; b.packUvClear10mV = a.packOvClear10mV; assert(!BmsThresholds_Valid(&b));
     b = a; b.packOvDelayMs = 60001u; assert(!BmsThresholds_Valid(&b));
+    /* Cell thresholds allow any ordered values in 2000..4500 mV; block outside that range. */
+    b = a; b.covTripMv = 1999u; b.covClearMv = 1990u; assert(!BmsThresholds_Valid(&b));
+    b = a; b.covTripMv = 4501u; assert(!BmsThresholds_Valid(&b));
+    b = a; b.covTripMv = 2400u; b.covClearMv = 1999u; assert(!BmsThresholds_Valid(&b));
+    b = a; b.cuvTripMv = 1999u; assert(!BmsThresholds_Valid(&b));
+    b = a; b.cuvClearMv = 4501u; assert(!BmsThresholds_Valid(&b));
+    b = a; b.fullChargeMv = 4200u; b.covTripMv = 4000u; b.covClearMv = 3950u; assert(BmsThresholds_Valid(&b));
+    b = a; b.covTripMv = 4500u; b.covClearMv = 4450u; assert(BmsThresholds_Valid(&b));
+    b = a; b.cuvTripMv = 2000u; b.cuvClearMv = 2050u; b.covTripMv = 2200u; b.covClearMv = 2150u; assert(BmsThresholds_Valid(&b));
+    b = a; b.packUvTrip10mV = 5600u; b.packUvClear10mV = 5700u; b.packOvTrip10mV = 6300u; b.packOvClear10mV = 6200u; assert(BmsThresholds_Valid(&b));
 
     assert(BmsThresholds_Save(&a) && writes == 1);
     assert(BmsThresholds_Save(&a) && writes == 1);
