@@ -203,6 +203,7 @@ static uint32_t               BmsCore_u32PackUvTicks   = 6700u / BMS_CORE_TICK_M
 static BmsCore_PackDebounce_t BmsCore_stPackOv;
 static BmsCore_PackDebounce_t BmsCore_stPackUv;
 static volatile uint32_t      BmsCore_u32PackActiveMask;
+static volatile uint32_t      BmsCore_u32NtcActiveMask;
 static volatile uint32_t      BmsCore_u32PackLatchedMask;
 static volatile uint32_t      BmsCore_u32PackFaultEdges;
 static volatile uint32_t      BmsCore_u32PackFaultClearEdges;
@@ -1334,6 +1335,24 @@ static BMS_CORE_NOINLINE void BmsCore_StepNtc(const BmsAfe_Reading *pstReading, 
     BmsCore_u8NtcShort = u8Short;
     BmsCore_u8NtcOver  = u8Over;
     BmsCore_u8NtcUnder = u8Under;
+
+    {
+        uint32_t u32NextNtc    = (((u8Over & u8Mask) != 0u) ? BMS_CORE_FAULT_NTC_OT : 0u) |
+                                 (((u8Under & u8Mask) != 0u) ? BMS_CORE_FAULT_NTC_UT : 0u);
+        uint32_t u32NtcRisen   = u32NextNtc & ~BmsCore_u32NtcActiveMask;
+        uint32_t u32NtcCleared = BmsCore_u32NtcActiveMask & ~u32NextNtc;
+
+        BmsCore_u32NtcActiveMask   = u32NextNtc;
+        BmsCore_u32PackLatchedMask |= u32NextNtc;
+        if (u32NtcRisen != 0u)
+        {
+            BmsCore_u32PackFaultEdges |= u32NtcRisen;
+        }
+        if (u32NtcCleared != 0u)
+        {
+            BmsCore_u32PackFaultClearEdges |= u32NtcCleared;
+        }
+    }
 }
 
 static void BmsCore_StepPackDebounce(BmsCore_PackDebounce_t *pstState, bool bWantActive, uint32_t u32DelayTicks,
@@ -2431,7 +2450,7 @@ uint8_t BmsCore_WarningMask(void)
 }
 
 /**
- * @brief Consume and clear rising Pack OV/UV fault edges captured for NV fault logging.
+ * @brief Consume and clear rising Pack OV/UV and NTC OT/UT fault edges captured for NV fault logging.
  */
 uint32_t BmsCore_TakePackFaultEdges(void)
 {
@@ -2444,7 +2463,7 @@ uint32_t BmsCore_TakePackFaultEdges(void)
 }
 
 /**
- * @brief Consume and clear falling Pack OV/UV fault edges captured for NV fault logging.
+ * @brief Consume and clear falling Pack OV/UV and NTC OT/UT fault edges captured for NV fault logging.
  */
 uint32_t BmsCore_TakePackFaultClearEdges(void)
 {
@@ -2483,7 +2502,7 @@ bool BmsCore_GetReading(BmsAfe_Reading *pstOut)
 
         __atomic_signal_fence(__ATOMIC_SEQ_CST);
         *pstOut        = BmsCore_stSnapshot;
-        u32PackActive  = BmsCore_u32PackActiveMask;
+        u32PackActive  = BmsCore_u32PackActiveMask | BmsCore_u32NtcActiveMask;
         u32PackLatched = BmsCore_u32PackLatchedMask;
         __atomic_signal_fence(__ATOMIC_SEQ_CST);
 
