@@ -62,6 +62,7 @@ extern void AssertHandler(uint8_t assertCause, uint8_t assertSubcause);
 #include "4_Models/bms/bms_models.h"
 #include "5_Storage/bms_config.h"
 #include "5_Storage/bms_fault_log.h"
+#include "5_Storage/bms_flight_log.h"
 #include "5_Storage/bms_thresholds.h"
 #include "5_Storage/bms_usage.h"
 #include "6_SOC_Indicator/bms_buzzer.h"
@@ -195,6 +196,8 @@ static void App_InitPersistentStorage(BmsThresholds *pstThresholds, BmsThreshold
     BmsModels_RestoreCycles(BmsUsage_SavedCycles());
     /* Initialize persistent fault ring buffer and arm 60 s startup suppression. */
     BmsFaultLog_Init(BmsCore_UptimeSeconds());
+    /* Load flight-history ring buffer (seeds 10 dummy records once if empty and enabled). */
+    BmsFlightLog_Init();
     /* Load stored pack geometry, balancing deltas, and user config fields. */
     (void)BmsConfig_Load();
 }

@@ -1,0 +1,107 @@
+/* Flight log ring buffer: dummy seeding, persistence across reboot, dedup,
+ * ring wrap, CRC corruption handling, and u32 energy (>655.35 Wh for 14S). */
+#include <assert.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "5_Storage/bms_crc.h"
+#include "5_Storage/bms_flight_log.h"
+#include "ti/ble/stack_util/icall/app/icall_ble_api.h"
+#include "ti/common/nv/nvintf.h"
+#include <ti/common/nv/nvocmp.h>
+
+static uint8_t  store[16][32];
+static uint16_t storeLen[16];
+static uint8_t  present[16];
+static unsigned writes;
+
+static uint8_t mockRead(NVINTF_itemID_t id, uint16_t off, uint16_t len, void *out)
+{
+    assert(id.systemID == NVINTF_SYSID_APP && id.itemID == BMS_FLIGHT_LOG_ITEMID);
+    assert(id.subID < 16u && off == 0u);
+    if (!present[id.subID] || storeLen[id.subID] < len) return NVINTF_NOTFOUND;
+    memcpy(out, store[id.subID], len);
+    return SUCCESS;
+}
+
+static uint8_t mockWrite(NVINTF_itemID_t id, uint16_t len, void *in)
+{
+    assert(id.systemID == NVINTF_SYSID_APP && id.itemID == BMS_FLIGHT_LOG_ITEMID);
+    assert(id.subID < 16u && len <= sizeof(store[0]));
+    memcpy(store[id.subID], in, len);
+    storeLen[id.subID] = len;
+    present[id.subID] = 1u;
+    writes++;
+    return SUCCESS;
+}
+
+void NVOCMP_loadApiPtrsMin(NVINTF_nvFuncts_t *p)
+{
+    p->readItem = mockRead;
+    p->writeItem = mockWrite;
+}
+
+int main(void)
+{
+    BmsFlightLog_Record rec;
+    BmsFlightLog_Snapshot snap;
+
+    memset(store, 0, sizeof(store));
+    memset(storeLen, 0, sizeof(storeLen));
+    memset(present, 0, sizeof(present));
+    writes = 0u;
+
+    BmsFlightLog_Init();
+
+#if (BMS_FLIGHT_LOG_DUMMY == 1)
+    assert(BmsFlightLog_Count() == BMS_FLIGHT_LOG_DEPTH);
+    assert(writes == 20u); /* 10 records + 10 header updates, once on empty NVM */
+    assert(BmsFlightLog_Read(0u, &rec) && rec.cycleCount == 312u && rec.epochTime == 1781784000u);
+    assert(BmsFlightLog_Read(9u, &rec) && rec.cycleCount == 303u);
+    assert(rec.crc == BmsCrc16(&rec, offsetof(BmsFlightLog_Record, crc)));
+    /* Reboot does not re-seed or duplicate. */
+    writes = 0u;
+    BmsFlightLog_Init();
+    assert(BmsFlightLog_Count() == BMS_FLIGHT_LOG_DEPTH && writes == 0u);
+    /* Duplicate newest cycle is ignored. */
+    memset(&snap, 0, sizeof(snap));
+    assert(!BmsFlightLog_Capture(312u, 1800000000u, &snap));
+#else
+    assert(BmsFlightLog_Count() == 0u && writes == 0u);
+    assert(!BmsFlightLog_Read(0u, &rec));
+#endif
+
+    /* Real capture > 655.35 Wh (1150.00 Wh = 115000 cWh) fits cleanly without u16 overflow. */
+    snap.energyCwh     = 115000u;
+    snap.flightTimeMin = 41u;
+    snap.avgPowerDw    = 16829u;
+    snap.avgCurrentDa  = 315;
+    snap.peakCurrentDa = 582;
+    snap.lowestCellMv  = 3421u;
+    snap.maxTempDc     = 435;
+    snap.sohPct        = 96u;
+    snap.dodPct        = 81u;
+    snap.numFaults     = 1u;
+    assert(BmsFlightLog_Capture(400u, 1800000123u, &snap));
+    assert(BmsFlightLog_Read(0u, &rec));
+    assert(rec.cycleCount == 400u && rec.energyCwh == 115000u && rec.epochTime == 1800000123u);
+    assert(rec.avgCurrentDa == 315 && rec.peakCurrentDa == 582 && rec.lowestCellMv == 3421u);
+    assert(rec.maxTempDc == 435 && rec.sohPct == 96u && rec.dodPct == 81u && rec.numFaults == 1u);
+
+    /* Wrap: push 11 more records so slot ordering stays newest-first (age 0 = cycle 510). */
+    for (uint16_t i = 0u; i < 11u; i++)
+    {
+        snap.energyCwh = 50000u + (uint32_t)i * 100u;
+        assert(BmsFlightLog_Capture((uint16_t)(500u + i), 1800001000u + i, &snap));
+    }
+    assert(BmsFlightLog_Count() == BMS_FLIGHT_LOG_DEPTH);
+    assert(BmsFlightLog_Read(0u, &rec) && rec.cycleCount == 510u && rec.energyCwh == 51000u);
+    assert(BmsFlightLog_Read(9u, &rec) && rec.cycleCount == 501u);
+    assert(!BmsFlightLog_Read(10u, &rec));
+
+    /* Corrupt newest slot (subID 1 + slot): Read rejects cleanly. */
+    store[1u + 1u][4] ^= 0xFFu;
+    assert(!BmsFlightLog_Read(0u, &rec));
+    return 0;
+}
