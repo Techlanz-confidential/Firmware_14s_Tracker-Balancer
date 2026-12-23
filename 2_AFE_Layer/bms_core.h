@@ -251,6 +251,11 @@ uint8_t BmsCore_WarningMask(void);
 uint32_t BmsCore_TakePackFaultEdges(void);
 
 /**
+ * @brief Consume and clear falling Pack OV/UV fault bits for flash fault logging (0x10/0x20).
+ */
+uint32_t BmsCore_TakePackFaultClearEdges(void);
+
+/**
  * @brief Configure logical per-cell and pack voltage calibration offsets (mV).
  *
  * @param[in] ps16CellOffsetsMv  Logical cell offset array (indexed 0..u8Count-1, mV).

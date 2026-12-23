@@ -207,6 +207,7 @@ static BmsCore_PackDebounce_t BmsCore_stPackUv;
 static volatile uint32_t      BmsCore_u32PackActiveMask;
 static volatile uint32_t      BmsCore_u32PackLatchedMask;
 static volatile uint32_t      BmsCore_u32PackFaultEdges;
+static volatile uint32_t      BmsCore_u32PackFaultClearEdges;
 
 /* Early warning thresholds (from BmsConfig, SWI reads, BLE task writes under IRQ lock). */
 #define BMS_CORE_WARN_CELL_HYST_MV (10)
@@ -1390,6 +1391,7 @@ static BMS_CORE_NOINLINE void BmsCore_StepPackVolt(const BmsAfe_Reading *pstRead
     bool     bWantUv;
     uint32_t u32NextMask;
     uint32_t u32Risen;
+    uint32_t u32Cleared;
 
     if (u32StackMv == 0u)
     {
@@ -1406,13 +1408,18 @@ static BMS_CORE_NOINLINE void BmsCore_StepPackVolt(const BmsAfe_Reading *pstRead
 
     u32NextMask = (BmsCore_stPackOv.bActive ? BMS_CORE_FAULT_PACK_OV : 0u) |
                   (BmsCore_stPackUv.bActive ? BMS_CORE_FAULT_PACK_UV : 0u);
-    u32Risen = u32NextMask & ~BmsCore_u32PackActiveMask;
+    u32Risen   = u32NextMask & ~BmsCore_u32PackActiveMask;
+    u32Cleared = BmsCore_u32PackActiveMask & ~u32NextMask;
 
     BmsCore_u32PackActiveMask   = u32NextMask;
     BmsCore_u32PackLatchedMask |= u32NextMask;
     if (u32Risen != 0u)
     {
         BmsCore_u32PackFaultEdges |= u32Risen;
+    }
+    if (u32Cleared != 0u)
+    {
+        BmsCore_u32PackFaultClearEdges |= u32Cleared;
     }
 }
 
@@ -2464,6 +2471,19 @@ uint32_t BmsCore_TakePackFaultEdges(void)
     uint32_t  u32Edges = BmsCore_u32PackFaultEdges;
 
     BmsCore_u32PackFaultEdges = 0u;
+    HwiP_restore(uKey);
+    return u32Edges;
+}
+
+/**
+ * @brief Consume and clear falling Pack OV/UV fault edges captured for NV fault logging.
+ */
+uint32_t BmsCore_TakePackFaultClearEdges(void)
+{
+    uintptr_t uKey = HwiP_disable();
+    uint32_t  u32Edges = BmsCore_u32PackFaultClearEdges;
+
+    BmsCore_u32PackFaultClearEdges = 0u;
     HwiP_restore(uKey);
     return u32Edges;
 }

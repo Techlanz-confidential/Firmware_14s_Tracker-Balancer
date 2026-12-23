@@ -439,8 +439,9 @@ static volatile bool afe_recovered;     /* the BLE task reopened the I2C driver 
 /* REG2: request written by the BLE task (with interrupts off), taken by the
  * engine. The engine stamps when it first sees a request, for the expiry. */
 static volatile uint8_t afe_reg2Request;
-/* Fault bits that rose, ORed by the engine, taken by the BLE task. */
+/* Fault bits that rose or cleared, ORed by the engine, taken by the BLE task. */
 static volatile uint32_t afe_faultEdges;
+static volatile uint32_t afe_faultClearEdges;
 static volatile bool afe_reg2Stamped; /* afe_reg2Since is valid for this request      */
 static uint32_t afe_reg2Since;        /* tick the request was first seen (5 s expiry) */
 static uint32_t afe_reg2GraceUntil;   /* settle grace deadline after a REG2 switch    */
@@ -2523,7 +2524,8 @@ static void Afe_UpdateFaultMap(const uint8_t pf[8])
         faults |= 1u << 28;
     }
 
-    afe_faultEdges |= (faults & ~afe_work.activeAfeFaults); /* new faults only. SWI: the task cannot interleave */
+    afe_faultEdges |= (faults & ~afe_work.activeAfeFaults);      /* new faults only. SWI: the task cannot interleave */
+    afe_faultClearEdges |= (afe_work.activeAfeFaults & ~faults); /* cleared faults only                              */
     afe_work.activeAfeFaults = faults;                      /* this cycle            */
     afe_work.latchedAfeFaults |= faults;                    /* since boot            */
     afe_work.faultSampleCycle = afe_work.cycles + 1u;       /* the cycle being built */
@@ -3064,6 +3066,22 @@ uint32_t BmsAfe_TakeFaultEdges(void)
     key = HwiP_disable(); /* read and clear against the SWI */
     edges = afe_faultEdges;
     afe_faultEdges = 0u;
+    HwiP_restore(key);
+
+    return edges;
+}
+
+/**
+ * @brief Take and clear the fault edges cleared since the last call.
+ */
+uint32_t BmsAfe_TakeFaultClearEdges(void)
+{
+    uintptr_t key;
+    uint32_t edges;
+
+    key = HwiP_disable(); /* read and clear against the SWI */
+    edges = afe_faultClearEdges;
+    afe_faultClearEdges = 0u;
     HwiP_restore(key);
 
     return edges;
