@@ -2,8 +2,8 @@
  * @file  bms_flight_log.h
  * @brief Flight History — 10-record NVOCMP ring buffer (format V1, BLE task only).
  *
- * Uses NVINTF_SYSID_APP itemID 0x0007 (subID 0 = 8 B header, subID 1..10 = 28 B
- * records). RAM holds only the 8 B header and last cycle count for dedup (no ring
+ * Uses NVINTF_SYSID_APP itemID 0x0007 (subID 0 = 12 B header, subID 1..10 = 32 B
+ * records). RAM holds only the 12 B header and last cycle count for dedup (no ring
  * mirror). When BMS_FLIGHT_LOG_DUMMY == 1 and NVM is empty, 10 synthetic records
  * are seeded once so BLE read-out (0x21 / 0xB7) can be tested before the real
  * flight-summary algorithm calls BmsFlightLog_Capture().
@@ -26,25 +26,26 @@ extern "C"
 #define BMS_FLIGHT_LOG_DEPTH   (10u)   /**< Ring buffer capacity (records).              */
 #define BMS_FLIGHT_LOG_ITEMID  (0x07u) /**< NVINTF_SYSID_APP itemID (unused by fault log). */
 #define BMS_FLIGHT_LOG_MAGIC   (0xF1u)
-#define BMS_FLIGHT_LOG_VERSION (0x01u)
+#define BMS_FLIGHT_LOG_VERSION (0x02u)
 
-/** Per-flight summary record — 28 bytes, naturally aligned, little-endian. */
+/** Per-flight summary record — 32 bytes, naturally aligned, little-endian. */
 typedef struct
 {
-    uint32_t epochTime;     /**< [0..3]   Unix epoch seconds (UTC).                 */
-    uint32_t energyCwh;     /**< [4..7]   Energy output, centi-Wh (Wh * 100).       */
-    uint16_t cycleCount;    /**< [8..9]   Battery cycle count at flight.            */
-    uint16_t flightTimeMin; /**< [10..11] Flight duration, minutes.                 */
-    uint16_t avgPowerDw;    /**< [12..13] Average power, deci-W (W * 10).           */
-    int16_t  avgCurrentDa;  /**< [14..15] Average current, deci-A (A * 10).         */
-    int16_t  peakCurrentDa; /**< [16..17] Peak current, deci-A (A * 10).            */
-    uint16_t lowestCellMv;  /**< [18..19] Lowest cell voltage, mV.                  */
-    int16_t  maxTempDc;     /**< [20..21] Max temperature, deci-degC (degC * 10).   */
-    uint8_t  sohPct;        /**< [22]     State of health, %.                       */
-    uint8_t  dodPct;        /**< [23]     Depth of discharge used, %.               */
-    uint8_t  numFaults;     /**< [24]     Fault count during this flight.           */
-    uint8_t  reserved;      /**< [25]     Reserved (0).                             */
-    uint16_t crc;           /**< [26..27] CRC-16/CCITT-FALSE of bytes [0..25].      */
+    uint32_t seq;           /**< [0..3]   Monotonic flight seq 1.. (never resets).  */
+    uint32_t epochTime;     /**< [4..7]   Unix epoch seconds (UTC).                 */
+    uint32_t energyCwh;     /**< [8..11]  Energy output, centi-Wh (Wh * 100).       */
+    uint16_t cycleCount;    /**< [12..13] MATLAB whole charge cycle count at flight.*/
+    uint16_t flightTimeMin; /**< [14..15] Flight duration, minutes.                 */
+    uint16_t avgPowerDw;    /**< [16..17] Average power, deci-W (W * 10).           */
+    int16_t  avgCurrentDa;  /**< [18..19] Average current, deci-A (A * 10).         */
+    int16_t  peakCurrentDa; /**< [20..21] Peak current, deci-A (A * 10).            */
+    uint16_t lowestCellMv;  /**< [22..23] Lowest cell voltage, mV.                  */
+    int16_t  maxTempDc;     /**< [24..25] Max temperature, deci-degC (degC * 10).   */
+    uint8_t  sohPct;        /**< [26]     State of health, %.                       */
+    uint8_t  dodPct;        /**< [27]     Depth of discharge used, %.               */
+    uint8_t  numFaults;     /**< [28]     Fault count during this flight.           */
+    uint8_t  reserved;      /**< [29]     Reserved (0).                             */
+    uint16_t crc;           /**< [30..31] CRC-16/CCITT-FALSE of bytes [0..29].      */
 } BmsFlightLog_Record;
 
 /** Snapshot produced by the flight-summary algorithm at end of a flight. */
@@ -80,6 +81,9 @@ bool BmsFlightLog_Read(uint8_t u8Age, BmsFlightLog_Record *pstOut);
 
 /** @brief Number of valid stored records (0..BMS_FLIGHT_LOG_DEPTH). */
 uint8_t BmsFlightLog_Count(void);
+
+/** @brief Newest assigned flight sequence (0 if empty). */
+uint32_t BmsFlightLog_LastSeq(void);
 
 #ifdef __cplusplus
 }

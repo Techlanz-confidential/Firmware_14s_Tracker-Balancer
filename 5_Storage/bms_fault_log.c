@@ -2,7 +2,7 @@
  * @file  bms_fault_log.c
  * @brief Fault log state machine over a five-page flash ring (BLE task only).
  *
- * See bms_fault_log.h for the states. RAM: one 80-byte record (the captured snapshot,
+ * See bms_fault_log.h for the states. RAM: two 96-byte records (rise/clear snapshots,
  * also the staging buffer for the one-time copy of old NVOCMP records) and a few
  * counters. Reads come straight from memory-mapped flash.
  */
@@ -33,13 +33,14 @@
 #define FLT_V1_LEGACY_44   (44u)  /* BLE customer items, slot = seq % 44        */
 #define FLT_V1_LEGACY_32   (32u)  /* BLE customer items up to 0.6.1, seq % 32   */
 
-_Static_assert(FLT_REC_BYTES == 80u, "record is 80 bytes (5 x 16 on BLE)");
+_Static_assert(FLT_REC_BYTES == 96u, "record is 96 bytes (6 x 16 on BLE)");
 _Static_assert(offsetof(BmsFaultLog_Record, cellMv) == 16u, "record layout");
 _Static_assert(offsetof(BmsFaultLog_Record, ntcDc) == 48u, "record layout");
 _Static_assert(offsetof(BmsFaultLog_Record, currentCa) == 60u, "record layout");
 _Static_assert(offsetof(BmsFaultLog_Record, safety) == 70u, "record layout");
 _Static_assert(offsetof(BmsFaultLog_Record, format) == 77u, "record layout");
-_Static_assert(offsetof(BmsFaultLog_Record, crc) == 78u, "record layout");
+_Static_assert(offsetof(BmsFaultLog_Record, cycleCount) == 80u, "record layout");
+_Static_assert(offsetof(BmsFaultLog_Record, crc) == 94u, "record layout");
 _Static_assert(sizeof(BmsFaultLog_V1Record) == 48u, "old record is 48 bytes");
 _Static_assert(offsetof(BmsFaultLog_V1Record, version) == 44u, "old record layout");
 _Static_assert(FLT_PER_PAGE * BMS_FLASH_LOG_PAGES == BMS_FAULT_LOG_DEPTH, "ring slots");
@@ -385,7 +386,7 @@ static int16_t BmsFaultLog_CurrentCa(const BmsAfe_Reading *pstReading)
 
 /** @brief IDLE -> capture: snapshot as the fault rose or cleared, in BmsFaultLog_stPend[u8Slot]. */
 static void BmsFaultLog_Capture(uint8_t u8Slot, uint32_t u32Edges, const BmsAfe_Reading *pstReading,
-                                uint32_t u32NowS, uint8_t u8Periph, uint8_t u8Format)
+                                uint32_t u32NowS, uint8_t u8Periph, uint8_t u8Format, uint32_t u32CycleCount)
 {
     BmsFaultLog_Record *pstRec = &BmsFaultLog_stPend[u8Slot];
     uint8_t             u8Ch;
@@ -396,6 +397,7 @@ static void BmsFaultLog_Capture(uint8_t u8Slot, uint32_t u32Edges, const BmsAfe_
     pstRec->newFaults                = u32Edges;
     pstRec->periphFaults             = u8Periph;
     pstRec->currentCa                = BMS_FAULT_LOG_NO_CURRENT;
+    pstRec->cycleCount               = u32CycleCount;
     BmsFaultLog_au32CaptureS[u8Slot] = u32NowS;
 
     if (pstReading != NULL)
@@ -465,7 +467,8 @@ static void BmsFaultLog_Commit(uint8_t u8Slot, uint64_t u64Epoch, uint32_t u32No
 }
 
 static void BmsFaultLog_FeedSlot(uint8_t u8Slot, uint32_t u32Edges, const BmsAfe_Reading *pstReading,
-                                 uint64_t u64Epoch, uint32_t u32NowS, uint8_t u8Periph, uint8_t u8Format)
+                                 uint64_t u64Epoch, uint32_t u32NowS, uint8_t u8Periph, uint8_t u8Format,
+                                 uint32_t u32CycleCount)
 {
     if (BmsFaultLog_au8State[u8Slot] == BMS_FAULT_LOG_IDLE)
     {
@@ -473,7 +476,7 @@ static void BmsFaultLog_FeedSlot(uint8_t u8Slot, uint32_t u32Edges, const BmsAfe
         {
             return;
         }
-        BmsFaultLog_Capture(u8Slot, u32Edges, pstReading, u32NowS, u8Periph, u8Format);
+        BmsFaultLog_Capture(u8Slot, u32Edges, pstReading, u32NowS, u8Periph, u8Format, u32CycleCount);
     }
     else if (u32Edges != 0u)
     {
@@ -540,7 +543,8 @@ void BmsFaultLog_Init(uint32_t u32NowS)
 }
 
 void BmsFaultLog_StepWithClear(uint32_t u32Risen, uint32_t u32Cleared, const BmsAfe_Reading *pstReading,
-                               uint64_t u64Epoch, uint32_t u32NowS, uint8_t u8Periph, bool bMayWrite)
+                               uint64_t u64Epoch, uint32_t u32NowS, uint8_t u8Periph, bool bMayWrite,
+                               uint32_t u32CycleCount)
 {
     bool bWait0;
     bool bWait1;
@@ -569,9 +573,9 @@ void BmsFaultLog_StepWithClear(uint32_t u32Risen, uint32_t u32Cleared, const Bms
     }
 
     BmsFaultLog_FeedSlot(FLT_SLOT_RISE, u32Risen, pstReading, u64Epoch, u32NowS, u8Periph,
-                         BMS_FAULT_LOG_FORMAT_FULL);
+                         BMS_FAULT_LOG_FORMAT_FULL, u32CycleCount);
     BmsFaultLog_FeedSlot(FLT_SLOT_CLEAR, u32Cleared, pstReading, u64Epoch, u32NowS, u8Periph,
-                         BMS_FAULT_LOG_FORMAT_CLEARED);
+                         BMS_FAULT_LOG_FORMAT_CLEARED, u32CycleCount);
 
     if ((bMayWrite == false) || (BmsFaultLog_bHeld == true) || (BmsFaultLog_u8Tokens == 0u) ||
         (BmsFaultLog_u32LastSeq >= (UINT32_MAX - 1u)))
@@ -615,7 +619,7 @@ void BmsFaultLog_StepWithClear(uint32_t u32Risen, uint32_t u32Cleared, const Bms
 void BmsFaultLog_Step(uint32_t u32Risen, const BmsAfe_Reading *pstReading, uint64_t u64Epoch, uint32_t u32NowS,
                       uint8_t u8Periph, bool bMayWrite)
 {
-    BmsFaultLog_StepWithClear(u32Risen, 0u, pstReading, u64Epoch, u32NowS, u8Periph, bMayWrite);
+    BmsFaultLog_StepWithClear(u32Risen, 0u, pstReading, u64Epoch, u32NowS, u8Periph, bMayWrite, 0u);
 }
 
 const BmsFaultLog_Record *BmsFaultLog_Read(uint8_t u8Age)

@@ -55,23 +55,24 @@ int main(void)
     BmsFlightLog_Init();
 
 #if (BMS_FLIGHT_LOG_DUMMY == 1)
-    assert(BmsFlightLog_Count() == BMS_FLIGHT_LOG_DEPTH);
+    assert(BmsFlightLog_Count() == BMS_FLIGHT_LOG_DEPTH && BmsFlightLog_LastSeq() == 10u);
     assert(writes == 20u); /* 10 records + 10 header updates, once on empty NVM */
-    assert(BmsFlightLog_Read(0u, &rec) && rec.cycleCount == 312u && rec.epochTime == 1781784000u);
-    assert(BmsFlightLog_Read(9u, &rec) && rec.cycleCount == 303u);
+    assert(BmsFlightLog_Read(0u, &rec) && rec.seq == 10u && rec.cycleCount == 312u && rec.epochTime == 1781784000u);
+    assert(BmsFlightLog_Read(9u, &rec) && rec.seq == 1u && rec.cycleCount == 303u);
     assert(rec.crc == BmsCrc16(&rec, offsetof(BmsFlightLog_Record, crc)));
-    /* Reboot does not re-seed or duplicate. */
+    /* Reboot does not re-seed, duplicate, or reset lastSeq. */
     writes = 0u;
     BmsFlightLog_Init();
-    assert(BmsFlightLog_Count() == BMS_FLIGHT_LOG_DEPTH && writes == 0u);
+    assert(BmsFlightLog_Count() == BMS_FLIGHT_LOG_DEPTH && BmsFlightLog_LastSeq() == 10u && writes == 0u);
     /* Duplicate newest cycle is ignored. */
     memset(&snap, 0, sizeof(snap));
-    assert(!BmsFlightLog_Capture(312u, 1800000000u, &snap));
+    assert(!BmsFlightLog_Capture(312u, 1800000000u, &snap) && BmsFlightLog_LastSeq() == 10u);
 #else
-    assert(BmsFlightLog_Count() == 0u && writes == 0u);
+    assert(BmsFlightLog_Count() == 0u && BmsFlightLog_LastSeq() == 0u && writes == 0u);
     assert(!BmsFlightLog_Read(0u, &rec));
 #endif
 
+    uint32_t expectedSeq = BmsFlightLog_LastSeq() + 1u;
     /* Real capture > 655.35 Wh (1150.00 Wh = 115000 cWh) fits cleanly without u16 overflow. */
     snap.energyCwh     = 115000u;
     snap.flightTimeMin = 41u;
@@ -84,21 +85,25 @@ int main(void)
     snap.dodPct        = 81u;
     snap.numFaults     = 1u;
     assert(BmsFlightLog_Capture(400u, 1800000123u, &snap));
+    assert(BmsFlightLog_LastSeq() == expectedSeq);
     assert(BmsFlightLog_Read(0u, &rec));
-    assert(rec.cycleCount == 400u && rec.energyCwh == 115000u && rec.epochTime == 1800000123u);
+    assert(rec.seq == expectedSeq && rec.cycleCount == 400u && rec.energyCwh == 115000u && rec.epochTime == 1800000123u);
     assert(rec.avgCurrentDa == 315 && rec.peakCurrentDa == 582 && rec.lowestCellMv == 3421u);
     assert(rec.maxTempDc == 435 && rec.sohPct == 96u && rec.dodPct == 81u && rec.numFaults == 1u);
 
-    /* Wrap: push 11 more records so slot ordering stays newest-first (age 0 = cycle 510). */
+    /* Wrap: push 11 more records so slot ordering stays newest-first and seq never resets. */
     for (uint16_t i = 0u; i < 11u; i++)
     {
         snap.energyCwh = 50000u + (uint32_t)i * 100u;
         assert(BmsFlightLog_Capture((uint16_t)(500u + i), 1800001000u + i, &snap));
     }
-    assert(BmsFlightLog_Count() == BMS_FLIGHT_LOG_DEPTH);
-    assert(BmsFlightLog_Read(0u, &rec) && rec.cycleCount == 510u && rec.energyCwh == 51000u);
-    assert(BmsFlightLog_Read(9u, &rec) && rec.cycleCount == 501u);
+    assert(BmsFlightLog_Count() == BMS_FLIGHT_LOG_DEPTH && BmsFlightLog_LastSeq() == expectedSeq + 11u);
+    assert(BmsFlightLog_Read(0u, &rec) && rec.seq == expectedSeq + 11u && rec.cycleCount == 510u && rec.energyCwh == 51000u);
+    assert(BmsFlightLog_Read(9u, &rec) && rec.seq == expectedSeq + 2u && rec.cycleCount == 501u);
     assert(!BmsFlightLog_Read(10u, &rec));
+    /* Reboot preserves lastSeq after wrap. */
+    BmsFlightLog_Init();
+    assert(BmsFlightLog_LastSeq() == expectedSeq + 11u && BmsFlightLog_Read(0u, &rec) && rec.seq == expectedSeq + 11u);
 
     /* Corrupt newest slot (subID 1 + slot): Read rejects cleanly. */
     store[1u + 1u][4] ^= 0xFFu;

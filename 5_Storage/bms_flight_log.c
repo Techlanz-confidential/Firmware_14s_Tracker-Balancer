@@ -18,6 +18,7 @@
 
 typedef struct
 {
+    uint32_t lastSeq;
     uint8_t  magic;
     uint8_t  version;
     uint16_t head;
@@ -25,10 +26,10 @@ typedef struct
     uint16_t crc;
 } BmsFlightLog_Header;
 
-_Static_assert(sizeof(BmsFlightLog_Record) == 28u, "flight log record must be 28 bytes");
-_Static_assert(offsetof(BmsFlightLog_Record, crc) == 26u, "flight log record CRC offset");
-_Static_assert(sizeof(BmsFlightLog_Header) == 8u, "flight log header must be 8 bytes");
-_Static_assert(offsetof(BmsFlightLog_Header, crc) == 6u, "flight log header CRC offset");
+_Static_assert(sizeof(BmsFlightLog_Record) == 32u, "flight log record must be 32 bytes");
+_Static_assert(offsetof(BmsFlightLog_Record, crc) == 30u, "flight log record CRC offset");
+_Static_assert(sizeof(BmsFlightLog_Header) == 12u, "flight log header must be 12 bytes");
+_Static_assert(offsetof(BmsFlightLog_Header, crc) == 10u, "flight log header CRC offset");
 
 static BmsFlightLog_Header BmsFlightLog_stHdr;
 static uint16_t            BmsFlightLog_u16LastCycle;
@@ -172,6 +173,7 @@ void BmsFlightLog_Init(void)
     }
     else
     {
+        BmsFlightLog_stHdr.lastSeq = 0u;
         BmsFlightLog_stHdr.magic   = BMS_FLIGHT_LOG_MAGIC;
         BmsFlightLog_stHdr.version = BMS_FLIGHT_LOG_VERSION;
         BmsFlightLog_stHdr.head    = 0u;
@@ -187,9 +189,10 @@ bool BmsFlightLog_Capture(uint16_t u16CycleCount, uint32_t u32EpochS, const BmsF
 {
     NVINTF_nvFuncts_t   stNv;
     BmsFlightLog_Record stRec;
+    uint32_t            u32NextSeq;
     uint8_t             u8Slot;
 
-    if (pstSnap == NULL)
+    if ((pstSnap == NULL) || (BmsFlightLog_stHdr.lastSeq >= (UINT32_MAX - 1u)))
     {
         return false;
     }
@@ -202,7 +205,9 @@ bool BmsFlightLog_Capture(uint16_t u16CycleCount, uint32_t u32EpochS, const BmsF
         return false;
     }
 
+    u32NextSeq = BmsFlightLog_stHdr.lastSeq + 1u;
     (void)memset(&stRec, 0, sizeof(stRec));
+    stRec.seq           = u32NextSeq;
     stRec.epochTime     = u32EpochS;
     stRec.energyCwh     = pstSnap->energyCwh;
     stRec.cycleCount    = u16CycleCount;
@@ -224,7 +229,8 @@ bool BmsFlightLog_Capture(uint16_t u16CycleCount, uint32_t u32EpochS, const BmsF
         return false;
     }
 
-    BmsFlightLog_stHdr.head = (uint16_t)((BmsFlightLog_stHdr.head + 1u) % BMS_FLIGHT_LOG_DEPTH);
+    BmsFlightLog_stHdr.lastSeq = u32NextSeq;
+    BmsFlightLog_stHdr.head    = (uint16_t)((BmsFlightLog_stHdr.head + 1u) % BMS_FLIGHT_LOG_DEPTH);
     if (BmsFlightLog_stHdr.count < BMS_FLIGHT_LOG_DEPTH)
     {
         BmsFlightLog_stHdr.count++;
@@ -258,4 +264,9 @@ bool BmsFlightLog_Read(uint8_t u8Age, BmsFlightLog_Record *pstOut)
 uint8_t BmsFlightLog_Count(void)
 {
     return (uint8_t)BmsFlightLog_stHdr.count;
+}
+
+uint32_t BmsFlightLog_LastSeq(void)
+{
+    return BmsFlightLog_stHdr.lastSeq;
 }
