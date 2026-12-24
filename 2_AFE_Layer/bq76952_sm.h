@@ -182,7 +182,7 @@ typedef enum
 #define BMS_AFE_SHUNT_X10_MIN (100u)   /* 10.0 uOhm lower bound for stored shunt */
 #define BMS_AFE_SHUNT_X10_MAX (10000u) /* 1000.0 uOhm upper bound for stored shunt */
 
-/* Six thermistors, in ntcDc order: TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG (schematic
+/* Six thermistors, in ntcDc order: TS1, TS3, CFETOFF, DFETOFF, DCHG, DDSG (schematic
  * ADC_IN1..6). A reading at or below OPEN is an open circuit (pin pulled to REG18),
  * at or above SHORT a short to ground; neither is a temperature (same limits as the
  * dashboard). */
@@ -205,7 +205,7 @@ typedef struct
     uint8_t currentUnit; /* userA scale: 0 unknown, 1..4 = 0.1, 1, 10, 100 mA */
     uint32_t stackMv;                    /**< Stack voltage, mV.                     */
     uint8_t safety[6];                   /**< Safety Alert/Status A, B, C (0x02..07). */
-    int16_t ntcDc[6];                    /* TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG */
+    int16_t ntcDc[6];                    /* TS1, TS3, CFETOFF, DFETOFF, DCHG, DDSG */
     bool ntcMeasured;
     int16_t dieTempDc; /**< Internal temperature, 0.1 degC.        */
     bool storageActive; /* application storage mode, separate from MATLAB state */

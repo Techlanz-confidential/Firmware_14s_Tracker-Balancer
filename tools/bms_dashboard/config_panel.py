@@ -15,7 +15,7 @@ LABELS = (
     "Automatic storage delay (min)", "Landing threshold 1 (0.1 V)", "Landing threshold 2 (0.1 V)",
     "BLE name", "Battery ID", "Password", "Cell {} offset (mV)", "Pack offset (mV)",
     "Shunt (0.1 micro-ohm)", "Calibration meter current (mA)", "Calibration AFE current (mA)",
-    "NTC {} nominal resistance (ohm)", "NTC {} offset (°C)", "NTC enable mask", "Cell resistance (milliohm)",
+    "NTC {} nominal resistance (ohm)", "NTC {} offset (°C)", "Active NTC count (1–6)", "Cell resistance (milliohm)",
     "Active balancing start (mV)", "Active balancing stop (mV)", "Passive balancing stop (mV)",
     "Protection recovery time (ms)", "Charge overtemperature delay (ms)",
     "Cell OV warning (mV)", "Cell UV warning (mV)",
@@ -180,6 +180,8 @@ class ConfigPanel(ttk.Frame):
         previous = self.table.selection()
         self.table.delete(*self.table.get_children())
         for field, name, kind, count in p.CFG_FIELDS:
+            if field >= len(LABELS):  # The firmware can include fields outside this editor.
+                continue
             if field >= 25 and self.status.version < 2:
                 continue
             if field >= 28 and self.status.version < 3:

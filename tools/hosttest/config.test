@@ -337,5 +337,20 @@ int main(void)
         assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM);
         assert(BmsConfig_Live()->flightLogEnabled == 0u && BmsConfig_Live()->buildMode == 1u);
     }
+    /* Exercise BLE field 23 through staging, confirmation, NV reload and mask expansion. */
+    const uint8_t masks[] = {0, 1, 3, 7, 15, 31, 63};
+    uint8_t zero = 0;
+    assert(BmsConfig_NtcMask(0) == 0 && BmsConfig_NtcMask(7) == 63);
+    assert(BmsConfig_Write(23, 0, &zero, 1, t) == BMS_CFG_ERR_RANGE);
+    for (uint8_t n = 1; n <= 6; ++n) {
+        uint8_t before = BmsConfig_Live()->ntcEnabledMask;
+        assert(BmsConfig_Write(23, 0, &n, 1, t) == BMS_CFG_OK);
+        assert(BmsConfig_Live()->ntcEnabledMask == before);
+        assert(BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+        assert(confirm(&t));
+        assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM);
+        assert(BmsConfig_Live()->ntcEnabledMask == n);
+        assert(BmsConfig_NtcMask(BmsConfig_Live()->ntcEnabledMask) == masks[n]);
+    }
     return 0;
 }

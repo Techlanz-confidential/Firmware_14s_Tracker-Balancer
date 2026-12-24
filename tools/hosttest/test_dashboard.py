@@ -204,7 +204,12 @@ def test_commands_and_frames():
                                                           bytes((0x19, 13, 16, 4)) + b"BCDE"]
     assert p.config_write(16, -7, index=3) == [bytes((0x19, 16, 3, 2, 0xF9, 0xFF))]
     assert p.config_submit() == bytes((0x1A, 1, 0, 0)) and p.config_discard() == bytes((0x1A, 0, 0, 0))
-    for bad in (lambda: p.config_write(13, "x" * 21), lambda: p.config_write(16, 1, index=14),
+    from bms_dashboard.config_panel import LABELS
+    assert "count" in LABELS[23] and p.CFG_FIELDS[23][1] == "ntcEnabledMask"
+    for n in range(1, 7):
+        assert p.config_write(23, n) == [bytes((0x19, 0x17, 0, 1, n))]
+    for bad in (lambda: p.config_write(23, 0), lambda: p.config_write(23, 7),
+                lambda: p.config_write(23, 0x3f), lambda: p.config_write(13, "x" * 21), lambda: p.config_write(16, 1, index=14),
                 lambda: p.config_write(99, 1)):
         try:
             bad()
@@ -474,8 +479,8 @@ def test_excel_export():
         assert (newest[0], middle[0], oldest[0]) == (3, 2, 1)
         assert newest[col["Record"]] == "full snapshot" and newest[col["Cell 14 V"]] == 3.001
         assert middle[col["Cell 3 V"]] == 3.303 and middle[col["Cell 4 V"]] is None
-        assert middle[col["TS1 °C"]] == 25.0 and middle[col["TS2 °C"]] == "open" and middle[col["DFETOFF °C"]] == "short"
-        assert middle[col["DCHG °C"]] == -0.5 and middle[col["Current A"]] == -12.34
+        assert middle[col["TS1 °C"]] == 25.0 and middle[col["TS3 °C"]] == "open" and middle[col["DCHG °C"]] == "short"
+        assert middle[col["DDSG °C"]] == -0.5 and middle[col["Current A"]] == -12.34
         assert middle[col["Min NTC °C"]] == -0.5 and middle[col["Max NTC °C"]] == 26.0
         assert middle[col["Spread mV"]] == 2 and middle[col["New faults"]] == "Cell undervoltage"
         assert middle[col["When (local)"]] == datetime.fromtimestamp(1700000000) and middle[col["CRC"]] == "ok"

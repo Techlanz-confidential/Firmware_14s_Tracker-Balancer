@@ -256,9 +256,9 @@ static void respond(void)
         if (!mode("storage")) rx[5] = 0x30;
         if (!mode("storage")) rx[7] = 1;
     } else if (reg == 0x68) {
-        assert(txn->readCount == 18);
+        assert(txn->readCount == 20);
         tempReads++;
-        for (unsigned n = 0; n < 9; n++) {
+        for (unsigned n = 0; n < 10; n++) {
             uint16_t raw = (uint16_t)(2731 + (mode("storage") ? 250 : n * 10));
             rx[2*n] = (uint8_t)raw;
             rx[2*n+1] = (uint8_t)(raw >> 8);
@@ -679,8 +679,9 @@ int main(int argc, char **argv)
                         assert((faults & 3u) == 0);
                         if (mode("stuck")) assert((faults & 0x20u) != 0);
                         if (mode("nack")) assert((faults & 0x10u) != 0);
-                        assert(r->dieTempDc == 0 && r->ntcDc[0] == 40 && r->ntcDc[1] == 50);
-                        assert(r->ntcDc[2] == 60 && r->ntcDc[3] == 10 && r->ntcDc[4] == 20 && r->ntcDc[5] == 80);
+                        /* Distinct data in each register, including the unused TS2 (50). */
+                        assert(r->dieTempDc == 0 && r->ntcDc[0] == 40 && r->ntcDc[1] == 60);
+                        assert(r->ntcDc[2] == 10 && r->ntcDc[3] == 20 && r->ntcDc[4] == 80 && r->ntcDc[5] == 90);
                         assert(r->ntcMeasured == (!mode("sealed") && !mode("persistent")));
                         if (mode("sealed")) assert(configEntries == 0 && !r->configFlags);
                         else if (mode("persistent")) assert(configEntries == 3 && !r->configFlags);
@@ -688,6 +689,9 @@ int main(int argc, char **argv)
                         if (r->configFlags == 3) {
                             uint8_t expOt    = mode("timing") ? 7u : 10u;
                             uint8_t expRecov = mode("timing") ? 5u : 10u;
+                            assert(memory[0x92FD] == 0x07 && memory[0x92FE] == 0 && memory[0x92FF] == 0x0B);
+                            assert(memory[0x92FA] == 0x0B && memory[0x92FB] == 0x0B);
+                            assert(memory[0x9301] == 0x0B && memory[0x9302] == 0x0B);
                             assert(memory[0x9262] == 0x10u); /* HW OTC enabled on TS1 (0x07) */
                             assert(memory[0x929A] == 60u && memory[0x929B] == expOt && memory[0x929C] == 55u);
                             assert(memory[0x92AF] == expRecov); /* global HW recovery time */

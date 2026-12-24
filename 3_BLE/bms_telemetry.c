@@ -1501,14 +1501,6 @@ static const gattServiceCBs_t bmsTlm_cbs = {BmsTlm_ReadAttr, BmsTlm_WriteAttr, N
 /**
  * @brief Apply live storage delay and balancing thresholds to the core engine.
  */
-/**
- * @brief Expand stored active thermistor count (0..6) into 6-bit mask (0x00..0x3F).
- */
-static uint8_t BmsTlm_NtcMask(uint8_t u8Count)
-{
-    return (u8Count >= BMS_CFG_NTCS) ? BMS_AFE_NTC_ALL_MASK : (uint8_t)((1u << u8Count) - 1u);
-}
-
 static void BmsTlm_ApplyStorage(bool bPushAfe)
 {
     const BmsConfig *pstCfg = BmsConfig_Live();
@@ -1523,7 +1515,7 @@ static void BmsTlm_ApplyStorage(bool bPushAfe)
     BmsCore_SetTempDelay(pstCfg->otDelayMs); /* same delay for the NTC OT/UT cut-off */
     BmsCore_SetRecoveryDelay(pstCfg->protRecoveryMs); /* exact COV/CUV software recovery delay */
     BmsCore_SetVoltageOffsets(pstCfg->cellOffsetMv, BMS_CFG_CELLS, pstCfg->packOffsetMv);
-    BmsCore_SetNtcConfig(pstCfg->ntcOffsetC, BMS_CFG_NTCS, BmsTlm_NtcMask(pstCfg->ntcEnabledMask));
+    BmsCore_SetNtcConfig(pstCfg->ntcOffsetC, BMS_CFG_NTCS, BmsConfig_NtcMask(pstCfg->ntcEnabledMask));
     BmsCore_SetWarnLimits(pstCfg->covWarnMv, pstCfg->cuvWarnMv, pstCfg->otWarnDc, pstCfg->utWarnDc,
                           pstCfg->povWarn10mV, pstCfg->puvWarn10mV, pstCfg->warnDetectMs,
                           pstCfg->warnRecoveryMs);
@@ -1929,7 +1921,7 @@ static bool BmsTlm_BuildNextStreamFrame(uint32_t u32NowMs)
 
             BmsCore_GetChargeStatus(&stCharge);
             bmsTlm_dataValue[10] = stCharge.cutReasons; /* BMS_CORE_CUT_*: why DIO23 is Low */
-            bmsTlm_dataValue[11] = stCharge.openMask;   /* bit n = NTC n (TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG) */
+            bmsTlm_dataValue[11] = stCharge.openMask;   /* bit n = NTC n (TS1, TS3, CFETOFF, DFETOFF, DCHG, DDSG) */
             bmsTlm_dataValue[12] = stCharge.shortMask;
             bmsTlm_dataValue[13] = stCharge.overMask;
             bmsTlm_dataValue[14] = stCharge.underMask;
@@ -1980,12 +1972,13 @@ static bool BmsTlm_BuildNextStreamFrame(uint32_t u32NowMs)
         bmsTlm_ntcDue      = false;
         bmsTlm_faultMapDue = true;
         BmsTlm_BeginFrame(BMS_TLM_FRAME_NTC);
-        for (u8Pin = 0u; u8Pin < 6u; u8Pin++)
+        _Static_assert(BMS_CFG_NTCS == BMS_AFE_NTC_COUNT && BMS_CFG_NTCS == 6u, "0xAA NTC layout");
+        for (u8Pin = 0u; u8Pin < BMS_CFG_NTCS; u8Pin++)
         {
             BmsTlm_Put16(&bmsTlm_dataValue[2u + (2u * u8Pin)], (uint16_t)BmsTlm_stReading.ntcDc[u8Pin]);
         }
         bmsTlm_dataValue[14] = BmsTlm_stReading.ntcMeasured
-                                   ? BmsTlm_NtcMask(BmsConfig_Live()->ntcEnabledMask)
+                                   ? BmsConfig_NtcMask(BmsConfig_Live()->ntcEnabledMask)
                                    : 0u;
         bmsTlm_dataValue[15] = bmsTlm_faults | BmsAfe_FaultBits();
         BmsTlm_Put32(&bmsTlm_dataValue[16], BmsTlm_stReading.cycles);

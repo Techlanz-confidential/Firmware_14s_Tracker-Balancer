@@ -121,6 +121,40 @@ def test_gui_pages_enabled():
         view.pump()
         view.pump()
 
+        # Live v6 configuration includes two new fields past the warning settings.
+        # Exercise the real Tk table, entry validation, BLE staging and submit button.
+        cfg = view.configuration
+        status = p.ConfigStatus(0, 0, 1, 0, 1, 0, 172, 11, False, False, 6)
+        record = p.config_record(bytes(172))
+        record["ntcEnabledMask"] = 6
+        cfg.status, cfg.record = status, record
+        cfg.populate()
+        assert cfg.table.exists("37.0") and "count" in cfg.table.item("23.0", "text")
+        assert not cfg.table.exists("38.0") and not cfg.table.exists("39.0")
+        assert cfg.table.item("22.1", "text") == "NTC 2 offset (°C)"
+        from dataclasses import replace
+        cfg.table.selection_set("23.0")
+        cfg.select()
+        calls = []
+        def capture(start, callback):
+            calls.append(start())
+        cfg._request = capture
+        link.stage_field = lambda field, value, index: p.config_write(field, value, index)[0]
+        for invalid in ("0", "7", "63", "0x3f"):
+            cfg.value.set(invalid)
+            cfg.stage.invoke()
+            assert not calls and "1 to 6" in cfg.note.get()
+        cfg.value.set("2")
+        cfg.stage.invoke()
+        assert calls == [bytes((0x19, 0x17, 0, 1, 2))]
+        cfg.status = replace(status, state=1)
+        cfg.staged_view = True
+        cfg.controls()
+        cfg.submit.invoke()
+        assert link.sent[-1] == bytes((0x1A, 1, 0, 0))
+        del cfg._request
+        del link.stage_field
+
         # SW1 button sends 0x1E 0x01 0 0
         view.sw1_bar.button.invoke()
         view.pump()

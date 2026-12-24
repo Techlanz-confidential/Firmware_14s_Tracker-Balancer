@@ -118,8 +118,8 @@ int main(void)
     BmsAdv_Encode(p, &r, 0, 30000u);
     assert(p[0] == 5 && p[1] == (3 | 0x80) && p[2] == 57 && p[3] == (1001 & 255) && p[4] == (1001 >> 8));
     assert(p[18] == 0xB8 && p[19] == 0x0B); /* 30000 mAh -> 3000 = 0x0BB8 */
-    assert((int8_t)p[7] == -40 && (int8_t)p[8] == 26);           /* all six NTCs, TS2 included, rounded */
-    r.ntcDc[1] = BMS_AFE_NTC_OPEN_DC; r.ntcDc[3] = BMS_AFE_NTC_SHORT_DC; /* open TS2, shorted CFETOFF */
+    assert((int8_t)p[7] == -40 && (int8_t)p[8] == 26);           /* all six NTCs, TS3 included, rounded */
+    r.ntcDc[1] = BMS_AFE_NTC_OPEN_DC; r.ntcDc[3] = BMS_AFE_NTC_SHORT_DC; /* open TS3, shorted DFETOFF */
     BmsAdv_Encode(p, &r, 0, 30000u);
     assert((int8_t)p[7] == -6 && (int8_t)p[8] == 26);            /* open and shorted pins are not temperatures */
     r.ntcDc[3] = 800; BmsAdv_Encode(p, &r, 0, 30000u);

@@ -133,7 +133,7 @@ def decode(frame, state):
         return state["afe_fault_map"]
     if kind == 0xAA:
         samples = struct.unpack_from("<6h", frame, 2)
-        pins = ("TS1", "TS2", "TS3", "CFETOFF", "DFETOFF", "DCHG")
+        pins = ("TS1", "TS3", "CFETOFF", "DFETOFF", "DCHG", "DDSG")
         state.update(ntc_mask=frame[14], ntc_cycle=int.from_bytes(frame[16:], "little"),
                      ntc_raw={f"{pin}_deci_c": value for pin, value in zip(pins, samples)})
         labels = []
@@ -151,7 +151,8 @@ def decode(frame, state):
         def faults(mask):
             return ", ".join(name for bit, name in enumerate(names) if mask & (1 << bit)) or "none"
         state["peripheral_faults"] = f"Active: {faults(frame[15])} | since boot: {faults(frame[15] >> 4)}"
-        state["thermistors"] = " · ".join(labels)
+        state["thermistors"] = (" · ".join(labels) if frame[14] & 0x3F else
+                                "No measured NTCs. Check AFE verification and active sensor count.")
         return state["thermistors"] + " | " + state["peripheral_faults"]
     if kind == 0xA9:
         soc, battery, ready, cycle = struct.unpack_from("<BxBBI", frame, 2)

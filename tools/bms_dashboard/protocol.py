@@ -484,7 +484,7 @@ class LogRecord:
     # Full snapshot records (firmware 0.6.32+); empty / None in 48-byte records.
     full: bool = False
     cells_mv: tuple = ()        # VC1..VC16 mV, None where the channel is not a cell
-    ntc_dc: tuple = ()          # TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG, 0.1 degC (empty: not measured)
+    ntc_dc: tuple = ()          # TS1, TS3, CFETOFF, DFETOFF, DCHG, DDSG, 0.1 degC (empty: not measured)
     current_ca: Optional[int] = None  # pack current, 10 mA (+ charging)
     cycle_count: int = 0              # MATLAB whole charge cycle count (96-byte records)
 
@@ -515,7 +515,7 @@ FULL_FMT_80 = "<IIII16H6hhHHHh3sBBBBBH"
 FULL_FMT = "<IIII16H6hhHHHh3sBBBBB2xI10xH"
 assert struct.calcsize(FULL_FMT_80) == 80
 assert struct.calcsize(FULL_FMT) == 96
-NTC_NAMES = ("TS1", "TS2", "TS3", "CFETOFF", "DFETOFF", "DCHG")
+NTC_NAMES = ("TS1", "TS3", "CFETOFF", "DFETOFF", "DCHG", "DDSG")
 NTC_OPEN_DC, NTC_SHORT_DC = -450, 1400  # bq76952_sm.h: at or past these a thermistor is open / shorted
 NO_CELL, NO_CURRENT = 0xFFFF, -32768
 
@@ -703,6 +703,8 @@ def config_write(field: int, value, index: int = 0) -> list[bytes]:
     entry = next((f for f in CFG_FIELDS if f[0] == field), None)
     if entry is None:
         raise ValueError("unknown configuration field")
+    if field == 23 and not 1 <= value <= len(NTC_NAMES):
+        raise ValueError("Enter the number of active NTCs from 1 to 6.")
     _, _, fmt, count = entry
     if fmt == "s":
         data = value.encode("ascii")

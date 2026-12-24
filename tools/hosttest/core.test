@@ -204,7 +204,7 @@ int main(void)
         BmsCore_GetChargeStatus(&cs);
         assert(!cs.cutReasons && !cs.openMask && !cs.shortMask && !cs.overMask && !cs.underMask);
 
-        /* OT on DFETOFF (index 4): cut only after 10 s, held until <= 55.0 C for 10 s. */
+        /* OT on DCHG (index 4): cut only after 10 s, held until <= 55.0 C for 10 s. */
         reading.ntcDc[4] = 600; cycle(); assert(mosHigh);
         nowUs += 9900000; cycle(); assert(mosHigh);
         nowUs += 200000; cycle(); assert(!mosHigh);
@@ -222,7 +222,7 @@ int main(void)
         reading.ntcDc[2] = 650; cycle(); nowUs += 5000000; cycle();
         reading.ntcDc[2] = 300; cycle(); nowUs += 20000000; cycle(); assert(mosHigh);
 
-        /* UT (charging below 0.0 C) on TS2 (index 1), the pin enabled in this build. */
+        /* UT (charging below 0.0 C) on TS3 (index 1), the pin enabled in this build. */
         reading.ntcDc[1] = 0; cycle(); nowUs += 10100000; cycle(); assert(!mosHigh);
         BmsCore_GetChargeStatus(&cs);
         assert(cs.underMask == 0x02 && cs.cutReasons == BMS_CORE_CUT_UNDER_T);
@@ -817,7 +817,7 @@ int main(void)
         reading.ntcDc[3] = 250;
         reading.ntcDc[4] = 250;
         reading.ntcDc[5] = -300;
-        BmsCore_SetNtcConfig(ntcOff, 6u, 0x2Fu); /* bit 4 (DFETOFF) disabled */
+        BmsCore_SetNtcConfig(ntcOff, 6u, 0x2Fu); /* bit 4 (DCHG) disabled */
         cycle();
         cycle();
         cycle();
@@ -829,10 +829,10 @@ int main(void)
         {
             BmsCore_ChargeStatus cs;
             BmsCore_GetChargeStatus(&cs);
-            /* Bit 2 (TS3) is enabled and open -> openMask has bit 2; bit 4 (DFETOFF) is disabled -> no fault. */
+            /* Bit 2 (CFETOFF) is enabled and open -> openMask has bit 2; bit 4 (DCHG) is disabled -> no fault. */
             assert((cs.openMask & 0x10u) == 0u && (cs.openMask & 0x04u) != 0u && cs.overMask == 0u);
         }
-        /* Disable TS3 cleanly even when raw reading is hot/open/short -> zero faults reported for TS3. */
+        /* Disable CFETOFF cleanly even when raw reading is hot/open/short -> zero faults reported for TS3. */
         reading.ntcDc[2] = 800;
         BmsCore_SetNtcConfig(NULL, 0u, (uint8_t)(BMS_AFE_NTC_ALL_MASK & ~(1u << 2)));
         nowUs += 20000000; cycle();

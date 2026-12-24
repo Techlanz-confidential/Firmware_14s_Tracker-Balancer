@@ -109,7 +109,26 @@ def main():
         panel.receive(struct.pack("<4BQ8x", 0xA6, 0, 0x14, 0, 0x100000001))
         assert "2106" in panel.board.get("Board clock")
         panel.receive(struct.pack("<BB6hBBI", 0xAA, 0, -450, 0, 247, 0, 0, 0, 5, 0, 150))
-        assert "TS3 24.7" in panel.temperature.get("Thermistors")
+        assert "CFETOFF 24.7" in panel.temperature.get("Thermistors")
+        unavailable = struct.pack("<BB6hBBI", 0xAA, 0, *([250] * 6), 0, 0, 150)
+        # A completed A1/A2/A3 set carries the actual configuration flags and error.
+        for flags, error in ((1, 8), (0, 9), (3, 0)):
+            panel.receive(a)
+            panel.receive(b)
+            status = bytearray([0xA3, 255]) + bytearray(18)
+            status[5:8] = bytes((4, error, flags))
+            panel.receive(bytes(status))
+            panel.receive(unavailable)
+            assert "No measured NTCs" in panel.temperature.get("Thermistors")
+        for count in range(7):
+            panel.receive(struct.pack("<BB6hBBI", 0xAA, 0, 201, 202, 203, 204, 205, 206, (1 << count) - 1, 0, 151))
+            text = panel.temperature.get("Thermistors")
+            if count == 0:
+                assert "No measured NTCs" in text
+                continue
+            for i, pin in enumerate(("TS1", "TS3", "CFETOFF", "DFETOFF", "DCHG", "DDSG")):
+                assert f"{pin} " + (f"20.{i+1} °C" if i < count else "disabled") in text
+            assert "TS2" not in text
         assert str(panel.read_clock_button.cget("state")) == "disabled"
 
         class Link:

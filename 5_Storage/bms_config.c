@@ -61,6 +61,7 @@
 _Static_assert(sizeof(BmsConfig) == 172u, "config record is 172 bytes on the wire");
 _Static_assert(offsetof(BmsConfig, cellOffsetMv) == 36u, "config layout");
 _Static_assert(offsetof(BmsConfig, ntcOffsetC) == 82u, "config layout");
+_Static_assert(BMS_CFG_F_NTC_MASK == 23u && offsetof(BmsConfig, ntcEnabledMask) == 88u, "BLE NTC count");
 _Static_assert(offsetof(BmsConfig, chemistry) == 90u, "config layout");
 _Static_assert(offsetof(BmsConfig, password) == 136u, "config layout");
 _Static_assert(offsetof(BmsConfig, covWarnMv) == 154u, "config layout");
@@ -183,7 +184,7 @@ static const Cfg_FieldInfo cfg_fields[BMS_CFG_FIELD_COUNT] = {
     F(currentCalAfeMa, CFG_I32, 1u, CFG_SHUNT_FLAGS, 1, INT32_MAX),
     F(ntcNominalR, CFG_U16, BMS_CFG_NTCS, 0u, CFG_NTC_R25_MIN, CFG_NTC_R25_MAX),
     F(ntcOffsetC, CFG_I8, BMS_CFG_NTCS, 0u, -CFG_NTC_OFFSET_C, CFG_NTC_OFFSET_C),
-    F(ntcEnabledMask, CFG_U8, 1u, 0u, 0, BMS_CFG_NTCS), /* 0..6 active TS channels (TS1..DCHG) */
+    F(ntcEnabledMask, CFG_U8, 1u, 0u, 0, BMS_CFG_NTCS), /* Stored count, including legacy zero. */
     F(cellIrMilliOhm, CFG_U16, 1u, 0u, 0, 0xFFFF),
     F(activeStartMv, CFG_U8, 1u, 0u, 1, 255),
     F(activeStopMv, CFG_U8, 1u, 0u, 1, 255),
@@ -428,7 +429,7 @@ void BmsConfig_Defaults(BmsConfig *out)
         out->ntcNominalR[i] = 10000u;
     }
 
-    out->ntcEnabledMask = BMS_CFG_NTCS; /* all six active (TS1..DCHG = 6, expands to 0x3F in 0xAA) */
+    out->ntcEnabledMask = BMS_CFG_NTCS; /* TS1 through DDSG, 0x3F in 0xAA. */
     out->flightLogEnabled = 0u;         /* v6: flight logs off by default (0 = off, 1 = on) */
     out->buildMode = (uint8_t)BMS_BUILD_VARIANT; /* v6: 1 = voltage build, 2 = current build */
 }
@@ -650,8 +651,8 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
 
     if (slot->values.ntcEnabledMask > BMS_CFG_NTCS)
     {
-        /* The BLE count enables TS1 through TSN. Cover the highest legacy
-         * channel so a sparse mask (e.g. TS1+TS3+TS5) cannot drop TS5. */
+        /* The BLE count enables the first N sensors. Cover the highest legacy
+         * channel so a sparse mask (e.g. bits 0, 2 and 4) retains channel 5. */
         uint8_t m     = (uint8_t)(slot->values.ntcEnabledMask & ((1u << BMS_CFG_NTCS) - 1u));
         uint8_t count = 0u;
         while (m != 0u)
@@ -1007,7 +1008,9 @@ BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *da
         return (index >= f->count) ? BMS_CFG_ERR_ID : BMS_CFG_ERR_LENGTH;
     }
 
-    if (Cfg_InRange(f, Cfg_UnpackRaw(data, size)) == false) /* the field's own range; cross-field rules at submit */
+    /* Keep existing zero-count records readable, but require 1..6 on new BLE writes. */
+    if (((field == BMS_CFG_F_NTC_MASK) && (data[0] == 0u)) ||
+        (Cfg_InRange(f, Cfg_UnpackRaw(data, size)) == false))
     {
         return BMS_CFG_ERR_RANGE;
     }

@@ -53,10 +53,10 @@ try:
     assert "since boot: AFE retry, BLE notify error" in monitor.rows["Peripheral faults"].get()
     monitor.receive(None, struct.pack("<4BQ8x", 0xA6, 0, 0x13, 0, 0x100000001))
     assert "2106" in monitor.rows["Board UTC"].get()
-    assert "TS2 disabled" in monitor.rows["Thermistors"].get()
-    assert "TS3 24.7" in monitor.rows["Thermistors"].get()
+    assert "TS3 disabled" in monitor.rows["Thermistors"].get()
+    assert "CFETOFF 24.7" in monitor.rows["Thermistors"].get()
     assert "TS1 open" in monitor.rows["Thermistors"].get()
-    assert "CFETOFF short" in monitor.rows["Thermistors"].get()
+    assert "DFETOFF short" in monitor.rows["Thermistors"].get()
     model = struct.pack("<BBBxBBI6xI", 0xA9, 2, 60, 0, 1, 120, 0)
     monitor.receive(None, model)
     assert monitor.rows["SOC"].get() == "60%"

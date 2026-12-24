@@ -101,7 +101,7 @@ typedef struct
     uint32_t newFaults;     /**<  8 Fault bits that rose (merged batches ORed).            */
     uint32_t activeFaults;  /**< 12 AFE fault map at capture.                              */
     uint16_t cellMv[BMS_AFE_CHANNELS]; /**< 16 VC1..VC16 mV, BMS_FAULT_LOG_NO_CELL if no cell. */
-    int16_t  ntcDc[6];      /**< 48 TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG, 0.1 degC.       */
+    int16_t  ntcDc[6];      /**< 48 TS1, TS3, CFETOFF, DFETOFF, DCHG, DDSG, 0.1 degC.       */
     int16_t  currentCa;     /**< 60 Pack current, 10 mA (+ charging), NO_CURRENT unknown.  */
     uint16_t stack10mV;     /**< 62 Stack voltage, 10 mV.                                  */
     uint16_t batteryStatus; /**< 64 BQ76952 Battery Status.                                */

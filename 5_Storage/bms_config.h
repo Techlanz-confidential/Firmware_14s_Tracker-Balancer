@@ -63,6 +63,13 @@ extern "C"
 #define BMS_CFG_EDIT_IDLE_MS   (60000u)
 #define BMS_CFG_WRITE_MAX      (16u) /* data bytes in one field write */
 
+/* Field 23 stores the number of fitted sensors in connector order. Only telemetry
+ * and the protection engine use a bit mask. A legacy count of zero stays off. */
+static inline uint8_t BmsConfig_NtcMask(uint8_t count)
+{
+    return (uint8_t)((1u << ((count > BMS_CFG_NTCS) ? BMS_CFG_NTCS : count)) - 1u);
+}
+
 /** The record, little endian, natural alignment, no padding (asserted). */
 typedef struct
 {
@@ -94,7 +101,7 @@ typedef struct
     uint16_t cellIrMilliOhm;
     /* One signed temperature trim in whole degrees Celsius per NTC input. */
     int8_t ntcOffsetC[BMS_CFG_NTCS];
-    uint8_t ntcEnabledMask; /**< Bit n: NTC n fitted.               */
+    uint8_t ntcEnabledMask; /**< Field 23 stores a count, despite the legacy name. */
     /* Configured number of series cells. */
     uint8_t cellCount;
     /* Fixed-width, NUL-terminated pack chemistry label. */

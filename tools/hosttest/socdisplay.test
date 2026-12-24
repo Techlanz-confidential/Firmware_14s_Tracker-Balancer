@@ -42,7 +42,7 @@ uint32_t BmsCore_UptimeMs(void) { return serviceMs; }
 uint32_t BmsCore_ButtonPresses(uint32_t *ms) { if (ms) *ms = pressMs; return presses; }
 static uint8_t warnMask;
 static bool activeFault;
-static uint8_t ntcMask = 0x3Du; /* initially TS1 + TS3..6 enabled, TS2 (bit 1) off */
+static uint8_t ntcMask = 0x3Du; /* sparse test mask with TS3 (bit 1) off */
 static bool lowPowerMode;
 uint8_t BmsCore_WarningMask(void) { return warnMask; }
 bool BmsCore_HasActiveFault(void) { return activeFault; }
@@ -270,7 +270,7 @@ int main(void)
         rail = BMS_AFE_REG2_LIVE_OFF;
     }
 
-    /* Dynamic NTC mask: enabling all 6 sensors includes TS2 when configured (90 C now dominates). */
+    /* Dynamic NTC mask: enabling all 6 sensors includes TS3 when configured (90 C now dominates). */
     ntcMask = 0x3Fu;
     pressMs = (t += 200u);
     presses++;

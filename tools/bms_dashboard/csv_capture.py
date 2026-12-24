@@ -23,7 +23,7 @@ LIVE_FIELDS = (
     "otp_check otp_write otp_flags uptime_ms cycles partial_cycles dio23 notify_failures usage_status "
     "drops disconnect_reason reset_register epoch thermistors peripheral_faults ntc_mask ntc_cycle"
 ).split()
-NTC_PINS = ("TS1", "TS2", "TS3", "CFETOFF", "DFETOFF", "DCHG")
+NTC_PINS = p.NTC_NAMES
 BODY_TYPES = (p.Status, p.Peripheral, p.FaultMap, p.AdvertisingStats)
 
 

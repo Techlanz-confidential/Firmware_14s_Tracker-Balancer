@@ -63,7 +63,8 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_CMD_CHECKSUM       (0x60u) /* 0x60 checksum (read alone, after the data) */
 #define AFE_CMD_LENGTH         (0x61u) /* 0x61 length (read alone, before the data) */
 #define AFE_CMD_ALARM_STATUS   (0x62u) /* 2 bytes, latched; write 1s to clear */
-#define AFE_CMD_INT_TEMP       (0x68u) /* 18 bytes: Int, CFETOFF, DFETOFF, ALERT, TS1..3, HDQ, DCHG */
+#define AFE_CMD_INT_TEMP       (0x68u) /* First direct temperature register (0.1 K) */
+#define AFE_TEMP_BYTES         (20u)   /* 0x68 through DDSG at 0x7A..0x7B */
 
 #define AFE_SUB_DEVICE_NUMBER (0x0001u) /* 2 data bytes */
 #define AFE_SUB_CONFIG_ENTER  (0x0090u) /* SET_CFGUPDATE: protections paused */
@@ -306,11 +307,12 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_BAL_MAX_CELLS, 1u, AFE_FIXED, 6u},                    /* max 6 non-adjacent simultaneous cells    */
     {0x92FCu, 1u, AFE_FIXED, 0x82u},                              /* ALERT open drain, active low */
     {0x92FDu, 1u, AFE_FIXED, 0x07u},                              /* TS1 */
-    {0x92FEu, 1u, AFE_FIXED, 0x0Bu},                              /* TS2 thermistor, as TS3 (measured, no AFE protection) */
+    {0x92FEu, 1u, AFE_FIXED, 0x00u},                              /* TS2 unused on the 12S PCB */
     {0x92FFu, 1u, AFE_FIXED, 0x0Bu},                              /* TS3 */
     {0x92FAu, 1u, AFE_FIXED, 0x0Bu},                              /* CFETOFF */
     {0x92FBu, 1u, AFE_FIXED, 0x0Bu},                              /* DFETOFF */
     {0x9301u, 1u, AFE_FIXED, 0x0Bu},                              /* DCHG */
+    {0x9302u, 1u, AFE_FIXED, 0x0Bu},                              /* DDSG thermistor, reported to host */
 };
 
 #define AFE_WRITE_COUNT (sizeof(afe_writes) / sizeof(afe_writes[0])) /* entries in afe_writes */
@@ -1697,9 +1699,9 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
 
             return true;
         case 5u:
-            if (afe_slowCycle == true) /* Int temp .. TS3 .. DCHG (0x68..0x79): 9 x 2 = 18 bytes */
+            if (afe_slowCycle == true) /* Int temperature through DDSG */
             {
-                Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_INT_TEMP, 18u);
+                Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_INT_TEMP, AFE_TEMP_BYTES);
 
                 return true;
             }
@@ -2545,14 +2547,16 @@ static void Afe_Absorb(void)
                 case 4u: /* 6 bytes of Safety Alert/Status A..C, copied as read */
                     (void)memcpy(afe_work.safety, afe_rx, sizeof(afe_work.safety));
                     break;
-                case 5u: /* 18 bytes of temperatures in 0.1 K */
+                case 5u: /* temperatures in 0.1 K */
                 {
-                    /* Direct registers 0x68..0x79, two bytes per pin. */
-                    static const uint8_t offsets[] = {8u, 10u, 12u, 2u, 4u, 16u};
+                    /* 12S connector order, also used for trims, protection masks and BLE 0xAA.
+                     * TS1 0x70, TS3 0x74, CFETOFF 0x6A, DFETOFF 0x6C, DCHG 0x78, DDSG 0x7A. */
+                    static const uint8_t offsets[] = {8u, 12u, 2u, 4u, 16u, 18u};
+                    _Static_assert(AFE_TEMP_BYTES <= sizeof(afe_rx) && AFE_TEMP_BYTES >= 20u, "NTC read size");
                     _Static_assert(sizeof(offsets) == sizeof(afe_work.ntcDc) / sizeof(int16_t), "NTC map");
                     afe_work.dieTempDc = (int16_t)((int32_t)Afe_U16(afe_rx) - 2731); /* 0.1 K -> 0.1 degC */
 
-                    for (channel = 0u; channel < sizeof(offsets); channel++) /* 6 pins; max offset 16 + 1 < 18 */
+                    for (channel = 0u; channel < sizeof(offsets); channel++)
                     {
                         uint16_t raw = Afe_U16(&afe_rx[offsets[channel]]);
                         afe_work.ntcDc[channel] = raw > INT16_MAX ? INT16_MAX : (int16_t)((int32_t)raw - 2731);

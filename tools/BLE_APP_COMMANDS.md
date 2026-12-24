@@ -212,10 +212,29 @@ Once notifications on `0xFFF4` are enabled, the BMS streams frames at `~3` frame
 | Offset | Type | Field | Parsing & Display |
 |---|---|---|---|
 | `0..1` | `uint8[2]` | Header | `0xAA`, `setSeq` |
-| `2..13` | `6 × int16` | `ntcDc[0..5]` | **All 6 thermistor channels** (`0`=TS1, `1`=TS2, `2`=TS3, `3`=CFETOFF, `4`=DFETOFF, `5`=DCHG) in `0.1 °C` (`°C = raw / 10.0`).<br>- `raw <= -450` (`-45.0 °C`): sensor **Open / not fitted**<br>- `raw >= 1400` (`+140.0 °C`): sensor **Shorted** |
+| `2..13` | `6 × int16` | `ntcDc[0..5]` | **All 6 thermistor channels** (`0`=TS1, `1`=TS3, `2`=CFETOFF, `3`=DFETOFF, `4`=DCHG, `5`=DDSG) in `0.1 °C` (`°C = raw / 10.0`).<br>- `raw <= -450` (`-45.0 °C`): sensor **Open / not fitted**<br>- `raw >= 1400` (`+140.0 °C`): sensor **Shorted** |
 | `14` | `uint8` | `ntcMeasuredMask` | Bit `n` (`0..5`) = channel measured (`0x3F` when all 6 active; `0` = not measured yet). |
 | `15` | `uint8` | `periphFaults` | Bits `3..0` = active, Bits `7..4` = latched since boot:<br>- Bit `0`/`4`: AFE retry<br>- Bit `1`/`5`: I2C driver recovery<br>- Bit `2`/`6`: BLE notify error<br>- Bit `3`/`7`: Usage NVM storage error |
 | `16..19` | `uint32` | `cycle` | AFE cycle of this snapshot. |
+
+#### 12S VTG thermistor count
+
+The dashboard uses **Configuration → Read live → Active NTC count (1–6)**. Set the count to the number of sensors installed in order, select **Stage field**, then **Submit changes** in Standby. Stay connected and hold SW1 for 3 seconds during the 12-second confirmation window. Check the result and read the live count again. The value at byte 88 of the joined 0xAE record is a count despite its legacy name.
+
+| Count | Last sensor included | Direct register | 0xAA data bytes | 0xAA byte 14 after AFE verification |
+|---:|---|---|---|---|
+| 1 | TS1 | 0x70 | 2–3 | 0x01 |
+| 2 | TS3 | 0x74 | 4–5 | 0x03 |
+| 3 | CFETOFF | 0x6A | 6–7 | 0x07 |
+| 4 | DFETOFF | 0x6C | 8–9 | 0x0F |
+| 5 | DCHG | 0x78 | 10–11 | 0x1F |
+| 6 | DDSG | 0x7A | 12–13 | 0x3F |
+
+For a BLE client, write `19 17 00 01 06` to 0xFFF3 for six sensors. Only the final byte changes for counts 1–6. Wait for a successful 0xA6 acknowledgement, submit `1A 01 00 00`, and complete SW1 confirmation. Read back with `18 00 00 00`. Never send 0x3F as a count. The 0xAA notification on 0xFFF4 uses the mask in the last column.
+
+If the mask stays zero, check **Faults and recovery → Board configuration → Settings on the AFE**. Byte 7 of 0xA3 contains the applied and verified bits. With verified setup, a nonzero count and a completed slow temperature sample, the mask should match the table. A sealed AFE or a failed configuration readback prevents verified temperatures. Previously saved zero counts remain readable and can be corrected in Configuration.
+
+TS2 is unused for temperature. The order above also applies to trims and protection bits. Check existing channel-specific offsets after changing the harness. Pre-change fault history uses the previous channel order and is not rewritten on upgrade. [BQ76952 reference, direct temperature commands](https://www.ti.com/lit/ug/sluuby2b/sluuby2b.pdf#page=25).
 
 ### 4.9 `0xAB` (`FAULT_MAP`) — Unified Active/Latched Faults, POV/PUV & Fault Log Sequence *(Slow Page)*
 
@@ -397,7 +416,7 @@ Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..77` match
 | `8..11` | `uint32` | `newFaults` | Fault bitmask that triggered this log (decode with **Section 4.9 fault table** — **bit 4 = POV, bit 5 = PUV**). |
 | `12..15` | `uint32` | `activeFaults` | Full 32-bit active fault bitmap at capture. |
 | **`16..47`** | **`16 × uint16`** | **`cellMv[0..15]`** | **ALL 16 VC channels in mV (`VC1..VC16`).** Active 14S cells are channels `1..12` & `15..16` (indices `0..11`, `14..15`); unused channels read **`0xFFFF`** — filter those out and display all 14 cell voltages! |
-| **`48..59`** | **`6 × int16`** | **`ntcDc[0..5]`** | **ALL 6 NTC temperatures** (`TS1`, `TS2`, `TS3`, `CFETOFF`, `DFETOFF`, `DCHG`) in `0.1 °C` (`value / 10.0 °C`; `<= -450` open, `>= 1400` short). Valid when `(byte[77] & 0x08) != 0`. |
+| **`48..59`** | **`6 × int16`** | **`ntcDc[0..5]`** | **ALL 6 NTC temperatures** (`TS1`, `TS3`, `CFETOFF`, `DFETOFF`, `DCHG`, `DDSG`) in `0.1 °C` (`value / 10.0 °C`; `<= -450` open, `>= 1400` short). Valid when `(byte[77] & 0x08) != 0`. |
 | `60..61` | `int16` | `currentCa` | Pack current in `10 mA` units (`value / 100.0` A, `+` charging). `0x8000` (`-32768`) = not measured. |
 | `62..63` | `uint16` | `stack10mV` | Stack voltage in `10 mV` (`value / 100.0` V). |
 | `64..65` | `uint16` | `batteryStatus` | BQ76952 Battery Status (`0x12`) at capture. |
@@ -486,7 +505,7 @@ Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..77` match
 | `68..79` | `21` | `ntcNominalR[6]` | `6×uint16` | R25 thermistor ohm (index `0..5`) | `1000..50000` (default `10000`) |
 | `80..81` | `24` | `cellIrMilliOhm` | `uint16` | Cell IR, mΩ | `0..65535` |
 | `82..87` | `22` | `ntcOffsetC[6]` | `6×int8` | Trim per NTC, °C (index `0..5`) | `-20..20` |
-| `88` | `23` | `ntcEnabledMask` | `uint8` | Active thermistor count (`1`=TS1, `2`=TS1..TS2, ..., `6`=all 6) | `0..6` (default `6`, expands to `0x3F` in `0xAA`) |
+| `88` | `23` | `ntcEnabledMask` | `uint8` | Active thermistor count (`1`=TS1, `2`=TS1 and TS3, `6`=all six) | `1..6` (default `6`, expands to `0x3F` in `0xAA`) |
 | `89` | `1` | `cellCount` | `uint8` | Series cells | `1..16` (default `14`) |
 | `90..100` | `0` | `chemistry` | `char[11]` | e.g. `"LiPo"` | Up to 10 ASCII chars |
 | `101..121` | `13` | `deviceName` | `char[21]` | BLE name (must start with `"Vouwl"`) | `5..20` ASCII chars |

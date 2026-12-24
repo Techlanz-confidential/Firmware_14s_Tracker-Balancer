@@ -228,7 +228,7 @@
         10: "VREF", 11: "VSS", 12: "Thermistor", 13: "Open Wire",
         14: "AFE Sealed", 15: "AFE POR", 28: "Permanent Fail", 31: "I2C Reopened"
       };
-      const PIN_NAMES = ["TS1", "TS2", "TS3", "CFETOFF", "DFETOFF", "DCHG"];
+      const PIN_NAMES = ["TS1", "TS3", "CFETOFF", "DFETOFF", "DCHG", "DDSG"];
 
       const state = {
         device: null, server: null, cmdChar: null, dataChar: null,
@@ -367,7 +367,6 @@
           const mask = dv.getUint8(14);
           const parts = [];
           for (let i = 0; i < 6; i++) {
-            if (i === 1) continue;
             const dc = dv.getInt16(2 + i * 2, true);
             if (!(mask & (1 << i))) parts.push(`${PIN_NAMES[i]} --`);
             else if (dc <= -450) parts.push(`${PIN_NAMES[i]} open`);
