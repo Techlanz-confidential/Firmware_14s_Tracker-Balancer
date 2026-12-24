@@ -18,7 +18,7 @@
             <property Type="hiddenfield" Value="1" id="SWD.SWJ_DP_DEFAULT_MODE"/>
             <property Type="choicelist" Value="0" id="SWD.APPY_PIN_RESET_DORMANT_WAKEUP"/>
             <platform XML_version="1.2" id="platform_0">
-                <instance XML_version="1.2" desc="CC2340R53" href="devices/cc2340r53.xml" id="CC2340R53" xml="cc2340r53.xml" xmlpath="devices"/>
+                <instance XML_version="1.2" desc="CC2340R5" href="devices/cc2340r5.xml" id="CC2340R5" xml="cc2340r5.xml" xmlpath="devices"/>
             </platform>
         </connection>
     </configuration>

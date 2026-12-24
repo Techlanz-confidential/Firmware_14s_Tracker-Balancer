@@ -29,10 +29,11 @@
  * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
  * EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-// @cliArgs --board /ti/boards/LP_EM_CC2340R53 --rtos freertos
+// @cliArgs --board /ti/boards/LP_EM_CC2340R5 --rtos freertos
 
 /*
  *  basic_ble.syscfg
+ *  CC2340R52E0RKPR uses the SDK CC2340R5 RKP target (36 KiB SRAM, 512 KiB flash).
  */
 
 /* ======== Example Configuration ======== */
@@ -146,7 +147,7 @@ for(var setting in ccfgSettings)
 }
 /*
  * Which board the image runs on (tracker schematic, "MCU + CAN Bridge" sheet):
- *   "DEVBOARD"    external CC2340R53 development board wired to the BQ76952
+ *   "DEVBOARD"    external CC2340R52E0RKPR development board wired to the BQ76952
  *                 (current bench setup): DC/DC inductor fitted -> DCDC.
  *   "TRACKER_PCB" tracker PCB U5: pin 30 DCDC and pin 28 VDDD not connected,
  *                 only VDDR decoupling (C34 10 uF) -> GLDO. Running DCDC
@@ -300,7 +301,7 @@ bmsAlert.gpioPin.$assign = "DIO5_A2";
 /*
  * Remaining tracker nets (schematic "MCU + CAN Bridge" / "Cell Voltage Conn.").
  * Set once by GPIO_init in Board_init; no firmware drives them yet. Chosen so
- * none can fight the LP-EM-CC2340R53 dev board either (TI board file: DIO10 is
+ * none can fight the LP-EM-CC2340R5 dev board either (TI board file: DIO10 is
  * BTN-1 to GND, DIO20/DIO22 are the XDS110 back-channel UART TX/RX, DIO7 and
  * DIO23 are header pins only).
  */

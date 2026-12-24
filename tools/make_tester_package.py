@@ -88,7 +88,7 @@ def main():
     (firmware / "Firmware_Version.txt").write_text(
         f"Firmware {fw}, telemetry protocol {protocol}\n"
         f"Git branch {git('rev-parse', '--abbrev-ref', 'HEAD')}, commit {git('rev-parse', 'HEAD')}\n"
-        f"Target CC2340R53, SDK 9.23.00.27, TI Clang 5.1.1, Release\n"
+        f"Target CC2340R52E0RKPR (CC2340R5, 36 KiB SRAM), SDK 9.23.00.27, TI Clang 5.1.1, Release\n"
         f"Built {datetime.fromtimestamp((ROOT / 'Release' / 'basic_ble.out').stat().st_mtime, timezone.utc).isoformat()}\n"
         f"SHA-256 {hex_file.name}: {sha256(hex_file)}\n"
         f"SHA-256 {out_file.name}: {sha256(out_file)}\n"

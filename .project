@@ -21,7 +21,7 @@
 		<link>
 			<name>Board.html</name>
 			<type>1</type>
-			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/boards/LP_EM_CC2340R53/Board.html</locationURI>
+			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/boards/LP_EM_CC2340R5/Board.html</locationURI>
 		</link>
 		<link>
 			<name>8_TI_SDK/HealthToolkit/ble_sys_stat.c</name>

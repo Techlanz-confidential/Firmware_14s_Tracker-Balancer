@@ -24,6 +24,11 @@
 /* of the regions                                                            */
 #include "ti_utils_build_linker.cmd.genmap"
 
+/* .stack is placed HIGH. A stale R53 map would put the initial MSP outside R52 SRAM. */
+#if (ti_utils_build_GenMap_RAM0_BASE != 0x20000000) || (ti_utils_build_GenMap_RAM0_SIZE != 0x9000)
+#error "CC2340R52 requires 36 KiB of SRAM. Select LP_EM_CC2340R5 in SysConfig."
+#endif
+
 --stack_size=1024
 --heap_size=0
 --entry_point resetISR

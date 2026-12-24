@@ -1,4 +1,4 @@
-"""Check Main's link reservation and every programmed Intel HEX data record."""
+"""Check CC2340R52 SRAM, flash reservations and every programmed Intel HEX data record."""
 from pathlib import Path
 import argparse
 import shutil
@@ -14,6 +14,40 @@ OAD_DUAL_IMAGE_BASE = 0x76000
 PAGE = 0x800
 COUNT = 6
 FLASH_END = 0x80000
+SRAM_BASE = 0x20000000
+SRAM_SIZE = 36 * 1024
+SRAM_END = SRAM_BASE + SRAM_SIZE
+
+
+def check_sram(genmap, layout, image, vector_base):
+    """Catch stale R53 output even when the sum of all allocations fits in 36 KiB."""
+    for name, expected in (("RAM0_BASE", SRAM_BASE), ("RAM0_SIZE", SRAM_SIZE),
+                           ("FLASH0_BASE", 0), ("FLASH0_SIZE", FLASH_END)):
+        macro = re.search(rf"^#define ti_utils_build_GenMap_{name}\s+(0x[\da-fA-F]+)$", genmap, re.M)
+        if not macro or int(macro[1], 16) != expected:
+            raise ValueError(f"CC2340R52 requires SysConfig {name} = {expected:#x}")
+
+    row = re.search(r"^\s*SRAM\s+([\da-fA-F]+)\s+([\da-fA-F]+)\s+([\da-fA-F]+)\s+([\da-fA-F]+)\s", layout, re.M)
+    if not row:
+        raise ValueError("missing SRAM region in linker map")
+    base, size, used, unused = (int(x, 16) for x in row.groups())
+    if (base, size) != (SRAM_BASE, SRAM_SIZE) or used + unused != SRAM_SIZE:
+        raise ValueError("unexpected CC2340R52 linker SRAM region or usage")
+
+    # This project's linker places .stack HIGH at the top of physical SRAM.
+    stack = re.search(r"^\.stack\s+\d+\s+([\da-fA-F]+)\s+([\da-fA-F]+)\s", layout, re.M)
+    if not stack:
+        raise ValueError("missing .stack section in linker map")
+    stack_base, stack_size = (int(x, 16) for x in stack.groups())
+    if stack_base < SRAM_BASE or not stack_size or stack_base + stack_size != SRAM_END:
+        raise ValueError("expected .stack at the top of CC2340R52 SRAM")
+    try:
+        msp = int.from_bytes(bytes(image[vector_base + i] for i in range(4)), "little")
+    except KeyError as exc:
+        raise ValueError("missing initial stack pointer from application HEX") from exc
+    if msp != SRAM_END:
+        raise ValueError(f"initial MSP {msp:#x} differs from CC2340R52 SRAM end {SRAM_END:#x}")
+    return used, unused, msp
 
 
 def check_image(lines, flash_start, nv_base):
@@ -78,6 +112,9 @@ def main():
     project = ET.parse(ROOT / ".cproject")
     for config in project.findall(".//cconfiguration"):
         defines = [v.get("value") for v in config.iter("listOptionValue")]
+        devices = [d for d in defines if d and d.startswith("DEVICE_CONFIGURATION_ID=")]
+        if devices != ["DEVICE_CONFIGURATION_ID=Cortex M.CC2340R5"]:
+            raise ValueError(f"expected CC2340R5 target in {config.get('id')}")
         if [d for d in defines if d and d.startswith("NVOCMP_NVPAGES=")] != [f"NVOCMP_NVPAGES={COUNT}"]:
             raise ValueError(f"unexpected page count in {config.get('id')}")
     for suffix, expected in (("BASE", nv_base), ("SIZE", PAGE * COUNT)):
@@ -107,6 +144,7 @@ def main():
         raise ValueError(f"fault-log region {log_base:#x}..{log_end:#x} overlaps NV or leaves the flash")
 
     installed = check_image((build / "basic_ble.hex").read_text().splitlines(), flash_start, nv_base)
+    used, unused, msp = check_sram(genmap, layout, installed, flash_start)
     if not args.objcopy:
         makefile = (build / "makefile").read_text()
         root = re.search(r'^CG_TOOL_ROOT\s*[:?]?=\s*"?([^"\r\n]+)', makefile, re.M)
@@ -120,6 +158,7 @@ def main():
         if check_image(regenerated.read_text().splitlines(), flash_start, nv_base) != installed:
             raise ValueError("HEX differs from the current OUT")
     print(f"{args.build}: all {len(installed):,} HEX bytes match the linked OUT.")
+    print(f"CC2340R52 SRAM: {used:,} bytes used, {unused:,} unallocated, initial MSP {msp:#x}.")
     for index in range(COUNT):
         lo = nv_base + index * PAGE
         print(f"NV page {index}: 0x{lo:05X}..0x{lo+PAGE-1:05X}")

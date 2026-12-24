@@ -9,9 +9,9 @@
 	<createSlaveProjects value=""/>
 	<ignoreDefaultDeviceSettings value="true"/>
 	<ignoreDefaultCCSSettings value="true"/>
-	<templateProperties value="id=basic_ble_LP_EM_CC2340R53_freertos_ticlang.projectspec.basic_ble,buildProfile=release,isHybrid=true"/>
-	<activeTargetConfiguration value="targetConfigs/CC2340R53.ccxml"/>
+	<templateProperties value="id=basic_ble_LP_EM_CC2340R5_freertos_ticlang.projectspec.basic_ble,buildProfile=release,isHybrid=true"/>
+	<activeTargetConfiguration value="targetConfigs/CC2340R5.ccxml"/>
 	<isTargetConfigurationManual value="false"/>
-	<origin value="C:\ti\simplelink_lowpower_f3_sdk_9_23_00_27\examples\rtos\LP_EM_CC2340R53\ble\basic_ble\freertos\ticlang\basic_ble_LP_EM_CC2340R53_freertos_ticlang.projectspec"/>
+	<origin value="C:\ti\simplelink_lowpower_f3_sdk_9_23_00_27\examples\rtos\LP_EM_CC2340R5\ble\basic_ble\freertos\ticlang\basic_ble_LP_EM_CC2340R5_freertos_ticlang.projectspec"/>
 	<filesToOpen value=""/>
 </projectOptions>
