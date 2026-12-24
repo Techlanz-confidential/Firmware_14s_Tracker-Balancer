@@ -140,7 +140,11 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
     (void)memset(out, 0, BMS_ADV_PAYLOAD_LEN);
     out[0] = BMS_ADV_FORMAT_VERSION;             /* [0] format 5                          */
     out[2] = ADV_SOC_UNKNOWN;                    /* [2] SOC unknown until ready           */
+#if (BMS_BUILD_VARIANT == BMS_BUILD_VARIANT_VOLTAGE)
+    Adv_Put16(&out[5], 0u);                      /* [5..6] voltage build: always 0 A      */
+#else
     Adv_Put16(&out[5], ADV_CURRENT_NONE);        /* [5..6] current not measured           */
+#endif
     out[7] = ADV_TEMP_UNKNOWN;                   /* [7] coldest NTC unknown               */
     out[8] = ADV_TEMP_UNKNOWN;                   /* [8] hottest NTC unknown               */
     out[15] = periphFaults;                      /* [15] peripheral fault byte (0xAA[15]) */
@@ -167,6 +171,7 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
     /* [3..4] sum of cells in 10 mV: 16 bits reach 655 V (14S max 61 V) */
     Adv_Put16(&out[3], (uint16_t)(((r->afeCellSumMv / 10u) > 0xFFFFu) ? 0xFFFFu : (r->afeCellSumMv / 10u)));
 
+#if (BMS_BUILD_VARIANT != BMS_BUILD_VARIANT_VOLTAGE)
     /* [5..6] pack current (CC3) in signed 10 mA units once read (leave 0x8000 if not yet or unscaled). */
     if ((r->currentsCycle != 0u) && (r->currentUnit >= 1u) && (r->currentUnit <= 4u))
     {
@@ -184,6 +189,7 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
         }
         Adv_Put16(&out[5], (uint16_t)(int16_t)i10mA);
     }
+#endif
 
     if (r->ntcMeasured == true) /* NTC values valid */
     {

@@ -1,6 +1,7 @@
 /* Drive the production sequencer via its public entry points. Each scenario
  * runs in a fresh process, as it would on a freshly booted board. */
 #include "2_AFE_Layer/bq76952_sm.h"
+#include "1_Init/bms_version.h"
 #include "6_SOC_Indicator/bms_features.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 #include "ti/drivers/GPIO.h"
@@ -712,9 +713,13 @@ int main(int argc, char **argv)
                         assert(r->cellStatsCycle != 0 && r->cellStatsCycle <= r->cycles);
                         /* Sum in user units: 1 mV after DA Configuration is read, the 10 mV default when sealed. */
                         assert(r->afeMaxCellMv == 3745 && r->afeMinCellMv == 3730);
-                        /* Same block: CC1/CC3 currents and the raw CC2/CC3 counts. */
+                        /* Same block: CC3 forced to 0 on voltage build; live values on current build. */
                         assert(r->currentsCycle == r->cellStatsCycle);
+#if (BMS_BUILD_VARIANT == BMS_BUILD_VARIANT_VOLTAGE)
+                        assert(r->cc3Current == 0 && r->cc3Counts == 0);
+#else
                         assert(r->cc3Current == -2801 && r->cc3Counts == -104900);
+#endif
                         assert(r->afeCellSumMv == (mode("sealed") ? 523490u : 52349u));
                         /* Shared bus: waits and lost arbitrations are not failures. */
                         if (mode("busy")) assert(busyChecks > transfers && opens == 1 && r->readsFailed == 0);

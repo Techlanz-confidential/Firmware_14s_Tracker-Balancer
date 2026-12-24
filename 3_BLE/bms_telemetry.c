@@ -644,9 +644,12 @@ static void BmsTlm_BuildMemory(void)
 /* 0xA7: sent even before the first AFE reading (the board is alive). */
 static void BmsTlm_BuildHealth(const BmsAfe_Reading *r) /* r NULL: no AFE reading yet */
 {
-    static const int32_t unitTenthMa[4] = {1, 10, 100, 1000}; /* currentUnit 1..4: 0.1, 1, 10, 100 mA */
     uint32_t ms = BmsCore_UptimeMs();
     uint32_t cycles = (r != NULL) ? r->cycles : 0u;
+#if (BMS_BUILD_VARIANT == BMS_BUILD_VARIANT_VOLTAGE)
+    int32_t current10 = 0; /* voltage build (no shunt): always report 0 A */
+#else
+    static const int32_t unitTenthMa[4] = {1, 10, 100, 1000}; /* currentUnit 1..4: 0.1, 1, 10, 100 mA */
     int32_t current10 = INT16_MIN; /* 0x8000: not measured */
 
     /* CC3 once DASTATUS5 has been read (slow cycles: 1 s awake, 5 s in low power). */
@@ -655,6 +658,7 @@ static void BmsTlm_BuildHealth(const BmsAfe_Reading *r) /* r NULL: no AFE readin
         current10 = ((int32_t)r->cc3Current * unitTenthMa[r->currentUnit - 1u]) / 100; /* 10 mA units */
         current10 = (current10 > INT16_MAX) ? INT16_MAX : ((current10 < (INT16_MIN + 1)) ? (INT16_MIN + 1) : current10);
     }
+#endif
 
     bmsTlm_dataValue[0] = BMS_TLM_FRAME_HEALTH;               /* [0] 0xA7                              */
     bmsTlm_dataValue[1] = bmsTlm_setSeq;                      /* [1] set sequence                      */
@@ -1889,8 +1893,13 @@ static bool BmsTlm_BuildNextStreamFrame(uint32_t u32NowMs)
 
         bmsTlm_currentsDue = false;
         BmsTlm_BeginFrame(BMS_TLM_FRAME_CURRENTS);
+#if (BMS_BUILD_VARIANT == BMS_BUILD_VARIANT_VOLTAGE)
+        BmsTlm_Put16(&bmsTlm_dataValue[2], 0u);
+        BmsTlm_Put32(&bmsTlm_dataValue[4], 0u);
+#else
         BmsTlm_Put16(&bmsTlm_dataValue[2], (uint16_t)BmsTlm_stReading.cc3Current);
         BmsTlm_Put32(&bmsTlm_dataValue[4], (uint32_t)BmsTlm_stReading.cc3Counts);
+#endif
         bmsTlm_dataValue[8] = BmsTlm_stReading.currentUnit;
         BmsTlm_Put16(&bmsTlm_dataValue[9], BmsAfe_ShuntUohm());
         bmsTlm_dataValue[11] = (BmsTlm_stReading.currentsCycle == 0u) ? 0xFFu
@@ -1908,7 +1917,11 @@ static bool BmsTlm_BuildNextStreamFrame(uint32_t u32NowMs)
 #endif
         BmsTlm_BeginFrame(0xB3u);
         BmsTlm_Put32(&bmsTlm_dataValue[2], BmsTlm_stReading.model.socGained);
+#if (BMS_BUILD_VARIANT == BMS_BUILD_VARIANT_VOLTAGE)
+        BmsTlm_Put16(&bmsTlm_dataValue[6], 0u);
+#else
         BmsTlm_Put16(&bmsTlm_dataValue[6], (uint16_t)BmsTlm_stReading.cc3Current);
+#endif
         bmsTlm_dataValue[8] = (BmsTlm_stReading.currentsCycle != 0u) ? BmsTlm_stReading.currentUnit : 0u;
         bmsTlm_dataValue[9] = BmsCore_ChargeHigh();
         {

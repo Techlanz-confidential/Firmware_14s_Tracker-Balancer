@@ -130,7 +130,7 @@ def test_layouts_match_firmware():
     assert record.battery_status == 0x0208 and record.alarm_status == 0xA55A
     assert record.cells_mv == (3321, 3456) + (None,) * 14 and record.cells == [3321, 3456]
     assert (record.min_cell_mv, record.max_cell_mv, record.stack_10mv) == (3321, 3456, 677)
-    assert record.ntc_dc == (-55, 0, 301, 0, 1, 2) and record.current_ca == 2500
+    assert record.ntc_dc == (-55, 0, 301, 0, 1, 2) and record.current_ca == 0
     assert (record.die_dc, record.min_ntc_dc, record.max_ntc_dc) == (-15, -55, 301)
     assert record.safety == bytes((4, 0x40, 2)) and record.afe_state == 4 and record.last_error == 6
     assert record.peripheral == 0x21 and record.measured and record.reg2_live == 2

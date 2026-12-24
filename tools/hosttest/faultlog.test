@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <string.h>
 #include "5_Storage/bms_fault_log.h"
+#include "1_Init/bms_version.h"
 #include "5_Storage/bms_crc.h"
 #include "5_Storage/bms_flash.h"
 #include "5_Storage/bms_nv_layout.h"
@@ -193,7 +194,11 @@ int main(void)
     for (i = 0; i < 14; i++) assert(rec->cellMv[i] == (i == 5 ? 0 : 3300 + i));
     assert(rec->cellMv[14] == BMS_FAULT_LOG_NO_CELL && rec->cellMv[15] == BMS_FAULT_LOG_NO_CELL);
     assert(rec->ntcDc[0] == 250 && rec->ntcDc[1] == -450 && rec->ntcDc[4] == 1400 && rec->ntcDc[5] == -5);
+#if (BMS_BUILD_VARIANT == BMS_BUILD_VARIANT_VOLTAGE)
+    assert(rec->currentCa == 0 && rec->stack10mV == 5200 && rec->activeFaults == 0x8002);
+#else
     assert(rec->currentCa == -1234 && rec->stack10mV == 5200 && rec->activeFaults == 0x8002);
+#endif
     assert(rec->batteryStatus == 0x0208 && rec->alarmStatus == 0x1234 && rec->dieTempDc == 315);
     assert(rec->safety[0] == 0x04 && rec->safety[1] == 0x40 && rec->safety[2] == 0x02);
     assert(rec->afeState == 4 && rec->lastError == 2 && rec->periphFaults == 0x11);
@@ -229,12 +234,20 @@ int main(void)
             c.currentUnit = cases[i].unit; c.cc3Current = cases[i].raw;
             t = 1200 + i * 600;
             logOne(1u << 4, t, &c);
+#if (BMS_BUILD_VARIANT == BMS_BUILD_VARIANT_VOLTAGE)
+            assert(BmsFaultLog_Read(0)->currentCa == 0);
+#else
             assert(BmsFaultLog_Read(0)->currentCa == cases[i].ca);
+#endif
             BmsFaultLog_Release();
         }
         r.currentsCycle = 0;
         logOne(1u << 4, 1200 + i * 600, &r);
+#if (BMS_BUILD_VARIANT == BMS_BUILD_VARIANT_VOLTAGE)
+        assert(BmsFaultLog_Read(0)->currentCa == 0);
+#else
         assert(BmsFaultLog_Read(0)->currentCa == BMS_FAULT_LOG_NO_CURRENT);
+#endif
         BmsFaultLog_Release();
         r.currentsCycle = 7;
     }

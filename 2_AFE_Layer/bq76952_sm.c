@@ -28,6 +28,7 @@
 #include DeviceFamily_constructPath(inc/hw_systim.h)
 /* clang-format on */
 #include "ti_drivers_config.h"
+#include "1_Init/bms_version.h"
 #include "6_SOC_Indicator/bms_features.h"
 
 /* Bus-busy probe and the standby constraint: target only (the gcc host tests
@@ -474,6 +475,7 @@ static uint16_t Afe_U16(const uint8_t *bytes)
  *
  * @return Signed ADC counts.
  */
+#if (BMS_BUILD_VARIANT != BMS_BUILD_VARIANT_VOLTAGE)
 static int32_t Afe_CcCounts(const uint8_t *bytes)
 {
     uint32_t u32Raw = (uint32_t)Afe_U16(bytes) | ((uint32_t)bytes[2] << 16);
@@ -485,6 +487,7 @@ static int32_t Afe_CcCounts(const uint8_t *bytes)
 
     return (int32_t)u32Raw;
 }
+#endif
 
 /**
  * @brief Wrap-safe signed comparison testing whether @p tick has reached @p when.
@@ -2569,8 +2572,14 @@ static void Afe_Absorb(void)
 
                     if (afe_subLen >= 32u) /* the whole block came back (it is always 32 bytes) */
                     {
+#if (BMS_BUILD_VARIANT == BMS_BUILD_VARIANT_VOLTAGE)
+                        /* Voltage-only build (no shunt): force current readings to 0. */
+                        afe_work.cc3Current    = 0;
+                        afe_work.cc3Counts     = 0;
+#else
                         afe_work.cc3Current    = (int16_t)Afe_U16(&afe_rx[20]);
                         afe_work.cc3Counts     = Afe_CcCounts(&afe_rx[28]);
+#endif
                         afe_work.currentsCycle = afe_work.cycles + 1u;
                     }
                     break;

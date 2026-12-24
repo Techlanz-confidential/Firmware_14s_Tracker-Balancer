@@ -17,6 +17,7 @@
 #include "bms_crc.h"
 #include "bms_flash.h"
 #include "bms_nv_layout.h"
+#include "1_Init/bms_version.h"
 
 /*============================================================================*/
 /*                                 LAYOUT                                     */
@@ -362,6 +363,10 @@ static void BmsFaultLog_CopyOld(const BmsFaultLog_Record *pstNewest)
 /** @brief Pack current in 10 mA from CC3 in userA (currentUnit 1..4 = 0.1, 1, 10, 100 mA). */
 static int16_t BmsFaultLog_CurrentCa(const BmsAfe_Reading *pstReading)
 {
+#if (BMS_BUILD_VARIANT == BMS_BUILD_VARIANT_VOLTAGE)
+    (void)pstReading;
+    return 0; /* Voltage-only build (no shunt): always log 0.00 A. */
+#else
     int32_t s32Ca = pstReading->cc3Current;
 
     switch ((pstReading->currentsCycle != 0u) ? pstReading->currentUnit : 0u)
@@ -382,6 +387,7 @@ static int16_t BmsFaultLog_CurrentCa(const BmsAfe_Reading *pstReading)
         s32Ca = BMS_FAULT_LOG_NO_CURRENT + 1;
     }
     return (int16_t)s32Ca;
+#endif
 }
 
 /** @brief IDLE -> capture: snapshot as the fault rose or cleared, in BmsFaultLog_stPend[u8Slot]. */
