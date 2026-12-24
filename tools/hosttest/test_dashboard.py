@@ -119,6 +119,7 @@ def test_layouts_match_firmware():
     assert cfg["otWarnDc"] == 550 and cfg["utWarnDc"] == 50
     assert cfg["povWarn10mV"] == 5232 and cfg["puvWarn10mV"] == 3600
     assert cfg["warnDetectMs"] == 2000 and cfg["warnRecoveryMs"] == 2000
+    assert cfg["flightLogEnabled"] == 0 and cfg["buildMode"] == 1
     assert p.config_record(cfg_bytes[:152])["passiveStopMv"] == cfg["passiveStopMv"]
     assert p.config_record(cfg_bytes[:156])["otDelayMs"] == 10000
     # Full snapshot (firmware 0.6.32+): written once the clock was set, stamped when the fault rose.

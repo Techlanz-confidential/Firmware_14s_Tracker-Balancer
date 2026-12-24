@@ -134,6 +134,7 @@ _Static_assert(sizeof(BmsFaultLog_Record) == BMS_TLM_LOG_PARTS * 16u, "log recor
 #define BMS_TLM_ERR_RANGE     (3u)
 #define BMS_TLM_ERR_NVM       (4u)
 #define BMS_TLM_ERR_COMMAND   (5u)
+#define BMS_TLM_ERR_DISABLED  (6u) /* feature disabled in live config (e.g. flight logs) */
 #define BMS_TLM_ERR_PASSWORD  (8u) /* wrong 0x12 password, or none sent while one is stored */
 #define BMS_TLM_ERR_LOCKED    (9u) /* 3 wrong 0x12 tries in a row: locked for 60 s          */
 
@@ -1262,6 +1263,10 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
             bmsTlm_flightValid   = false;
             if (cmd[1] != BMS_TLM_FLIGHT_SUMMARY)
             {
+                if (BmsConfig_Live()->flightLogEnabled == 0u)
+                {
+                    return BMS_TLM_ERR_DISABLED;
+                }
                 bmsTlm_flightAge     = cmd[1];
                 bmsTlm_flightPart    = 0u;
                 bmsTlm_flightValid   = BmsFlightLog_Read(cmd[1], &bmsTlm_flightRec);
@@ -1642,12 +1647,14 @@ static void BmsTlm_BuildAckFrame(void)
     }
     else if ((u8Cmd == BMS_TLM_CMD_FLIGHT_LOG) && (u8Status == BMS_TLM_OK))
     {
-        bmsTlm_dataValue[4] = BmsFlightLog_Count();
-        bmsTlm_dataValue[5] = (uint8_t)BMS_FLIGHT_LOG_DEPTH;
-        bmsTlm_dataValue[6] = (uint8_t)BMS_TLM_FLIGHT_PARTS;
-        bmsTlm_dataValue[7] = (uint8_t)sizeof(BmsFlightLog_Record);
-        bmsTlm_dataValue[8] = (uint8_t)BMS_FLIGHT_LOG_DUMMY;
+        bool bFlightOn       = (BmsConfig_Live()->flightLogEnabled != 0u);
+        bmsTlm_dataValue[4]  = bFlightOn ? BmsFlightLog_Count() : 0u;
+        bmsTlm_dataValue[5]  = (uint8_t)BMS_FLIGHT_LOG_DEPTH;
+        bmsTlm_dataValue[6]  = (uint8_t)BMS_TLM_FLIGHT_PARTS;
+        bmsTlm_dataValue[7]  = (uint8_t)sizeof(BmsFlightLog_Record);
+        bmsTlm_dataValue[8]  = (uint8_t)BMS_FLIGHT_LOG_DUMMY;
         BmsTlm_Put32(&bmsTlm_dataValue[9], BmsFlightLog_LastSeq());
+        bmsTlm_dataValue[13] = bFlightOn ? 2u : 1u; /* 2 = on, 1 = off (0 = legacy firmware treated as on) */
     }
 
     /* Pop complete; next pending command (if queued in burst) runs on next tick. */

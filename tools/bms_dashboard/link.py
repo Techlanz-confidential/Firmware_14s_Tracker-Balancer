@@ -236,7 +236,7 @@ class BmsLink:
             status = None
             if cmd[0] == p.CMD_CFG_READ:
                 status = p.config_status(ack)
-                if (status.version, status.size) not in ((1, 152), (2, 152), (3, 156), (4, 156), (5, 172)) or status.parts < 10:
+                if (status.version, status.size) not in ((1, 152), (2, 152), (3, 156), (4, 156), (5, 172), (6, 172)) or status.parts < 10:
                     raise CommandError("Unsupported configuration record format")
             parts = {}
             seq = None

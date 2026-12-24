@@ -79,15 +79,23 @@ int main(void)
            BmsConfig_Live()->covWarnMv == 4360 && BmsConfig_Live()->cuvWarnMv == 3000 &&
            BmsConfig_Live()->otWarnDc == 550 && BmsConfig_Live()->utWarnDc == 50 &&
            BmsConfig_Live()->povWarn10mV == 5232 && BmsConfig_Live()->puvWarn10mV == 3600 &&
-           BmsConfig_Live()->warnDetectMs == 2000 && BmsConfig_Live()->warnRecoveryMs == 2000);
+           BmsConfig_Live()->warnDetectMs == 2000 && BmsConfig_Live()->warnRecoveryMs == 2000 &&
+           BmsConfig_Live()->flightLogEnabled == 0u && BmsConfig_Live()->buildMode == 1u);
 
     /* Field checks: id, range, length, disabled fields, string bounds. */
     {
         uint8_t ntc7 = 7u, ntc2 = 2u, wrongCount = 14u;
-        assert(sizeof(BmsConfig) == 172u && BMS_CFG_CELLS == 14u);
+        uint8_t fl2 = 2u, fl1 = 1u, bm0 = 0u, bm3 = 3u, bm2 = 2u;
+        assert(sizeof(BmsConfig) == 172u && BMS_CFG_CELLS == 14u && BMS_CFG_VERSION == 6u);
+        assert(BMS_CFG_F_FLIGHT_LOG_ENABLED == 38u && BMS_CFG_F_BUILD_MODE == 39u);
         assert(BmsConfig_Write(BMS_CFG_F_CELL_COUNT, 0, &wrongCount, 1, t) == BMS_CFG_ERR_RANGE);
         assert(BmsConfig_Write(BMS_CFG_F_NTC_MASK, 0, &ntc7, 1, t) == BMS_CFG_ERR_RANGE);
         assert(BmsConfig_Write(BMS_CFG_F_NTC_MASK, 0, &ntc2, 1, t) == BMS_CFG_OK);
+        assert(BmsConfig_Write(BMS_CFG_F_FLIGHT_LOG_ENABLED, 0, &fl2, 1, t) == BMS_CFG_ERR_RANGE);
+        assert(BmsConfig_Write(BMS_CFG_F_BUILD_MODE, 0, &bm0, 1, t) == BMS_CFG_ERR_RANGE);
+        assert(BmsConfig_Write(BMS_CFG_F_BUILD_MODE, 0, &bm3, 1, t) == BMS_CFG_ERR_RANGE);
+        assert(BmsConfig_Write(BMS_CFG_F_FLIGHT_LOG_ENABLED, 0, &fl1, 1, t) == BMS_CFG_OK);
+        assert(BmsConfig_Write(BMS_CFG_F_BUILD_MODE, 0, &bm2, 1, t) == BMS_CFG_OK);
         BmsConfig_Discard();
     }
     assert(BmsConfig_Write(BMS_CFG_FIELD_COUNT, 0, four, 1, t) == BMS_CFG_ERR_ID);
@@ -309,6 +317,25 @@ int main(void)
         assert(BmsConfig_Write(BMS_CFG_F_PASSWORD, 0, NULL, 0, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
         assert(confirm(&t) && BmsConfig_Live()->password[0] == '\0');
         assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->password[0] == '\0');
+
+        /* Config v6 fields 38 (flightLogEnabled) and 39 (buildMode) persist across reload. */
+        uint8_t fl1 = 1u, bm2 = 2u;
+        assert(BmsConfig_Write(BMS_CFG_F_FLIGHT_LOG_ENABLED, 0, &fl1, 1, t) == BMS_CFG_OK);
+        assert(BmsConfig_Write(BMS_CFG_F_BUILD_MODE, 0, &bm2, 1, t) == BMS_CFG_OK);
+        assert(BmsConfig_Submit(&thr, t) == BMS_CFG_OK && confirm(&t));
+        assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM);
+        assert(BmsConfig_Live()->flightLogEnabled == 1u && BmsConfig_Live()->buildMode == 2u);
+
+        /* Early V6 slot with spare bytes [170..171] = {0, 0} migrates cleanly to off / voltage build. */
+        newest = (present[1] && (!present[0] || (slot[1][4] > slot[0][4]))) ? 1u : 0u;
+        memcpy(&legacy, &slot[newest][8], sizeof(legacy));
+        legacy.flightLogEnabled = 0u;
+        legacy.buildMode = 0u;
+        memcpy(&slot[newest][8], &legacy, sizeof(legacy));
+        crc = BmsCrc16(slot[newest], 226u);
+        memcpy(&slot[newest][226], &crc, sizeof(crc));
+        assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM);
+        assert(BmsConfig_Live()->flightLogEnabled == 0u && BmsConfig_Live()->buildMode == 1u);
     }
     return 0;
 }

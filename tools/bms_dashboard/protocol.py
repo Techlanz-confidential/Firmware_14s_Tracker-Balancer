@@ -660,10 +660,11 @@ CFG_FIELDS = [
     (32, "otWarnDc", "h", 1), (33, "utWarnDc", "h", 1),
     (34, "povWarn10mV", "H", 1), (35, "puvWarn10mV", "H", 1),
     (36, "warnDetectMs", "H", 1), (37, "warnRecoveryMs", "H", 1),
+    (38, "flightLogEnabled", "B", 1), (39, "buildMode", "B", 1),
 ]
 CFG_FMT_V2 = "<IIIii8H14hhH6HH6bBB11s21s14s11s5s"
 CFG_FMT_V3 = "<IIIii8H14hhH6HH6bBB11s21s14s11s3B2H2x"
-CFG_FMT = "<IIIii8H14hhH6HH6bBB11s21s14s11s3B4H2h4H2x"
+CFG_FMT = "<IIIii8H14hhH6HH6bBB11s21s14s11s3B4H2h4H2B"
 CFG_NAMES = ["maxChargeCurrentMa", "maxDischargeCurrentMa", "autoStorageMinutes", "currentCalClampMa",
              "currentCalAfeMa", "capacityMah", "balStartMv", "balStopMv", "balMarginMv", "balMinCellMv",
              "storageMv", "lvl1LandingDv", "lvl2LandingDv"]
@@ -688,7 +689,8 @@ def config_record(raw: bytes) -> dict:
     if len(raw) == 172:
         (out["activeStartMv"], out["activeStopMv"], out["passiveStopMv"], out["protRecoveryMs"], out["otDelayMs"],
          out["covWarnMv"], out["cuvWarnMv"], out["otWarnDc"], out["utWarnDc"], out["povWarn10mV"],
-         out["puvWarn10mV"], out["warnDetectMs"], out["warnRecoveryMs"]) = v[48:]
+         out["puvWarn10mV"], out["warnDetectMs"], out["warnRecoveryMs"],
+         out["flightLogEnabled"], out["buildMode"]) = v[48:]
     elif len(raw) == 156:
         out["activeStartMv"], out["activeStopMv"], out["passiveStopMv"], out["protRecoveryMs"], out["otDelayMs"] = v[48:]
     else:

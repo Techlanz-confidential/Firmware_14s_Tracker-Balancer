@@ -3,6 +3,7 @@
  * @brief Device configuration record (see bms_config.h). BLE task only.
  */
 #include "bms_config.h"
+#include "1_Init/bms_version.h"
 
 #include <string.h>
 
@@ -63,6 +64,10 @@ _Static_assert(offsetof(BmsConfig, ntcOffsetC) == 82u, "config layout");
 _Static_assert(offsetof(BmsConfig, chemistry) == 90u, "config layout");
 _Static_assert(offsetof(BmsConfig, password) == 136u, "config layout");
 _Static_assert(offsetof(BmsConfig, covWarnMv) == 154u, "config layout");
+_Static_assert(offsetof(BmsConfig, flightLogEnabled) == 170u, "config layout");
+_Static_assert(offsetof(BmsConfig, buildMode) == 171u, "config layout");
+_Static_assert(BMS_CFG_F_FLIGHT_LOG_ENABLED == 38u, "field 38 id");
+_Static_assert(BMS_CFG_F_BUILD_MODE == 39u, "field 39 id");
 _Static_assert((BMS_NV_CONFIG_B - BMS_NV_CONFIG_A + 1) == CFG_SLOTS, "config NV slots");
 
 /*============================================================================*/
@@ -193,6 +198,8 @@ static const Cfg_FieldInfo cfg_fields[BMS_CFG_FIELD_COUNT] = {
     F(puvWarn10mV, CFG_U16, 1u, 0u, CFG_PUV_WARN_MIN_10MV, CFG_PUV_WARN_MAX_10MV),
     F(warnDetectMs, CFG_U16, 1u, 0u, 0, CFG_WARN_DELAY_MAX_MS),
     F(warnRecoveryMs, CFG_U16, 1u, 0u, 0, CFG_WARN_DELAY_MAX_MS),
+    F(flightLogEnabled, CFG_U8, 1u, 0u, 0, 1),
+    F(buildMode, CFG_U8, 1u, 0u, BMS_BUILD_VARIANT_VOLTAGE, BMS_BUILD_VARIANT_CURRENT),
 };
 
 /*============================================================================*/
@@ -422,6 +429,8 @@ void BmsConfig_Defaults(BmsConfig *out)
     }
 
     out->ntcEnabledMask = BMS_CFG_NTCS; /* all six active (TS1..DCHG = 6, expands to 0x3F in 0xAA) */
+    out->flightLogEnabled = 0u;         /* v6: flight logs off by default (0 = off, 1 = on) */
+    out->buildMode = (uint8_t)BMS_BUILD_VARIANT; /* v6: 1 = voltage build, 2 = current build */
 }
 
 /**
@@ -493,14 +502,6 @@ bool BmsConfig_Valid(const BmsConfig *c, const BmsThresholds *t)
         return false;
     }
 
-    for (index = 0u; index < sizeof(c->reserved); index++) /* reserved bytes must be zero (room to grow) */
-    {
-        if (c->reserved[index] != 0u)
-        {
-            return false;
-        }
-    }
-
     return true;
 }
 
@@ -567,7 +568,8 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
         Cfg_ProtTimingDefaults(v);
         Cfg_ShuntDefaults(v);
         Cfg_WarnDefaults(v);
-        (void)memset(v->reserved, 0, sizeof(v->reserved));
+        v->flightLogEnabled = 0u;
+        v->buildMode        = (uint8_t)BMS_BUILD_VARIANT;
     }
     else if (slot->version == 2u)
     {
@@ -579,7 +581,8 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
         Cfg_ProtTimingDefaults(v);
         Cfg_ShuntDefaults(v);
         Cfg_WarnDefaults(v);
-        (void)memset(v->reserved, 0, sizeof(v->reserved));
+        v->flightLogEnabled = 0u;
+        v->buildMode        = (uint8_t)BMS_BUILD_VARIANT;
     }
     else if (((slot->version == 3u) || (slot->version == 4u)) && (slot->length == 156u))
     {
@@ -589,15 +592,23 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
             return false;
         }
         Cfg_WarnDefaults(v);
-        (void)memset(v->reserved, 0, sizeof(v->reserved));
+        v->flightLogEnabled = 0u;
+        v->buildMode        = (uint8_t)BMS_BUILD_VARIANT;
     }
-    else if ((slot->version == BMS_CFG_VERSION) && (slot->length == sizeof(BmsConfig)))
+    else if ((slot->version == 5u) && (slot->length == sizeof(BmsConfig)))
     {
-        /* V5 172 B record: customOcvMv/Valid zeroed by migration below. */
+        /* V5 172 B record: customOcvMv/Valid zeroed; v6 bytes default below. */
     }
     else if ((slot->version != CFG_SLOT_VERSION) || (slot->length != sizeof(BmsConfig)))
     {
         return false;
+    }
+
+    if (slot->values.buildMode == 0u)
+    {
+        /* Legacy V5 or early V6 slot with spare bytes [170..171] = {0, 0}. */
+        slot->values.flightLogEnabled = 0u;
+        slot->values.buildMode        = (uint8_t)BMS_BUILD_VARIANT;
     }
 
     if ((slot->reserved != 0u) || (slot->customPad != 0u) || (slot->customOcvValid > 1u))
@@ -677,7 +688,7 @@ static int Cfg_ReadMigrated(uint8_t slotIndex, Cfg_Slot *scratch)
         } leg;
 
         if ((osal_snv_read(id, (osalSnvLen_t)sizeof(leg.v5), &leg.v5) == SUCCESS) &&
-            (leg.v5.version == BMS_CFG_VERSION) && (leg.v5.length == sizeof(BmsConfig)) &&
+            (leg.v5.version == 5u) && (leg.v5.length == sizeof(BmsConfig)) &&
             (leg.v5.crc == BmsCrc16(&leg.v5, offsetof(Cfg_SlotV5, crc))))
         {
             (void)memset(scratch, 0, sizeof(*scratch));
@@ -709,7 +720,7 @@ static int Cfg_ReadMigrated(uint8_t slotIndex, Cfg_Slot *scratch)
         return rc;
     }
 
-    if ((scratch->version == BMS_CFG_VERSION) && (scratch->length == sizeof(BmsConfig)))
+    if ((scratch->version == 5u) && (scratch->length == sizeof(BmsConfig)))
     {
         Cfg_SlotV5 v5;
         (void)memcpy(&v5, scratch, sizeof(v5));

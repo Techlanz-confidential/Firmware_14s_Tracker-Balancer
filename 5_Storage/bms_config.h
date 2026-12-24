@@ -49,7 +49,7 @@ extern "C"
 #define BMS_CFG_REQUIRE_SW1_CONFIRM (1) /* 0: chart confirms in Standby itself; 1: needs a 3 s SW1 hold */
 #endif
 
-#define BMS_CFG_VERSION        (5u)
+#define BMS_CFG_VERSION        (6u)
 #define BMS_CFG_CELLS          (14u) /* Wire array size kept at 14 for 172 B BmsConfig compatibility. */
 #define BMS_CFG_DEFAULT_CELLS  (12u) /* 12S pack default (VC1..VC10, VC15..VC16; VC11..VC14 shorted). */
 #define BMS_CFG_NTCS           (6u)
@@ -117,7 +117,8 @@ typedef struct
     uint16_t puvWarn10mV;    /* v4: Pack undervoltage warning threshold (10 mV).      */
     uint16_t warnDetectMs;   /* v5: BMS warning detection debounce time (ms).         */
     uint16_t warnRecoveryMs; /* v5: BMS warning recovery debounce time (ms).          */
-    uint8_t reserved[2];     /**< Zero.                                           */
+    uint8_t flightLogEnabled;/* v6 (field 38, offset 170): 0 = off (default), 1 = on. */
+    uint8_t buildMode;       /* v6 (field 39, offset 171): 1 = voltage, 2 = current.  */
 } BmsConfig;
 
 /** Field ids for BLE writes (command 0x19) and the GUI. */
@@ -161,6 +162,8 @@ typedef enum
     BMS_CFG_F_PUV_WARN,
     BMS_CFG_F_WARN_DETECT,
     BMS_CFG_F_WARN_RECOVERY,
+    BMS_CFG_F_FLIGHT_LOG_ENABLED, /* 38 (0x26): 0 = off, 1 = on            */
+    BMS_CFG_F_BUILD_MODE,         /* 39 (0x27): 1 = voltage, 2 = current   */
     BMS_CFG_FIELD_COUNT
 } BmsConfig_Field;
 
