@@ -3,9 +3,9 @@
  * @brief Fault log: one 96-byte record per fault, with every cell, thermistor, and
  *        MATLAB charge cycle count as they were when the fault rose (BLE task only).
  *
- * Storage: a ring of BMS_FAULT_LOG_DEPTH (105) slots in its own five flash pages
+ * Storage: a ring of BMS_FAULT_LOG_DEPTH (210) slots in its own ten flash pages
  * (bms_flash.h), 21 records per page. The oldest page is erased only when the ring
- * comes round, so at least BMS_FAULT_LOG_MIN_KEPT (84) records are always kept.
+ * comes round, so at least BMS_FAULT_LOG_MIN_KEPT (189) records are always kept.
  * Records are read in place from flash (no RAM copy).
  *
  * State machine (BmsFaultLog_Step, every scheduler tick):
@@ -43,11 +43,11 @@ extern "C"
 {
 #endif
 
-/** @brief Ring slots (5 pages x 21 records). Ages 0 .. DEPTH - 1. */
-#define BMS_FAULT_LOG_DEPTH           (105u)
+/** @brief Ring slots (10 pages x 21 records). Ages 0 .. DEPTH - 1. */
+#define BMS_FAULT_LOG_DEPTH           (210u)
 
-/** @brief Records always kept after the oldest page is erased (4 pages x 21). */
-#define BMS_FAULT_LOG_MIN_KEPT        (84u)
+/** @brief Records always kept after the oldest page is erased (9 pages x 21). */
+#define BMS_FAULT_LOG_MIN_KEPT        (189u)
 
 /** @brief Record format: the 48-byte record of firmware up to 0.6.31, verbatim. */
 #define BMS_FAULT_LOG_FORMAT_V1       (1u)

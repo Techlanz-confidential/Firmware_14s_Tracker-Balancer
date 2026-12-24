@@ -2,7 +2,7 @@
  * @file  bms_flash.h
  * @brief Raw internal-flash region for the fault log (BLE task only).
  *
- * Five 2 KB pages at 0x79000..0x7B7FF, above the NVOCMP area (0x76000..0x78FFF)
+ * Ten 2 KB pages at 0x79000..0x7DFFF, above the NVOCMP area (0x76000..0x78FFF)
  * and outside both OAD slots and the MCUboot map, so neither an OAD update nor
  * NVOCMP compaction touches it. The region is memory mapped: records are read in
  * place through BmsFlash_LogPtr() with no RAM copy. The image (hex) holds no data
@@ -21,7 +21,7 @@ extern "C"
 
 #define BMS_FLASH_LOG_BASE  (0x79000u) /**< First byte of the fault-log region.   */
 #define BMS_FLASH_PAGE      (0x800u)   /**< CC23X0 flash sector size.            */
-#define BMS_FLASH_LOG_PAGES (5u)       /**< Pages in the fault-log region.       */
+#define BMS_FLASH_LOG_PAGES (10u)      /**< Pages in the fault-log region (210 slots). */
 #define BMS_FLASH_LOG_SIZE  (BMS_FLASH_LOG_PAGES * BMS_FLASH_PAGE)
 
 /**

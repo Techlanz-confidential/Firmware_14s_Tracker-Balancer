@@ -1,6 +1,6 @@
 /**
  * @file  bms_fault_log.c
- * @brief Fault log state machine over a five-page flash ring (BLE task only).
+ * @brief Fault log state machine over a ten-page flash ring (BLE task only).
  *
  * See bms_fault_log.h for the states. RAM: two 96-byte records (rise/clear snapshots,
  * also the staging buffer for the one-time copy of old NVOCMP records) and a few

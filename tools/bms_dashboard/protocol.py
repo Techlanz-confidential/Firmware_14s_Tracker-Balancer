@@ -38,7 +38,7 @@ TEST_SW1_CONFIRM = 0x01
 TEST_SOC_DISPLAY = 0x02
 CFG_SUMMARY_ONLY = 0xFF
 LOG_SUMMARY_ONLY = 0xFF
-LOG_DEPTH = 105  # bms_fault_log.h (96-byte record: 5 x 21; 125 for 80-byte, 100 before, 32 up to 0.6.1)
+LOG_DEPTH = 210  # bms_fault_log.h (96-byte record: 10 x 21; 105 before, 125 for 80-byte, 100 before, 32 up to 0.6.1)
 LOG_AGE_MAX = 0xFE  # any age the command can carry; the board answers "none" past its oldest
 
 ACK_RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range",
