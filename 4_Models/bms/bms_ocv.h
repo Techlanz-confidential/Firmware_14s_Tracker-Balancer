@@ -1,6 +1,6 @@
 /**
  * @file  bms_ocv.h
- * @brief OCV-to-SOC curves for LiPo (111 points), LiHV (71) and Custom (21).
+ * @brief OCV-to-SOC curves for LiHV (111 points, default), LiPo (111) and Custom (21).
  */
 #ifndef BMS_OCV_H
 #define BMS_OCV_H
@@ -26,8 +26,8 @@ typedef enum
 /**
  * @brief Select active OCV curve from @p pcszName (case-insensitive: LiPo, LiHV, Custom).
  *
- * Unknown labels fall back to LiPo. Selecting "Custom" activates the custom curve if a valid
- * 21-point custom table has been loaded via BmsOcv_SetCustom(), else falls back to LiPo.
+ * Unknown labels fall back to LiHV. Selecting "Custom" activates the custom curve if a valid
+ * 21-point custom table has been loaded via BmsOcv_SetCustom(), else falls back to LiHV.
  *
  * @return Active curve after applying @p pcszName.
  */
@@ -46,7 +46,7 @@ bool BmsOcv_IsValidCustom(const uint16_t pu16Mv[BMS_OCV_CUSTOM_POINTS]);
 /** @brief Copy out the stored Custom curve if valid (returns false if none stored). */
 bool BmsOcv_GetCustom(uint16_t pu16Mv[BMS_OCV_CUSTOM_POINTS]);
 
-/** @brief Return the currently active OCV curve (falls back to LiPo if Custom is unset). */
+/** @brief Return the currently active OCV curve (falls back to LiHV if Custom is unset). */
 BmsOcv_Curve BmsOcv_ActiveCurve(void);
 
 /** @brief Convert single-cell open-circuit voltage (V) into SOC percentage [0.0, 100.0]. */

@@ -35,13 +35,13 @@ class LivePanel(tk.Frame):
         self.pack_values = KeyValues(
             pack.body,
             [
-                "Stack voltage", "Cell delta (AFE)", "Cell sum (AFE)", "SOC", "Battery chart",
+                "Pack voltage", "Cell delta (AFE)", "Stack voltage", "SOC", "Battery chart",
                 "Cycles",
                 "Current (CC3)", "CC3 raw", "Partial cycles", "DIO23", "AFE sleep",
                 "AFE cycles",
             ],
             multiline=("Cell delta (AFE)", "Battery chart", "AFE sleep"),
-            mono=("Stack voltage", "Cell sum (AFE)", "SOC", "Cycles", "Current (CC3)", "CC3 raw",
+            mono=("Pack voltage", "Stack voltage", "SOC", "Cycles", "Current (CC3)", "CC3 raw",
                   "Partial cycles", "AFE cycles"),
         )
 
@@ -193,13 +193,13 @@ class LivePanel(tk.Frame):
             if self.stale:
                 self.stale = False
                 self.sample_age_label.configure(fg=self.colors["muted"])
-            self.pack_values.set("Stack voltage", f"{s['stack_mv'] / 1000:.2f} V")
+            self.pack_values.set("Pack voltage", f"{s['stack_mv'] / 1000:.2f} V")
             self.pack_values.set("AFE sleep", s["afe_sleep"])
             self.temperature.set("AFE die", f"{s['die_c']:.1f} °C")
             self.last_set = received
             self.last_sequence = raw[1]
             self.published_cells = {f"cell_{i}_mv": mv for i, mv in enumerate(s["cells"], 1)}
-            self.published_cells.update(cell_set_seq=raw[1], stack_mv=s["stack_mv"], die_c=s["die_c"],
+            self.published_cells.update(cell_set_seq=raw[1], pack_mv=s["stack_mv"], die_c=s["die_c"],
                                         battery_status=s["batt"], alarm_status=s["alarm"], afe_sleep=s["afe_sleep"])
             s["cells_complete"] = False  # A repeated status page cannot refresh the display.
             self.refresh()
@@ -208,7 +208,7 @@ class LivePanel(tk.Frame):
         elif kind == 0xAF:
             self.pack_values.set("Cell delta (AFE)", s["cell_delta"],
                                  "text" if s["cell_delta_valid"] else "warn")
-            self.pack_values.set("Cell sum (AFE)", s["cell_sum"])
+            self.pack_values.set("Stack voltage", s["cell_sum"])
         elif kind == 0xA7:
             self.pack_values.set("AFE cycles", str(s["cycles"]))
             if int.from_bytes(raw[14:16], "little", signed=True) != -32768:  # current in every set (~2 s)

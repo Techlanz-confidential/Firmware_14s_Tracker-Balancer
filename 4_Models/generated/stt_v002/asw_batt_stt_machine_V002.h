@@ -38,9 +38,16 @@ typedef struct tag_RTM_j RT_MODEL_d;
 
 /* Block signals and states (default storage) for system '<Root>' */
 typedef struct {
+  real32_T Vxx_asw_ref_volt;           /* HAND EDIT: Charge peak / Discharge local peak */
+  real32_T Vxx_asw_chg_avg_volt;       /* HAND EDIT: 20 s average in Charge */
+  real32_T Vxx_asw_chg_mark_volt;      /* HAND EDIT: that average at the window start */
+  real32_T Vxx_asw_settle_slope;       /* HAND EDIT: slowest fall since Charge ended */
+  real32_T Vxx_asw_rebound_slope;      /* HAND EDIT: slowest rise since Discharge ended */
+  real32_T Vxx_asw_dsg_low_volt;       /* HAND EDIT: lowest confirmed voltage in Discharge */
   int16_T Vnx_asw_discharge_det_cont;  /* '<S1>/asw_batt_stt_machine' */
   int16_T Vnx__asw_chg_det_cont;       /* '<S1>/asw_batt_stt_machine' */
   uint16_T Vnx_asw_chg_ext_cont;       /* '<S1>/asw_batt_stt_machine' */
+  uint16_T Vnx_asw_chg_fall_cont;      /* HAND EDIT: steps below the Charge peak */
   uint16_T Vnx_asw_discharge_ext_cont; /* '<S1>/asw_batt_stt_machine' */
   uint16_T Vnx_asw_config_confirm_tmr; /* '<S1>/asw_batt_stt_machine' */
   uint16_T Vnx_asw_standby_tmr;        /* '<S1>/asw_batt_stt_machine' */
@@ -79,6 +86,8 @@ extern uint8_T rtVnx_asw_batt_stt;     /* '<Root>/Vnx_asw_batt_stt' */
 extern uint8_T rtVnx_asw_mode;         /* '<Root>/Vnx_asw_mode' */
 
 /* Data with Imported storage */
+extern boolean_T rtVbx_asw_current_based;/* HAND EDIT: true = use the current     */
+extern real32_T rtVxx_bsw_batt_current;/* HAND EDIT: '<Root>/Vxx_bsw_batt_current' */
 extern boolean_T rtVbx_asw_ble_conn;   /* '<Root>/Vbx_asw_ble_conn' */
 extern boolean_T rtVbx_bsw_act_bal_en; /* '<Root>/Vbx_bsw_act_bal_en' */
 extern boolean_T rtVbx_bsw_app_config_request;/* '<Root>/Vbx_bsw_app_config_request' */

@@ -59,7 +59,7 @@ def export_fault_log(records: Iterable[p.LogRecord], path: Path,
     sheet.title = "Fault log"
     headers = (["#", "When (local)", "Time", "Record", "New faults", "Active then", "Merged"]
                + [f"Cell {i + 1} V" for i in range(max_cells)]
-               + ["Min cell V", "Max cell V", "Spread mV", "Stack V", "Current A"]
+               + ["Min cell V", "Max cell V", "Spread mV", "Pack V", "Current A"]
                + [f"{name} °C" for name in p.NTC_NAMES]
                + ["Min NTC °C", "Max NTC °C", "AFE die °C", "Battery status", "Alarm status",
                   "Safety A", "Safety B", "Safety C", "AFE state", "AFE error", "Board faults", "REG2",

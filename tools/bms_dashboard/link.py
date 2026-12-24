@@ -309,6 +309,35 @@ class BmsLink:
             self._check_client(client)
             return self._accepted(await self._send_locked(p.config_submit()))
 
+    def calibrate_pack(self, meter_mv: Optional[int]):
+        """Stage the AFE Pack Gain for a meter reading (None: the factory trim), then submit."""
+        return self._submit(self._calibrate_pack(self._client, meter_mv))
+
+    async def _calibrate_pack(self, client, meter_mv: Optional[int]):
+        async with self._command_lock:
+            self._check_client(client)
+            start = p.pack_cal_factory() if meter_mv is None else p.pack_cal_start(meter_mv)
+            cal = p.pack_cal_status(self._accepted(await self._send_locked(start)))
+            deadline = self._loop.time() + 12
+            while cal.state == p.PACK_CAL_MEASURING:
+                if self._loop.time() > deadline:
+                    raise CommandError("The board did not finish the PACK measurement")
+                await asyncio.sleep(0.4)
+                self._check_client(client)
+                cal = p.pack_cal_status(self._accepted(await self._send_locked(p.command(p.CMD_PACK_CAL))))
+            if cal.state != p.PACK_CAL_STAGED:
+                raise CommandError("The board could not measure PACK, or the gain would change by more than 10 %")
+            self._accepted(await self._send_locked(p.config_submit()))
+            return cal
+
+    def pack_cal_info(self):
+        return self._submit(self._pack_cal_info(self._client))
+
+    async def _pack_cal_info(self, client):
+        async with self._command_lock:
+            self._check_client(client)
+            return p.pack_cal_status(self._accepted(await self._send_locked(p.command(p.CMD_PACK_CAL))))
+
     def config_status(self):
         return self._submit(self._config_status(self._client))
 

@@ -202,13 +202,15 @@ typedef struct
     int16_t channelMv[BMS_AFE_CHANNELS]; /**< VC1..VC16, mV (signed; see skewMask). */
     uint16_t batteryStatus;              /**< Battery Status (0x12).                 */
     uint16_t alarmStatus;                /**< Alarm Status (0x62).                   */
-    uint8_t currentUnit; /* userA scale: 0 unknown, 1..4 = 0.1, 1, 10, 100 mA */
-    uint32_t stackMv;                    /**< Stack voltage, mV.                     */
+    uint32_t stackMv;                    /**< Stack voltage (0x34), mV, untrimmed.   */
+    uint32_t packMv;                     /**< PACK pin voltage (0x36), mV: the pack voltage reported and protected. */
     uint8_t safety[6];                   /**< Safety Alert/Status A, B, C (0x02..07). */
     int16_t ntcDc[6];                    /* TS1, TS3, CFETOFF, DFETOFF, DCHG, DDSG */
     bool ntcMeasured;
-    int16_t dieTempDc; /**< Internal temperature, 0.1 degC.        */
+    bool currentMode; /* CC3 is reported (buildMode 2); otherwise the current reads 0 */
     bool storageActive; /* application storage mode, separate from MATLAB state */
+    uint8_t currentUnit; /* userA scale: 0 unknown, 1..4 = 0.1, 1, 10, 100 mA */
+    int16_t dieTempDc; /**< Internal temperature, 0.1 degC.        */
     uint32_t activeAfeFaults;
     uint32_t latchedAfeFaults;
     uint32_t faultSampleCycle;
@@ -229,7 +231,6 @@ typedef struct
      * match the board's cells only when configFlags shows VERIFIED. */
     int16_t afeMaxCellMv;   /**< Max Cell Voltage, mV (AFE).                 */
     int16_t afeMinCellMv;   /**< Min Cell Voltage, mV (AFE).                 */
-    uint32_t afeCellSumMv;  /**< Battery Voltage Sum, mV (AFE, user units).  */
     uint32_t cellStatsCycle; /**< Cycle these were read in, 0 = not yet.     */
     /* The pack current, from the same DASTATUS5 block (TRM 4.3, 4.6, Table 4-5):
      * CC3 (average of CC3 Samples CC2 conversions, the steadiest of the three
@@ -287,6 +288,30 @@ void BmsAfe_SetTiming(uint16_t recoveryMs, uint16_t otDelayMs);
 
 /** @brief BLE task: store effective shunt (0.1 uOhm) for CC/Capacity Gain and 0xB4 telemetry. */
 void BmsAfe_SetShunt(uint16_t shuntUohmX10);
+
+/** @brief BLE task: PACK pin gain (Calibration:Voltage:Pack Gain 0x91A0); 0 = factory trim. */
+void BmsAfe_SetPackGain(uint16_t gain);
+
+/** @brief Pack Gain the AFE answered with after the last verified setup (0: it does not tell). */
+uint16_t BmsAfe_PackGainUsed(void);
+
+#define BMS_AFE_PACK_CAL_SAMPLES (16u) /* raw PACK counts averaged for a calibration */
+
+typedef enum
+{
+    BMS_AFE_PACK_CAL_BUSY = 0,
+    BMS_AFE_PACK_CAL_DONE,
+    BMS_AFE_PACK_CAL_FAILED
+} BmsAfe_PackCal;
+
+/** @brief BLE task: start averaging the raw PACK counts. @return false if the AFE is not set up. */
+bool BmsAfe_StartPackCal(void);
+
+/** @brief BLE task: poll the measurement; DONE gives the gain that makes PACK read @p refMv. */
+BmsAfe_PackCal BmsAfe_PackCalResult(uint16_t refMv, uint16_t *gain, uint16_t *counts);
+
+/** @brief BLE task: true reports the CC3 current (buildMode 2), false reads it as 0. */
+void BmsAfe_SetCurrentMode(bool currentMode);
 
 /** @brief Return effective shunt in whole micro-ohms used by the active AFE gain settings. */
 uint16_t BmsAfe_ShuntUohm(void);

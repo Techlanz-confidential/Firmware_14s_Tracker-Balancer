@@ -265,6 +265,13 @@ class Dashboard:
             button = self._button(mos_row, label, lambda value=level: self.set_mos(value))
             button.pack(side="left")
             self.mos_buttons.append(button)
+        storage_row = tk.Frame(self.live.actions, bg=COLORS["card"])
+        storage_row.pack(fill="x", anchor="w", pady=(6, 0))
+        self.storage_button = self._button(storage_row, "Start storage mode", self.toggle_storage)
+        self.storage_button.pack(side="left")
+        self.storage_text = tk.Label(storage_row, text="", bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL,
+                                     anchor="w", justify="left", wraplength=300)
+        self.storage_text.pack(side="left", padx=(8, 0))
         grid = tk.Frame(self.tabs, bg=COLORS["bg"])
         self.calibration_page = None
         self.soc_test_page = None
@@ -372,7 +379,7 @@ class Dashboard:
         columns = ("seq", "when", "new", "active", "cells", "stack", "ntc", "afe", "merged")
         self.log_table = ttk.Treeview(log.body, columns=columns, show="headings", height=6, style="Dark.Treeview")
         widths = (60, 150, 220, 200, 110, 70, 90, 170, 60)
-        titles = ("#", "When", "New faults", "Active then", "Cells mV", "Stack V", "NTC °C", "AFE", "Merged")
+        titles = ("#", "When", "New faults", "Active then", "Cells mV", "Pack V", "NTC °C", "AFE", "Merged")
         for column, title, width in zip(columns, titles, widths):
             self.log_table.heading(column, text=title, anchor="w")
             self.log_table.column(column, width=int(width * scale), anchor="w", stretch=column in ("new", "active"))
@@ -396,8 +403,11 @@ class Dashboard:
 
     def _set_controls(self) -> None:
         state = "normal" if self.connected else "disabled"
-        for button in (self.reg2_on, self.reg2_off, self.find_button, self.reset_cycles, *self.mos_buttons):
+        for button in (self.reg2_on, self.reg2_off, self.find_button, self.reset_cycles, *self.mos_buttons,
+                       self.storage_button):
             button.configure(state=state)
+        if not self.connected:
+            self.show_storage()
         self.connect_button.configure(text="Disconnect" if self.connected else "Connect")
 
     # ------------------------------------------------------------------ plumbing
@@ -590,6 +600,8 @@ class Dashboard:
         self.last_frame = frame.received_monotonic if frame.received_monotonic is not None else time.monotonic()
         if frame.raw:
             self.live.receive(frame.raw, self.last_frame)
+            if frame.kind == 0xA9:
+                self.show_storage()
             if self.soc_test_page is not None and frame.kind in (0xA9, 0xB1):
                 self.soc_test_page.update_state(self.live.state)
             if self.storage_test_page is not None and frame.kind in (0xA9, 0xAF):
@@ -796,6 +808,36 @@ class Dashboard:
             except Exception as exc:
                 self.note(f"DIO23 command failed: {exc}")
         self.later(self.link.send(p.command(0x1B, level)), completed)
+
+    def in_storage(self) -> bool:
+        return self.connected and self.live.state.get("battery_state") == p.CHART_STORAGE
+
+    def toggle_storage(self):
+        """One press starts Storage (bleed every cell down to the storage voltage); in Storage it stops it."""
+        start = not self.in_storage()
+
+        def completed(done):
+            try:
+                refused, target = p.storage_answer(done.result())
+                if refused:
+                    self.note(f"Storage mode refused: {refused}")
+                elif start:
+                    self.note(f"Storage mode started: cells drain to {target / 1000:.2f} V. It continues after you disconnect.")
+                else:
+                    self.note("Storage mode stopped")
+            except Exception as exc:
+                self.note(f"Storage command failed: {exc}")
+        self.later(self.link.send(p.storage_command(start)), completed)
+
+    def show_storage(self) -> None:
+        active = self.in_storage()
+        self.storage_button.configure(text="Stop storage mode" if active else "Start storage mode")
+        text = ""
+        if active:
+            cells = p.pack_cells(self.live.state.get("bal_mask", 0))
+            text = f"Target {self.live.state.get('storage_target_mv', 0) / 1000:.2f} V · " + (
+                "bleeding cells " + ", ".join(map(str, cells)) if cells else "paused (temperature or protection)")
+        self.storage_text.configure(text=text)
 
     def arm_cycle_reset(self):
         def armed(done):

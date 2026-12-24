@@ -19,10 +19,10 @@
  *     thresholds frame 0xB5 adds Pack OV/UV fields 18..23 (0x10 ACK[4]=3); fault bits 4/5. */
 #define BMS_TLM_PROTOCOL (10u)
 
-/* Build variant, advertised in manufacturer payload byte [16] so a scanner can tell the
- * firmware families apart before connecting. Each branch family sets its own value:
- *   1 = voltage-based tracker (VWL_Vtg branches: state from cell voltages only)
- *   2 = current-sense build (prod_currsense)                                       */
+/* Algorithm, chosen at run time by the configuration field buildMode and advertised in
+ * manufacturer payload byte [16]. BMS_BUILD_VARIANT is the factory default:
+ *   1 = voltage: state and SOC from the cell voltages, current reads 0
+ *   2 = current: state from CC3, SOC by coulomb counting (needs the shunt)          */
 #define BMS_BUILD_VARIANT_VOLTAGE (1u)
 #define BMS_BUILD_VARIANT_CURRENT (2u)
 #define BMS_BUILD_VARIANT         BMS_BUILD_VARIANT_VOLTAGE

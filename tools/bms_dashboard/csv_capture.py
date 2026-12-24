@@ -17,7 +17,7 @@ LIVE_FIELDS = (
     "cell_set_seq die_c battery_status alarm_status afe_sleep "
     "matlab_cycle_count matlab_capacity_sum matlab_cycle_state matlab_cycle_valid "
     "matlab_cycle_afe_cycle "
-    "afe_max_mv afe_min_mv afe_delta_mv afe_cell_sum_mv cell_stats_cycle cell_delta_valid cell_skew_corrected "
+    "afe_max_mv afe_min_mv afe_delta_mv afe_stack_mv cell_stats_cycle cell_delta_valid cell_skew_corrected "
     "soc battery_state chart_label model_ready model_cycle usage_seconds "
     "otp_mode otp_outcome otp_battery_status otp_reg0_before otp_reg12_before otp_reg0_after otp_reg12_after "
     "otp_check otp_write otp_flags uptime_ms cycles partial_cycles dio23 notify_failures usage_status "
@@ -30,7 +30,7 @@ BODY_TYPES = (p.Status, p.Peripheral, p.FaultMap, p.AdvertisingStats)
 class CsvCapture:
     def __init__(self, file):
         self.file = file
-        names = ["received_utc", "device", "event", "frame_type", "frame_seq", "stack_mv", *CELL_FIELDS,
+        names = ["received_utc", "device", "event", "frame_type", "frame_seq", "pack_mv", *CELL_FIELDS,
                  *CURRENT_FIELDS, "raw_hex", *LIVE_FIELDS]
         names.extend(f"{pin}_deci_c" for pin in NTC_PINS)
         for cls in BODY_TYPES:

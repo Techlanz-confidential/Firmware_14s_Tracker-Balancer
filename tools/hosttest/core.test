@@ -98,8 +98,8 @@ bool BmsChart_InSleep(void) { return chartSleep; }
 static bool chartPasBal; /* the chart's pas_bal_en input */
 void BmsChart_SetPassiveBalancing(bool on) { chartPasBal = on; }
 static uint16_t lastChartBtn;
-void BmsModels_Step(const int16_t c[16], uint16_t m, uint32_t t, uint32_t p, bool conn, uint16_t b, BmsModel_Result *r)
-{ (void)c; (void)m; (void)t; (void)conn; (void)r; modelPeriod = p; lastChartBtn = b; if (b > 0) chartSleep = false; }
+void BmsModels_Step(const int16_t c[16], uint16_t m, uint32_t t, uint32_t p, int32_t ma, bool conn, uint16_t b, BmsModel_Result *r)
+{ (void)c; (void)ma; (void)m; (void)t; (void)conn; (void)r; modelPeriod = p; lastChartBtn = b; if (b > 0) chartSleep = false; }
 
 /* One completed AFE cycle at the present time. */
 static void cycle(void) { cycleDone = true; swiFn(0, 0); }
@@ -150,10 +150,13 @@ int main(void)
     reading.safety[1] = 0x10; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     reading.safety[1] = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
-    /* Open wire (bit 13 / COV+CUV together) keeps DIO23 High outside charging (drone flight fail-safe). */
+    /* Open wire (bit 13 / COV+CUV together) keeps DIO23 High only in Discharge (drone flight fail-safe).
+     * In Standby it cuts at once: the models stop on an open cell, so Charge would never show. */
     reading.safety[1] = 0x0C; reading.activeAfeFaults = (1u << 13) | (1u << 0);
+    reading.model.batteryState = 2u;
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    /* During charging, open wire cuts DIO23 Low and stays latched if state drops to Standby. */
+    reading.model.batteryState = 0u;
+    cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     {
         BmsCore_ChargeStatus cs;
         reading.model.batteryState = 3u;
@@ -161,12 +164,9 @@ int main(void)
         BmsCore_GetChargeStatus(&cs); assert(cs.cutReasons == BMS_CORE_CUT_OPEN_WIRE);
         reading.model.batteryState = 0u; /* charger cut off -> Standby while open wire remains */
         cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-        reading.model.batteryState = 2u; /* Discharge releases charge-only open-wire latch */
+        reading.model.batteryState = 2u; /* Discharge releases the open-wire cut */
         cycleDone = true; swiFn(0, 0); assert(mosHigh);
         reading.model.batteryState = 0u;
-        reading.currentsCycle = 1u; reading.currentUnit = 2u; reading.cc3Current = 500; /* +500 mA charge */
-        cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-        reading.currentsCycle = 0u; reading.cc3Current = 0;
         reading.safety[1] = 0; reading.activeAfeFaults = 0;
         cycleDone = true; swiFn(0, 0); assert(mosHigh);
         BmsCore_GetChargeStatus(&cs); assert(cs.cutReasons == 0u);
@@ -184,15 +184,35 @@ int main(void)
     reading.safety[5] = 0xEE; cycleDone = true; swiFn(0, 0); assert(mosHigh);
     reading.safety[5] = 0x10; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     reading.safety[5] = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
-    reading.activeAfeFaults = (1u << 8) | (1u << 9) | (1u << 10) | (1u << 11) | (1u << 13) | (1u << 28);
+    reading.activeAfeFaults = (1u << 8) | (1u << 9) | (1u << 10) | (1u << 11) | (1u << 28);
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
     reading.activeAfeFaults = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
-    /* Lost AFE communication (RECOVER) keeps DIO23 High for drone flight fail-safe. */
-    afeState = BMS_AFE_ST_RECOVER;
-    swiFn(0, 0); assert(mosHigh);
-    afeState = BMS_AFE_ST_RUN;
-    cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    /* Lost AFE communication: after 10 s without a cycle DIO23 is cut, in every state but Discharge
+     * (drone flight fail-safe), and the next cycle restores it. From 5 s the reading shows the live
+     * engine state instead of the stored RUN. */
+    for (unsigned st = 0; st <= 3u; ++st) {
+        BmsCore_ChargeStatus cs;
+        BmsAfe_Reading snap;
+
+        if (st == 1u) continue;
+        reading.model.batteryState = (uint8_t)st; reading.state = BMS_AFE_ST_RUN;
+        cycle(); assert(mosHigh);
+        afeState = BMS_AFE_ST_RECOVER;
+        nowUs += 4900000; swiFn(0, 0); assert(mosHigh);
+        assert(BmsCore_GetReading(&snap) && snap.state == BMS_AFE_ST_RUN);
+        nowUs += 200000; swiFn(0, 0); assert(mosHigh);
+        assert(BmsCore_GetReading(&snap) && snap.state == BMS_AFE_ST_RECOVER);
+        afeState = BMS_AFE_ST_RUN; /* a retry between failures is not a working AFE */
+        assert(BmsCore_GetReading(&snap) && snap.state == BMS_AFE_ST_BACKOFF);
+        nowUs += 4800000; swiFn(0, 0); assert(mosHigh); /* 9.9 s */
+        nowUs += 200000; swiFn(0, 0); assert(mosHigh == (st == 2u));
+        BmsCore_GetChargeStatus(&cs); assert(cs.cutReasons == ((st == 2u) ? 0u : BMS_CORE_CUT_STARTUP));
+        BmsCore_RequestCharge(true); assert(mosHigh == (st == 2u)); /* the app cannot override it */
+        cycle(); assert(mosHigh);
+        assert(BmsCore_GetReading(&snap) && snap.state == BMS_AFE_ST_RUN);
+    }
+    reading.model.batteryState = 0u;
 
     /* Charge temperature on all six thermistors (defaults: OT >= 60.0 C, clears <= 55.0 C;
      * UT <= 0.0 C, clears >= 5.0 C; 10 s delay both ways). */
@@ -474,6 +494,16 @@ int main(void)
     reading.channelMv[1] = 3835; reading.channelMv[14] = 3830; reading.channelMv[15] = 3825;
     cycle();
     assert(!balanceMask && !chartPasBal);               /* spread 15 <= 20: converged */
+    /* A LiHV pack near full (over 4250 mV) is levelled too, up to the COV trip. */
+    reading.channelMv[0] = 4270; reading.channelMv[1] = 4330;
+    reading.channelMv[14] = 4275; reading.channelMv[15] = 4275;
+    cycles(10);
+    assert(balanceMask == 0x0002);
+    reading.channelMv[1] = (int16_t)t.covTripMv; cycle();
+    assert(!balanceMask);
+    reading.channelMv[0] = 3820; reading.channelMv[1] = 3835;
+    reading.channelMv[14] = 3830; reading.channelMv[15] = 3825;
+    cycle();
     /* Low power, a fault, or a low pack stop it at once. */
     reading.channelMv[1] = 3900; cycles(10); assert(balanceMask);
     lowPower = true; cycle(); assert(!balanceMask && !chartPasBal);
@@ -660,6 +690,13 @@ int main(void)
             assert((hi - lo) <= maxDelta[s]);
             assert((before - after) <= 7 && (after - before) <= 7); /* the pack total is kept */
         }
+        /* Without a shunt (voltage mode) the Charge state alone enables the correction. */
+        reading.currentsCycle = 0u; reading.cc3Current = 0;
+        reading.model.batteryState = 3u;
+        for (c = 0; c < 14; ++c) reading.channelMv[ch[c]] = scans[0][c];
+        cycle();
+        assert(reading.skewMask == masks[0]);
+        reading.model.batteryState = 0u;
         reading.cellMap = 0xc003;
         reading.currentsCycle = 0u; reading.cc3Current = 0;
     }
@@ -685,14 +722,14 @@ int main(void)
     }
     BmsCore_SetConnected(false);
 #endif
-    /* Firmware Pack OV & Pack UV (afeCellSumMv = sum of cells): debounce, hysteresis, DIO23, Sleep wake, edges. */
+    /* Firmware Pack OV & Pack UV (packMv = PACK pin, 0x36): debounce, hysteresis, DIO23, Sleep wake, edges. */
     {
         BmsAfe_Reading snap;
         BmsCore_ChargeStatus cs;
         BmsThresholds custom = t;
 
-        /* Unset afeCellSumMv (0) never falsely trips Pack UV even if stackMv is low. */
-        reading.afeCellSumMv = 0u;
+        /* An unconnected PACK pin (0 or a few volts) never falsely trips Pack UV even if stackMv is low. */
+        reading.packMv = 0u;
         reading.stackMv = 30000u;
         cycle(); nowUs += 10000000; cycle();
         assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & (BMS_CORE_FAULT_PACK_OV | BMS_CORE_FAULT_PACK_UV)) == 0u);
@@ -700,8 +737,8 @@ int main(void)
         /* Pack OV: 52800 mV (default 12 x 4400 mV) held 6700 ms -> cuts DIO23 (BMS_CORE_CUT_PACK_OV), wakes Sleep, sets edge/fault. */
         (void)BmsCore_TakePackFaultEdges();
         chartSleep = true;
-        reading.afeCellSumMv = 52800u;
-        reading.stackMv = 50000u; /* prove stackMv is ignored */
+        reading.packMv = 52800u;
+        reading.stackMv = 30000u; /* 0x34 is never used */
         cycle(); nowUs += 6600000; cycle(); assert(mosHigh);
         nowUs += 200000; cycle();
         assert(!mosHigh);
@@ -714,14 +751,14 @@ int main(void)
         assert(!chartSleep); /* charge-side Pack OV wakes Sleep once */
 
         /* Holds inside hysteresis (52300 > 52200) and even if an open-wire indication appears. */
-        reading.afeCellSumMv = 52300u;
+        reading.packMv = 52300u;
         reading.safety[1] = 0x0Cu;
         nowUs += 10000000; cycle();
         assert(!mosHigh);
         reading.safety[1] = 0u;
 
         /* Clears only after <= 52200 mV for 6700 ms. */
-        reading.afeCellSumMv = 52200u;
+        reading.packMv = 52200u;
         cycle(); nowUs += 6600000; cycle(); assert(!mosHigh);
         nowUs += 200000; cycle(); assert(mosHigh);
         assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_CORE_FAULT_PACK_OV) == 0u);
@@ -729,16 +766,16 @@ int main(void)
 
         /* Pack UV: 33600 mV held 6700 ms -> faults & raises edge, never cuts DIO23 or wakes Sleep. */
         chartSleep = true;
-        reading.afeCellSumMv = 33600u;
-        reading.stackMv = 55000u; /* prove stackMv is ignored */
+        reading.packMv = 33600u;
+        reading.stackMv = 30000u; /* 0x34 is never used */
         cycle(); nowUs += 6800000; cycle();
         assert(mosHigh && chartSleep);
         assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) != 0u);
         assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_PACK_UV);
         /* Holds inside hysteresis (35900 < 36000) and recovers after >= 36000 for 6700 ms. */
-        reading.afeCellSumMv = 35900u; nowUs += 10000000; cycle();
+        reading.packMv = 35900u; nowUs += 10000000; cycle();
         assert((snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) != 0u);
-        reading.afeCellSumMv = 36000u; cycle(); nowUs += 6800000; cycle();
+        reading.packMv = 36000u; cycle(); nowUs += 6800000; cycle();
         assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) == 0u);
 
         /* Custom Pack limits take effect dynamically. */
@@ -746,12 +783,12 @@ int main(void)
         custom.packOvClear10mV = 5300u;
         custom.packOvDelayMs = 1000u;
         BmsCore_SetPackLimits(&custom);
-        reading.afeCellSumMv = 54000u; cycle(); nowUs += 1100000; cycle();
+        reading.packMv = 54000u; cycle(); nowUs += 1100000; cycle();
         assert(!mosHigh);
-        reading.afeCellSumMv = 51000u; cycle(); nowUs += 1100000; cycle();
+        reading.packMv = 51000u; cycle(); nowUs += 1100000; cycle();
         assert(mosHigh);
         BmsCore_SetPackLimits(&t);
-        reading.afeCellSumMv = 0u;
+        reading.packMv = 0u;
         reading.stackMv = 0u;
     }
     /* 12S 0xC3FF: shorted VC11..VC14 (0 mV) never trigger faults/warnings; balancing treats VC10 & VC15 as adjacent. */
@@ -770,7 +807,7 @@ int main(void)
         /* VC11..VC14 explicitly shorted at 0 mV */
         reading.channelMv[10] = 0; reading.channelMv[11] = 0;
         reading.channelMv[12] = 0; reading.channelMv[13] = 0;
-        reading.afeCellSumMv = 12u * 3800u;
+        reading.packMv = 12u * 3800u;
         reading.channelMv[9] = 4050;  /* VC10 highest */
         reading.channelMv[14] = 4040; /* VC15 adjacent to VC10 across shorted VC11..VC14 */
         BmsCore_SetStorage(0u, 3800u, 3400u);
@@ -782,7 +819,92 @@ int main(void)
         /* VC10 (0x0200) and VC15 (0x4000) must never balance simultaneously. */
         assert((BmsCore_BalanceMask() & 0x4200u) != 0x4200u);
     }
-    /* Voltage offsets: logical cells 0..13 map across 0xCFFF (skipping VC13/14) and stackMv. */
+    /* Storage by command on the real 12S map (VC1..VC10, VC15, VC16), automatic Storage off. */
+    {
+        static const uint8_t ch12[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 14, 15};
+        unsigned i, n;
+        lowPower = false; chartSleep = false;
+        BmsCore_SetConnected(true);
+        for (i = 0; i < 12u; i++) reading.channelMv[ch12[i]] = 4300;
+        reading.dieTempDc = 250; reading.model.ready = 1u; reading.model.batteryState = 0u;
+        BmsCore_SetStorage(0u, 3800u, 3400u);
+        cycles(12);
+        assert(BmsCore_StorageTarget() == 3800u && !reading.storageActive);
+        /* Refused, and why. */
+        reading.model.batteryState = 3u; cycle();
+        assert(BmsCore_RequestStorage(true) == BMS_CORE_STORAGE_NOT_IDLE);
+        reading.model.batteryState = 2u; cycle();
+        assert(BmsCore_RequestStorage(true) == BMS_CORE_STORAGE_NOT_IDLE);
+        reading.model.batteryState = 0u;
+        reading.safety[3] = 0x10; cycle();
+        assert(BmsCore_RequestStorage(true) == BMS_CORE_STORAGE_FAULT);
+        reading.safety[3] = 0u;
+        reading.ntcDc[3] = 90; cycle(); /* 9.0 C */
+        assert(BmsCore_RequestStorage(true) == BMS_CORE_STORAGE_BLOCKED);
+        reading.ntcDc[3] = 250;
+        for (i = 0; i < 12u; i++) reading.channelMv[ch12[i]] = 3805;
+        cycle();
+        assert(BmsCore_RequestStorage(true) == BMS_CORE_STORAGE_AT_TARGET);
+        cycle(); assert(!reading.storageActive);
+#if BMS_PASSIVE_BALANCER_ENABLED
+        /* Levelling runs in Standby; Storage takes over from it. */
+        for (i = 0; i < 12u; i++) reading.channelMv[ch12[i]] = 4300;
+        reading.channelMv[4] = 4370;
+        BmsCore_SetLevelling(50, 20);
+        cycles(12); assert(balanceMask == 0x0010u && chartPasBal && !reading.storageActive);
+        assert(BmsCore_RequestStorage(true) == BMS_CORE_STORAGE_OK);
+        cycle(); assert(reading.storageActive && !chartPasBal && !cellEnHigh);
+        reading.channelMv[4] = 4300;
+        /* Drain to the end: 1 mV a step for bled cells, with the link dropped on the way. */
+        for (n = 0; reading.storageActive && n < 5000u; n++) {
+            uint16_t m = balanceMask;
+            unsigned bled = 0u;
+            assert((m & (uint16_t)~0xC3FFu) == 0u);          /* never VC11..VC14 */
+            assert((m & (uint16_t)(m << 1)) == 0u);          /* no neighbours ... */
+            assert((m & 0x4200u) != 0x4200u);                /* ... VC10 and VC15 are neighbours too */
+            for (i = 0; i < 12u; i++) {
+                if ((m & (1u << ch12[i])) != 0u) {
+                    assert(reading.channelMv[ch12[i]] > 3800); /* never below the target */
+                    reading.channelMv[ch12[i]]--; bled++;
+                }
+            }
+            assert(bled >= 1u && bled <= 6u);
+            if (n == 100u) { BmsCore_SetConnected(false); reading.model.batteryState = 11u; chartSleep = true; }
+            cycle();
+            assert(!lowPowerReq || !reading.storageActive || balanceMask == 0u); /* awake while bleeding */
+        }
+        assert(n >= 1000u && n < 1300u && !balanceMask);
+        for (i = 0; i < 12u; i++) assert(reading.channelMv[ch12[i]] == 3800);
+        cycle(); assert(!chartSleep); reading.model.batteryState = 0u;
+
+        /* Stop command, a charger, and a stale start all end or prevent it. */
+        for (i = 0; i < 12u; i++) reading.channelMv[ch12[i]] = 4300;
+        BmsCore_SetConnected(true); cycle();
+        assert(BmsCore_RequestStorage(true) == BMS_CORE_STORAGE_OK); cycle();
+        assert(reading.storageActive && balanceMask != 0u);
+        assert(BmsCore_RequestStorage(false) == BMS_CORE_STORAGE_OK); cycle();
+        assert(!reading.storageActive && !balanceMask);
+        cycles(3); assert(!reading.storageActive);
+        assert(BmsCore_RequestStorage(true) == BMS_CORE_STORAGE_OK);
+        reading.model.batteryState = 3u; cycle();              /* a charger came first */
+        assert(!reading.storageActive && !balanceMask);
+        reading.model.batteryState = 0u; cycles(3); assert(!reading.storageActive);
+        assert(BmsCore_RequestStorage(true) == BMS_CORE_STORAGE_OK); cycle(); assert(reading.storageActive);
+        reading.model.batteryState = 2u; cycle(); assert(!reading.storageActive && !balanceMask);
+        reading.model.batteryState = 0u; cycle();
+        /* AFE hot: it pauses, and goes on once cool. */
+        assert(BmsCore_RequestStorage(true) == BMS_CORE_STORAGE_OK); cycle();
+        reading.dieTempDc = 700; cycle(); assert(reading.storageActive && !balanceMask);
+        reading.dieTempDc = 600; cycle(); assert(reading.storageActive && balanceMask != 0u);
+        assert(BmsCore_RequestStorage(false) == BMS_CORE_STORAGE_OK); cycle(); assert(!reading.storageActive);
+#else
+        for (i = 0; i < 12u; i++) reading.channelMv[ch12[i]] = 4300;
+        cycle(); (void)n;
+        assert(BmsCore_RequestStorage(true) == BMS_CORE_STORAGE_BLOCKED);
+#endif
+        reading.dieTempDc = 0; BmsCore_SetConnected(false); cycle();
+    }
+    /* Voltage offsets: logical cells 0..13 map across 0xCFFF (skipping VC13/14); the pack offset trims packMv. */
     {
         static const int16_t offs[14] = { 3, -5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 8 };
         static const uint8_t ch[14] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15};
@@ -791,16 +913,15 @@ int main(void)
         memset(&reading, 0, sizeof(reading));
         reading.cellMap = 0xCFFF;
         for (i = 0; i < 14; ++i) reading.channelMv[ch[i]] = 3700;
-        reading.stackMv = 51800u;
+        reading.packMv = 51800u;
         BmsCore_SetVoltageOffsets(offs, 14u, 9);
         cycle();
         assert(BmsCore_GetReading(&out));
         assert(out.channelMv[0] == 3703 && out.channelMv[1] == 3695 &&
                out.channelMv[12] == 0 && out.channelMv[13] == 0 &&
                out.channelMv[14] == 3704 && out.channelMv[15] == 3708);
-        assert(out.afeMinCellMv == 3695 && out.afeMaxCellMv == 3708 &&
-               out.afeCellSumMv == (14u * 3700u + 3u - 5u + 4u + 8u));
-        assert(out.stackMv == 51809u);
+        assert(out.afeMinCellMv == 3695 && out.afeMaxCellMv == 3708);
+        assert(out.packMv == 51809u);
         BmsCore_SetVoltageOffsets(NULL, 0u, 0);
     }
     /* Runtime NTC offset and enable mask: disabled pin becomes open, enabled real pins apply C trims
@@ -852,7 +973,7 @@ int main(void)
         for (unsigned c = 0; c < 12u; c++) reading.channelMv[c] = 3800;
         reading.channelMv[14] = 3800;
         reading.channelMv[15] = 3800;
-        reading.afeCellSumMv = 53200u;
+        reading.packMv = 53200u;
         reading.stackMv = 50000u;
         reading.ntcMeasured = true;
         for (unsigned n = 0; n < 6u; n++) reading.ntcDc[n] = 250;
@@ -879,14 +1000,14 @@ int main(void)
         reading.ntcDc[0] = 540; reading.ntcDc[1] = 60; cycle();
         assert(BmsCore_WarningMask() == 0u);
 
-        reading.afeCellSumMv = 61040u; reading.stackMv = 50000u; cycle();
+        reading.packMv = 61040u; reading.stackMv = 50000u; cycle();
         assert(BmsCore_WarningMask() == BMS_CORE_WARN_POV);
-        reading.afeCellSumMv = 60940u; cycle();
+        reading.packMv = 60940u; cycle();
         assert(BmsCore_WarningMask() == 0u);
 
-        reading.afeCellSumMv = 42000u; reading.stackMv = 55000u; cycle();
+        reading.packMv = 42000u; reading.stackMv = 55000u; cycle();
         assert(BmsCore_WarningMask() == BMS_CORE_WARN_PUV);
-        reading.afeCellSumMv = 42100u; cycle();
+        reading.packMv = 42100u; cycle();
         assert(BmsCore_WarningMask() == 0u);
 
         /* Open-wire hides spurious low cells; open NTC never triggers UT warning. */
@@ -931,7 +1052,7 @@ int main(void)
         /* VC11..14 must not affect protection decisions or the recovery clock. */
         reading.channelMv[10] = 0; reading.channelMv[11] = 4450;
         reading.channelMv[12] = 0; reading.channelMv[13] = 0;
-        reading.afeCellSumMv = 48967u;
+        reading.packMv = 48967u;
         for (unsigned i = 0; i < 12; ++i) reading.channelMv[ch12[i]] = 4080;
         reading.channelMv[14] = 4087;
         reading.safety[1] = 0x08u; /* AFE COV still held (4087 > 3997.4 on BQ76952) */
@@ -1079,7 +1200,7 @@ int main(void)
 
     /* Audit regressions:
      * 1) COVL and OCC keep DIO23 LOW even during open-wire (both Standby and Discharge).
-     * 2) Open-wire with depressed afeCellSumMv must NOT falsely trip Pack UV or PUV warning.
+     * 2) Pack UV works from the PACK pin with an open cell wire, and ignores an unconnected pin.
      * 3) BmsCore_GetReading().activeAfeFaults clears COV bit 0 after SW COV recovery. */
     {
         BmsAfe_Reading snap;
@@ -1088,7 +1209,7 @@ int main(void)
         for (unsigned c = 0; c < 16u; ++c) {
             reading.channelMv[c] = ((0xC3FFu & (1u << c)) != 0u) ? 3700 : 0;
         }
-        reading.afeCellSumMv = 44400u;
+        reading.packMv = 44400u;
         reading.safety[1] = 0x0Cu; /* open-wire signature: COV + CUV */
         reading.safety[5] = 0x10u; /* COVL */
         reading.activeAfeFaults = (1u << 13);
@@ -1105,14 +1226,20 @@ int main(void)
         cycle();
         BmsCore_GetChargeStatus(&cs);
         assert(!mosHigh && (cs.cutReasons & BMS_CORE_CUT_OCC) != 0u);
-        /* Depressed afeCellSumMv during open-wire must NOT trip Pack UV or PUV warning. */
+        /* The PACK pin does not depend on the cell wires: with one open, a floating pin still
+         * decides nothing, and a real pack voltage is still protected. */
         reading.safety[1] = 0x0Cu;
-        reading.afeCellSumMv = 20000u;
+        reading.packMv = 33000u;
+        cycle(); nowUs += 10000000; cycle();
+        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) != 0u));
+        reading.packMv = 44400u;
+        cycle(); nowUs += 10000000; cycle();
+        reading.packMv = 3000u;
         cycle(); nowUs += 10000000; cycle();
         assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) == 0u));
         assert((BmsCore_WarningMask() & BMS_CORE_WARN_PUV) == 0u);
         /* Clear open-wire, verify GetReading() masks COV bit 0 after SW recovery. */
-        reading.afeCellSumMv = 44400u;
+        reading.packMv = 44400u;
         reading.activeAfeFaults = (1u << 0);
         reading.safety[1] = 0x08u; /* HW COV */
         reading.safety[5] = 0u;
@@ -1127,16 +1254,16 @@ int main(void)
         BmsCore_SetRecoveryDelay(10000u);
         cycle();
     }
-    /* Recovery time never includes the open-wire interval. A manual cut remains independent. */
+    /* Recovery time never includes an interval without a PACK reading. A manual cut remains independent. */
     {
         BmsCore_ChargeStatus cs;
         reading.cellMap = BMS_THRESHOLDS_CELL_MAP_12S;
-        reading.afeCellSumMv = 53000u;
+        reading.packMv = 53000u;
         cycle(); nowUs += 6700000; cycle(); assert(!mosHigh);
-        reading.afeCellSumMv = 51500u;
+        reading.packMv = 51500u;
         cycle(); nowUs += 5000000;
-        reading.activeAfeFaults = 1u << 13; cycle();
-        nowUs += 12000000; reading.activeAfeFaults = 0u; cycle();
+        reading.packMv = 0u; cycle();
+        nowUs += 12000000; reading.packMv = 51500u; cycle();
         BmsCore_GetChargeStatus(&cs);
         assert(!mosHigh && (cs.cutReasons & BMS_CORE_CUT_PACK_OV));
         nowUs += 6690000; cycle(); assert(!mosHigh);

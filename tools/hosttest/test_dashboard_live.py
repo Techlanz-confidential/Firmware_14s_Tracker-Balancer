@@ -24,11 +24,11 @@ def main():
         panel.receive(a)
         panel.receive(bytes([0xA2, 0]) + b[2:])
         panel.receive(status)
-        assert panel.pack_values.get("Stack voltage") == "—"
+        assert panel.pack_values.get("Pack voltage") == "—"
         panel.receive(b)
         panel.receive(status)
         assert panel.cell_values[13].cget("text") == "3.714 V"
-        assert panel.pack_values.get("Stack voltage") == "52.19 V"
+        assert panel.pack_values.get("Pack voltage") == "52.19 V"
         assert panel.pack_values.get("AFE sleep") == "Sleeping · autonomous sleep allowed"
         assert panel.temperature.get("AFE die") == "24.7 °C"
         panel.receive(struct.pack("<BBII4xhI", 0xA7, 0, 1000, 150, 221, 0))
@@ -75,13 +75,13 @@ def main():
         assert row["matlab_capacity_sum"] == "12.5" and row["matlab_cycle_state"] == "1"
         # Cells and every current come first, right after time and frame type.
         header = next(csv.reader(io.StringIO(output.getvalue())))
-        assert header[5:22] == ["stack_mv", *(f"cell_{n}_mv" for n in range(1, 15)), "cc3_ma", "cc3_counts"]
+        assert header[5:22] == ["pack_mv", *(f"cell_{n}_mv" for n in range(1, 15)), "cc3_ma", "cc3_counts"]
         assert not any(name.startswith(("cc1", "cc2")) for name in header)
         currents = struct.pack("<BBhiBHB8x", 0xB4, 7, -2801, -104900, 3, 110, 1)
         panel.receive(currents)
         capture.write("board", "notification", capture.snapshot(panel, []), frame=p.decode(currents))
         row = list(csv.DictReader(io.StringIO(output.getvalue())))[-1]
-        assert row["frame_type"] == "0xB4" and row["cell_1_mv"] == "3701" and row["stack_mv"] == "52190"
+        assert row["frame_type"] == "0xB4" and row["cell_1_mv"] == "3701" and row["pack_mv"] == "52190"
         assert row["cc3_ma"] == "-28010"
         assert (row["cc3_counts"], row["shunt_uohm"]) == ("-104900", "110")
         assert round(float(row["cc3_shunt_uv"]), 1) == -3101.3
@@ -91,7 +91,7 @@ def main():
         assert len(stats) == 20
         panel.receive(stats)
         assert panel.pack_values.get("Cell delta (AFE)") == "15 mV · max 3.745 V · min 3.730 V"
-        assert panel.pack_values.get("Cell sum (AFE)") == "52.35 V"
+        assert panel.pack_values.get("Stack voltage") == "52.35 V"
         panel.receive(struct.pack("<BBhhHIIB3x", 0xAF, 0, 3745, 0, 3745, 52349, 141, 0x01))
         assert "not verified" in panel.pack_values.get("Cell delta (AFE)")
         panel.receive(bytes([0xAF, 0]) + bytes(18))
@@ -194,7 +194,7 @@ def main():
         # A disconnect (reset) leaves no old values behind.
         panel.reset()
         assert all(v.cget("text") == "—" for v in panel.cell_values)
-        assert panel.pack_values.get("Stack voltage") == "—"
+        assert panel.pack_values.get("Pack voltage") == "—"
     finally:
         root.destroy()
 

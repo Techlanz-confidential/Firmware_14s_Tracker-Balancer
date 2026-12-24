@@ -18,11 +18,20 @@ with tempfile.TemporaryDirectory() as tmp:
                     "-I", str(root), "-x", "c", str(here / "afe.test"),
                     str(root / "2_AFE_Layer/bq76952_sm.c"), str(root / "5_Storage/bms_thresholds.c"),
                     "-o", str(afe)], check=True)
-    for scenario in ("cadence", "nack", "timeout", "stuck", "held", "busy", "arb", "wedge", "boot_held", "wake_nack", "wake_ignored", "checksum", "mismatch", "persistent", "sealed", "por", "timing", "cfg_coexist",
+    for scenario in ("cadence", "nack", "timeout", "stuck", "held", "busy", "arb", "wedge", "boot_held", "wake_nack", "wake_ignored", "checksum", "mismatch", "persistent", "cfg_retry", "sealed", "por", "timing", "cfg_coexist",
                      "reg2", "reg2_no_reg1", "reg2_settle", "reg2_up", "reg2_offv", "reg2_sealed", "reg2_reg1", "reg2_voltage",
                      "reg2_cfg", "reg2_por", "reg2_nack", "reg2_nack2", "reg2_expire", "lowpower", "storage"):
         subprocess.run([afe, scenario], check=True)
         print(f"AFE {scenario} passed")
+    # PACK gain calibration is compiled out by default: test it switched on, so it can be brought back.
+    cal = Path(tmp) / "afe_cal.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DBMS_AFE_OTP_PROVISION=0",
+                    "-DBMS_PACK_GAIN_CAL_ENABLED=1", "-I", str(here), "-I", str(root), "-x", "c", str(here / "afe.test"),
+                    str(root / "2_AFE_Layer/bq76952_sm.c"), str(root / "5_Storage/bms_thresholds.c"),
+                    "-o", str(cal)], check=True)
+    for scenario in ("pack_cal", "timing", "cfg_coexist"):
+        subprocess.run([cal, scenario], check=True)
+        print(f"AFE with pack calibration: {scenario} passed")
     # Regulator OTP provisioning images (BMS_AFE_OTP_PROVISION 1 trial, 2 burn).
     for level, scenarios in ((1, ("otp_trial", "otp_reg1only", "otp_done", "otp_nopor", "otp_unsealed",
                                   "otp_sealed", "otp_held", "otp_checkfail", "otp_midfail", "otp_late")),
@@ -86,8 +95,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     "-o", str(core_dis_obj)], check=True)
     core_syms = subprocess.run(["nm", str(core_dis_obj)], check=True, capture_output=True, text=True).stdout
     assert "triggersw1confirm" not in core_syms.lower(), "SW1 GUI confirm compiled in when disabled"
-    assert "requeststorage" not in core_syms.lower(), "Removed storage test request still present in bms_core.c"
-    print("Disabled-flag build checks (SW1/SOC test commands omitted cleanly, dummy/storage removed) passed")
+    assert "requeststorage" in core_syms.lower(), "Storage command (0x1E 03) must be in every build, not only test builds"
+    print("Disabled-flag build checks (SW1/SOC test commands omitted cleanly, dummy removed, storage kept) passed")
     for pid, pname in ((1, "IBIS"), (2, "Falcon"), (3, "Merlin")):
         advertise = Path(tmp) / f"advertise_{pid}.exe"
         subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", f"-DBMS_PRODUCT_ID={pid}",
@@ -122,9 +131,10 @@ with tempfile.TemporaryDirectory() as tmp:
     print("Core clock planning: 10 ms awake, one-shot waits in low power, SW1 and link wake-up passed")
     model_dir = root / "4_Models/generated" / "soc_v003"
     models = Path(tmp) / "models.exe"
-    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-I", str(root),
+    subprocess.run(["gcc", "-O1", "-std=c11", "-Wall", "-Wextra", "-DBMS_MODELS_DEBUG", "-I", str(root),
                     "-x", "c", str(here / "models.test"), str(root / "4_Models/bms/bms_models.c"),
                     str(root / "4_Models/bms/bms_chart.c"), str(root / "4_Models/bms/bms_ocv.c"),
+                    str(root / "4_Models/bms/bms_soc_current.c"),
                     *map(str, sorted(model_dir.glob("*.c"))),
                     "-lm", "-o", str(models)], check=True)
     subprocess.run([models], check=True)

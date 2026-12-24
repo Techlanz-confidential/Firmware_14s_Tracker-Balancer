@@ -105,6 +105,17 @@ When calibration is complete and you prepare production firmware:
 
 ---
 
+## Pack Voltage Calibration (same dashboard tab, section 4)
+
+> **Switched off in the current firmware** (`BMS_PACK_GAIN_CAL_ENABLED` `0` in `6_SOC_Indicator/bms_features.h`): `0x22` answers `ACK = 5`, the AFE keeps its factory trim, and the dashboard hides the section.
+
+1. In Standby, with no charger or load, measure the pack terminals with a trusted meter.
+2. Enter the reading in volts and click **Calibrate & Save**. The board averages the raw PACK pin counts for about 2 s.
+3. Confirm with **SW1** within 12 s. The new gain goes to the AFE register `Pack Gain` (`0x91A0`), is read back, and is written again after every AFE reset.
+4. Compare **Pack voltage** in Live telemetry with the meter. **Back to factory trim** undoes the calibration.
+
+---
+
 ## 6. Troubleshooting
 
 | Symptom / Message | Cause | Fix |

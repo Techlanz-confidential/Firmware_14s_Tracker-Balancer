@@ -2,9 +2,9 @@
  * @file  bms_chart.c
  * @brief Wrapper around the generated battery state chart (asw_batt_stt_machine_V002).
  *
- * The generated chart is compiled exactly as received from MATLAB: this file
- * includes its .c and only supplies its inputs, steps it, and reads its
- * outputs. Nothing generated is edited (user rule).
+ * This file includes the chart's .c, supplies its inputs, steps it, and reads its
+ * outputs. Detection thresholds live in the generated file (its HAND EDITS block),
+ * never here.
  */
 #include <stdbool.h> /* bool for the wrapper API                                  */
 #include <stdint.h>  /* fixed-width types used by the wrapper API                 */
@@ -18,7 +18,7 @@
 #define DW_l5      DW_stt_t                                  /* chart block-state type                 */
 #define RT_MODEL_d RT_MODEL_stt_t                            /* chart real-time model type             */
 #define tag_RTM_j  tag_RTM_stt                               /* chart real-time model struct tag       */
-#include "../generated/stt_v002/asw_batt_stt_machine_V002.c" /* the chart, unmodified */
+#include "../generated/stt_v002/asw_batt_stt_machine_V002.c" /* the chart */
 
 /*
  * Chart inputs. The generated code declares them extern (it expects the
@@ -38,6 +38,8 @@ real32_T rtVxx_bsw_max_cell_volt;        /* highest used cell, volts            
 real32_T rtVxx_bsw_min_cell_volt;        /* lowest used cell, volts                        */
 real32_T rtVxx_bsw_storage_mode_volt;    /* storage target, volts (5.0 = storage off)      */
 boolean_T rtasw_batt_stt_machine_enable; /* run the chart this step                        */
+boolean_T rtVbx_asw_current_based;       /* detect by current (buildMode 2), else voltage  */
+real32_T rtVxx_bsw_batt_current;         /* pack current, A, + charging                    */
 
 /* Set by the BLE task, read in the SWI (one byte each). */
 static volatile bool bmsChart_autoConfirm; /* confirm a pending request in Standby, no SW1 */
@@ -116,6 +118,6 @@ void BmsChart_Step(uint16_t minMv, uint16_t maxMv, bool connected, uint16_t butt
     rtVxx_bsw_storage_mode_volt = 5.0F;        /* storage off: no cell ever exceeds 5.0 V + 0.5 V      */
     /* Keep enabled subsystem active on every valid AFE cell burst. */
     rtasw_batt_stt_machine_enable = true;      /* enabled every step                                   */
-    /* Step unmodified MATLAB Stateflow state machine V002. */
+    /* Step the MATLAB Stateflow state machine V002. */
     asw_batt_stt_machine_V002_step();          /* the generated chart step                             */
 }

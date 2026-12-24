@@ -100,14 +100,14 @@ typedef struct
     int32_t max;    /* largest allowed element value                     */
 } Cfg_FieldInfo;
 
-/* NV V6: 8 B header + 172 B BmsConfig + 2 B reserved + 42 B customOcvMv + 1 B valid + 1 B pad + 2 B CRC = 228 B. */
+/* NV V6: 8 B header + 172 B BmsConfig + 2 B packGain + 42 B customOcvMv + 1 B valid + 1 B pad + 2 B CRC = 228 B. */
 typedef struct
 {
     uint16_t version;                                  /* CFG_SLOT_VERSION: V1..V5 migrate automatically */
     uint16_t length;                                   /* sizeof(BmsConfig) for V5/V6                    */
     uint32_t sequence;                                 /* generation: the higher valid slot is newest    */
     BmsConfig values;                                  /* the 172-byte config record                     */
-    uint16_t reserved;                                 /* zero                                           */
+    uint16_t packGain;                                 /* AFE Pack Gain; 0 = factory trim (was reserved) */
     uint16_t customOcvMv[BMS_CFG_CUSTOM_OCV_POINTS];   /* V6: 21-point custom OCV curve (5% steps)       */
     uint8_t  customOcvValid;                           /* V6: 1 if customOcvMv is valid, else 0          */
     uint8_t  customPad;                                /* zero; keeps struct 4-byte aligned              */
@@ -209,6 +209,8 @@ static const Cfg_FieldInfo cfg_fields[BMS_CFG_FIELD_COUNT] = {
 
 static BmsConfig cfg_live;          /* the record in use                      */
 static BmsConfig cfg_staged;        /* BLE writes go here until confirmed      */
+static uint16_t cfg_packGain;       /* AFE Pack Gain in use, 0 = factory trim  */
+static uint16_t cfg_stagedPackGain; /* staged with cfg_staged                  */
 static uint16_t  cfg_customOcvMv[BMS_CFG_CUSTOM_OCV_POINTS];
 static uint8_t   cfg_customOcvValid;
 static uint32_t cfg_sequence;       /* NV generation of cfg_live (0 = defaults) */
@@ -313,6 +315,7 @@ static void Cfg_StartEdit(uint32_t nowMs)
     if (cfg_state == BMS_CFG_IDLE) /* first write: start from the live record */
     {
         cfg_staged = cfg_live;
+        cfg_stagedPackGain = cfg_packGain;
         cfg_state = BMS_CFG_EDITING;
     }
 
@@ -396,7 +399,7 @@ void BmsConfig_Defaults(BmsConfig *out)
 
     /* The old firmware's defaults (BSW/CONFIG/bms_config.c). */
     (void)memset(out, 0, sizeof(*out));                              /* reserved and unset fields 0 */
-    (void)memcpy(out->chemistry, "LiPo", 4u);                        /* terminator from the memset  */
+    (void)memcpy(out->chemistry, "LiHV", 4u);                        /* terminator from the memset  */
     out->cellCount = (uint8_t)BMS_CFG_DEFAULT_CELLS;                   /* 12S                         */
     
     out->capacityMah = 30000u;                                         /* 30 Ah                       */
@@ -612,7 +615,7 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
         slot->values.buildMode        = (uint8_t)BMS_BUILD_VARIANT;
     }
 
-    if ((slot->reserved != 0u) || (slot->customPad != 0u) || (slot->customOcvValid > 1u))
+    if (((slot->packGain != 0u) && (slot->version != CFG_SLOT_VERSION)) || (slot->customPad != 0u) || (slot->customOcvValid > 1u))
     {
         return false;
     }
@@ -806,7 +809,7 @@ static void Cfg_Select(Cfg_Selection *sel, Cfg_Slot *scratch)
  *
  * @return true if NV write + read-back verification matched; false otherwise (live slot untouched).
  */
-static bool Cfg_SaveWithCustom(const BmsConfig *c, const uint16_t *customMv, uint8_t customValid)
+static bool Cfg_SaveWithCustom(const BmsConfig *c, uint16_t packGain, const uint16_t *customMv, uint8_t customValid)
 {
     Cfg_Selection sel;      /* where to write                              */
     Cfg_Slot      scratch;  /* transient NV record buffer (kept off .bss)  */
@@ -823,11 +826,12 @@ static bool Cfg_SaveWithCustom(const BmsConfig *c, const uint16_t *customMv, uin
 
     /* Increment generation sequence, populate version/length header, and append CRC16. */
     sequence = (sel.found == true) ? (sel.sequence + 1u) : 1u; /* one newer than the newest valid */
-    (void)memset(&scratch, 0, sizeof(scratch));                /* reserved = 0                    */
+    (void)memset(&scratch, 0, sizeof(scratch));                /* padding = 0                     */
     scratch.version  = CFG_SLOT_VERSION;
     scratch.length   = (uint16_t)sizeof(BmsConfig);
     scratch.sequence = sequence;
     scratch.values   = *c;
+    scratch.packGain = packGain;
     if ((customValid == 1u) && (customMv != NULL))
     {
         (void)memcpy(scratch.customOcvMv, customMv, sizeof(scratch.customOcvMv));
@@ -860,9 +864,9 @@ static bool Cfg_SaveWithCustom(const BmsConfig *c, const uint16_t *customMv, uin
     return true;
 }
 
-static bool Cfg_Save(const BmsConfig *c)
+static bool Cfg_Save(const BmsConfig *c, uint16_t packGain)
 {
-    return Cfg_SaveWithCustom(c, cfg_customOcvMv, cfg_customOcvValid);
+    return Cfg_SaveWithCustom(c, packGain, cfg_customOcvMv, cfg_customOcvValid);
 }
 
 /*============================================================================*/
@@ -887,6 +891,7 @@ BmsThresholds_Source BmsConfig_Load(void)
         (Cfg_SlotOk(&scratch) == true)) /* re-read the newest slot and apply it */
     {
         cfg_live = scratch.values;
+        cfg_packGain = scratch.packGain;
         cfg_customOcvValid = scratch.customOcvValid;
         if (cfg_customOcvValid == 1u)
         {
@@ -902,6 +907,7 @@ BmsThresholds_Source BmsConfig_Load(void)
     else /* blank or damaged store: defaults (nothing written until a confirmed change) */
     {
         BmsConfig_Defaults(&cfg_live);
+        cfg_packGain = 0u;
         cfg_customOcvValid = 0u;
         (void)memset(cfg_customOcvMv, 0, sizeof(cfg_customOcvMv));
         cfg_sequence = 0u;
@@ -1021,6 +1027,28 @@ BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *da
     return BMS_CFG_OK;
 }
 
+BmsConfig_Answer BmsConfig_StagePackGain(uint16_t gain, uint32_t nowMs)
+{
+    if (cfg_state == BMS_CFG_AWAITING)
+    {
+        return BMS_CFG_ERR_STATE;
+    }
+
+    Cfg_StartEdit(nowMs);
+    cfg_stagedPackGain = gain;
+    if (gain != 0u)
+    {
+        cfg_staged.packOffsetMv = 0; /* the new gain already contains the old trim */
+    }
+
+    return BMS_CFG_OK;
+}
+
+uint16_t BmsConfig_PackGain(bool staged)
+{
+    return ((staged == true) && (cfg_state != BMS_CFG_IDLE)) ? cfg_stagedPackGain : cfg_packGain;
+}
+
 #if (BMS_CFG_SHUNT_CAL_ENABLE == 1)
 /**
  * @brief Derive effective shunt from the last meter/BMS current pair before validating submit.
@@ -1129,13 +1157,14 @@ bool BmsConfig_Step(uint32_t nowMs, bool confirmWindow, bool connected)
             {
                 cfg_state = BMS_CFG_IDLE;
 
-                if (Cfg_Save(&cfg_staged) == false) /* not stored: the live record stays as it was */
+                if (Cfg_Save(&cfg_staged, cfg_stagedPackGain) == false) /* not stored: the live record stays as it was */
                 {
                     cfg_result = BMS_CFG_R_SAVE_FAILED;
 
                     return false;
                 }
 
+                cfg_packGain = cfg_stagedPackGain;
                 cfg_live = cfg_staged; /* applied only once stored and verified */
                 cfg_source = (uint8_t)BMS_THRESHOLDS_FROM_NVM;
                 cfg_result = BMS_CFG_R_CONFIRMED;
@@ -1218,7 +1247,7 @@ BmsConfig_Answer BmsConfig_SaveCustomOcv(const uint16_t inMv[BMS_CFG_CUSTOM_OCV_
         return BMS_CFG_ERR_RANGE;
     }
 
-    if (Cfg_SaveWithCustom(&cfg_live, inMv, 1u) == false)
+    if (Cfg_SaveWithCustom(&cfg_live, cfg_packGain, inMv, 1u) == false)
     {
         return BMS_CFG_ERR_NVM;
     }

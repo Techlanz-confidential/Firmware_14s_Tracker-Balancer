@@ -156,7 +156,7 @@ for(var setting in ccfgSettings)
  * Were the TI LaunchPad defaults until now (DCDC, LF XOSC); written out so
  * the choice is deliberate.
  */
-var bmsBoard = "DEVBOARD";
+var bmsBoard = "TRACKER_PCB";
 device.voltageRegulator = (bmsBoard == "TRACKER_PCB") ? "GLDO" : "DCDC";
 device.srcClkLF = "LF XOSC";
 

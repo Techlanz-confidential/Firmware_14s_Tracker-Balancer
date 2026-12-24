@@ -337,6 +337,32 @@ int main(void)
         assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM);
         assert(BmsConfig_Live()->flightLogEnabled == 0u && BmsConfig_Live()->buildMode == 1u);
     }
+    /* PACK gain: staged and saved with the record, beside its 172 bytes. */
+    {
+        BmsConfig before = *BmsConfig_Live();
+        uint16_t curve[BMS_CFG_CUSTOM_OCV_POINTS];
+        assert(BmsConfig_PackGain(false) == 0u && BmsConfig_PackGain(true) == 0u);
+        assert(put16(BMS_CFG_F_PACK_OFFSET, 0, 7, t) == BMS_CFG_OK);
+        assert(BmsConfig_StagePackGain(33950u, t) == BMS_CFG_OK);
+        assert(BmsConfig_PackGain(false) == 0u && BmsConfig_PackGain(true) == 33950u);
+        assert(BmsConfig_View(true)->packOffsetMv == 0); /* folded into the gain */
+        BmsConfig_Discard();
+        assert(BmsConfig_PackGain(true) == 0u);
+        assert(BmsConfig_StagePackGain(33950u, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+        assert(BmsConfig_StagePackGain(1u, t) == BMS_CFG_ERR_STATE);
+        assert(confirm(&t) && BmsConfig_PackGain(false) == 33950u);
+        assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_PackGain(false) == 33950u);
+        assert(memcmp(&before, BmsConfig_Live(), sizeof(before)) == 0);
+        /* Kept by other saves: a normal field and the custom OCV curve. */
+        assert(put16(BMS_CFG_F_CAPACITY, 0, 21000, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+        assert(confirm(&t));
+        for (unsigned i = 0; i < BMS_CFG_CUSTOM_OCV_POINTS; ++i) curve[i] = (uint16_t)(3000u + 60u * i);
+        assert(BmsConfig_SaveCustomOcv(curve) == BMS_CFG_OK);
+        assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_PackGain(false) == 33950u);
+        /* Back to the factory trim. */
+        assert(BmsConfig_StagePackGain(0u, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+        assert(confirm(&t) && BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_PackGain(false) == 0u);
+    }
     /* Exercise BLE field 23 through staging, confirmation, NV reload and mask expansion. */
     const uint8_t masks[] = {0, 1, 3, 7, 15, 31, 63};
     uint8_t zero = 0;

@@ -70,7 +70,7 @@ int main(void)
     memset(&reading, 0, sizeof(reading));
     reading.cellMap = 0xCFFF;                       /* 14 cells */
     for (ch = 0; ch < 16; ch++) reading.channelMv[ch] = (int16_t)(3300 + (ch == 3 ? 20 : 0));
-    reading.stackMv = 46200;
+    reading.packMv = 46200;
     reading.model.ready = 1; reading.model.socPercent = 64;
     reading.ntcMeasured = true;
     reading.ntcDc[0] = 200; reading.ntcDc[1] = 900; reading.ntcDc[2] = 305; reading.ntcDc[3] = 250;

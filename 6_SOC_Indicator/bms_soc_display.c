@@ -191,7 +191,7 @@ static uint8_t SocD_BuildLoad(const BmsAfe_Reading *r, bool connected, uint8_t c
     load.soc_percent = ((r->model.ready != 0u) && (r->model.socPercent <= 100u)) ? r->model.socPercent : 0u; /* [5] */
     load.soh_percent = 100u; /* [6] no SOH estimate */
     load.cycle_count = 0u;   /* [9..10] no cycle counter on this board yet */
-    load.pack_voltage_cv = SocD_Cv((int32_t)((r->stackMv > 0x7FFFFFFFu) ? 0x7FFFFFFFu : r->stackMv)); /* [7..8] */
+    load.pack_voltage_cv = SocD_Cv((int32_t)((r->packMv > 0x7FFFFFFFu) ? 0x7FFFFFFFu : r->packMv)); /* [7..8] */
     load.imbalance_cv = (cell != 0u) ? SocD_Cv((int32_t)maxMv - minMv) : 0xFFFFu; /* [13..14] max - min cell */
     load.temp_max_c = (int8_t)-128; /* [11] not available unless measured below */
     load.temp_min_c = (int8_t)-128; /* [12] */

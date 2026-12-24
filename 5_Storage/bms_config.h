@@ -231,6 +231,16 @@ const BmsConfig *BmsConfig_View(bool staged);
 /** @brief Field write into the staged copy (starts editing). */
 BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *data, uint8_t len, uint32_t nowMs);
 
+/**
+ * @brief Stage the AFE Pack Gain (0 = factory trim); saved by the same submit and confirmation.
+ *
+ * Stored beside the record, not in it: the 172 bytes of 0x18 do not change.
+ */
+BmsConfig_Answer BmsConfig_StagePackGain(uint16_t gain, uint32_t nowMs);
+
+/** @brief Pack Gain in use, or the staged one while editing/awaiting. */
+uint16_t BmsConfig_PackGain(bool staged);
+
 /** @brief Submit (validate, then wait for Configuration confirmation) the staged copy. */
 BmsConfig_Answer BmsConfig_Submit(const BmsThresholds *t, uint32_t nowMs);
 /* End the edit session without committing staged fields. */

@@ -62,7 +62,7 @@ python bms_dashboard
 
 1. The window scans automatically; the board appears as `VouwlBatt  <address>  <RSSI> dBm · SOC … · <stack V>` (the advert summary).
 2. Pick it and press **Connect**. The pill turns green; the dashboard reads the configuration, the fault log and the board clock automatically.
-3. **Live telemetry tab:** 14 cell voltages (red = 0 mV: open wire), stack voltage, SOC (after 20 valid samples), battery chart state, temperatures (TS2 is not fitted/measured), MCU uptime, heap, notification failures. "Simulated current" is **not a measurement** (no shunt read yet).
+3. **Live telemetry tab:** 14 cell voltages (red = 0 mV: open wire), pack voltage (PACK pin), SOC (after 20 valid samples), battery chart state, temperatures (TS2 is not fitted/measured), MCU uptime, heap, notification failures. "Simulated current" is **not a measurement** (no shunt read yet).
 4. **Faults and recovery tab:** AFE fault chips (red = active now, amber = seen since boot), board faults, recovery card (telemetry age, AFE engine, I2C reopens, disconnects with reason, stalled-link drops, reset register, last self-reset, watchdog).
 5. Pairing: none needed (no bonding).
 
@@ -87,7 +87,7 @@ python bms_dashboard
 | "Connection failed" | retry once; close other apps connected to the board (phone); remove the device from Windows Bluetooth settings if it was ever paired |
 | Connected but no data | wait 5 s; disconnect/connect; check "Notification failures" |
 | Frequent disconnects | note "Last BLE disconnect" reason and RSSI; try a USB BT adapter on an extension cable; disable Bluetooth power saving in Device Manager |
-| Values look wrong | compare stack voltage vs sum of cells; check the AFE card (AFE state, failed transactions) |
+| Values look wrong | compare pack voltage vs sum of cells; check the AFE card (AFE state, failed transactions) |
 
 ## 6. Recommended test sequence
 

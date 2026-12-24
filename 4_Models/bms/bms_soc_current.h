@@ -1,0 +1,28 @@
+/**
+ * @file  bms_soc_current.h
+ * @brief Coulomb-counting SOC model with OCV correction, used when buildMode is 2.
+ */
+#ifndef BMS_SOC_CURRENT_H
+#define BMS_SOC_CURRENT_H
+#include <stdbool.h>
+#include <stdint.h>
+
+/** What one step of either SOC model produces. */
+typedef struct
+{
+    uint8_t socPercent;
+    uint8_t cycleState;
+    float   cycleCount;  /**< Whole cycles, starts at 1. */
+    float   capacitySum; /**< Progress to the next one.  */
+} BmsSocCurrent_Out;
+
+/** @brief After a gap: restart the voltage filter. With newSoc also restart the SOC from the OCV. */
+void BmsSocCurrent_Restart(bool newSoc);
+
+/**
+ * @brief One step. The pack current is the chart's input, rtVxx_bsw_batt_current.
+ * @param cellV      Mean cell voltage, less the I x R drop, V.
+ * @param stepTicks  Time this step covers, 10 ms ticks.
+ */
+void BmsSocCurrent_Step(float cellV, float capacityAh, uint32_t stepTicks, BmsSocCurrent_Out *out);
+#endif

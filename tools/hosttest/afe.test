@@ -13,7 +13,8 @@ static I2C_Transaction *pending;
 static unsigned opens, cancels, configEntries, clocks, sleepDisables, sleepEnables, tempReads, alarmClears;
 static uint16_t alarm; /* 0x62 Alarm Status: latched until written with 1s */
 static unsigned remux;
-static unsigned balWrites;
+static unsigned balWrites, calReads;
+#define PACK_FACTORY 33900u
 static uint16_t selected, battery = 0x8104;
 static uint8_t memory[65536], length[65536];
 static bool injected, sawFailed;
@@ -144,6 +145,9 @@ static void respond(void)
     memset(rx, 0, txn->readCount);
     if (reg == 0x3e && txn->writeCount >= 3) {
         selected = tx[1] | (tx[2] << 8);
+#if !BMS_PACK_GAIN_CAL_ENABLED
+        assert(selected != 0x91A0 && selected != 0xF081); /* calibration compiled out */
+#endif
         pageAdvanced = false;
         if (selected == 0x009a) {
             assert(txn->writeCount == 3 && !(battery & 1));
@@ -231,10 +235,20 @@ static void respond(void)
         assert(tx[1] == (uint8_t)(255u - (sum & 255u)));
         assert(tx[2] == length[selected] + 4u);
     } else if (reg == 0x61 && txn->readCount) {
+        /* Outside CONFIG_UPDATE an unwritten Pack Gain reads back as the factory trim. */
+        if (selected == 0x91A0 && !(battery & 1) && !memory[0x91A0] && !memory[0x91A1]) {
+            memory[0x91A0] = (uint8_t)PACK_FACTORY; memory[0x91A1] = (uint8_t)(PACK_FACTORY >> 8);
+        }
+        if (selected == 0xF081) {
+            calReads++;
+            memory[0xF081 + 6] = (uint8_t)(9640 + (calReads & 1)); /* 9640 / 9641: mean 9640.5 */
+            memory[0xF081 + 7] = (uint8_t)(9640 >> 8);
+        }
         /* Length, read alone before the data. A read-back that will differ
          * changes the stored byte here, so data and checksum both show it. */
         assert(txn->readCount == 1);
-        if (((mode("mismatch") && configEntries == 1 && !injected) || mode("persistent")) &&
+        if (((mode("mismatch") && configEntries == 1 && !injected) || mode("persistent") ||
+             (mode("cfg_retry") && configEntries <= 4)) &&
             configEntries && !(battery & 1) && selected != 1 && selected != 0x9303) {
             memory[selected] ^= 1;
             injected = true;
@@ -272,6 +286,9 @@ static void respond(void)
         assert(txn->writeCount == 3 && bits != 0 && (bits & ~alarm) == 0); /* only what was read */
         alarm &= (uint16_t)~bits;
         alarmClears++;
+    } else if (reg == 0x34) { /* stack 52159, PACK pin 52101, user volts */
+        assert(txn->readCount == 4);
+        rx[0] = 0xBF; rx[1] = 0xCB; rx[2] = 0x85; rx[3] = 0xCB;
     } else if (reg == 0x12) {
         uint16_t shown = battery;
         if (cfgOnce) { shown |= 1; cfgOnce = false; }
@@ -431,10 +448,10 @@ static void cellsReady(BmsAfe_Reading *sample, uint32_t tick)
     if (mode("storage")) {
         sample->model.sampleValid = true;
         sample->storageActive = true;
-        BmsAfe_RequestBalance(0x4001); /* the core keeps asking; the driver decides */
+        BmsAfe_RequestBalance(0x4001 | 0x3C00); /* the core keeps asking; the driver decides, and drops VC11..VC14 */
     }
     cellTick = tick;
-    sample->model.steps = ++cellBursts;
+    sample->model.socGained = ++cellBursts;
 }
 
 #if BMS_AFE_OTP_PROVISION
@@ -557,7 +574,7 @@ int main(int argc, char **argv)
     assert(BmsAfe_Open(0, &thresholds));
     /* Saved NV timing arriving after BmsAfe_Open (App_InitBleServices after App_InitNonBleHardware)
      * must rebuild before the first CONFIG pass and also apply if changed later while running. */
-    if (mode("timing")) { BmsAfe_SetTiming(5000u, 7000u); BmsAfe_SetShunt(900u); }
+    if (mode("timing")) { BmsAfe_SetTiming(5000u, 7000u); BmsAfe_SetShunt(900u); BmsAfe_SetCurrentMode(true); }
     for (tick = 0; tick < 15000; tick++) {
         nowTick = tick;
         for (wake = 0; wake < 24; wake++) {
@@ -605,11 +622,71 @@ int main(int argc, char **argv)
                     continue;
                 }
                 if (mode("cadence")) {
-                    assert(r->model.steps == r->cycles);
+                    assert(r->model.socGained == r->cycles);
                     if (r->cycles == 1400u) return 0;
                     continue;
                 }
                 if (r->readsFailed) sawFailed = true;
+                if (mode("cfg_retry")) {
+                    /* Three failed passes, then one more every 30 s (the first of them fails too)
+                     * until the settings verify; measuring goes on in between. */
+                    static uint32_t gaveUp, verifiedAt;
+                    if (gaveUp == 0u) {
+                        assert(configEntries == 3 && !r->configFlags && !r->ntcMeasured);
+                        gaveUp = tick;
+                    }
+                    if (tick < gaveUp + 2900u) assert(configEntries == 3 && r->cycles + 40u > (tick - gaveUp) / 10u);
+                    if (tick > gaveUp + 3300u && tick < gaveUp + 5900u) assert(configEntries == 4 && !r->configFlags);
+                    if (r->configFlags == 3 && verifiedAt == 0u) {
+                        assert(configEntries == 5 && tick < gaveUp + 6600u);
+                        assert(r->appliedCrc == BmsThresholds_Crc(&thresholds));
+                        verifiedAt = tick;
+                    }
+                    if (verifiedAt == 0u) assert(tick < gaveUp + 6600u);
+                    if (verifiedAt != 0u && tick > verifiedAt + 4000u) { /* and then it stops */
+                        assert(configEntries == 5 && r->ntcMeasured);
+                        return 0;
+                    }
+                    continue;
+                }
+#if BMS_PACK_GAIN_CAL_ENABLED
+                if (mode("pack_cal")) {
+                    static uint8_t step;
+                    static uint32_t from;
+                    uint16_t gain = 0, counts = 0;
+                    if (step == 0u) {
+                        assert(r->configFlags == 3 && calReads == 0u);
+                        assert(BmsAfe_PackGainUsed() == PACK_FACTORY); /* factory trim answered, not 0: still verified */
+                        assert(BmsAfe_PackCalResult(50100u, &gain, &counts) == BMS_AFE_PACK_CAL_FAILED);
+                        assert(BmsAfe_StartPackCal());
+                        from = r->cycles;
+                        step = 1u;
+                    } else if (step == 1u) {
+                        BmsAfe_PackCal res = BmsAfe_PackCalResult(50100u, &gain, &counts);
+                        if (res == BMS_AFE_PACK_CAL_BUSY) { assert(r->cycles < from + 30u); continue; }
+                        assert(res == BMS_AFE_PACK_CAL_DONE && calReads == 16u && counts == 9640u);
+                        assert(gain == 34058u); /* 65536 x 5010 cV / 9640.5 */
+                        assert((uint32_t)gain * 19281u / 131072u == 5010u || (uint32_t)gain * 19281u / 131072u == 5009u);
+                        /* A meter reading that needs more than 10 % is not plausible. */
+                        assert(BmsAfe_PackCalResult(56000u, &gain, &counts) == BMS_AFE_PACK_CAL_FAILED && gain == 34058u);
+                        BmsAfe_SetPackGain(gain);
+                        BmsAfe_RequestConfig(&thresholds);
+                        from = r->cycles;
+                        step = 2u;
+                    } else if (step == 2u && BmsAfe_PackGainUsed() == 34058u) {
+                        assert(configEntries == 2 && r->configFlags == 3 && r->readsFailed == 0);
+                        assert(memory[0x91A0] == (34058u & 255u) && memory[0x91A1] == (34058u >> 8));
+                        BmsAfe_SetPackGain(0u); /* factory trim again */
+                        BmsAfe_RequestConfig(&thresholds);
+                        step = 3u;
+                    } else if (step == 3u && BmsAfe_PackGainUsed() == PACK_FACTORY) {
+                        assert(configEntries == 3 && r->configFlags == 3 && r->readsFailed == 0);
+                        assert(calReads == 16u); /* never read without a request */
+                        return 0;
+                    } else assert(r->cycles < from + 60u);
+                    continue;
+                }
+#endif
                 if (mode("lowpower")) {
                     if (lowPowerCheck(r, tick)) return 0;
                     continue;
@@ -715,16 +792,14 @@ int main(int argc, char **argv)
                         if (mode("stuck")) assert(cancels == 2 && remux == 2);
                         /* DASTATUS5 read on a slow cycle, at any security level. */
                         assert(r->cellStatsCycle != 0 && r->cellStatsCycle <= r->cycles);
-                        /* Sum in user units: 1 mV after DA Configuration is read, the 10 mV default when sealed. */
+                        /* Stack and PACK in user units: 1 mV after DA Configuration is read, the 10 mV default when sealed. */
                         assert(r->afeMaxCellMv == 3745 && r->afeMinCellMv == 3730);
-                        /* Same block: CC3 forced to 0 on voltage build; live values on current build. */
+                        /* Same block: CC3 only in current mode (buildMode 2), else 0. */
                         assert(r->currentsCycle == r->cellStatsCycle);
-#if (BMS_BUILD_VARIANT == BMS_BUILD_VARIANT_VOLTAGE)
-                        assert(r->cc3Current == 0 && r->cc3Counts == 0);
-#else
-                        assert(r->cc3Current == -2801 && r->cc3Counts == -104900);
-#endif
-                        assert(r->afeCellSumMv == (mode("sealed") ? 523490u : 52349u));
+                        if (mode("timing")) assert(r->currentMode && r->cc3Current == -2801 && r->cc3Counts == -104900);
+                        else assert(!r->currentMode && r->cc3Current == 0 && r->cc3Counts == 0);
+                        assert(r->stackMv == (mode("sealed") ? 521590u : 52159u));
+                        assert(r->packMv == (mode("sealed") ? 521010u : 52101u));
                         /* Shared bus: waits and lost arbitrations are not failures. */
                         if (mode("busy")) assert(busyChecks > transfers && opens == 1 && r->readsFailed == 0);
                         if (mode("arb")) assert(arbLosses >= 10 && opens == 1 && r->readsFailed == 0);

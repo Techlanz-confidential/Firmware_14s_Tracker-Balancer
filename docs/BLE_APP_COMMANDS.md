@@ -47,7 +47,7 @@ The mobile app should locate the manufacturer record for company ID `0xFFFF`. It
 | `0` | `uint8` | `formatVersion` | `5` (current), `4`, `3`, or `2` | Check `>= 2` before decoding |
 | `1` | `uint8` | `statusFlags` | **Bits `3..0`:** `batteryState` (`0`=Standby, `2`=Discharge, `3`=Charge, `5`=ConfigConfirm, `6`=OAD, `11`=Sleep, `12`=Storage, `15`=Unknown)<br>**Bit `4` (`0x10`):** Fault active (any fault bit other than states `14`/`15`; **includes Pack OV bit 4 & Pack UV bit 5**)<br>**Bit `5` (`0x20`):** `1` = REG2 / SOC display commanded ON<br>**Bit `6` (`0x40`):** `1` = AFE not currently measuring (engine not in RUN)<br>**Bit `7` (`0x80`):** `1` = measurement fields `[2..14]` are valid (`0` right at boot before first cycle) | State badge + `FAULT` warning badge if bit 4 = `1` |
 | `2` | `uint8` | `socPercent` | `0..100` %, or `0xFF` (`255`) if estimator not ready yet | `"SOC 82%"` or `"SOC --"` if `0xFF` |
-| `3..4` | `uint16` | `stack10mV` | Pack stack voltage in `10 mV` units (`V = raw / 100.0`) | `52.40 V` |
+| `3..4` | `uint16` | `stack10mV` | Pack voltage at the AFE PACK pin (register `0x36`) in `10 mV` units (`V = raw / 100.0`) | `52.40 V` |
 | `5..6` | `int16` | `packCurrent10mA` | Signed CC3 current in `10 mA` units (`+` charging, `-` discharging; `A = raw / 100.0`). **`0x8000` (`-32768`) = not measured** | `"+15.20 A"` / `"-42.10 A"` or `"--"` if `0x8000` |
 | `7` | `int8` | `minNtcDegC` | Coldest valid thermistor in whole `°C` (`0x80` / `-128` = unknown) | Min temp `"24 °C"` |
 | `8` | `int8` | `maxNtcDegC` | Hottest valid thermistor in whole `°C` (`0x80` / `-128` = unknown) | Max temp `"31 °C"` |
@@ -55,7 +55,7 @@ The mobile app should locate the manufacturer record for company ID `0xFFFF`. It
 | `11..12` | `uint16` | `maxCellMv` | Highest active cell voltage in `mV` (`0` = none) | `"3748 mV"` |
 | `13..14` | `uint16` | `activeFaultsLow16` | **Active fault bitmap bits `0..15`** (same bit numbering as `0xAB`: includes **bit 4 = Pack OV**, **bit 5 = Pack UV**) | Decode active fault names if non-zero |
 | `15` | `uint8` | `periphFaults` | Same as frame `0xAA[15]` (bits `0..3` active, `4..7` latched) | Board health warning icon if non-zero |
-| `16` | `uint8` | `buildVariant` *(Format 3+)* | `1` = Voltage build (`VWL_Vtg_1`), `2` = Current-sense build (`VWL_Curr_1`) | Tag `"Current Build"` / `"Voltage Build"` |
+| `16` | `uint8` | `buildVariant` *(Format 3+)* | Algorithm in use, set by config field 39 `buildMode`: `1` = voltage, `2` = current (coulomb counting; needs the shunt) | Tag `"Current Build"` / `"Voltage Build"` |
 | `17` | `uint8` | `productId` *(Format 4+)* | **`1` = `IBIS`, `2` = `Falcon`, `3` = `Merlin`** | Product badge (`IBIS` / `Falcon` / `Merlin`) |
 | `18..19` | `uint16` | `capacity10mAh` *(Format 5+)* | Configured pack capacity in `mAh / 10` (`uint16` little-endian; e.g., `22000 mAh` → `2200` = `0x98 0x08`, `30000 mAh` → `3000` = `0xB8 0x0B`) | `mAh = raw * 10` (e.g. `"22000 mAh"` / `"22.0 Ah"`) |
 
@@ -121,13 +121,13 @@ Once notifications on `0xFFF4` are enabled, the BMS streams frames at `~3` frame
 
 > Always ignore offsets marked **"Unused / ignore"** — the firmware does not clear untouched buffer bytes between frames.
 
-### 4.1 `0xA1` (`CELLS_A`) — Cells 1..8 & Stack Voltage
+### 4.1 `0xA1` (`CELLS_A`) — Cells 1..8 & Pack Voltage
 
 | Offset | Type | Field | Parsing & Display |
 |---|---|---|---|
 | `0..1` | `uint8[2]` | Header | `0xA1`, `setSeq` |
 | `2..17` | `8 × uint16` | `cellMv[0..7]` | Cells `1..8` in `mV`. Display `"Open"` / `"--"` if `0`. |
-| `18..19` | `uint16` | `stack10mV` | Stack voltage in `10 mV` (`raw / 100.0` V; clamped at `65535`). Display as `52.40 V`. |
+| `18..19` | `uint16` | `stack10mV` | Pack voltage at the PACK pin (`0x36`) in `10 mV` (`raw / 100.0` V; clamped at `65535`). Display as `52.40 V`. |
 
 ### 4.2 `0xA2` (`CELLS_B`) — Cells 9..14, Die Temp, AFE Status
 
@@ -165,7 +165,7 @@ Once notifications on `0xFFF4` are enabled, the BMS streams frames at `~3` frame
 | `2..3` | `int16` | `maxCellMv` | Highest cell voltage, `mV`. |
 | `4..5` | `int16` | `minCellMv` | Lowest cell voltage, `mV`. |
 | `6..7` | `uint16` | `deltaMv` | Cell imbalance `max - min`, `mV`. |
-| `8..11` | `uint32` | `cellSumMv` | AFE sum of cells (`DASTATUS5`), `mV`. |
+| `8..11` | `uint32` | `cellSumMv` | AFE stack voltage (register `0x34`), `mV`, without the pack offset. |
 | `12..15` | `uint32` | `statsCycle` | AFE cycle when these were read (`0` = not read yet). |
 | `16` | `uint8` | `flags` | Bit `0` (`0x01`) = stats valid; Bit `1` (`0x02`) = cellMap verified; Bit `2` (`0x04`) = charger balance-lead skew active & corrected (min/max/delta from corrected cells). |
 | `17..19` | 3 B | Unused | Ignore. |
@@ -246,7 +246,7 @@ Once notifications on `0xFFF4` are enabled, the BMS streams frames at `~3` frame
 | `10` | `0x00000400` | VREF Fault | `PF Status C` bit 4. |
 | `11` | `0x00000800` | VSS Fault | `PF Status C` bit 5. |
 | `12` | `0x00001000` | Thermistor Protection (AFE) | `Safety Status B` temperature bits (`0xB3` mask, excl. die OT). |
-| `13` | `0x00002000` | Open-Wire Indication | Cell `COV` and `CUV` active together (loose balance/sense lead). |
+| `13` | `0x00002000` | Open-Wire Indication | Cell `COV` and `CUV` active together (loose balance/sense lead). Cuts `DIO23` in any state except Discharge. |
 | `14` | `0x00004000` | AFE Sealed *(State)* | AFE is in `SEALED` security mode (cannot configure thresholds). Not counted as a fault in Adv `[1]` bit 4. |
 | `15` | `0x00008000` | AFE Power-On Reset *(State)* | AFE reset since last config (`POR = 1`). Not counted as a fault in Adv `[1]` bit 4. |
 | `28` | `0x10000000` | Other Permanent Failure | Any other BQ76952 `PF` bit set. |
@@ -273,7 +273,7 @@ Once notifications on `0xFFF4` are enabled, the BMS streams frames at `~3` frame
 | `6..7` | `int16` | `cc3Raw` | CC3 current in AFE `currentUnit` (offset `8`). |
 | `8` | `uint8` | `currentUnit` | `1`=0.1 mA, `2`=1 mA, `3`=10 mA, `4`=100 mA (`0`=unknown / not read yet). |
 | `9` | `uint8` | `chargeMosfetOn` | **`DIO23` level:** `1` = Charging Allowed (High), `0` = Charge Cut Off (Low). |
-| `10` | `uint8` | `cutReasons` | Bitmask of why `DIO23` is cut off (`0` = allowed):<br>- Bit `0` (`0x01`): Cell OV (`COV`/`COVL`)<br>- Bit `1` (`0x02`): Charge Overcurrent (`OCC`)<br>- Bit `2` (`0x04`): Any NTC over-temp trip<br>- Bit `3` (`0x08`): Any NTC under-temp trip<br>- Bit `4` (`0x10`): Manual App cut-off (`0x1B 00`)<br>- **Bit `5` (`0x20`): Firmware Pack OV (`POV`)** |
+| `10` | `uint8` | `cutReasons` | Bitmask of why `DIO23` is cut off (`0` = allowed):<br>- Bit `0` (`0x01`): Cell OV (`COV`/`COVL`)<br>- Bit `1` (`0x02`): Charge Overcurrent (`OCC`)<br>- Bit `2` (`0x04`): Any NTC over-temp trip<br>- Bit `3` (`0x08`): Any NTC under-temp trip<br>- Bit `4` (`0x10`): Manual App cut-off (`0x1B 00`)<br>- **Bit `5` (`0x20`): Firmware Pack OV (`POV`)**<br>- Bit `6` (`0x40`): Open cell wire, in any state except Discharge<br>- Bit `7` (`0x80`): No protection: start-up failure, or no AFE data for 10 s (never from Discharge) |
 | `11` | `uint8` | `ntcOpenMask` | Bit `n` (`0..5`) = thermistor `n` open (`<= -45.0 °C`; ignored by protection). |
 | `12` | `uint8` | `ntcShortMask` | Bit `n` (`0..5`) = thermistor `n` shorted (`>= 140.0 °C`; ignored by protection). |
 | `13` | `uint8` | `ntcOverMask` | Bit `n` (`0..5`) = charge over-temp active on thermistor `n`. |
@@ -399,7 +399,7 @@ Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..77` match
 | **`16..47`** | **`16 × uint16`** | **`cellMv[0..15]`** | **ALL 16 VC channels in mV (`VC1..VC16`).** Active 14S cells are channels `1..12` & `15..16` (indices `0..11`, `14..15`); unused channels read **`0xFFFF`** — filter those out and display all 14 cell voltages! |
 | **`48..59`** | **`6 × int16`** | **`ntcDc[0..5]`** | **ALL 6 NTC temperatures** (`TS1`, `TS2`, `TS3`, `CFETOFF`, `DFETOFF`, `DCHG`) in `0.1 °C` (`value / 10.0 °C`; `<= -450` open, `>= 1400` short). Valid when `(byte[77] & 0x08) != 0`. |
 | `60..61` | `int16` | `currentCa` | Pack current in `10 mA` units (`value / 100.0` A, `+` charging). `0x8000` (`-32768`) = not measured. |
-| `62..63` | `uint16` | `stack10mV` | Stack voltage in `10 mV` (`value / 100.0` V). |
+| `62..63` | `uint16` | `stack10mV` | Pack voltage at the PACK pin in `10 mV` (`value / 100.0` V). |
 | `64..65` | `uint16` | `batteryStatus` | BQ76952 Battery Status (`0x12`) at capture. |
 | `66..67` | `uint16` | `alarmStatus` | BQ76952 Alarm Status (`0x62`) at capture. |
 | `68..69` | `int16` | `dieTempDc` | AFE die temp in `0.1 °C`. |
@@ -481,7 +481,7 @@ Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..77` match
 | `32..33` | `11` | `lvl1LandingDv` | `uint16` | Landing voltage 1 (`0.1 V`) | `0..1000` (`609` = 60.9 V) |
 | `34..35` | `12` | `lvl2LandingDv` | `uint16` | Landing voltage 2 (`0.1 V`) | `0..1000` (`469` = 46.9 V) |
 | `36..63` | `16` | `cellOffsetMv[14]` | `14×int16` | Trim per cell, mV (index `0..13`) | `-10..10` |
-| `64..65` | `17` | `packOffsetMv` | `int16` | Stack trim, mV | `-10..10` |
+| `64..65` | `17` | `packOffsetMv` | `int16` | PACK pin trim, mV (for larger errors use `0x22`) | `-10..10` |
 | `66..67` | `18` | `shuntUohmX10` | `uint16` | Effective shunt in `0.1 µΩ` (`1100`=`110 µΩ`) | `100..10000` (if `shuntCalWritable==1`) |
 | `68..79` | `21` | `ntcNominalR[6]` | `6×uint16` | R25 thermistor ohm (index `0..5`) | `1000..50000` (default `10000`) |
 | `80..81` | `24` | `cellIrMilliOhm` | `uint16` | Cell IR, mΩ | `0..65535` |
@@ -510,7 +510,7 @@ Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..77` match
 ### 5.8 Charge MOSFET (`DIO23`) Control — `0x1B`
 
 - **Send (4 bytes):** `1B 01 00 00` (Allow Charging) or `1B 00 00 00` (Manual Cut-Off Charging)
-- **Behavior:** Active protection faults (Cell `COV`/`COVL`, `OCC`, Charge `OT`/`UT`, or **Firmware `POV` / Pack OV**) override `1B 01` and force `DIO23` off until recovery. Cell `CUV` and Firmware `PUV` / Pack UV never cut `DIO23`. Check live state via `0xB3[9]` (`1` = High/Allowed, `0` = Low/Cut).
+- **Behavior:** Active protection faults (Cell `COV`/`COVL`, `OCC`, Charge `OT`/`UT`, **Firmware `POV` / Pack OV**, an open cell wire or 10 s without AFE data) override `1B 01` and force `DIO23` off until recovery. Cell `CUV` and Firmware `PUV` / Pack UV never cut `DIO23`. Check live state via `0xB3[9]` (`1` = High/Allowed, `0` = Low/Cut).
 
 ### 5.9 Reset Whole Cycle Counter — `0x1C`
 
@@ -524,6 +524,58 @@ Two-step protected reset (cannot run while a Config confirmation is waiting):
 
 - **Send (4 bytes):** `1D 01 00 00` (Start / restart 10 s REG2 + buzzer window) or `1D 00 00 00` (Stop)
 - **Behavior:** Works in **any battery state** (Sleep, Standby, Charge, Discharge, Storage). Note: waking from Sleep by connecting BLE also starts a 10 s find window automatically.
+
+### 5.11 Pack Voltage Calibration (AFE Pack Gain) — `0x22`
+
+> **Switched off in the current firmware** (`BMS_PACK_GAIN_CAL_ENABLED` `0` in `6_SOC_Indicator/bms_features.h`): `0x22` answers `ACK = 5`, the AFE keeps its factory trim, and the dashboard hides the section.
+
+The pack voltage (`0xA1[18..19]`, advertising, display, Pack OV / Pack UV) is the BQ76952 **PACK pin** reading, direct command `0x36`. This command calibrates it in the AFE itself, through the `Pack Gain` register (`0x91A0`), so every value above changes together. Cell voltages keep TI's factory trim and `cellOffsetMv`.
+
+Do it in **Standby**, with no charger or load, and a trusted meter on the pack terminals.
+
+| Send | Meaning |
+|---|---|
+| `22 01 <meterMv lo> <meterMv hi>` | The meter reads `meterMv`. The board averages 16 raw PACK readings (about 2 s) and stages the new gain |
+| `22 02 00 00` | Stage the return to the factory trim |
+| `22 00 00 00` | Status only |
+
+ACK `0xA6` for all three:
+
+| Bytes | Type | Meaning |
+|---|---|---|
+| `4` | `uint8` | `0` idle, `1` measuring, `2` staged (submit it now), `3` failed |
+| `5..6` | `uint16` | Saved gain, `0` = factory trim |
+| `7..8` | `uint16` | Staged gain (equals the saved one when nothing is staged) |
+| `9..10` | `uint16` | Gain the AFE reported after the last setup, `0` = none reported |
+| `11..12` | `uint16` | Mean raw PACK counts of the last measurement |
+| `13..16` | `uint32` | PACK voltage now, mV |
+
+1. Send `22 01 ...`, then poll `22 00 00 00` every ~400 ms until byte `4` is `2`.
+2. Submit with `1A 01 00 00` and hold `SW1` for 3 s within 12 s, as for any configuration change.
+3. The AFE is set up again and the gain is read back. Compare the live pack voltage with the meter.
+
+Example, meter 50.10 V: `22 01 B4 C3`. The gain is `65536 x volts x 100 / counts` (TRM SLUUBY2B 4.10).
+
+- `ACK = 3`: the meter value is more than 5 % away from the present reading. `ACK = 7`: not in Standby, a change is waiting for SW1, or the AFE is sealed or not set up. State `3`: bus error, or the gain would move by more than 10 %.
+- Saving a new gain sets `packOffsetMv` to 0. The gain is stored next to the 172-byte record, which does not change. Firmware from before this command ignores a saved record that holds a gain and starts from an older record or the defaults.
+
+### 5.12 Storage Mode Start / Stop — `0x1E 03`
+
+Drains every cell above the storage voltage (field `9`, `storageMv`, default 3800 mV; never below `balMinCellMv`) with the AFE's passive balancing. In every firmware build, whatever `autoStorageMinutes` is.
+
+- **Start (4 bytes):** `1E 03 01 00`, in Standby or Sleep only
+- **Stop (4 bytes):** `1E 03 00 00`, back to Standby; no effect when not in Storage
+- **ACK `0xA6`:** `[3]` `0` accepted, `7` refused, `3` bad bytes; `[4]` reason; `[5..6]` target in mV
+
+| `[4]` | Why it was refused |
+|---|---|
+| `1` | Not in Standby or Sleep, no valid reading yet, or a configuration change waits for SW1 |
+| `2` | An active fault |
+| `3` | No cell is more than 10 mV above the target |
+| `4` | Bleeding not allowed now: an enabled thermistor outside 10..60 °C or not fitted, AFE at 70 °C or not set up, charging cut by a protection, or a cell at the OV limit |
+
+- **While it runs:** `0xA9[4]` = `12`, `0xA9[10..11]` = bleeding cells (AFE mask: bits 0..9 = cells 1..10, bits 14 and 15 = cells 11 and 12), `0xA9[12..13]` = `storageMv`. Up to 6 cells bleed at once, never two neighbours; cells 10 and 11 count as neighbours across the shorted VC11..VC14. A hot AFE pauses it.
+- **It ends** (to Standby) when every cell is at the target, on the stop command, after SW1 is held 10 s, or on a fault; and at once when a charger or load is detected. Disconnecting does not end it. An MCU restart does.
 
 ---
 
@@ -547,7 +599,7 @@ Two-step protected reset (cannot run while a Config confirmation is waiting):
 Check `0xAD[19]` (after `0x17`) to detect which bench capabilities are compiled in:
 - Bit `1` (`0x02`): Dummy fault log injection (`0x1E 04`) compiled in
 - Bit `2` (`0x04`): Temporary current calibration UI / config fields `18..20` writable (`0x18` ACK `[18]` also = `1`)
-- Bit `3` (`0x08`): Software SW1 confirm (`0x1E 01`) & Storage enter/exit (`0x1E 03`) compiled in
+- Bit `3` (`0x08`): Software SW1 confirm (`0x1E 01`) compiled in
 
 ### 7.1 Software SW1 Config Confirmation (`0x1E 01`)
 
@@ -557,13 +609,9 @@ Simulates the physical `3 s` `SW1` hold when needed. On `temp_VWL_Vtg_1` (`ENABL
 - **Preconditions:** Accepted in any state when `ENABLE_GUI_TEST_CONTROLS == 1` (returns `0` immediately if nothing is pending, or triggers confirmation if pending).
 - **Response:** `ACK 0xA6` (`cmd = 0x1E`, `result = 0` on `temp_VWL_Vtg_1`; `5` if compiled out). Does **not** wake Sleep, increment button count, exit Storage, or arm cycle reset.
 
-### 7.2 Manual Storage Mode Enter / Exit (`0x1E 03`)
+### 7.2 Storage Mode (`0x1E 03`)
 
-Manually enters or exits **Storage Mode** (`batteryState = 12`) to test passive balancing bleed behavior (`0xA9[10..11]` active VC channel bitmask and `0xA9[12..13]` target mV).
-
-- **Enter Storage (4 bytes):** `1E 03 01 00` (accepted in Standby `0` or Sleep `11`; returns `7` in Charge/Discharge or while balancing protections block)
-- **Exit Storage (4 bytes):** `1E 03 00 00` (returns cleanly to Standby `0` and stops bleed)
-- **Safety:** Normal hardware/firmware protections (charge/discharge current transitions, cell temp bounds, active faults, die OT) still stop passive balancing and leave Storage safely if load/charger connects.
+Now in every build: see Section 5.12.
 
 ### 7.3 Dummy Fault Log Injection (`0x1E 04`)
 

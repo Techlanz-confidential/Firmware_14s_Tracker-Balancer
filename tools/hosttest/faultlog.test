@@ -109,8 +109,8 @@ static BmsAfe_Reading reading(int16_t base)
     r.cellMap = 0x3FFF; /* 14 cells on VC1..VC14 */
     for (ch = 0; ch < 16; ch++) r.channelMv[ch] = (int16_t)(base + ch);
     r.channelMv[5] = -12; /* clamps to 0 */
-    r.afeCellSumMv = 52000;
-    r.stackMv = 51000; /* fault log stack field uses afeCellSumMv */
+    r.packMv = 52000;
+    r.stackMv = 51000; /* the pack field uses packMv (PACK pin) */
     r.activeAfeFaults = 0x8002;
     r.batteryStatus = 0x0208; r.alarmStatus = 0x1234;
     r.safety[1] = 0x04; r.safety[3] = 0x40; r.safety[5] = 0x02;
@@ -120,6 +120,7 @@ static BmsAfe_Reading reading(int16_t base)
     r.dieTempDc = 315; r.state = 4; r.lastError = 2;
     r.reg2Live = BMS_AFE_REG2_LIVE_ON;
     r.cc3Current = -12345; r.currentUnit = 2; r.currentsCycle = 7; /* -12.345 A in mA */
+    r.currentMode = true;
     return r;
 }
 
@@ -194,11 +195,7 @@ int main(void)
     for (i = 0; i < 14; i++) assert(rec->cellMv[i] == (i == 5 ? 0 : 3300 + i));
     assert(rec->cellMv[14] == BMS_FAULT_LOG_NO_CELL && rec->cellMv[15] == BMS_FAULT_LOG_NO_CELL);
     assert(rec->ntcDc[0] == 250 && rec->ntcDc[1] == -450 && rec->ntcDc[4] == 1400 && rec->ntcDc[5] == -5);
-#if (BMS_BUILD_VARIANT == BMS_BUILD_VARIANT_VOLTAGE)
-    assert(rec->currentCa == 0 && rec->stack10mV == 5200 && rec->activeFaults == 0x8002);
-#else
     assert(rec->currentCa == -1234 && rec->stack10mV == 5200 && rec->activeFaults == 0x8002);
-#endif
     assert(rec->batteryStatus == 0x0208 && rec->alarmStatus == 0x1234 && rec->dieTempDc == 315);
     assert(rec->safety[0] == 0x04 && rec->safety[1] == 0x40 && rec->safety[2] == 0x02);
     assert(rec->afeState == 4 && rec->lastError == 2 && rec->periphFaults == 0x11);
@@ -234,20 +231,17 @@ int main(void)
             c.currentUnit = cases[i].unit; c.cc3Current = cases[i].raw;
             t = 1200 + i * 600;
             logOne(1u << 4, t, &c);
-#if (BMS_BUILD_VARIANT == BMS_BUILD_VARIANT_VOLTAGE)
-            assert(BmsFaultLog_Read(0)->currentCa == 0);
-#else
             assert(BmsFaultLog_Read(0)->currentCa == cases[i].ca);
-#endif
             BmsFaultLog_Release();
         }
+        r.currentMode = false; /* voltage mode: always 0 A */
+        logOne(1u << 4, 1200 + i++ * 600, &r);
+        assert(BmsFaultLog_Read(0)->currentCa == 0);
+        BmsFaultLog_Release();
+        r.currentMode = true;
         r.currentsCycle = 0;
         logOne(1u << 4, 1200 + i * 600, &r);
-#if (BMS_BUILD_VARIANT == BMS_BUILD_VARIANT_VOLTAGE)
-        assert(BmsFaultLog_Read(0)->currentCa == 0);
-#else
         assert(BmsFaultLog_Read(0)->currentCa == BMS_FAULT_LOG_NO_CURRENT);
-#endif
         BmsFaultLog_Release();
         r.currentsCycle = 7;
     }

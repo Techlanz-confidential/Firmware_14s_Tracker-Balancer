@@ -23,6 +23,7 @@ class TestLink:
         self.cal_calls = []
         self.records = {}
         self.seq = 10
+        self.pack_calls = []
         self.stored = 10
 
     @staticmethod
@@ -56,11 +57,40 @@ class TestLink:
         self.cal_calls.append((shunt_x10, meter_ma, bms_ma))
         return self.done(p.Ack(p.CMD_CFG_COMMIT, 0, bytes(16)))
 
+    def calibrate_pack(self, meter_mv):
+        self.pack_calls.append(meter_mv)
+        return self.done(p.PackCal(p.PACK_CAL_STAGED, 0, 34058 if meter_mv else 0, 33900, 9640, 49860))
+
+    def pack_cal_info(self):
+        return self.done(p.PackCal(p.PACK_CAL_IDLE, 0, 0, 33900, 0, 49860))
+
     def config_status(self):
         return self.done(p.ConfigStatus(2, 0, 1, 11, 1, 0x1234, 156, 10, False, True, 3))
 
     def read_log(self, age):
         return self.done((self.send(bytes((0x16, 0xFF, 0, 0))).result(), None))
+
+
+def test_pack_calibration_protocol():
+    assert p.pack_cal_start(50100) == bytes((0x22, 1, 0xB4, 0xC3)) and p.pack_cal_factory() == bytes((0x22, 2, 0, 0))
+    raw = bytes((0xA6, 1, 0x22, 0, 2)) + struct.pack("<HHHHI", 0, 34058, 33900, 9640, 49860) + bytes(3)
+    assert p.pack_cal_status(p.decode(raw).body) == p.PackCal(2, 0, 34058, 33900, 9640, 49860)
+    for bad in (0, 65536):
+        try:
+            p.pack_cal_start(bad)
+        except ValueError:
+            continue
+        raise AssertionError("Expected ValueError for an out-of-range pack voltage")
+
+
+def test_storage_protocol():
+    assert p.storage_command(True) == bytes((0x1E, 3, 1, 0)) and p.storage_command(False) == bytes((0x1E, 3, 0, 0))
+    assert p.storage_answer(p.Ack(0x1E, 0, struct.pack("<BH", 0, 3800) + bytes(13))) == (None, 3800)
+    for reason in p.STORAGE_REFUSALS:
+        assert p.storage_answer(p.Ack(0x1E, 7, struct.pack("<BH", reason, 3800) + bytes(13)))[0] == p.STORAGE_REFUSALS[reason]
+    assert "no storage command" in p.storage_answer(p.Ack(0x1E, 5, bytes(16)))[0]
+    assert p.pack_cells(0xC3FF) == list(range(1, 13)) and p.pack_cells(0xC200) == [10, 11, 12]
+    assert p.pack_cells(0x3C00) == []  # VC11..VC14 are not cells
 
 
 def test_calibration_math():
@@ -180,6 +210,42 @@ def test_gui_pages_enabled():
         assert link.cal_calls[-1][0] == round(1100 * 10 / 12)
         assert "Submitted!" in view.calibration_page.status_var.get()
 
+        # One storage button: starts, shows target and bleeding pack cells, then stops
+        assert view.storage_button.cget("text") == "Start storage mode"
+        view.storage_button.invoke()
+        view.pump()
+        assert link.sent[-1] == bytes((0x1E, 3, 1, 0))
+        a9 = struct.pack("<BBBxBBIHHxxI", 0xA9, 1, 90, 12, 1, 100, 0x8155, 3800, 7200)
+        link.events.put(("frame", p.decode(a9)))
+        view.pump()
+        assert view.storage_button.cget("text") == "Stop storage mode"
+        assert view.storage_text.cget("text") == "Target 3.80 V · bleeding cells 1, 3, 5, 7, 9, 12"
+        view.storage_button.invoke()
+        view.pump()
+        assert link.sent[-1] == bytes((0x1E, 3, 0, 0))
+        link.events.put(("frame", p.decode(a9[:4] + bytes((0,)) + a9[5:])))
+        view.pump()
+        assert view.storage_button.cget("text") == "Start storage mode" and not view.storage_text.cget("text")
+
+        # Pack voltage gain: meter reading in volts, or back to the factory trim
+        page = view.calibration_page
+        assert bool(page.pack_frame.winfo_manager()) == features.BMS_PACK_GAIN_CAL_ENABLED
+        page._stop_poll()
+        page.busy = False
+        page.pack_var.set("abc")
+        page.calibrate_pack()
+        assert link.pack_calls == [] and "volts" in page.status_var.get()
+        page.pack_var.set("50.10")
+        page.calibrate_pack()
+        view.pump()
+        assert link.pack_calls == [50100] and "Submitted!" in page.status_var.get()
+        assert "New: 34058" in page.pack_info_var.get() and "49.86 V" in page.pack_info_var.get()
+        page._stop_poll()
+        page.busy = False
+        page.calibrate_pack(factory=True)
+        view.pump()
+        assert link.pack_calls == [50100, None]
+
         # Firmware capability bits in 0xAD disable panels cleanly
         ad = struct.pack("<BBHHHBBBBHB4BB", 0xAD, 1, 1, 0, 0, 0, 1, 2, 125, 0, 0xFF, 0, 0, 0, 0, 0x81)
         link.events.put(("frame", p.decode(ad)))
@@ -219,6 +285,8 @@ def test_gui_pages_disabled():
 
 
 if __name__ == "__main__":
+    test_pack_calibration_protocol()
+    test_storage_protocol()
     test_calibration_math()
     test_gui_pages_enabled()
     test_gui_pages_disabled()

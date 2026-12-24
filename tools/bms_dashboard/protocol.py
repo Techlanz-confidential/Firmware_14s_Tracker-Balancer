@@ -33,9 +33,13 @@ CMD_CFG_WRITE = 0x19
 CMD_CFG_COMMIT = 0x1A
 CMD_CUSTOM_OCV = 0x20
 FRAME_CUSTOM_OCV = 0xB6
+CMD_PACK_CAL = 0x22
+PACK_CAL_IDLE, PACK_CAL_MEASURING, PACK_CAL_STAGED, PACK_CAL_FAILED = range(4)
 CMD_TEST = 0x1E
+CELL_MAP_12S = 0xC3FF  # VC11..VC14 are shorted on the 12S board
 TEST_SW1_CONFIRM = 0x01
 TEST_SOC_DISPLAY = 0x02
+TEST_STORAGE = 0x03  # in every firmware build
 CFG_SUMMARY_ONLY = 0xFF
 LOG_SUMMARY_ONLY = 0xFF
 LOG_DEPTH = 210  # bms_fault_log.h (96-byte record: 10 x 21; 105 before, 125 for 80-byte, 100 before, 32 up to 0.6.1)
@@ -200,6 +204,36 @@ def sw1_confirm_command() -> bytes:
 
 def soc_test_command() -> bytes:
     return command(CMD_TEST, TEST_SOC_DISPLAY)
+
+
+CHART_STORAGE = 12
+STORAGE_REFUSALS = {
+    1: "the board must be in Standby or Sleep, with no configuration change waiting for SW1",
+    2: "a fault is active",
+    3: "every cell is already at the storage voltage",
+    4: "cells cannot be bled now: check that all enabled thermistors read 10 to 60 °C, that charging "
+       "is not cut by a protection, and that no cell is at its overvoltage limit",
+}
+
+
+def storage_command(start: bool) -> bytes:
+    return command(CMD_TEST, TEST_STORAGE, 1 if start else 0)
+
+
+def storage_answer(ack: Ack) -> tuple[Optional[str], int]:
+    """(why it was refused or None, target in mV) from the ACK of storage_command."""
+    if ack.result == 5:
+        return "this firmware has no storage command", 0
+    reason, target = struct.unpack_from("<BH", ack.extra, 0)
+    if ack.ok:
+        return None, target
+    return STORAGE_REFUSALS.get(reason, ACK_RESULTS.get(ack.result, str(ack.result))), target
+
+
+def pack_cells(mask: int) -> list[int]:
+    """Cell numbers of the 12S pack for an AFE mask: VC1..VC10 are 1..10, VC15 and VC16 are 11 and 12."""
+    fitted = [bit for bit in range(16) if CELL_MAP_12S & (1 << bit)]
+    return [number for number, bit in enumerate(fitted, start=1) if mask & (1 << bit)]
 
 
 def format_balance_mask(mask: int) -> str:
@@ -744,6 +778,31 @@ class ConfigStatus:
 def config_status(ack: Ack) -> ConfigStatus:
     state, result, source, left, seq, crc, size, parts, pw, shunt, version = struct.unpack_from("<BBBBIHHBBBB", ack.extra, 0)
     return ConfigStatus(state, result, source, left, seq, crc, size, parts, bool(pw), bool(shunt), version)
+
+
+@dataclass
+class PackCal:            # 0xA6 answer to 0x22
+    state: int
+    gain: int             # saved AFE Pack Gain, 0 = factory trim
+    staged_gain: int
+    used_gain: int        # what the AFE answers with, 0 = it does not tell
+    counts: int           # mean raw PACK counts of the last measurement
+    pack_mv: int
+
+
+def pack_cal_start(meter_mv: int) -> bytes:
+    """Measure PACK and stage the AFE gain that makes it read the meter value."""
+    if not 1 <= meter_mv <= 0xFFFF:
+        raise ValueError("Pack voltage must be between 0.001 and 65.535 V.")
+    return command(CMD_PACK_CAL, 1, meter_mv & 0xFF, meter_mv >> 8)
+
+
+def pack_cal_factory() -> bytes:
+    return command(CMD_PACK_CAL, 2)
+
+
+def pack_cal_status(ack: Ack) -> PackCal:
+    return PackCal(*struct.unpack_from("<BHHHHI", ack.extra, 0))
 
 
 def custom_ocv_write_commands(points_mv: list[int] | tuple[int, ...]) -> list[bytes]:

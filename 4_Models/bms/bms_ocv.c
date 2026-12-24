@@ -1,98 +1,89 @@
 /**
  * @file  bms_ocv.c
- * @brief High-resolution OCV-to-SOC lookup tables: 111-pt LiPo (from temp_VWL_Vtg_1),
- *        71-pt 22 Ah LiHV (from temp_VWL_Vtg_1), and 21-pt Custom (PCHIP, wire-compatible).
+ * @brief High-resolution OCV-to-SOC lookup tables: 111-pt LiHV (default, resampled from
+ *        71-pt 22 Ah LiHV), 111-pt LiPo (temp_VWL_Vtg_1), and 21-pt Custom (PCHIP).
  */
 #include "bms_ocv.h"
 
 #include <stddef.h>
 #include <string.h>
 
+/* The built-in tables are 16-bit fixed point: half the flash of float, within 0.03 mV and 0.001 %. */
+#define OCV_MV_SCALE  (15.0F)  /* table units per mV    */
+#define OCV_SOC_SCALE (500.0F) /* table units per SOC % */
+
 /*============================================================================*/
 /*                             LOOKUP TABLES                                  */
 /*============================================================================*/
 
 /* Legacy 111-point LiPo OCV-to-SOC curve (temp_VWL_Vtg_1 / Simulink V003, 2.8156..4.200 V). */
-static const float bmsOcv_lipoMv[111] = {
-    2815.60707F, 2850.68000F, 2892.81487F, 2940.11712F, 2958.20093F, 2997.71547F,
-    3032.21798F, 3071.71106F, 3106.81319F, 3135.82683F, 3162.88543F, 3180.91345F,
-    3208.42195F, 3229.78854F, 3255.91874F, 3282.56321F, 3304.35467F, 3326.07484F,
-    3343.47939F, 3357.88798F, 3370.29958F, 3383.70967F, 3393.12530F, 3403.39684F,
-    3412.38427F, 3422.94121F, 3433.21276F, 3443.19892F, 3453.32789F, 3463.02891F,
-    3472.01633F, 3480.00550F, 3488.27982F, 3495.69798F, 3503.11637F, 3510.53476F,
-    3517.23981F, 3523.37432F, 3529.93655F, 3535.92825F, 3541.77737F, 3548.19703F,
-    3554.04615F, 3559.75270F, 3566.02979F, 3571.16556F, 3577.44241F, 3583.12821F,
-    3589.99658F, 3596.13109F, 3602.26536F, 3608.11448F, 3615.10491F, 3621.09661F,
-    3629.08554F, 3636.50393F, 3644.49286F, 3652.48203F, 3661.46946F, 3670.74251F,
-    3679.44479F, 3688.43246F, 3697.84808F, 3707.54886F, 3716.82191F, 3726.66550F,
-    3736.36627F, 3745.06855F, 3754.34160F, 3764.18519F, 3773.45800F, 3783.87213F,
-    3792.43183F, 3800.99154F, 3809.55100F, 3817.54017F, 3826.81298F, 3835.51526F,
-    3843.78958F, 3851.92132F, 3860.48102F, 3869.32588F, 3878.31354F, 3887.01582F,
-    3896.28863F, 3906.27503F, 3916.40377F, 3926.81813F, 3937.08968F, 3947.36123F,
-    3957.77535F, 3968.18948F, 3979.03180F, 3988.30462F, 3996.29378F, 4004.14000F,
-    4010.13184F, 4017.55000F, 4024.82557F, 4030.24673F, 4036.09610F, 4041.51726F,
-    4047.08099F, 4053.35808F, 4059.34954F, 4066.19740F, 4075.47045F, 4087.31127F,
-    4105.20315F, 4116.17899F, 4200.00000F
+static const uint16_t bmsOcv_lipoMv[111] = {
+    42234u, 42760u, 43392u, 44102u, 44373u, 44966u, 45483u, 46076u, 46602u, 47037u,
+    47443u, 47714u, 48126u, 48447u, 48839u, 49238u, 49565u, 49891u, 50152u, 50368u,
+    50554u, 50756u, 50897u, 51051u, 51186u, 51344u, 51498u, 51648u, 51800u, 51945u,
+    52080u, 52200u, 52324u, 52435u, 52547u, 52658u, 52759u, 52851u, 52949u, 53039u,
+    53127u, 53223u, 53311u, 53396u, 53490u, 53567u, 53662u, 53747u, 53850u, 53942u,
+    54034u, 54122u, 54227u, 54316u, 54436u, 54548u, 54667u, 54787u, 54922u, 55061u,
+    55192u, 55326u, 55468u, 55613u, 55752u, 55900u, 56045u, 56176u, 56315u, 56463u,
+    56602u, 56758u, 56886u, 57015u, 57143u, 57263u, 57402u, 57533u, 57657u, 57779u,
+    57907u, 58040u, 58175u, 58305u, 58444u, 58594u, 58746u, 58902u, 59056u, 59210u,
+    59367u, 59523u, 59685u, 59825u, 59944u, 60062u, 60152u, 60263u, 60372u, 60454u,
+    60541u, 60623u, 60706u, 60800u, 60890u, 60993u, 61132u, 61310u, 61578u, 61743u,
+    63000u
 };
 
-static const float bmsOcv_lipoSoc[111] = {
-    0.224041075F, 0.441135138F, 1.01347399F,  1.43976784F,  2.169204F,    2.51903558F,
-    3.26335788F,  4.06317806F,  4.8949914F,   5.65759563F,  6.05084562F,  6.74707937F,
-    7.42134809F,  8.27099419F,  8.94120312F,  9.86301804F,  10.839941F,   11.7734451F,
-    12.7286596F,  13.6838732F,  14.6390867F,  15.5943012F,  16.5495148F,  17.5047283F,
-    18.4599419F,  19.4151573F,  20.3703709F,  21.3255844F,  22.280798F,   23.2360115F,
-    24.1912251F,  25.1464405F,  26.1016541F,  27.0568676F,  28.0120811F,  28.9672947F,
-    29.9225101F,  30.8777237F,  31.8329372F,  32.7881508F,  33.7433662F,  34.6985779F,
-    35.6537933F,  36.609005F,   37.5642204F,  38.5194359F,  39.4746475F,  40.4009171F,
-    41.3850746F,  42.3402901F,  43.2955055F,  44.2507172F,  45.2059326F,  46.1611443F,
-    47.1163597F,  48.0715714F,  49.0267868F,  49.9820023F,  50.9372139F,  51.8924294F,
-    52.847641F,   53.8028564F,  54.7580719F,  55.7132835F,  56.6685F,     57.6237106F,
-    58.5789261F,  59.5341415F,  60.4893532F,  61.4445686F,  62.3997803F,  63.3549957F,
-    64.3102112F,  65.2654266F,  66.2206345F,  67.1758499F,  68.1310654F,  69.0862808F,
-    70.0415F,     70.9967041F,  71.9519196F,  72.907135F,   73.8623505F,  74.8175583F,
-    75.7727737F,  76.7279892F,  77.6832047F,  78.6384201F,  79.5936279F,  80.5488434F,
-    81.5040588F,  82.4592743F,  83.4144897F,  84.3697F,     85.324913F,   86.2801285F,
-    87.2353439F,  88.1905594F,  89.1457672F,  90.1009827F,  91.0562F,     92.0114136F,
-    92.966629F,   93.9218369F,  94.8770523F,  95.8322678F,  96.7874832F,  97.7427F,
-    98.7268524F,  99.6627731F,  100.0F
+static const uint16_t bmsOcv_lipoSoc[111] = {
+      112u,   221u,   507u,   720u,  1085u,  1260u,  1632u,  2032u,  2447u,  2829u,
+     3025u,  3374u,  3711u,  4135u,  4471u,  4932u,  5420u,  5887u,  6364u,  6842u,
+     7320u,  7797u,  8275u,  8752u,  9230u,  9708u, 10185u, 10663u, 11140u, 11618u,
+    12096u, 12573u, 13051u, 13528u, 14006u, 14484u, 14961u, 15439u, 15916u, 16394u,
+    16872u, 17349u, 17827u, 18305u, 18782u, 19260u, 19737u, 20200u, 20693u, 21170u,
+    21648u, 22125u, 22603u, 23081u, 23558u, 24036u, 24513u, 24991u, 25469u, 25946u,
+    26424u, 26901u, 27379u, 27857u, 28334u, 28812u, 29289u, 29767u, 30245u, 30722u,
+    31200u, 31677u, 32155u, 32633u, 33110u, 33588u, 34066u, 34543u, 35021u, 35498u,
+    35976u, 36454u, 36931u, 37409u, 37886u, 38364u, 38842u, 39319u, 39797u, 40274u,
+    40752u, 41230u, 41707u, 42185u, 42662u, 43140u, 43618u, 44095u, 44573u, 45050u,
+    45528u, 46006u, 46483u, 46961u, 47439u, 47916u, 48394u, 48871u, 49363u, 49831u,
+    50000u
 };
 
-/* 22 Ah LiHV pack OCV-to-SOC curve (temp_VWL_Vtg_1, 3.000 V .. 4.350 V, 71 points ascending). */
-static const float bmsOcv_lihvMv[71] = {
-    3000.0F,     3023.9879F, 3077.2621F, 3212.4180F, 3314.8013F, 3364.0416F,
-    3392.7294F,  3413.4749F, 3431.3103F, 3447.1048F, 3461.4414F, 3475.4865F,
-    3486.6160F,  3496.8707F, 3506.8339F, 3516.5056F, 3524.4278F, 3533.5163F,
-    3540.8554F,  3548.4861F, 3554.6590F, 3561.4150F, 3568.1710F, 3575.8017F,
-    3583.1408F,  3588.7306F, 3596.0697F, 3603.1172F, 3609.8732F, 3618.0871F,
-    3626.3009F,  3634.5147F, 3643.3116F, 3653.2748F, 3664.4043F, 3675.5337F,
-    3686.9548F,  3699.5420F, 3713.0040F, 3727.0491F, 3742.2604F, 3757.4718F,
-    3773.5578F,  3791.3932F, 3807.1877F, 3824.1484F, 3841.6923F, 3858.9446F,
-    3876.7800F,  3894.6154F, 3912.1592F, 3930.8694F, 3949.5795F, 3967.9980F,
-    3986.4165F,  4005.4182F, 4023.8368F, 4042.2553F, 4060.9654F, 4079.3840F,
-    4096.0531F,  4114.1801F, 4130.8493F, 4146.9353F, 4163.8960F, 4181.1483F,
-    4200.4415F,  4221.7757F, 4248.6496F, 4288.2822F, 4350.0F
+/* 22 Ah LiHV pack OCV-to-SOC curve (3.000 V .. 4.350 V, 111 points ascending:
+ * all 71 measured temp_VWL_Vtg_1 points preserved verbatim + 40 interpolated midpoints). */
+static const uint16_t bmsOcv_lihvMv[111] = {
+    45000u, 45360u, 45759u, 46159u, 46666u, 47173u, 47679u, 48186u, 48570u, 48954u,
+    49338u, 49722u, 50091u, 50461u, 50676u, 50891u, 51047u, 51202u, 51336u, 51470u,
+    51707u, 51922u, 52132u, 52299u, 52453u, 52603u, 52748u, 52866u, 53003u, 53113u,
+    53227u, 53320u, 53421u, 53523u, 53637u, 53747u, 53831u, 53941u, 54047u, 54148u,
+    54271u, 54395u, 54518u, 54650u, 54799u, 54966u, 55133u, 55304u, 55493u, 55695u,
+    55906u, 56134u, 56362u, 56483u, 56603u, 56737u, 56871u, 56989u, 57108u, 57235u,
+    57362u, 57494u, 57625u, 57755u, 57884u, 58018u, 58152u, 58285u, 58419u, 58551u,
+    58682u, 58823u, 58963u, 59103u, 59244u, 59382u, 59520u, 59658u, 59796u, 59939u,
+    60081u, 60219u, 60358u, 60496u, 60634u, 60774u, 60914u, 61053u, 61191u, 61316u,
+    61441u, 61577u, 61713u, 61838u, 61963u, 62083u, 62204u, 62331u, 62458u, 62588u,
+    62717u, 62862u, 63007u, 63167u, 63327u, 63528u, 63730u, 64027u, 64324u, 64787u,
+    65250u
 };
 
-static const float bmsOcv_lihvSoc[71] = {
-    0.0F,       0.29682295F, 0.46400433F, 0.94883034F, 2.2862814F, 3.4565511F,
-    4.7104114F, 6.0478625F,  7.552495F,   9.0571274F,  10.56176F,  12.066392F,
-    13.571025F, 15.075657F,  16.58029F,   18.084922F,  19.589555F, 21.094187F,
-    22.598819F, 24.103452F,  25.608084F,  27.112717F,  28.617349F, 30.121982F,
-    31.626614F, 33.131247F,  34.635879F,  36.140511F,  37.645144F, 39.149776F,
-    40.654409F, 42.159041F,  43.663674F,  45.168306F,  46.672939F, 48.177571F,
-    49.682203F, 51.186836F,  52.691468F,  54.196101F,  55.700733F, 57.205366F,
-    58.709998F, 60.21463F,   61.719263F,  63.223895F,  64.728528F, 66.23316F,
-    67.737793F, 69.242425F,  70.747058F,  72.25169F,   73.756322F, 75.260955F,
-    76.765587F, 78.27022F,   79.774852F,  81.279485F,  82.784117F, 84.28875F,
-    85.793382F, 87.298014F,  88.802647F,  90.307279F,  91.811912F, 93.316544F,
-    94.821177F, 96.325809F,  97.830442F,  99.418665F,  100.0F
+static const uint16_t bmsOcv_lihvSoc[111] = {
+        0u,   148u,   190u,   232u,   293u,   353u,   414u,   474u,   642u,   809u,
+      976u,  1143u,  1436u,  1728u,  2042u,  2355u,  2690u,  3024u,  3400u,  3776u,
+     4529u,  5281u,  6033u,  6786u,  7538u,  8290u,  9042u,  9795u, 10547u, 11299u,
+    12052u, 12804u, 13556u, 14309u, 15061u, 15813u, 16566u, 17318u, 18070u, 18823u,
+    19575u, 20327u, 21080u, 21832u, 22584u, 23336u, 24089u, 24841u, 25593u, 26346u,
+    27098u, 27850u, 28603u, 28979u, 29355u, 29731u, 30107u, 30483u, 30860u, 31236u,
+    31612u, 31988u, 32364u, 32740u, 33117u, 33493u, 33869u, 34245u, 34621u, 34997u,
+    35374u, 35750u, 36126u, 36502u, 36878u, 37254u, 37630u, 38007u, 38383u, 38759u,
+    39135u, 39511u, 39887u, 40264u, 40640u, 41016u, 41392u, 41768u, 42144u, 42521u,
+    42897u, 43273u, 43649u, 44025u, 44401u, 44777u, 45154u, 45530u, 45906u, 46282u,
+    46658u, 47034u, 47411u, 47787u, 48163u, 48539u, 48915u, 49312u, 49709u, 49855u,
+    50000u
 };
 
 /*============================================================================*/
 /*                              MODULE STATE                                  */
 /*============================================================================*/
 
-static BmsOcv_Curve bmsOcv_requested = BMS_OCV_LIPO;
+static BmsOcv_Curve bmsOcv_requested = BMS_OCV_LIHV;
 static uint16_t     bmsOcv_customMv[BMS_OCV_CUSTOM_POINTS];
 static bool         bmsOcv_customValid;
 
@@ -132,51 +123,28 @@ static bool BmsOcv_EqNoCase(const char *a, const char *b)
 static float BmsOcv_KnotSlope(const uint16_t mv[BMS_OCV_CUSTOM_POINTS], unsigned idx)
 {
     const unsigned last = BMS_OCV_CUSTOM_POINTS - 1u;
+    int32_t h; /* the interval next to the knot, mV */
+    int32_t g; /* the one after it (an end), or on its other side */
 
-    if (idx == 0u)
+    if ((idx == 0u) || (idx == last))
     {
-        float h0     = (float)(mv[1u] - mv[0u]);
-        float h1     = (float)(mv[2u] - mv[1u]);
-        float delta0 = 5.0F / h0;
-        float delta1 = 5.0F / h1;
-        float d      = (((2.0F * h0) + h1) * delta0 - (h0 * delta1)) / (h0 + h1);
+        h = (idx == 0u) ? (mv[1] - mv[0]) : (mv[last] - mv[last - 1u]);
+        g = (idx == 0u) ? (mv[2] - mv[1]) : (mv[last - 1u] - mv[last - 2u]);
 
-        if (d <= 0.0F)
+        /* Three-point end slope, 0 .. 3 x the interval's own slope (5 % / h). */
         {
-            return 0.0F;
+            float ratio = (float)((((2 * h) + g) * g) - (h * h)) / (float)((h + g) * g);
+
+            ratio = (ratio < 0.0F) ? 0.0F : ((ratio > 3.0F) ? 3.0F : ratio);
+            return (5.0F * ratio) / (float)h;
         }
-        return (d > (3.0F * delta0)) ? (3.0F * delta0) : d;
     }
 
-    if (idx == last)
-    {
-        float hPrev = (float)(mv[last] - mv[last - 1u]);
-        float hPrev2 = (float)(mv[last - 1u] - mv[last - 2u]);
-        float dPrev  = 5.0F / hPrev;
-        float dPrev2 = 5.0F / hPrev2;
-        float d      = (((2.0F * hPrev) + hPrev2) * dPrev - (hPrev * dPrev2)) / (hPrev + hPrev2);
+    h = mv[idx] - mv[idx - 1u];
+    g = mv[idx + 1u] - mv[idx];
 
-        if (d <= 0.0F)
-        {
-            return 0.0F;
-        }
-        return (d > (3.0F * dPrev)) ? (3.0F * dPrev) : d;
-    }
-
-    {
-        float hPrev  = (float)(mv[idx] - mv[idx - 1u]);
-        float hNext  = (float)(mv[idx + 1u] - mv[idx]);
-        float dPrev  = 5.0F / hPrev;
-        float dNext  = 5.0F / hNext;
-        float w1     = (2.0F * hNext) + hPrev;
-        float w2     = hNext + (2.0F * hPrev);
-
-        if ((hPrev <= 0.0F) || (hNext <= 0.0F))
-        {
-            return 0.0F;
-        }
-        return (w1 + w2) / ((w1 / dPrev) + (w2 / dNext));
-    }
+    /* Weighted harmonic mean of the two slopes 5 % / h and 5 % / g. */
+    return (float)(15 * (h + g)) / (float)((((2 * g) + h) * h) + (((2 * h) + g) * g));
 }
 
 /**
@@ -243,16 +211,18 @@ static float BmsOcv_InterpolateStep5(float voltageMv, const uint16_t mv[BMS_OCV_
 /**
  * @brief Evaluate a dense float OCV-to-SOC table using monotone piecewise-linear interpolation.
  */
-static float BmsOcv_InterpolateTable(float voltageMv, const float *pfMv, const float *pfSoc, unsigned uLen)
+static float BmsOcv_InterpolateTable(float voltageMv, const uint16_t *pfMv, const uint16_t *pfSoc, unsigned uLen)
 {
     unsigned lo = 0u;
     unsigned hi = uLen - 1u;
 
-    if (!(voltageMv >= pfMv[lo]))
+    voltageMv *= OCV_MV_SCALE;
+
+    if (!(voltageMv >= (float)pfMv[lo]))
     {
         return 0.0F;
     }
-    if (voltageMv >= pfMv[hi])
+    if (voltageMv >= (float)pfMv[hi])
     {
         return 100.0F;
     }
@@ -260,7 +230,7 @@ static float BmsOcv_InterpolateTable(float voltageMv, const float *pfMv, const f
     while ((hi - lo) > 1u)
     {
         unsigned mid = (lo + hi) / 2u;
-        if (voltageMv < pfMv[mid])
+        if (voltageMv < (float)pfMv[mid])
         {
             hi = mid;
         }
@@ -270,8 +240,8 @@ static float BmsOcv_InterpolateTable(float voltageMv, const float *pfMv, const f
         }
     }
 
-    return pfSoc[lo] +
-           ((pfSoc[hi] - pfSoc[lo]) * ((voltageMv - pfMv[lo]) / (pfMv[hi] - pfMv[lo])));
+    return ((float)pfSoc[lo] + ((float)(pfSoc[hi] - pfSoc[lo]) * ((voltageMv - (float)pfMv[lo]) /
+                                                                  (float)(pfMv[hi] - pfMv[lo])))) / OCV_SOC_SCALE;
 }
 
 /*============================================================================*/
@@ -327,9 +297,9 @@ bool BmsOcv_GetCustom(uint16_t pu16Mv[BMS_OCV_CUSTOM_POINTS])
 
 BmsOcv_Curve BmsOcv_SetChemistry(const char *pcszName)
 {
-    if (BmsOcv_EqNoCase(pcszName, "lihv") == true)
+    if (BmsOcv_EqNoCase(pcszName, "lipo") == true)
     {
-        bmsOcv_requested = BMS_OCV_LIHV;
+        bmsOcv_requested = BMS_OCV_LIPO;
     }
     else if (BmsOcv_EqNoCase(pcszName, "custom") == true)
     {
@@ -337,7 +307,7 @@ BmsOcv_Curve BmsOcv_SetChemistry(const char *pcszName)
     }
     else
     {
-        bmsOcv_requested = BMS_OCV_LIPO;
+        bmsOcv_requested = BMS_OCV_LIHV;
     }
 
     return BmsOcv_ActiveCurve();
@@ -347,7 +317,7 @@ BmsOcv_Curve BmsOcv_ActiveCurve(void)
 {
     if ((bmsOcv_requested == BMS_OCV_CUSTOM) && (bmsOcv_customValid == false))
     {
-        return BMS_OCV_LIPO;
+        return BMS_OCV_LIHV;
     }
 
     return bmsOcv_requested;
@@ -359,16 +329,16 @@ float BmsOcv_Percent(float cellVolts)
 
     switch (BmsOcv_ActiveCurve())
     {
-        case BMS_OCV_LIHV:
-            return BmsOcv_InterpolateTable(voltageMv, bmsOcv_lihvMv, bmsOcv_lihvSoc,
-                                           (unsigned)(sizeof(bmsOcv_lihvMv) / sizeof(bmsOcv_lihvMv[0])));
+        case BMS_OCV_LIPO:
+            return BmsOcv_InterpolateTable(voltageMv, bmsOcv_lipoMv, bmsOcv_lipoSoc,
+                                           (unsigned)(sizeof(bmsOcv_lipoMv) / sizeof(bmsOcv_lipoMv[0])));
 
         case BMS_OCV_CUSTOM:
             return BmsOcv_InterpolateStep5(voltageMv, bmsOcv_customMv);
 
-        case BMS_OCV_LIPO:
+        case BMS_OCV_LIHV:
         default:
-            return BmsOcv_InterpolateTable(voltageMv, bmsOcv_lipoMv, bmsOcv_lipoSoc,
-                                           (unsigned)(sizeof(bmsOcv_lipoMv) / sizeof(bmsOcv_lipoMv[0])));
+            return BmsOcv_InterpolateTable(voltageMv, bmsOcv_lihvMv, bmsOcv_lihvSoc,
+                                           (unsigned)(sizeof(bmsOcv_lihvMv) / sizeof(bmsOcv_lihvMv[0])));
     }
 }

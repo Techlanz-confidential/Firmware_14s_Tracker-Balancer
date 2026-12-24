@@ -155,8 +155,8 @@ bool BmsCore_ChargeHigh(void);
 #define BMS_CORE_CUT_UNDER_T  (0x08u) /**< A thermistor under the UT trip.         */
 #define BMS_CORE_CUT_APP      (0x10u) /**< App command 0x1B 0.                     */
 #define BMS_CORE_CUT_PACK_OV   (0x20u) /**< Firmware Pack overvoltage (stack V).    */
-#define BMS_CORE_CUT_STARTUP   (0x80u) /**< Protection clock or SWI unavailable.      */
-#define BMS_CORE_CUT_OPEN_WIRE (0x40u) /**< Open-wire fault occurred while charging.*/
+#define BMS_CORE_CUT_STARTUP   (0x80u) /**< No protection: clock or SWI failed, or no AFE data for 10 s. */
+#define BMS_CORE_CUT_OPEN_WIRE (0x40u) /**< Open wire, except in Discharge.         */
 
 /** Unified fault-map bits (0xAB / fault log / advertising [13..14]) owned by bms_core. */
 #define BMS_CORE_FAULT_PACK_OV (1u << 4)  /**< Pack overvoltage active / edge.                 */
@@ -254,7 +254,7 @@ uint32_t BmsCore_TakePackFaultClearEdges(void);
  *
  * @param[in] ps16CellOffsetsMv  Logical cell offset array (indexed 0..u8Count-1, mV).
  * @param[in] u8Count            Number of supplied cell offset entries (clamped to 16).
- * @param[in] s16PackOffsetMv    Pack/stack voltage offset in mV.
+ * @param[in] s16PackOffsetMv    Pack (PACK pin) voltage offset in mV.
  */
 void BmsCore_SetVoltageOffsets(const int16_t *ps16CellOffsetsMv, uint8_t u8Count, int16_t s16PackOffsetMv);
 
@@ -290,6 +290,23 @@ uint16_t BmsCore_BalanceMask(void);
  * @brief Return the active 6-bit bitmask of configured temperature sensors (bits 0..5).
  */
 uint8_t BmsCore_NtcEnabledMask(void);
+
+/** @brief Answer to a Storage start/stop command (ACK byte 4 of 0x1E 03). */
+typedef enum
+{
+    BMS_CORE_STORAGE_OK = 0,        /**< Accepted: takes effect with the next reading.            */
+    BMS_CORE_STORAGE_NOT_IDLE = 1,  /**< Not in Standby or Sleep, or no valid reading yet.        */
+    BMS_CORE_STORAGE_FAULT = 2,     /**< An active fault forbids balancing.                       */
+    BMS_CORE_STORAGE_AT_TARGET = 3, /**< No cell is more than 10 mV above the target.             */
+    BMS_CORE_STORAGE_BLOCKED = 4    /**< Bleeding not allowed now: a thermistor outside 10..60 C or
+                                         not fitted, AFE hot or not set up, charging cut, or a cell at OV. */
+} BmsCore_StorageAnswer;
+
+/** @brief BLE task: enter Storage now (Standby or Sleep only), or leave it for Standby. */
+BmsCore_StorageAnswer BmsCore_RequestStorage(bool bEnter);
+
+/** @brief Per-cell voltage Storage drains to, mV (storageMv, never below the balancing floor). */
+uint16_t BmsCore_StorageTarget(void);
 
 /**
  * @brief Return 0 (unavailable), 1 (Standby), or 2 (Configuration confirmation) without copying BmsAfe_Reading.
