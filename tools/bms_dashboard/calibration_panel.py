@@ -14,9 +14,20 @@ SHUNT_MIN_UOHM = 10.0
 SHUNT_MAX_UOHM = 1000.0
 CAL_SAMPLE_COUNT = 8
 CAL_SAMPLE_MS = 500
+STEPS = (
+    "1.  Let a steady current flow. Press Sample in the row nearest to it and read the clamp meter in the same 4 seconds.",
+    "2.  Type the clamp meter value, without a sign. One row is enough; a low and a high current, both ways, is best.",
+    "3.  Stop the current and wait for Standby. Press Apply and save, then hold SW1 for 3 s.",
+    "Written to the AFE: CC Gain = 7.4768 / shunt in mΩ, from the shunt value that fits your rows. The firmware corrects the rest.",
+)
 CAL_STEADY = 0.05          # the current must stay within 5 % (or 0.5 A) while sampling
 VOLTAGE_MODE_TEXT = ("The board is in voltage mode, where the current always reads 0. Set Build mode to 2 on the "
                      "Configuration page first.")
+
+
+def cc_gain(shunt_x10: int) -> float:
+    """What the firmware writes to CC Gain (0x91A8) for a shunt in 0.1 µΩ: 7.4768 / mΩ (TRM 13.2.2.1)."""
+    return 7.4768 / (shunt_x10 / 10000)
 
 
 @dataclass
@@ -121,8 +132,8 @@ class CalibrationPanel(ttk.Frame):
         self.table_points = 0
         self.table_var = tk.StringVar(value="")
         self.live_bms_var = tk.StringVar(value="Live BMS CC3: —")
-        self.stored_shunt_var = tk.StringVar(value="Stored shunt: —")
-        self.preview_var = tk.StringVar(value="With current flowing, press Sample on a row and type the clamp meter reading next to it.")
+        self.stored_shunt_var = tk.StringVar(value="CC Gain: —")
+        self.preview_var = tk.StringVar(value="Preview shows the CC Gain before anything is saved.")
         self.status_var = tk.StringVar(value="Connect to a board to calibrate.")
 
         # Row storage: key = (direction, nominal_a) -> dict(clamp_var, bms_var, sampled_from_bms, sample_btn, clamp_entry, bms_entry)
@@ -133,8 +144,13 @@ class CalibrationPanel(ttk.Frame):
     def _build_ui(self) -> None:
         self.columnconfigure(0, weight=1)
 
-        top = ttk.LabelFrame(self, text="1. Shunt and live reading", padding=10)
-        top.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        how = ttk.LabelFrame(self, text="How to calibrate", padding=(10, 4))
+        how.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        for step in STEPS:
+            ttk.Label(how, text=step).pack(anchor="w")
+
+        top = ttk.Frame(self)  # what the board uses now
+        top.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
         ttk.Label(top, text="Shunt (µΩ):").grid(row=0, column=0, sticky="w")
         self.shunt_entry = ttk.Entry(top, textvariable=self.shunt_var, width=12)
         self.shunt_entry.grid(row=0, column=1, sticky="w", padx=(6, 16))
@@ -144,15 +160,15 @@ class CalibrationPanel(ttk.Frame):
 
         points_frame = ttk.LabelFrame(
             self,
-            text="2. Test points: 1 to 10, more points correct more",
-            padding=10,
+            text="Test points (1 to 10)",
+            padding=(10, 4),
         )
-        points_frame.grid(row=1, column=0, sticky="nsew", pady=(0, 8))
+        points_frame.grid(row=2, column=0, sticky="nsew", pady=(0, 8))
         points_frame.columnconfigure(0, weight=1)
         points_frame.columnconfigure(1, weight=1)
 
         for col_idx, (direction, title) in enumerate((("charge", "Charging"), ("discharge", "Discharging"))):
-            box = ttk.LabelFrame(points_frame, text=title, padding=8)
+            box = ttk.LabelFrame(points_frame, text=title, padding=(8, 4))
             box.grid(row=0, column=col_idx, sticky="nsew", padx=(0 if col_idx == 0 else 8, 0))
             for hdr_col, hdr in enumerate(("About", "BMS (A)", "Clamp meter (A)", "")):
                 ttk.Label(box, text=hdr).grid(row=0, column=hdr_col, sticky="w", padx=4, pady=(0, 4))
@@ -181,9 +197,9 @@ class CalibrationPanel(ttk.Frame):
                 }
 
         bottom = ttk.Frame(self)  # sections 3 and 4 side by side: the tab has to fit a small screen
-        bottom.grid(row=2, column=0, sticky="ew")
+        bottom.grid(row=3, column=0, sticky="ew")
         bottom.columnconfigure((0, 1), weight=1, uniform="half")
-        actions = ttk.LabelFrame(bottom, text="3. Check and save", padding=10)
+        actions = ttk.LabelFrame(bottom, text="Check and save", padding=(10, 6))
         with_pack = features.BMS_PACK_GAIN_CAL_ENABLED
         actions.grid(row=0, column=0, columnspan=1 if with_pack else 2, sticky="nsew", padx=(0, 8 if with_pack else 0))
         btn_bar = ttk.Frame(actions)
@@ -199,7 +215,7 @@ class CalibrationPanel(ttk.Frame):
         ttk.Label(actions, textvariable=self.preview_var, wraplength=520).pack(anchor="w", pady=(2, 2))
         ttk.Label(actions, textvariable=self.status_var, wraplength=520).pack(anchor="w")
 
-        pack = ttk.LabelFrame(bottom, text="4. Pack Voltage (AFE gain of the PACK pin)", padding=10)
+        pack = ttk.LabelFrame(bottom, text="Pack voltage (AFE gain of the PACK pin)", padding=10)
         if with_pack:
             pack.grid(row=0, column=1, sticky="nsew")
         self.pack_frame = pack
@@ -281,7 +297,7 @@ class CalibrationPanel(ttk.Frame):
         self._stop_poll()
         if not connected:
             self.stored_shunt_x10 = None
-            self.stored_shunt_var.set("Stored shunt: —")
+            self.stored_shunt_var.set("CC Gain: —")
             self.live_bms_var.set("Live BMS CC3: —")
             self.voltage_mode = False
             self._show_table(0)
@@ -312,7 +328,7 @@ class CalibrationPanel(ttk.Frame):
         if "shuntUohmX10" in record:
             self.stored_shunt_x10 = int(record["shuntUohmX10"])
             uohm = self.stored_shunt_x10 / 10.0
-            self.stored_shunt_var.set(f"Stored shunt: {uohm:.1f} µΩ")
+            self.stored_shunt_var.set(f"{uohm:.1f} µΩ → CC Gain {cc_gain(self.stored_shunt_x10):.2f}")
             if not self.busy and not self.sampling:
                 self.shunt_var.set(f"{uohm:.1f}")
         self.voltage_mode = record.get("buildMode") == 1
@@ -446,9 +462,11 @@ class CalibrationPanel(ttk.Frame):
         chg = f"{res.charge_ratio:.4f}" if res.charge_ratio is not None else "—"
         dis = f"{res.discharge_ratio:.4f}" if res.discharge_ratio is not None else "—"
         self.preview_var.set(
-            f"{res.point_count} points · charge factor {chg} · discharge factor {dis} · shunt about "
-            f"{res.new_shunt_x10 / 10:.1f} µΩ. The board then corrects what is left at each point."
-            if res.point_count else f"Shunt {res.new_shunt_x10 / 10:.1f} µΩ, no points."
+            f"{res.point_count} point{'s' if res.point_count > 1 else ''}: shunt {res.base_shunt_x10 / 10:.1f} → about "
+            f"{res.new_shunt_x10 / 10:.1f} µΩ, CC Gain {cc_gain(res.base_shunt_x10):.2f} → {cc_gain(res.new_shunt_x10):.2f} "
+            f"(BMS / meter: charging {chg}, discharging {dis}). The board then corrects what is left at each point."
+            if res.point_count else
+            f"No points. Shunt {res.new_shunt_x10 / 10:.1f} µΩ gives CC Gain {cc_gain(res.new_shunt_x10):.2f}."
         )
         return res
 
@@ -510,7 +528,8 @@ class CalibrationPanel(ttk.Frame):
                     self.poll = self.after(400, lambda: self._poll_status(title))
                 else:
                     msg = p.CFG_RESULTS.get(status.result, f"result {status.result}")
-                    self.status_var.set(f"Calibration result: {msg}.")
+                    self.status_var.set(f"Calibration result: {msg}." + (
+                        " The new CC Gain is in the AFE. Let a known current flow and compare." if status.result == 1 else ""))
                     if self.on_note:
                         self.on_note(f"{title}: {msg}")
                     if status.result == 1:

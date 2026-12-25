@@ -63,7 +63,7 @@ typedef struct
 /*============================================================================*/
 
 /**
- * @brief Populate caller BmsThresholds structure with factory-safe 12S lithium limits.
+ * @brief Populate caller BmsThresholds structure with factory-safe lithium limits.
  *
  * @param[out] out  Caller threshold buffer (from BmsThresholds_Load or BLE 0x12).
  */
@@ -77,7 +77,7 @@ void BmsThresholds_Defaults(BmsThresholds *out)
 
     (void)memset(out, 0, sizeof(*out));
 
-    /* Apply proven production pack limits (mV, ms, 0.1 degC, 12S VC mask 0xC3FF: VC1..VC10, VC15..VC16). */
+    /* Apply proven production pack limits (mV, ms, 0.1 degC). */
     out->covTripMv = 4400u;
     out->covClearMv = 4350u;
     out->cuvTripMv = 2800u;
@@ -89,20 +89,40 @@ void BmsThresholds_Defaults(BmsThresholds *out)
     out->otClearDc = 550;
     out->utTripDc = 0;
     out->utClearDc = 50;
-    out->cellMap = BMS_THRESHOLDS_CELL_MAP_12S;
+    out->cellMap = BMS_THRESHOLDS_CELL_MAP;
     out->occTrip10mA  = 3500u;  /* 35 A charge              */
     out->occDelayMs   = 419u;
     out->ocd1Trip10mA = 11000u; /* 110 A discharge          */
     out->ocd1DelayMs  = 419u;
     out->ocd2Trip10mA = 16500u; /* 165 A, fast              */
     out->ocd2DelayMs  = 7u;
-    /* 12S pack OV/UV equivalents of cell COV/CUV defaults (4400/4350/2800/3000 mV x 12, 10 mV units). */
-    out->packOvTrip10mV = 5280u;
-    out->packOvClear10mV = 5220u;
-    out->packUvTrip10mV = 3360u;
-    out->packUvClear10mV = 3600u;
+    /* The cell COV/CUV defaults times the cells, in 10 mV. */
+    out->packOvTrip10mV = (uint16_t)(440u * BMS_BOARD_CELLS);
+    out->packOvClear10mV = (uint16_t)(435u * BMS_BOARD_CELLS);
+    out->packUvTrip10mV = (uint16_t)(280u * BMS_BOARD_CELLS);
+    out->packUvClear10mV = (uint16_t)(300u * BMS_BOARD_CELLS);
     out->packOvDelayMs = 6700u;
     out->packUvDelayMs = 6700u;
+}
+
+/** @brief True for a cell map this board can have. */
+static bool Thr_CellMapOk(uint16_t map)
+{
+#if BMS_BOARD_CELL_MAP_FIXED
+    /* The PCB shorts the unused inputs. Never enable them or omit a wired cell via BLE. */
+    return map == BMS_THRESHOLDS_CELL_MAP;
+#else
+    uint8_t cells = 0u;
+    uint8_t i;
+
+    for (i = 0u; i < 16u; i++)
+    {
+        cells = (uint8_t)(cells + ((map >> i) & 1u));
+    }
+
+    /* The BQ76952 needs VC1, VC2 and VC16, and three cells. */
+    return ((map & 0x8003u) == 0x8003u) && (cells >= 3u);
+#endif
 }
 
 static bool Thr_OverCurrentOk(uint16_t trip10mA, uint16_t delayMs)
@@ -195,13 +215,7 @@ bool BmsThresholds_Valid(const BmsThresholds *t)
         return false;
     }
 
-    /* The 12S PCB shorts VC11..14. Never enable them or omit a wired cell via BLE. */
-    if (t->cellMap != BMS_THRESHOLDS_CELL_MAP_12S)
-    {
-        return false;
-    }
-
-    return true;
+    return Thr_CellMapOk(t->cellMap);
 }
 
 #if defined(__ti__) || defined(__TI_COMPILER_VERSION__)
@@ -326,6 +340,13 @@ static int ReadSlot(uint8_t slot, ThresholdSlot *record, bool *upgraded)
         BmsThresholds_Defaults(&record->values);
         memcpy(&record->values, old.v3.values, sizeof(old.v3.values));
         memcpy(&record->values.packOvTrip10mV, old.v3.pack, sizeof(old.v3.pack));
+        if (BmsThresholds_Valid(&record->values) == false)
+        {
+            /* The old current builds (VWL_Curr) kept their overcurrent limits in the same place. */
+            BmsThresholds_Defaults(&record->values);
+            memcpy(&record->values, old.v3.values, sizeof(old.v3.values));
+            memcpy(&record->values.occTrip10mA, old.v3.pack, sizeof(old.v3.pack));
+        }
         record->sequence = old.v3.sequence;
         *upgraded = true;
     }
@@ -394,8 +415,8 @@ static void SelectSlots(SlotSelection *selection)
             continue;
         }
         /* A valid record from another harness is not an NV read error. Leave it
-         * alone on boot and allow an explicit 12S save to use the alternate slot. */
-        if (record.values.cellMap != BMS_THRESHOLDS_CELL_MAP_12S)
+         * alone on boot and allow an explicit save to use the alternate slot. */
+        if (Thr_CellMapOk(record.values.cellMap) == false)
         {
             if (!selection->valid)
             {
@@ -454,7 +475,7 @@ static int ReadLegacy(BmsThresholds *out)
     }
     BmsThresholds_Defaults(&migrated);
     memcpy(&migrated, record.values, BMS_THR_V1_SIZE);
-    if (migrated.cellMap != BMS_THRESHOLDS_CELL_MAP_12S)
+    if (Thr_CellMapOk(migrated.cellMap) == false)
     {
         return NVINTF_NOTFOUND; /* legacy item belongs to another board */
     }

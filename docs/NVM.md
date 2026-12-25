@@ -15,7 +15,7 @@ NVOCMP owns page rotation and compaction. One page is needed for compaction. Eac
 | Main customer item offset | Payload bytes | Purpose |
 | --- | ---: | --- |
 | +0 | 30 | Read compatibility for V1 thresholds if present in the mounted store |
-| +1 | 16 | Usage checkpoint: seconds, cycles, cycle progress, displayed SOC; every 2 min, when the SOC moved by 2 % and when the app disconnects |
+| +1 | 16 | Usage checkpoint: seconds, cycles, cycle progress, displayed SOC; every 2 min, when the SOC moved by 1 % and when the app disconnects |
 | +2 and +3 | 30 each | Alternating CRC-checked thresholds |
 | +4 .. +35 | 48 each | Fault log slots 0..31, one record per slot (`5_Storage/bms_fault_log.h`) |
 | +36 and +37 | 164 each | Device configuration, two alternating slots with sequence and CRC16 (`5_Storage/bms_config.h`) |
@@ -30,3 +30,7 @@ A blank Main store uses defaults and starts usage at zero. Main does not import 
 ## Checking a CCS build
 
 Run `python tools/check_nvm_layout.py` after building Release. For a built Debug configuration use `--build Debug`. The checker compares the generated linker definitions, map, both CCS page-count settings and ELF reservation, then regenerates Intel HEX from the patched OUT with TI objcopy and compares every programmed address and byte. The map counts the uninitialized flashBuf0 reservation as used. Its ELF load segment has zero file bytes. CCFG at 0x4E020000 is a separate initialized device configuration region.
+
+## Signing key store
+
+The dual-image layout has two more reserved pages, written only by a key rotation (`3_BLE/Security/key_storage.c`) and read by MCUboot: `0x7F800` and its copy at `0x7F000`. Each holds the L2 public key in use (80 bytes with sequence and CRC32) and, 0x100 further, the key before it. `0x7E000..0x7EFFF` is free.

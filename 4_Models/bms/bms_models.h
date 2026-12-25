@@ -13,8 +13,9 @@ typedef struct
     uint8_t ready;
     bool sampleValid;
     uint8_t cycleChartState;
-    /* V003 cycle_count chart: Vxx_asw_cycle_count (whole count restored at boot), its capacity sum (+0.25 per SOC % change; a cycle
-     * is counted at 2 x Ah = 50) and its state (1 summing, 2 reset, 0 not run). */
+    /* Whole cycles (restored at boot), the sum towards the next one, and the chart state (1 summing, 2 reset, 0 not run).
+     * Voltage mode: the sum gains 0.25 per SOC % change, a cycle at 50. Current mode: the charge in and out in Ah, a cycle
+     * at twice the pack capacity. */
     uint32_t socGained; /* cumulative positive SOC percentage points since boot */
     float cycleCount;
     float capacitySum;
@@ -37,11 +38,13 @@ typedef struct
  *  without it a real 3 s SW1 hold is needed. Saves happen only in state 5. */
 void BmsChart_SetConfigRequest(bool request, bool autoConfirm);
 
-/* Restore before starting the core. BLE task reads the total and the progress for NV checkpoints.
- * Progress towards the next cycle is in SOC % steps: 200 (100 out and 100 in) make a cycle. */
-void BmsModels_RestoreCycles(uint32_t count, uint8_t progress);
+/** Progress towards the next cycle, in 1/20000 of it (1/100 of a SOC %): 100 % out and 100 % in make a cycle. */
+#define BMS_CYCLE_PROGRESS_FULL (20000u)
+
+/* Restore before starting the core. BLE task reads the total and the progress for NV checkpoints. */
+void BmsModels_RestoreCycles(uint32_t count, uint16_t progress);
 uint32_t BmsModels_TotalCycles(void);
-uint8_t BmsModels_CycleProgress(void);
+uint16_t BmsModels_CycleProgress(void);
 /** @brief BLE task: the cycle count was reset; its progress starts again too. */
 void BmsModels_ClearCycleProgress(void);
 

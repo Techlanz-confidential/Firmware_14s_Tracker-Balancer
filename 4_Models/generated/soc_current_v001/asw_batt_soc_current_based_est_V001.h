@@ -52,6 +52,8 @@ typedef struct {
   real32_T count;                      /* '<S1>/ocv_based_soc' */
   real32_T del_v_thr;                  /* '<S1>/ocv_based_soc' */
   real32_T Vxx_asw_capacity_sum;       /* '<S1>/cycle_count' */
+  real32_T Coulomb_Counter_Rem;        /* HAND EDIT 8: what rounding left out, % */
+  real32_T Vxx_asw_capacity_rem;       /* HAND EDIT 9: the same for the cycled charge, Ah */
   int8_T Integrator_PrevResetState;    /* '<S20>/Integrator' */
   int8_T Coulomb_Counter_PrevResetState;/* '<S1>/Coulomb_Counter' */
   uint8_T UnitDelay_DSTATE;            /* '<S5>/Unit Delay' */

@@ -79,12 +79,12 @@ int main(void)
     readStatus = NVINTF_NOTFOUND;
     BmsUsage_Start(0);
     writes = 0;
-    for (uint64_t s = 1; s <= 9780u; s++) BmsUsage_Update(s * 125000u, 4, 137);
+    for (uint64_t s = 1; s <= 9780u; s++) BmsUsage_Update(s * 125000u, 4, 13742);
     assert(BmsUsage_Seconds() == 9780u && writes >= 81u && writes <= 82u);
     BmsUsage_Start(0);
     assert(BmsUsage_Seconds() <= 9780u && BmsUsage_Seconds() > 9780u - 120u);
     /* The progress towards the next cycle comes back too; an old record had 0 there. */
-    assert(BmsUsage_SavedCycles() == 4 && BmsUsage_SavedProgress() == 137);
+    assert(BmsUsage_SavedCycles() == 4 && BmsUsage_SavedProgress() == 13742);
     assert(BmsUsage_ResetCycles(4) && BmsUsage_SavedProgress() == 0);
 
     /* User report: 14 h 1 min became 13 h 51 min. The app disconnecting saves at once, so nothing is lost... */
@@ -99,23 +99,23 @@ int main(void)
     BmsUsage_Start(0);
     assert(BmsUsage_Seconds() == 50519u);
 
-    /* The displayed SOC is saved with the record, at once when it moved by 2 % (at most every 10 s), and comes back. */
+    /* The displayed SOC is saved with the record, at once when it moved (at most every 10 s), and comes back. */
     readStatus = NVINTF_NOTFOUND;
     BmsUsage_Start(0);
     assert(BmsUsage_SavedSoc() == BMS_USAGE_NO_SOC);
     BmsUsage_NoteSoc(BMS_USAGE_NO_SOC);
     for (uint64_t s = 1; s <= 30u; s++) BmsUsage_Update(s * 125000u, 0, 7);
     writes = 0;
-    BmsUsage_NoteSoc(45); BmsUsage_Update(31u * 125000u, 0, 7); assert(writes == 1);
-    for (uint64_t s = 32; s <= 91u; s++) { BmsUsage_NoteSoc((uint8_t)(45u - (s - 31u) / 5u)); BmsUsage_Update(s * 125000u, 0, 7); }
+    BmsUsage_NoteSoc(45); BmsUsage_Update(31u * 125000u, 0, 700); assert(writes == 1);
+    for (uint64_t s = 32; s <= 91u; s++) { BmsUsage_NoteSoc((uint8_t)(45u - (s - 31u) / 5u)); BmsUsage_Update(s * 125000u, 0, 700); }
     assert(writes >= 5u && writes <= 8u);
     BmsUsage_NoteSoc(BMS_USAGE_NO_SOC);                     /* not ready: the last one is kept */
     BmsUsage_Start(0);
-    assert(BmsUsage_SavedSoc() >= 33u && BmsUsage_SavedSoc() <= 35u && BmsUsage_SavedProgress() == 7);
+    assert(BmsUsage_SavedSoc() >= 33u && BmsUsage_SavedSoc() <= 35u && BmsUsage_SavedProgress() == 700);
     /* A record of older firmware (progress in 16 bits, no SOC) still loads. */
     storage[13] = 0;
     { uint16_t crc = BmsCrc16(storage, 14); memcpy(&storage[14], &crc, 2); }
     BmsUsage_Start(0);
-    assert(BmsUsage_SavedSoc() == BMS_USAGE_NO_SOC && BmsUsage_SavedProgress() == 7 && BmsUsage_StorageStatus() == 0);
+    assert(BmsUsage_SavedSoc() == BMS_USAGE_NO_SOC && BmsUsage_SavedProgress() == 700 && BmsUsage_StorageStatus() == 0);
     return 0;
 }

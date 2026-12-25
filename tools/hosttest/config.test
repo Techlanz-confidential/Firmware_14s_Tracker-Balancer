@@ -1,6 +1,7 @@
 /* Device configuration: defaults, ranges, staged writes, SW1 confirmation, NV slots. */
 #include <assert.h>
 #include <string.h>
+#include "1_Init/bms_version.h"
 #include "5_Storage/bms_config.h"
 #include "5_Storage/bms_nv_layout.h"
 #include "5_Storage/bms_crc.h"
@@ -81,19 +82,20 @@ int main(void)
 
     /* Blank NV: defaults, nothing written. */
     assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_DEFAULTS && writes == 0);
-    assert(strcmp(BmsConfig_Live()->deviceName, "VouwlBatt") == 0 && BmsConfig_Live()->cellCount == 12);
+    assert(strcmp(BmsConfig_Live()->deviceName, "VouwlBatt") == 0 && BmsConfig_Live()->cellCount == BMS_BOARD_CELLS);
     assert(BmsConfig_Live()->activeStartMv == 120 && BmsConfig_Live()->activeStopMv == 50 &&
            BmsConfig_Live()->passiveStopMv == 10 && BmsConfig_Live()->protRecoveryMs == 10000 &&
            BmsConfig_Live()->otDelayMs == 10000 && BmsConfig_Live()->ntcEnabledMask == 6 &&
            BmsConfig_Live()->covWarnMv == 4360 && BmsConfig_Live()->cuvWarnMv == 3000 &&
            BmsConfig_Live()->otWarnDc == 550 && BmsConfig_Live()->utWarnDc == 50 &&
-           BmsConfig_Live()->povWarn10mV == 5232 && BmsConfig_Live()->puvWarn10mV == 3600 &&
+           BmsConfig_Live()->povWarn10mV == 436u * BMS_BOARD_CELLS && BmsConfig_Live()->puvWarn10mV == 300u * BMS_BOARD_CELLS &&
            BmsConfig_Live()->warnDetectMs == 2000 && BmsConfig_Live()->warnRecoveryMs == 2000 &&
-           BmsConfig_Live()->flightLogEnabled == 0u && BmsConfig_Live()->buildMode == 1u);
+           BmsConfig_Live()->flightLogEnabled == 0u && BmsConfig_Live()->buildMode == BMS_BUILD_VARIANT);
+    assert(BmsConfig_Live()->lvl1LandingDv == (BMS_BOARD_CELLS * 87u + 1u) / 2u && BmsConfig_Live()->lvl2LandingDv == (BMS_BOARD_CELLS * 67u + 1u) / 2u);
 
     /* Field checks: id, range, length, disabled fields, string bounds. */
     {
-        uint8_t ntc7 = 7u, ntc2 = 2u, wrongCount = 14u;
+        uint8_t ntc7 = 7u, ntc2 = 2u, wrongCount = BMS_BOARD_CELLS_MAX + 1u;
         uint8_t fl2 = 2u, fl1 = 1u, bm0 = 0u, bm3 = 3u, bm2 = 2u;
         assert(sizeof(BmsConfig) == 172u && BMS_CFG_CELLS == 14u && BMS_CFG_VERSION == 6u);
         assert(BMS_CFG_F_FLIGHT_LOG_ENABLED == 38u && BMS_CFG_F_BUILD_MODE == 39u);
@@ -251,7 +253,7 @@ int main(void)
     slot[0][40] ^= 1;
     assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->capacityMah == 43000);
     slot[1][40] ^= 1;
-    assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_DEFAULTS && BmsConfig_Live()->capacityMah == 22000);
+    assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_DEFAULTS && BmsConfig_Live()->capacityMah == BMS_BOARD_CAPACITY_MAH);
 
     /* Shunt calibration NVM persistence across enabled and disabled builds. */
     present[0] = present[1] = 0;
@@ -328,7 +330,7 @@ int main(void)
         assert(text(BMS_CFG_F_PASSWORD, 0, "1234", t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
         assert(confirm(&t) && strcmp(BmsConfig_Live()->password, "1234") == 0);
         assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && strcmp(BmsConfig_Live()->password, "1234") == 0);
-        /* A previous 14S config must not erase the installed password on a 12S upgrade. */
+        /* A 14S record keeps the installed password; on the 12S board its pack defaults are translated. */
         unsigned newest = (present[1] && (!present[0] || (slot[1][4] > slot[0][4]))) ? 1u : 0u;
         BmsConfig legacy;
         memcpy(&legacy, &slot[newest][8], sizeof(legacy));
@@ -342,9 +344,9 @@ int main(void)
         crc = BmsCrc16(slot[newest], 226u);
         memcpy(&slot[newest][226], &crc, sizeof(crc));
         assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM);
-        assert(strcmp(BmsConfig_Live()->password, "1234") == 0 && BmsConfig_Live()->cellCount == 12u);
-        assert(BmsConfig_Live()->povWarn10mV == 5232u && BmsConfig_Live()->puvWarn10mV == 3600u);
-        assert(BmsConfig_Live()->lvl1LandingDv == 522u && BmsConfig_Live()->lvl2LandingDv == 402u);
+        assert(strcmp(BmsConfig_Live()->password, "1234") == 0 && BmsConfig_Live()->cellCount == BMS_BOARD_CELLS);
+        assert(BmsConfig_Live()->povWarn10mV == 436u * BMS_BOARD_CELLS && BmsConfig_Live()->puvWarn10mV == 300u * BMS_BOARD_CELLS);
+        assert(BmsConfig_Live()->lvl1LandingDv == (BMS_BOARD_CELLS == 12u ? 522u : 609u) && BmsConfig_Live()->lvl2LandingDv == (BMS_BOARD_CELLS == 12u ? 402u : 469u));
         assert(BmsConfig_Live()->ntcEnabledMask == 5u); /* TS5 stays monitored. */
         assert(BmsConfig_Write(BMS_CFG_F_PASSWORD, 0, NULL, 0, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
         assert(confirm(&t) && BmsConfig_Live()->password[0] == '\0');

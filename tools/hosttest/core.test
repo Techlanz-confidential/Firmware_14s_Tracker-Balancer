@@ -655,8 +655,9 @@ int main(void)
     reading.dieTempDc = 250;
 #endif
 
-    /* Storage bleeds up to 6 non-adjacent cells concurrently while enforcing neighbor exclusion. */
+    /* Storage bleeds up to half the cells, never neighbours, concurrently while enforcing neighbor exclusion. */
 #if BMS_PASSIVE_BALANCER_ENABLED
+#define ODD_CELLS (BMS_BOARD_BALANCE_MAX == 6u ? 0x0AAAu : 0x2AAAu) /* VC2, 4 .. 12, and 14 when seven may bleed */
     reading.cellMap = 0x3fff;                    /* 14 cells, VC1..VC14 */
     for (unsigned c = 0; c < 14; ++c) reading.channelMv[c] = 3790;
     reading.channelMv[1]  = 4000; reading.channelMv[3]  = 3990; reading.channelMv[5]  = 3980;
@@ -665,9 +666,9 @@ int main(void)
     reading.model.batteryState = 11; chartSleep = true; lowPower = false;
     cycle();
     nowUs += 61000000; cycle();
-    assert(reading.storageActive && balanceMask == 0x0AAA);   /* top 6 odd non-adj cells (12S cap = 6); never 2 */
+    assert(reading.storageActive && balanceMask == ODD_CELLS); /* the highest odd ones, up to half the cells; never 2 */
     reading.channelMv[1] = 3800; reading.channelMv[2] = 3790; /* cell 1 reached the target */
-    cycle(); assert(balanceMask == 0x2AA8);                   /* cell 13 replaces cell 1; 6 stay balanced */
+    cycle(); assert(balanceMask == 0x2AA8);                   /* cell 1 is done; cell 13 bleeds */
     for (unsigned c = 0; c < 14; ++c) reading.channelMv[c] = 3790;
     cycle(); assert(!reading.storageActive && !balanceMask);  /* all at the target: Standby */
     cycle();
@@ -681,7 +682,7 @@ int main(void)
     reading.channelMv[9]  = 3880; reading.channelMv[11] = 3875;
     reading.channelMv[13] = 3870;
     cycles(10);
-    assert(balanceMask == 0x0AAA && chartPasBal && !cellEnHigh); /* top 6 non-adj cells in Standby passive */
+    assert(balanceMask == ODD_CELLS && chartPasBal && !cellEnHigh); /* the same in Standby */
     {
         static const int8_t z[6] = {0};
         /* Enable 5 sensors (NTC1..5): trip NTC5 (channel 4) and verify immediate balance shutdown! */
@@ -693,7 +694,7 @@ int main(void)
         reading.ntcDc[4] = 250; /* clear NTC5 back inside safe bounds */
         reading.ntcDc[5] = 900; /* NTC6 disconnected/invalid, but only 5 sensors enabled: must NOT block */
         cycles(10);
-        assert(balanceMask == 0x0AAA && chartPasBal && !cellEnHigh);
+        assert(balanceMask == ODD_CELLS && chartPasBal && !cellEnHigh);
         /* Restore default all-6 sensors and clean non-9/11/13 baseline for staged test */
         BmsCore_SetNtcConfig(z, 6, 0x3Fu);
         reading.ntcDc[5] = 250;
@@ -971,10 +972,10 @@ int main(void)
         cycle(); nowUs += 10000000; cycle();
         assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & (BMS_CORE_FAULT_PACK_OV | BMS_CORE_FAULT_PACK_UV)) == 0u);
 
-        /* Pack OV: 52800 mV (default 12 x 4400 mV) held 6700 ms -> cuts DIO23 (BMS_CORE_CUT_PACK_OV), wakes Sleep, sets edge/fault. */
+        /* Pack OV: 4400 mV a cell held 6700 ms -> cuts DIO23 (BMS_CORE_CUT_PACK_OV), wakes Sleep, sets edge/fault. */
         (void)BmsCore_TakePackFaultEdges();
         chartSleep = true;
-        reading.packMv = 52800u;
+        reading.packMv = (4400u * BMS_BOARD_CELLS);
         reading.stackMv = 30000u; /* 0x34 is never used */
         cycle(); nowUs += 6600000; cycle(); assert(mosHigh);
         nowUs += 200000; cycle();
@@ -987,32 +988,32 @@ int main(void)
         cycle();
         assert(!chartSleep); /* charge-side Pack OV wakes Sleep once */
 
-        /* Holds inside hysteresis (52300 > 52200) and even if an open-wire indication appears. */
-        reading.packMv = 52300u;
+        /* Holds inside hysteresis (4350 mV a cell + 100) and even if an open-wire indication appears. */
+        reading.packMv = (4350u * BMS_BOARD_CELLS + 100u);
         reading.safety[1] = 0x0Cu;
         nowUs += 10000000; cycle();
         assert(!mosHigh);
         reading.safety[1] = 0u;
 
-        /* Clears only after <= 52200 mV for 6700 ms. */
-        reading.packMv = 52200u;
+        /* Clears only after <= 4350 mV a cell for 6700 ms. */
+        reading.packMv = (4350u * BMS_BOARD_CELLS);
         cycle(); nowUs += 6600000; cycle(); assert(!mosHigh);
         nowUs += 200000; cycle(); assert(mosHigh);
         assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_CORE_FAULT_PACK_OV) == 0u);
         assert((snap.latchedAfeFaults & BMS_CORE_FAULT_PACK_OV) != 0u);
 
-        /* Pack UV: 33600 mV held 6700 ms -> faults & raises edge, never cuts DIO23 or wakes Sleep. */
+        /* Pack UV: 2800 mV a cell held 6700 ms -> faults & raises edge, never cuts DIO23 or wakes Sleep. */
         chartSleep = true;
-        reading.packMv = 33600u;
+        reading.packMv = 2800u * BMS_BOARD_CELLS;
         reading.stackMv = 30000u; /* 0x34 is never used */
         cycle(); nowUs += 6800000; cycle();
         assert(mosHigh && chartSleep);
         assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) != 0u);
         assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_PACK_UV);
-        /* Holds inside hysteresis (35900 < 36000) and recovers after >= 36000 for 6700 ms. */
-        reading.packMv = 35900u; nowUs += 10000000; cycle();
+        /* Holds inside hysteresis (3000 mV a cell - 100) and recovers after >= 3000 mV a cell for 6700 ms. */
+        reading.packMv = 3000u * BMS_BOARD_CELLS - 100u; nowUs += 10000000; cycle();
         assert((snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) != 0u);
-        reading.packMv = 36000u; cycle(); nowUs += 6800000; cycle();
+        reading.packMv = 3000u * BMS_BOARD_CELLS; cycle(); nowUs += 6800000; cycle();
         assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) == 0u);
 
         /* Custom Pack limits take effect dynamically. */
@@ -1285,7 +1286,7 @@ int main(void)
         ovt.cuvTripMv = 2800u; ovt.cuvClearMv = 2820u;
         BmsCore_SetPackLimits(&ovt);
         BmsCore_SetRecoveryDelay(10000u);
-        reading.cellMap = BMS_THRESHOLDS_CELL_MAP_12S;
+        reading.cellMap = 0xC3FFu; /* 12S */
         /* VC11..14 must not affect protection decisions or the recovery clock. */
         reading.channelMv[10] = 0; reading.channelMv[11] = 4450;
         reading.channelMv[12] = 0; reading.channelMv[13] = 0;
@@ -1494,13 +1495,13 @@ int main(void)
     /* Recovery time never includes an interval without a PACK reading. A manual cut remains independent. */
     {
         BmsCore_ChargeStatus cs;
-        reading.cellMap = BMS_THRESHOLDS_CELL_MAP_12S;
-        reading.packMv = 53000u;
+        reading.cellMap = 0xC3FFu; /* 12S */
+        reading.packMv = 4400u * BMS_BOARD_CELLS + 200u;
         cycle(); nowUs += 6700000; cycle(); assert(!mosHigh);
-        reading.packMv = 51500u;
+        reading.packMv = 4350u * BMS_BOARD_CELLS - 700u;
         cycle(); nowUs += 5000000;
         reading.packMv = 0u; cycle();
-        nowUs += 12000000; reading.packMv = 51500u; cycle();
+        nowUs += 12000000; reading.packMv = 4350u * BMS_BOARD_CELLS - 700u; cycle();
         BmsCore_GetChargeStatus(&cs);
         assert(!mosHigh && (cs.cutReasons & BMS_CORE_CUT_PACK_OV));
         nowUs += 6690000; cycle(); assert(!mosHigh);

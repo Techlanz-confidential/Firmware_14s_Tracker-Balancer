@@ -8,6 +8,8 @@ import struct
 from dataclasses import dataclass, field
 from typing import Optional
 
+from . import features
+
 SERVICE_UUID = "0000fff0-0000-1000-8000-00805f9b34fb"
 CMD_UUID = "0000fff3-0000-1000-8000-00805f9b34fb"
 DATA_UUID = "0000fff4-0000-1000-8000-00805f9b34fb"
@@ -38,7 +40,7 @@ CMD_CUR_CAL = 0x23  # multi-point current calibration, buildMode 2
 CUR_CAL_POINTS = 10
 PACK_CAL_IDLE, PACK_CAL_MEASURING, PACK_CAL_STAGED, PACK_CAL_FAILED = range(4)
 CMD_TEST = 0x1E
-CELL_MAP_12S = 0xC3FF  # VC11..VC14 are shorted on the 12S board
+CELL_MAP = {12: 0xC3FF, 14: 0xCFFF}[features.BOARD_CELLS]  # AFE inputs with a cell: VC15 and VC16 are the last two
 TEST_SW1_CONFIRM = 0x01
 TEST_SOC_DISPLAY = 0x02
 TEST_STORAGE = 0x03  # in every firmware build
@@ -233,8 +235,8 @@ def storage_answer(ack: Ack) -> tuple[Optional[str], int]:
 
 
 def pack_cells(mask: int) -> list[int]:
-    """Cell numbers of the 12S pack for an AFE mask: VC1..VC10 are 1..10, VC15 and VC16 are 11 and 12."""
-    fitted = [bit for bit in range(16) if CELL_MAP_12S & (1 << bit)]
+    """Cell numbers of the pack for an AFE mask (12S: VC1..VC10 are 1..10, VC15 and VC16 are 11 and 12)."""
+    fitted = [bit for bit in range(16) if CELL_MAP & (1 << bit)]
     return [number for number, bit in enumerate(fitted, start=1) if mask & (1 << bit)]
 
 
@@ -520,7 +522,7 @@ class LogRecord:
     # Full snapshot records (firmware 0.6.32+); empty / None in 48-byte records.
     full: bool = False
     cells_mv: tuple = ()        # VC1..VC16 mV, None where the channel is not a cell
-    ntc_dc: tuple = ()          # TS1, TS3, CFETOFF, DFETOFF, DCHG, DDSG, 0.1 degC (empty: not measured)
+    ntc_dc: tuple = ()          # NTC1..NTC6, 0.1 degC (empty: not measured)
     current_ca: Optional[int] = None  # pack current, 10 mA (+ charging)
     cycle_count: int = 0              # MATLAB whole charge cycle count (96-byte records)
     clear_epoch: int = 0              # when every fault in it had cleared (0: not recorded)
@@ -563,8 +565,8 @@ FULL_FMT_80 = "<IIII16H6hhHHHh3sBBBBBH"
 FULL_FMT = "<IIII16H6hhHHHh3sBBBBB2xIIHH2xH"
 assert struct.calcsize(FULL_FMT_80) == 80
 assert struct.calcsize(FULL_FMT) == 96
-CELLS = 12  # populated cells of this pack
-NTC_NAMES = ("TS1", "TS3", "CFETOFF", "DFETOFF", "DCHG", "DDSG")
+CELLS = features.BOARD_CELLS  # populated cells of this pack
+NTC_NAMES = ("NTC1", "NTC2", "NTC3", "NTC4", "NTC5", "NTC6")  # as on the board connector
 NTC_OPEN_DC, NTC_SHORT_DC = -450, 1400  # bq76952_sm.h: at or past these a thermistor is open / shorted
 NO_CELL, NO_CURRENT = 0xFFFF, -32768
 

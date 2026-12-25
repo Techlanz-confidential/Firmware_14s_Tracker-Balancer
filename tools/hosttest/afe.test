@@ -13,6 +13,7 @@
 
 static I2C_Params driver;
 static I2C_Transaction *pending;
+#define UNUSED_INPUTS ((uint16_t)~BMS_BOARD_CELL_MAP)
 static unsigned opens, cancels, configEntries, clocks, sleepDisables, sleepEnables, tempReads, alarmClears;
 static uint16_t alarm; /* 0x62 Alarm Status: latched until written with 1s */
 static unsigned remux;
@@ -242,7 +243,7 @@ static void respond(void)
             ++balWrites;
             if (mode("balance")) {
                 uint16_t now = (uint16_t)(memory[0x83] | (memory[0x84] << 8));
-                assert(length[0x83] == 2 && (now & 0x3C00) == 0);
+                assert(length[0x83] == 2 && (now & (uint16_t)~BMS_BOARD_CELL_MAP) == 0); /* never an unused input */
                 if (now && balWriteTick) { /* never sooner than the AFE needs, never later than its interval */
                     assert(nowTick - balWriteTick >= 490u && nowTick - balWriteTick < 1000u);
                 }
@@ -490,7 +491,7 @@ static void cellsReady(BmsAfe_Reading *sample, uint32_t tick)
     if (mode("storage")) {
         sample->model.sampleValid = true;
         sample->storageActive = true;
-        BmsAfe_RequestBalance(0x4001 | 0x3C00); /* the core keeps asking; the driver decides, and drops VC11..VC14 */
+        BmsAfe_RequestBalance(0x4001 | UNUSED_INPUTS); /* the core keeps asking; the driver decides, and drops the unused inputs */
     }
     cellTick = tick;
     sample->model.socGained = ++cellBursts;
@@ -630,7 +631,7 @@ int main(int argc, char **argv)
                     uint16_t issued = (uint16_t)(memory[0x83] | (memory[0x84] << 8));
                     if (step == 0u) { /* noisy request with VC11..VC14 in it */
                         assert(!told && seen == 0u);
-                        balAsk = 0x4001u | 0x3C00u; at = tick; step = 1u;
+                        balAsk = 0x4001u | UNUSED_INPUTS; at = tick; step = 1u;
                     } else if (step == 1u && tick > at + 6000u) { /* one minute */
                         assert(balWrites >= 11u && balWrites <= 13u);
                         assert(told && seen == issued && (seen == 0x4001u || seen == 0x4015u));
@@ -689,7 +690,7 @@ int main(int argc, char **argv)
                             assert(memory[0x83] == 0 && memory[0x84] == 0 && BmsAfe_LowPower());
                             assert(memory[0x9234] == 0x92u && memory[0x9235] == 0x29u);
                             assert(memory[0x9336] == 0x80u && memory[0x9337] == 0x7Fu &&
-                                   memory[0x9338] == 70u && memory[0x933A] == 6u);
+                                   memory[0x9338] == 70u && memory[0x933A] == BMS_BOARD_BALANCE_MAX);
                             /* Wake from low power must refresh Safety/NTC/DASTATUS5 on the very first wake cycle. */
                             BmsAfe_SetLowPower(false);
                         } else if (lpStopped && !BmsAfe_LowPower() && (r->cycles > eligibleCycle + 12u)) {
@@ -941,9 +942,11 @@ int main(int argc, char **argv)
                         assert((faults & 3u) == 0);
                         if (mode("stuck")) assert((faults & 0x20u) != 0);
                         if (mode("nack")) assert((faults & 0x10u) != 0);
-                        /* Distinct data in each register, including the unused TS2 (50). */
-                        assert(r->dieTempDc == 0 && r->ntcDc[0] == 40 && r->ntcDc[1] == 60);
-                        assert(r->ntcDc[2] == 10 && r->ntcDc[3] == 20 && r->ntcDc[4] == 80 && r->ntcDc[5] == 90);
+                        /* Distinct data in each register, including the pin this board does not use. */
+                        /* The fake answers 1.0 degC per register after Int Temperature. NTC1..NTC6 are TS1,
+                         * DDSG (12S) or TS2 (14S), TS3, CFETOFF, DFETOFF, DCHG. */
+                        assert(r->dieTempDc == 0 && r->ntcDc[0] == 40 && r->ntcDc[1] == (BMS_BOARD_CELLS == 12u ? 90 : 50));
+                        assert(r->ntcDc[2] == 60 && r->ntcDc[3] == 10 && r->ntcDc[4] == 20 && r->ntcDc[5] == 80);
                         assert(r->ntcMeasured == (!mode("sealed") && !mode("persistent")));
                         if (mode("sealed")) assert(configEntries == 0 && !r->configFlags);
                         else if (mode("persistent")) assert(configEntries == 3 && !r->configFlags);
@@ -951,9 +954,10 @@ int main(int argc, char **argv)
                         if (r->configFlags == 3) {
                             uint8_t expOt    = mode("timing") ? 7u : 10u;
                             uint8_t expRecov = mode("timing") ? 5u : 10u;
-                            assert(memory[0x92FD] == 0x07 && memory[0x92FE] == 0 && memory[0x92FF] == 0x0B);
+                            assert(memory[0x92FD] == 0x07 && memory[0x92FE] == BMS_BOARD_PIN_TS2 && memory[0x92FF] == 0x0B);
                             assert(memory[0x92FA] == 0x0B && memory[0x92FB] == 0x0B);
-                            assert(memory[0x9301] == 0x0B && memory[0x9302] == 0x0B);
+                            assert(memory[0x9301] == 0x0B && memory[0x9302] == BMS_BOARD_PIN_DDSG && memory[0x92FE] == BMS_BOARD_PIN_TS2);
+                            assert(memory[0x9307] == 255u); /* CC3 averages 0.77 s */
                             assert(memory[0x9262] == 0x50u); /* HW OTC on TS1 (0x07), die OT */
                             assert(memory[0x92A3] == 85u && memory[0x92A4] == 2u && memory[0x92A5] == 80u);
                             assert(memory[0x929A] == 60u && memory[0x929B] == expOt && memory[0x929C] == 55u);
@@ -961,7 +965,7 @@ int main(int argc, char **argv)
                             assert(memory[0x9314] == 1u); /* open-wire check every second */
                             assert(memory[0x9234] == 0x92u && memory[0x9235] == 0x29u);
                             assert(memory[0x9336] == 0x80u && memory[0x9337] == 0x7Fu &&
-                                   memory[0x9338] == 70u && memory[0x933A] == 6u);
+                                   memory[0x9338] == 70u && memory[0x933A] == BMS_BOARD_BALANCE_MAX);
                             if (mode("timing")) assert(configEntries == 1u);
                         }
                         if (r->configFlags == 3)

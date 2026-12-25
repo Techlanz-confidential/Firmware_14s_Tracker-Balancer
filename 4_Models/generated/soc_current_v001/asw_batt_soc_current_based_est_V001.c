@@ -43,7 +43,12 @@
  *    C/20, the pack is 100 %. Empty: in Discharge at the bottom of the curve the
  *    counter is drawn to 0 %.
  * 6. The display starts at the OCV value (the wrapper used to patch it in).
- * 7. Display hysteresis, so that noise is not counted as cycled capacity.
+ * 7. Display hysteresis.
+ * 8. The charge is summed without rounding loss: a step of 0.1 s at 1 A is 0.0001 %, and
+ *    a float near 100 % drops up to 6 % of that. Charge counts in every battery state.
+ * 9. Cycle count: the charge that really went in and out, Ah, not the changes of the
+ *    displayed SOC (an OCV correction is no cycling). The rule is the same: twice the
+ *    capacity is one cycle. What is over goes into the next cycle.
  */
 #define CUR_DEADBAND_A       (0.1F)    /* A: CC3 offset, not integrated                  */
 #define CUR_REST_A           (0.5F)    /* A: at most this for rest                       */
@@ -90,6 +95,15 @@ static void rate_scheduler(void)
   if ((rtM_j->Timing.TaskCounters.TID[1]) > 9) {/* Sample time: [1.0s, 0.0s] */
     rtM_j->Timing.TaskCounters.TID[1] = 0;
   }
+}
+
+/* HAND EDIT 8: *sum += add, and keep what the float could not hold for the next time. */
+static void addexact(real32_T *sum, real32_T *rem, real32_T add)
+{
+  real32_T part = add + *rem;
+  real32_T next = *sum + part;
+  *rem = part - (next - *sum);
+  *sum = next;
 }
 
 /* Output and update for function-call system: '<S12>/socfromocv' */
@@ -296,13 +310,8 @@ void asw_batt_soc_current_based_est_V001_step(void)
      *  RelationalOperator: '<S7>/Compare'
      *  RelationalOperator: '<S9>/Compare'
      */
-    if ((rtVnx_asw_batt_stt == 2) || rtb_Compare_i || (rtVnx_asw_batt_stt == 0))
-    {
-      rtb_abs_voltage = (fabsf(rtVxx_bsw_batt_current) > CUR_DEADBAND_A) ?
-        rtVxx_bsw_batt_current * rtVxx_bsw_step_scale : 0.0F;/* HAND EDIT 2, 3 */
-    } else {
-      rtb_abs_voltage = 0.0F;
-    }
+    rtb_abs_voltage = (fabsf(rtVxx_bsw_batt_current) > CUR_DEADBAND_A) ?
+      rtVxx_bsw_batt_current * rtVxx_bsw_step_scale : 0.0F;/* HAND EDIT 2, 3, 8 */
 
     /* Product: '<S1>/Divide' incorporates:
      *  Gain: '<S1>/AMP_to_AH'
@@ -325,6 +334,7 @@ void asw_batt_soc_current_based_est_V001_step(void)
 
       /* DiscreteIntegrator: '<S1>/Coulomb_Counter' */
       rtDW_l.Coulomb_Counter = rtDW_l.Coulomb_Counter_DSTATE;
+      rtDW_l.Coulomb_Counter_Rem = 0.0F;
       rtDW_l.Integrator_DSTATE_k = rtDW_l.Coulomb_Counter;/* HAND EDIT 6 */
     } else if (rtb_OR1 || (rtDW_l.Coulomb_Counter_PrevResetState != 0)) {
       rtDW_l.Coulomb_Counter_DSTATE = rtDW_l.soc;
@@ -336,10 +346,12 @@ void asw_batt_soc_current_based_est_V001_step(void)
 
       /* DiscreteIntegrator: '<S1>/Coulomb_Counter' */
       rtDW_l.Coulomb_Counter = rtDW_l.Coulomb_Counter_DSTATE;
+      rtDW_l.Coulomb_Counter_Rem = 0.0F;
     } else {
       /* DiscreteIntegrator: '<S1>/Coulomb_Counter' */
-      rtDW_l.Coulomb_Counter = 0.05F * rtb_abs_voltage +
-        rtDW_l.Coulomb_Counter_DSTATE;
+      rtDW_l.Coulomb_Counter = rtDW_l.Coulomb_Counter_DSTATE;
+      addexact(&rtDW_l.Coulomb_Counter, &rtDW_l.Coulomb_Counter_Rem, 0.05F *
+               rtb_abs_voltage);       /* HAND EDIT 8 */
     }
 
     if (rtDW_l.Coulomb_Counter > 100.0F) {
@@ -493,37 +505,27 @@ void asw_batt_soc_current_based_est_V001_step(void)
         (rtDW_l.Integrator + 0.5F);
     }
 
-    /* RelationalOperator: '<S5>/Relational Operator' incorporates:
-     *  Outport: '<Root>/Vnx_asw_soc_percent'
-     *  UnitDelay: '<S5>/Unit Delay'
-     */
-    rtb_Compare_i = (rtVnx_asw_soc_percent != rtDW_l.UnitDelay_DSTATE);
-
     /* Chart: '<S1>/cycle_count' incorporates:
      *  Inport: '<Root>/Vxx_bsw_batt_capacity_cyclecount'
      */
     if (rtDW_l.is_active_c1_asw_batt_soc_curre == 0U) {
       rtDW_l.is_active_c1_asw_batt_soc_curre = 1U;
-      rtDW_l.is_c1_asw_batt_soc_current_base = IN_INITIALIZATION_AND_RESET;
+      rtDW_l.is_c1_asw_batt_soc_current_base = IN_CAPACITY_SUMMATION;
+      rtDW_l.Vxx_asw_capacity_sum = 0.0F;
+      rtDW_l.Vxx_asw_capacity_rem = 0.0F;
 
       /* Outport: '<Root>/Vxx_asw_cycle_count' */
       rtVxx_asw_cycle_count = 1.0F;
-    } else if (rtDW_l.is_c1_asw_batt_soc_current_base == IN_CAPACITY_SUMMATION)
-    {
-      if (rtb_Compare_i) {
-        rtDW_l.Vxx_asw_capacity_sum += rtVxx_bsw_batt_capacity_cycleco / 100.0F;
-      } else if (rtDW_l.Vxx_asw_capacity_sum >= 2.0F *
-                 rtVxx_bsw_batt_capacity_cycleco) {
-        rtDW_l.is_c1_asw_batt_soc_current_base = IN_INITIALIZATION_AND_RESET;
+    }
 
-        /* Outport: '<Root>/Vxx_asw_cycle_count' */
-        rtVxx_asw_cycle_count = rtVxx_asw_cycle_count + 1.0F;
-      }
+    /* HAND EDIT 9: rtb_abs_voltage is ten times this step's change, % */
+    addexact(&rtDW_l.Vxx_asw_capacity_sum, &rtDW_l.Vxx_asw_capacity_rem, 0.001F *
+             fabsf(rtb_abs_voltage) * rtVxx_bsw_batt_capacity_soc_est);
+    if (rtDW_l.Vxx_asw_capacity_sum >= 2.0F * rtVxx_bsw_batt_capacity_cycleco) {
+      rtDW_l.Vxx_asw_capacity_sum -= 2.0F * rtVxx_bsw_batt_capacity_cycleco;
 
-      /* case IN_INITIALIZATION_AND_RESET: */
-    } else if (rtb_Compare_i) {
-      rtDW_l.is_c1_asw_batt_soc_current_base = IN_CAPACITY_SUMMATION;
-      rtDW_l.Vxx_asw_capacity_sum = rtVxx_bsw_batt_capacity_cycleco / 100.0F;
+      /* Outport: '<Root>/Vxx_asw_cycle_count' */
+      rtVxx_asw_cycle_count = rtVxx_asw_cycle_count + 1.0F;
     }
 
     /* End of Chart: '<S1>/cycle_count' */
@@ -585,8 +587,9 @@ void asw_batt_soc_current_based_est_V001_step(void)
     /* Update for DiscreteIntegrator: '<S1>/Coulomb_Counter' */
     rtDW_l.Coulomb_Counter_SYSTEM_ENABLE = 0U;
     rtDW_l.Coulomb_Counter_IC_LOADING = 0U;
-    rtDW_l.Coulomb_Counter_DSTATE = 0.05F * rtb_abs_voltage +
-      rtDW_l.Coulomb_Counter;
+    rtDW_l.Coulomb_Counter_DSTATE = rtDW_l.Coulomb_Counter;
+    addexact(&rtDW_l.Coulomb_Counter_DSTATE, &rtDW_l.Coulomb_Counter_Rem, 0.05F *
+             rtb_abs_voltage);         /* HAND EDIT 8 */
     if (rtDW_l.Coulomb_Counter_DSTATE > 100.0F) {
       rtDW_l.Coulomb_Counter_DSTATE = 100.0F;
     } else if (rtDW_l.Coulomb_Counter_DSTATE < 0.0F) {

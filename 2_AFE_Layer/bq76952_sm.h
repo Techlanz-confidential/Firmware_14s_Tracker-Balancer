@@ -182,8 +182,8 @@ typedef enum
 #define BMS_AFE_SHUNT_X10_MIN (100u)   /* 10.0 uOhm lower bound for stored shunt */
 #define BMS_AFE_SHUNT_X10_MAX (10000u) /* 1000.0 uOhm upper bound for stored shunt */
 
-/* Six thermistors, in ntcDc order: TS1, TS3, CFETOFF, DFETOFF, DCHG, DDSG (schematic
- * ADC_IN1..6). A reading at or below OPEN is an open circuit (pin pulled to REG18),
+/* Six thermistors, ntcDc[0..5] = NTC1..NTC6 of the board connector: TS1, DDSG (12S) or TS2 (14S),
+ * TS3, CFETOFF, DFETOFF, DCHG (bms_board.h). A reading at or below OPEN is an open circuit (pin pulled to REG18),
  * at or above SHORT a short to ground; neither is a temperature (same limits as the
  * dashboard). */
 #define BMS_AFE_NTC_COUNT    (6u)
@@ -205,7 +205,7 @@ typedef struct
     uint32_t stackMv;                    /**< Stack voltage (0x34), mV, untrimmed.   */
     uint32_t packMv;                     /**< Pack voltage reported and protected, mV: the stack (0x34) with the pack trim. */
     uint8_t safety[6];                   /**< Safety Alert/Status A, B, C (0x02..07). */
-    int16_t ntcDc[6];                    /* TS1, TS3, CFETOFF, DFETOFF, DCHG, DDSG */
+    int16_t ntcDc[6];                    /* NTC1..NTC6 (bms_board.h) */
     bool ntcMeasured;
     bool currentMode; /* CC3 is reported (buildMode 2); otherwise the current reads 0 */
     bool storageActive; /* application storage mode, separate from MATLAB state */

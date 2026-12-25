@@ -163,7 +163,7 @@ _Static_assert(sizeof(Cfg_Slot) == 228u && offsetof(Cfg_Slot, crc) == 226u, "con
 /* Order = BmsConfig_Field (the BLE field ids). Ranges from the old firmware. */
 static const Cfg_FieldInfo cfg_fields[BMS_CFG_FIELD_COUNT] = {
     F(chemistry, CFG_STR, BMS_CFG_CHEMISTRY_LEN, 0u, 0, 0),
-    F(cellCount, CFG_U8, 1u, 0u, BMS_CFG_DEFAULT_CELLS, BMS_CFG_DEFAULT_CELLS),
+    F(cellCount, CFG_U8, 1u, 0u, BMS_BOARD_CELLS_MIN, BMS_BOARD_CELLS_MAX),
     F(capacityMah, CFG_U16, 1u, 0u, CFG_CAPACITY_MIN_MAH, CFG_CAPACITY_MAX_MAH),
     F(maxChargeCurrentMa, CFG_U32, 1u, 0u, 1, CFG_CHARGE_MAX_MA),
     F(maxDischargeCurrentMa, CFG_U32, 1u, 0u, 1, CFG_DISCHARGE_MAX_MA),
@@ -375,7 +375,7 @@ static void Cfg_ProtTimingDefaults(BmsConfig *c)
 }
 
 /**
- * @brief Populate default 12S warning thresholds (slow buzzer watch-out band).
+ * @brief Populate default warning thresholds (slow buzzer watch-out band).
  */
 static void Cfg_WarnDefaults(BmsConfig *c)
 {
@@ -383,8 +383,8 @@ static void Cfg_WarnDefaults(BmsConfig *c)
     c->cuvWarnMv      = 3000u; /* 3.00 V                                        */
     c->otWarnDc       = 550;   /* 55.0 degC                                     */
     c->utWarnDc       = 50;    /*  5.0 degC                                     */
-    c->povWarn10mV    = 5232u; /* 52.32 V (12S x 4.36 V)                        */
-    c->puvWarn10mV    = 3600u; /* 36.00 V (12S x 3.00 V)                        */
+    c->povWarn10mV    = (uint16_t)(436u * BMS_CFG_DEFAULT_CELLS); /* 4.36 V per cell            */
+    c->puvWarn10mV    = (uint16_t)(300u * BMS_CFG_DEFAULT_CELLS); /* 3.00 V per cell            */
     c->warnDetectMs   = 2000u; /* 2.0 s warning detection debounce              */
     c->warnRecoveryMs = 2000u; /* 2.0 s warning recovery debounce               */
 }
@@ -400,10 +400,10 @@ void BmsConfig_Defaults(BmsConfig *out)
 
     /* The old firmware's defaults (BSW/CONFIG/bms_config.c). */
     (void)memset(out, 0, sizeof(*out));                              /* reserved and unset fields 0 */
-    (void)memcpy(out->chemistry, "LiHV", 4u);                        /* terminator from the memset  */
-    out->cellCount = (uint8_t)BMS_CFG_DEFAULT_CELLS;                   /* 12S                         */
+    (void)memcpy(out->chemistry, BMS_BOARD_CHEMISTRY, 4u);           /* terminator from the memset  */
+    out->cellCount = (uint8_t)BMS_CFG_DEFAULT_CELLS;
     
-    out->capacityMah = 22000u;                                         /* 22 Ah LiHV (SSB: 30000)     */
+    out->capacityMah = BMS_BOARD_CAPACITY_MAH;
     out->maxChargeCurrentMa = 35000u;                                  /* informational (no shunt)    */
     
     out->maxDischargeCurrentMa = 110000u;
@@ -418,7 +418,7 @@ void BmsConfig_Defaults(BmsConfig *out)
     out->balMinCellMv = 3400u;
     out->storageMv = 3800u;       /* per cell                    */
     out->autoStorageMinutes = 0u; /* auto storage off            */
-    /* 4.35 V and 3.35 V per cell (12S: 52.2 V, 40.2 V). */
+    /* 4.35 V and 3.35 V per cell. */
     out->lvl1LandingDv = (uint16_t)(((261u * BMS_CFG_DEFAULT_CELLS) + 3u) / 6u);
     out->lvl2LandingDv = (uint16_t)(((201u * BMS_CFG_DEFAULT_CELLS) + 3u) / 6u);
    
@@ -433,7 +433,7 @@ void BmsConfig_Defaults(BmsConfig *out)
         out->ntcNominalR[i] = 10000u;
     }
 
-    out->ntcEnabledMask = BMS_CFG_NTCS; /* TS1 through DDSG, 0x3F in 0xAA. */
+    out->ntcEnabledMask = BMS_CFG_NTCS; /* NTC1..NTC6, 0x3F in 0xAA. */
     out->flightLogEnabled = 0u;         /* v6: flight logs off by default (0 = off, 1 = on) */
     out->buildMode = (uint8_t)BMS_BUILD_VARIANT; /* v6: 1 = voltage build, 2 = current build */
 }
@@ -640,6 +640,7 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
         }
     }
 
+#if BMS_BOARD_CELLS == 12u
     /* A CRC-validated 14S record may carry credentials, sensor settings and
      * custom OCV data. Retain them and translate the old factory pack defaults
      * in RAM. User-edited warning and landing limits are kept verbatim. */
@@ -652,6 +653,7 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
         if (v->lvl1LandingDv == 609u) { v->lvl1LandingDv = 522u; }
         if (v->lvl2LandingDv == 469u) { v->lvl2LandingDv = 402u; }
     }
+#endif
 
     if (slot->values.ntcEnabledMask > BMS_CFG_NTCS)
     {

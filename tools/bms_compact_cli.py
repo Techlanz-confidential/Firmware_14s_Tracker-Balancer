@@ -57,6 +57,14 @@ def dio23_text(high):
     return "High · charging allowed" if high else "Low · charging cut off"
 
 
+def set_pack(state, capacity_mah, build_mode):
+    """What the cycle frame 0xB1 needs to be read: the pack capacity, and buildMode (2: counted in Ah)."""
+    if capacity_mah:
+        state["capacity_ah"] = capacity_mah / 1000
+    if build_mode is not None:
+        state["current_mode"] = build_mode == 2
+
+
 def decode(frame, state):
     """One 20-byte frame into the running state; returns a line to print or None."""
     if len(frame) != 20:
@@ -95,12 +103,19 @@ def decode(frame, state):
         state["cc3_raw"] = cc3_raw_text(state)
         return f"CC3 {state.get('current_display', '—')} | {state['cc3_raw']}"
     if kind == 0xB1:
-        # MATLAB V003 cycle_count chart: count, capacity sum (+0.25 per SOC % change, a cycle at 50).
+        # Whole cycles and the sum towards the next one. Voltage mode: +0.25 per SOC % change, a cycle at 50.
+        # Current mode: the charge in and out in Ah, a cycle at twice the pack capacity. The mode and the
+        # capacity come with the advertisement and the configuration record (set_pack).
         count, capacity, cycle, chart, flags = struct.unpack_from("<ff4xIBB", frame, 2)
-        partial = capacity / 50 if chart == 1 else 0.0  # reset state retains the previous sum
-        state.update(partial_cycles=partial, matlab_cycle_count=count, matlab_capacity_sum=capacity,
+        rated = state.get("capacity_ah")
+        full = 2 * rated if state.get("current_mode") and rated else 50.0
+        partial = capacity / full if chart == 1 else 0.0  # reset state retains the previous sum
+        partial_ah = partial * 2 * rated if rated else None
+        state["partial_text"] = (f"{partial:.3f} · {partial_ah:.2f} of {2 * rated:g} Ah" if rated else
+                                 f"sum {capacity:.2f}")
+        state.update(partial_cycles=partial, partial_ah=partial_ah, matlab_cycle_count=count, matlab_capacity_sum=capacity,
                      matlab_cycle_afe_cycle=cycle, matlab_cycle_state=chart, matlab_cycle_valid=bool(flags & 1))
-        return f"MATLAB partial cycles {partial:.3f} · cycle count {count:g} · capacity sum {capacity:g}/50"
+        return f"Cycle count {count:g} · next cycle {state['partial_text']} · sum {capacity:g}/{full:g}"
     if kind == 0xAF:
         # AFE DASTATUS5: max/min cell, delta V, cell sum (read on the AFE's 1 s slow cycle).
         high, low, delta, total, cycle = struct.unpack_from("<hhHII", frame, 2)
@@ -114,6 +129,11 @@ def decode(frame, state):
             state["cell_delta"] = f"{delta} mV (AFE cell map not verified: may include unused inputs)"
         else:
             state["cell_delta"] = f"{delta} mV · max {high / 1000:.3f} V · min {low / 1000:.3f} V"
+        if flags & 0x20:  # balancing in every set, not only on the slow page 0xA9
+            mask = int.from_bytes(frame[18:20], "little")
+            if mask != state.get("bal_mask"):
+                state.update(bal_mask=mask, bal_confirmed=None,  # the AFE's own answer follows with 0xA9
+                             bal_cells=", ".join(f"VC{bit + 1}" for bit in range(16) if mask & (1 << bit)) or "none")
         if flags & 0x04:
             state["cell_delta"] += " · charger balance-lead skew corrected"
         state["cell_sum"] = f"{total / 1000:.2f} V" if flags & 0x01 else "—"
@@ -133,7 +153,7 @@ def decode(frame, state):
         return state["afe_fault_map"]
     if kind == 0xAA:
         samples = struct.unpack_from("<6h", frame, 2)
-        pins = ("TS1", "TS3", "CFETOFF", "DFETOFF", "DCHG", "DDSG")
+        pins = ("NTC1", "NTC2", "NTC3", "NTC4", "NTC5", "NTC6")
         state.update(ntc_mask=frame[14], ntc_cycle=int.from_bytes(frame[16:], "little"),
                      ntc_raw={f"{pin}_deci_c": value for pin, value in zip(pins, samples)})
         labels = []

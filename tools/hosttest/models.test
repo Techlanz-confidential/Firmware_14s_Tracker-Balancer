@@ -211,8 +211,8 @@ int main(int argc, char **argv)
         {
             uint8_t last = result.socPercent;
             unsigned steps = 0u;
-            assert(BmsModels_CycleProgress() < 5u);
-            BmsModels_RestoreCycles(40u, 150u); /* the count base of this running model moves with it */
+            assert(BmsModels_CycleProgress() < 500u);
+            BmsModels_RestoreCycles(40u, 15000u); /* the count base of this running model moves with it */
             before = 0.0F;
             for (unsigned n = 0; n < 150000u; n++) {
                 float count = result.cycleCount;
@@ -223,26 +223,28 @@ int main(int argc, char **argv)
                 if (before == 0.0F) { before = result.cycleCount; continue; }
                 assert(result.cycleCount >= count);
                 if (result.cycleCount > before) break;
-                assert(BmsModels_CycleProgress() >= 149u);
+                assert(BmsModels_CycleProgress() >= 14900u);
             }
             assert(result.cycleCount == before + 1.0F && steps >= 47u && steps <= 53u);
             assert(BmsModels_CycleProgress() == 0u);
-            for (unsigned n = 0; n < 40000u && BmsModels_CycleProgress() < 20u; n++) {
+            for (unsigned n = 0; n < 40000u && BmsModels_CycleProgress() < 2000u; n++) {
                 if ((n % 20u) == 0u) { mv += dir; if (mv >= 4200 || mv <= 3000) dir = -dir; }
                 for (i = 0; i < 16; i++) cells[i] = (int16_t)mv;
                 BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
             }
-            assert(BmsModels_CycleProgress() == 20u && result.capacitySum == 5.0F);
+            assert(BmsModels_CycleProgress() == 2000u && result.capacitySum == 5.0F);
             /* Changing the algorithm keeps the count and the progress. */
             before = result.cycleCount;
             BmsModels_SetPack(true, 30000u, 0u);
             for (unsigned n = 0; n < 50u; n++) BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
-            assert(result.cycleCount == before && BmsModels_CycleProgress() >= 20u);
+            assert(result.cycleCount == before && BmsModels_CycleProgress() == 2000u); /* now 6 Ah of 60 */
+            assert(fabsf(result.capacitySum - 6.0F) < 1e-4F);
             for (unsigned n = 0; n < 1500u; n++) BmsModels_Step(cells, 0xcfff, t += 10, 10, -90000, true, 0, &result);
-            assert(BmsModels_CycleProgress() >= 28u && BmsModels_CycleProgress() <= 36u); /* 12 % out */
+            /* 90 A for 150 s are 3.75 Ah, a sixteenth of the 60 Ah a cycle takes. */
+            assert(BmsModels_CycleProgress() >= 3249u && BmsModels_CycleProgress() <= 3251u);
             BmsModels_SetChemistry("lipo"); /* a new curve restarts the SOC, not the count */
             for (unsigned n = 0; n < 50u; n++) BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
-            assert(result.cycleCount == before && BmsModels_CycleProgress() >= 28u);
+            assert(result.cycleCount == before && BmsModels_CycleProgress() >= 3249u && BmsModels_CycleProgress() <= 3251u);
             BmsModels_ClearCycleProgress();
             BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
             assert(BmsModels_CycleProgress() == 0u && result.cycleCount == before);

@@ -113,15 +113,15 @@ def c_bytes():
 def test_layouts_match_firmware():
     record_bytes, adv_bytes, cfg_bytes, old_bytes = c_bytes()
     cfg = p.config_record(cfg_bytes)
-    assert cfg["deviceName"] == "VouwlBatt" and cfg["batteryId"] == "VOUWL_Batt_01" and cfg["chemistry"] == "LiHV"
-    assert cfg["cellCount"] == 12 and cfg["capacityMah"] == 22000 and cfg["maxDischargeCurrentMa"] == 110000
+    assert cfg["deviceName"] == "VouwlBatt" and cfg["batteryId"] == "VOUWL_Batt_01" and cfg["chemistry"] == {12: "LiHV", 14: "LiPo"}[p.CELLS]
+    assert cfg["cellCount"] == p.CELLS and cfg["capacityMah"] == {12: 22000, 14: 30000}[p.CELLS] and cfg["maxDischargeCurrentMa"] == 110000
     assert cfg["cellOffsetMv"][13] == -9 and cfg["ntcOffsetC"][5] == -3 and cfg["currentCalAfeMa"] == 2
     assert cfg["ntcNominalR"] == [10000] * 6 and cfg["ntcEnabledMask"] == 6 and cfg["shuntUohmX10"] == 1100
-    assert cfg["lvl1LandingDv"] == 522 and cfg["lvl2LandingDv"] == 402 and cfg["password"] == ""
+    assert cfg["lvl1LandingDv"] == round(43.5 * p.CELLS) and cfg["lvl2LandingDv"] == round(33.5 * p.CELLS) and cfg["password"] == ""
     assert cfg["protRecoveryMs"] == 10000 and cfg["otDelayMs"] == 10000
     assert cfg["covWarnMv"] == 4360 and cfg["cuvWarnMv"] == 3000
     assert cfg["otWarnDc"] == 550 and cfg["utWarnDc"] == 50
-    assert cfg["povWarn10mV"] == 5232 and cfg["puvWarn10mV"] == 3600
+    assert cfg["povWarn10mV"] == 436 * p.CELLS and cfg["puvWarn10mV"] == 300 * p.CELLS
     assert cfg["warnDetectMs"] == 2000 and cfg["warnRecoveryMs"] == 2000
     assert cfg["flightLogEnabled"] == 0 and cfg["buildMode"] == 1
     assert p.config_record(cfg_bytes[:152])["passiveStopMv"] == cfg["passiveStopMv"]
@@ -401,7 +401,7 @@ def test_dashboard_view():
 
             def cell_set(seq, mvs, at, skip=(), again=False):
                 """The three frames of one set, 40 ms apart, as the board sends them."""
-                mvs = list(mvs) + [0, 0]
+                mvs = (list(mvs) + [0, 0])[:14]
                 frames = [struct.pack("<BB8HH", 0xA1, seq, *mvs[:8], 4958), struct.pack("<BB6HhHH", 0xA2, seq, *mvs[8:], 251, 0x0100, 0),
                           struct.pack("<BB3BBBBHHBBHHH", 0xA3, seq, 0, 0, 0, 4, 0, 3, 0, 0, 1, 4, 17, 100, 0)]
                 for i, raw in enumerate(frames + ([frames[2]] if again else [])):
@@ -411,7 +411,7 @@ def test_dashboard_view():
                         link.events.put(("frame", body))
                 view.pump()
 
-            first = [4120, 4120, 4121, 4116, 4220, 4117, 4121, 4127, 4122, 4131, 4125, 4122]
+            first = [4120, 4120, 4121, 4116, 4220, 4117, 4121, 4127, 4122, 4131, 4125, 4122, 4123, 4124][:p.CELLS]
             cell_set(254, first, 1700000000.0, again=True)
             cell_set(255, [mv + 1 for mv in first], 1700000002.0, skip=(1,))  # a frame lost: no row
             cell_set(0, [0] + first[1:], 1700000004.0)                        # wire 1 open
@@ -420,7 +420,7 @@ def test_dashboard_view():
                 cells = list(csv.DictReader(file))
             assert len(cells) == 2  # each whole set once
             a, b = cells
-            assert [int(a[f"cell_{n}_mv"]) for n in range(1, 13)] == first and "cell_13_mv" not in a
+            assert [int(a[f"cell_{n}_mv"]) for n in range(1, p.CELLS + 1)] == first and f"cell_{p.CELLS + 1}_mv" not in a
             assert a["received_utc"].startswith("2023-11-14T22:13:20.000") and a["set_seq"] == "254" and a["missed_sets"] == ""
             assert (a["min_mv"], a["max_mv"], a["spread_mv"], a["lowest_cell"], a["highest_cell"]) == ("4116", "4220", "104", "4", "5")
             assert a["sum_mv"] == str(sum(first)) and a["pack_mv"] == "49580" and a["die_c"] == "25.1"
@@ -551,8 +551,8 @@ def test_excel_export():
         assert (newest[0], middle[0], oldest[0]) == (3, 2, 1)
         assert newest[col["Record"]] == "full snapshot" and newest[col["Cell 14 V"]] == 3.001
         assert middle[col["Cell 3 V"]] == 3.303 and middle[col["Cell 4 V"]] is None
-        assert middle[col["TS1 °C"]] == 25.0 and middle[col["TS3 °C"]] == "open" and middle[col["DCHG °C"]] == "short"
-        assert middle[col["DDSG °C"]] == -0.5 and middle[col["Current A"]] == -12.34
+        assert middle[col["NTC1 °C"]] == 25.0 and middle[col["NTC2 °C"]] == "open" and middle[col["NTC5 °C"]] == "short"
+        assert middle[col["NTC6 °C"]] == -0.5 and middle[col["Current A"]] == -12.34
         assert middle[col["Min NTC °C"]] == -0.5 and middle[col["Max NTC °C"]] == 26.0
         assert middle[col["Spread mV"]] == 2 and middle[col["New faults"]] == "Cell undervoltage"
         assert middle[col["When (local)"]] == datetime.fromtimestamp(1700000000) and middle[col["CRC"]] == "ok"

@@ -9,7 +9,7 @@ import tkinter as tk
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bms_dashboard import protocol as p
-from bms_dashboard.live import LivePanel
+from bms_dashboard.live import CELLS, LivePanel
 from bms_dashboard.csv_capture import CsvCapture
 
 
@@ -31,17 +31,18 @@ def main():
         assert panel.pack_values.get("Pack voltage") == "52.19 V"
         assert panel.pack_values.get("AFE sleep") == "Sleeping · autonomous sleep allowed"
         assert panel.temperature.get("AFE die") == "24.7 °C"
-        # 12S: twelve tiles only, the spread ignores the two empty wire slots.
-        assert len(panel.cell_tiles) == 12 and panel.tiles["spread"].value.cget("text") == "11 mV"
-        assert panel.tiles["spread"].sub.cget("text") == "High 12 · low 1"
+        # One tile per cell of the board; on 12S the two empty wire slots count for nothing.
+        n = CELLS
+        assert len(panel.cell_tiles) == n and panel.tiles["spread"].value.cget("text") == f"{n - 1} mV"
+        assert panel.tiles["spread"].sub.cget("text") == f"High {n} · low 1"
         assert panel.tiles["pack"].value.cget("text") == "52.19 V"
-        assert [tile.tag.cget("text") for tile in panel.cell_tiles] == ["LOW"] + [""] * 10 + ["HIGH"]
+        assert [tile.tag.cget("text") for tile in panel.cell_tiles] == ["LOW"] + [""] * (n - 2) + ["HIGH"]
         # Bleeding: requested first, then what the AFE itself reports (byte 3 = 0xB1).
         def model(flag, asked, confirmed):
             panel.receive(struct.pack("<BBBBBBIHHHI", 0xA9, 0, 60, flag, 0, 1, 1, asked, 3800, confirmed, 0))
             return [i + 1 for i, tile in enumerate(panel.cell_tiles) if tile.tag.cget("text") == "BLEED"]
-        assert model(0xB0, 0x8001, 0) == [1, 12] and "not confirmed" in panel.cell_caption.cget("text")
-        assert model(0xB1, 0x8001, 0x4001) == [1, 11] and "bleeding confirmed" in panel.cell_caption.cget("text")
+        assert model(0xB0, 0x8001, 0) == [1, n] and "not confirmed" in panel.cell_caption.cget("text")
+        assert model(0xB1, 0x8001, 0x4001) == [1, n - 1] and "bleeding confirmed" in panel.cell_caption.cget("text")
         assert model(0xB1, 0x8001, 0) == [] and "reports none" in panel.cell_caption.cget("text")
         assert model(0x00, 0, 0) == [] and "bleeding" not in panel.cell_caption.cget("text")
         assert panel.tiles["soc"].value.cget("text") == "60%" and panel.tiles["state"].value.cget("text") == "Standby"
@@ -63,7 +64,7 @@ def main():
         panel.receive(struct.pack("<BBhiBHB8x", 0xB4, 0, -2801, -104900, 3, 110, 1))
         assert panel.pack_values.get("Current (CC3)") == "-28.01 A"
         assert panel.pack_values.get("CC3 raw") == "-104900 counts = -3101.3 µV = -28.19 A at 110 µΩ"
-        assert panel.pack_values.get("Partial cycles") == "—"
+        assert panel.pack_values.get("Partial cycle") == "—"
         assert panel.pack_values.get("DIO23") == "High · charging allowed"
         assert panel.board.get("MCU uptime") == "1 s"
         ms, received = panel.uptime_anchor
@@ -78,21 +79,25 @@ def main():
         capture = CsvCapture(output)
         cycles = struct.pack("<BBff4xIBB", 0xB1, 255, 3.0, 12.5, 4321, 1, 1)
         panel.receive(struct.pack("<BBff4xIBB", 0xB1, 6, 2, 0.25, 100, 1, 1))
-        assert panel.pack_values.get("Partial cycles") == "0.005"
+        assert panel.pack_values.get("Partial cycle") == "sum 0.25"  # configuration not read yet
+        panel.set_pack(22000, 1)  # voltage mode: a cycle at 50, whatever the capacity
         panel.receive(struct.pack("<BBff4xIBB", 0xB1, 6, 3, 50, 200, 2, 1))
-        assert panel.pack_values.get("Partial cycles") == "0.000"
+        assert panel.pack_values.get("Partial cycle") == "0.000 · 0.00 of 44 Ah"
         panel.receive(cycles)
-        assert panel.pack_values.get("Partial cycles") == "0.250"
+        assert panel.pack_values.get("Partial cycle") == "0.250 · 11.00 of 44 Ah"
+        panel.set_pack(30000, 2)  # current mode: the sum is the charge in and out, Ah
+        panel.receive(cycles)
+        assert panel.pack_values.get("Partial cycle") == "0.208 · 12.50 of 60 Ah"
         assert panel.pack_values.get("Cycles") == "3"
         capture.write("board", "notification", capture.snapshot(panel, []), frame=p.decode(cycles))
         row = list(csv.DictReader(io.StringIO(output.getvalue())))[-1]
-        assert row["cell_12_mv"] == "3712" and "cell_13_mv" not in row and row["cell_set_seq"] == "255"
+        assert row["cell_12_mv"] == "3712" and f"cell_{n + 1}_mv" not in row and row["cell_set_seq"] == "255"
         assert row["raw_hex"] == cycles.hex() and row["uptime_ms"] == "1000"
         assert row["matlab_cycle_count"] == "3.0"
         assert row["matlab_capacity_sum"] == "12.5" and row["matlab_cycle_state"] == "1"
         # Cells and every current come first, right after time and frame type.
         header = next(csv.reader(io.StringIO(output.getvalue())))
-        assert header[5:20] == ["pack_mv", *(f"cell_{n}_mv" for n in range(1, 13)), "cc3_ma", "cc3_counts"]
+        assert header[5:8 + n] == ["pack_mv", *(f"cell_{i}_mv" for i in range(1, n + 1)), "cc3_ma", "cc3_counts"]
         assert not any(name.startswith(("cc1", "cc2")) for name in header)
         currents = struct.pack("<BBhiBHB8x", 0xB4, 7, -2801, -104900, 3, 110, 1)
         panel.receive(currents)
@@ -126,7 +131,7 @@ def main():
         panel.receive(struct.pack("<4BQ8x", 0xA6, 0, 0x14, 0, 0x100000001))
         assert "2106" in panel.board.get("Board clock")
         panel.receive(struct.pack("<BB6hBBI", 0xAA, 0, -450, 0, 247, 0, 0, 0, 5, 0, 150))
-        assert "CFETOFF 24.7" in panel.temperature.get("Thermistors")
+        assert "NTC3 24.7" in panel.temperature.get("Thermistors")
         unavailable = struct.pack("<BB6hBBI", 0xAA, 0, *([250] * 6), 0, 0, 150)
         # A completed A1/A2/A3 set carries the actual configuration flags and error.
         for flags, error in ((1, 8), (0, 9), (3, 0)):
@@ -143,7 +148,7 @@ def main():
             if count == 0:
                 assert "No measured NTCs" in text
                 continue
-            for i, pin in enumerate(("TS1", "TS3", "CFETOFF", "DFETOFF", "DCHG", "DDSG")):
+            for i, pin in enumerate(("NTC1", "NTC2", "NTC3", "NTC4", "NTC5", "NTC6")):
                 assert f"{pin} " + (f"20.{i+1} °C" if i < count else "disabled") in text
             assert "TS2" not in text
         assert str(panel.read_clock_button.cget("state")) == "disabled"

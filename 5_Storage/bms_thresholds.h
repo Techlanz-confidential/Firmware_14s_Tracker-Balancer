@@ -15,6 +15,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "1_Init/bms_board.h"
+
 #ifdef __cplusplus
 extern "C"
 {
@@ -23,8 +25,8 @@ extern "C"
 /** Bumped when BmsThresholds changes shape; older NVM records migrate, new fields at their defaults. */
 #define BMS_THRESHOLDS_VERSION (3u)
 
-/** BQ76952 cell inputs used, 12S board: cells 1..10 on VC1..VC10, 11..12 on VC15..VC16 (VC11..VC14 shorted). */
-#define BMS_THRESHOLDS_CELL_MAP_12S (0xC3FFu)
+/** BQ76952 cell inputs used on this board. */
+#define BMS_THRESHOLDS_CELL_MAP BMS_BOARD_CELL_MAP
 
 typedef struct
 {

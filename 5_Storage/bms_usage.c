@@ -17,6 +17,7 @@
 #define USAGE_ID           BMS_NV_USAGE      /* customer NV item for the checkpoint            */
 #define RTC_MASK           0xFFFFFFFFFFFFULL /* the RTC counter is 48 bits: wrap-safe deltas  */
 #define CYCLE_STEPS        200u              /* SOC % steps in one cycle (100 out + 100 in)   */
+#define STEP_PARTS         100u              /* the progress is kept in 1/100 of a step       */
 #define TICKS_PER_SECOND   125000u           /* 8 us RTC units per second                     */
 /* A power cut gives no warning, so this is the most usage it can lose. 24 bytes each: about
  * 700 erases a year for each of the 6 NV pages when powered all the time. */
@@ -37,7 +38,7 @@ _Static_assert(USAGE_ID <= BLE_NVID_CUST_END, "usage NV ID outside customer rang
 /* V2 shares the V1 prefix and NV item, preserving the existing fault-log slots. */
 typedef struct
 {
-    UsageRecord usage;
+    UsageRecord usage; /* its crc field holds the 1/100 steps of the progress; 0 in older records */
     uint32_t cycles;
     uint8_t progress; /* towards the next cycle, SOC % steps; 0 in older records */
     uint8_t soc;      /* displayed SOC + 1; 0: none (older records)              */
@@ -46,7 +47,7 @@ typedef struct
 _Static_assert(sizeof(UsageRecordV2) == 16u && offsetof(UsageRecordV2, crc) == 14u, "usage record v2");
 
 static uint32_t savedCycles;
-static uint8_t  savedProgress;
+static uint16_t savedProgress;
 static uint8_t  savedSoc = BMS_USAGE_NO_SOC;
 static uint8_t  liveSoc = BMS_USAGE_NO_SOC;
 static uint32_t resetModelCount; /* subtract the pre-reset whole cycles for the rest of this boot */
@@ -94,7 +95,9 @@ void BmsUsage_Start(uint64_t now)
         {
             seconds = full.usage.seconds;
             savedCycles = full.cycles;
-            savedProgress = (full.progress < CYCLE_STEPS) ? full.progress : 0u;
+            savedProgress = ((full.progress < CYCLE_STEPS) && (full.usage.crc < STEP_PARTS))
+                                ? (uint16_t)((full.progress * STEP_PARTS) + full.usage.crc)
+                                : 0u;
             savedSoc = ((full.soc >= 1u) && (full.soc <= 101u)) ? (uint8_t)(full.soc - 1u) : BMS_USAGE_NO_SOC;
             liveSoc = savedSoc;
             writable = true;
@@ -115,7 +118,7 @@ uint32_t BmsUsage_SavedCycles(void)
     return savedCycles;
 }
 
-uint8_t BmsUsage_SavedProgress(void)
+uint16_t BmsUsage_SavedProgress(void)
 {
     return savedProgress;
 }
@@ -133,7 +136,7 @@ void BmsUsage_NoteSoc(uint8_t soc)
     }
 
     liveSoc = soc;
-    if ((savedSoc > 100u) || (soc >= savedSoc + 2u) || (savedSoc >= soc + 2u))
+    if ((savedSoc > 100u) || (soc != savedSoc))
     {
         BmsUsage_SaveSoon();
     }
@@ -151,16 +154,17 @@ void BmsUsage_SaveSoon(void)
  * @brief Serialize UsageRecordV2 with CRC16 into BMS_NV_USAGE and verify by immediate read-back.
  *
  * @param[in] cycles    Total whole cycle count to persist alongside seconds.
- * @param[in] progress  Progress towards the next one, SOC % steps.
+ * @param[in] progress  Progress towards the next one, 0..19999.
  */
-static void BmsUsage_Checkpoint(uint32_t cycles, uint8_t progress)
+static void BmsUsage_Checkpoint(uint32_t cycles, uint16_t progress)
 {
     UsageRecordV2 record = {0}, check;
     record.usage.seconds = seconds;
     /* Use V3 tag when resetting cycles to 0 explicitly; otherwise V2. */
     record.usage.version = cycles == 0u ? 3u : 2u; /* V3 permits an explicit zero. */
     record.cycles = cycles;
-    record.progress = progress;
+    record.progress = (uint8_t)(progress / STEP_PARTS);
+    record.usage.crc = progress % STEP_PARTS;
     record.soc = (liveSoc <= 100u) ? (uint8_t)(liveSoc + 1u) : 0u;
     record.crc = BmsCrc16(&record, offsetof(UsageRecordV2, crc));
     /* Restart the countdown before attempting flash write; mark status = 2 until verified. */
@@ -213,7 +217,7 @@ bool BmsUsage_ResetCycles(uint32_t modelCount)
  * @param[in] modelCount  Current cumulative cycles from BmsModels_TotalCycles().
  * @param[in] progress    BmsModels_CycleProgress().
  */
-void BmsUsage_Update(uint64_t now, uint32_t modelCount, uint8_t progress)
+void BmsUsage_Update(uint64_t now, uint32_t modelCount, uint16_t progress)
 {
     /* Compute elapsed whole seconds using 48-bit modular subtraction; preserve sub-second remainder. */
     uint64_t elapsed = ((now - anchor) & RTC_MASK) / TICKS_PER_SECOND; /* whole seconds, 48-bit wrap-safe */

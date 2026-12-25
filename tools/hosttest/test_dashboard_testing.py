@@ -98,8 +98,9 @@ def test_storage_protocol():
     for reason in p.STORAGE_REFUSALS:
         assert p.storage_answer(p.Ack(0x1E, 7, struct.pack("<BH", reason, 3800) + bytes(13)))[0] == p.STORAGE_REFUSALS[reason]
     assert "no storage command" in p.storage_answer(p.Ack(0x1E, 5, bytes(16)))[0]
-    assert p.pack_cells(0xC3FF) == list(range(1, 13)) and p.pack_cells(0xC200) == [10, 11, 12]
-    assert p.pack_cells(0x3C00) == []  # VC11..VC14 are not cells
+    last = p.CELLS
+    assert p.pack_cells(p.CELL_MAP) == list(range(1, last + 1)) and p.pack_cells(0xC200) == [10, last - 1, last]
+    assert p.pack_cells(0xFFFF & ~p.CELL_MAP) == []  # inputs without a cell
 
 
 def test_calibration_math():
@@ -169,7 +170,7 @@ def test_gui_pages_enabled():
         cfg.status, cfg.record = status, record
         cfg.populate()
         assert cfg.table.exists("37.0") and "count" in cfg.table.item("23.0", "text")
-        assert cfg.table.exists("16.11") and not cfg.table.exists("16.12")  # 12 cells
+        assert cfg.table.exists(f"16.{p.CELLS - 1}") and not cfg.table.exists(f"16.{p.CELLS}")
         assert not cfg.table.exists("38.0")  # flight log: compiled out
         assert "Build mode" in cfg.table.item("39.0", "text")
         assert cfg.table.item("22.1", "text") == "NTC 2 offset (°C)"
@@ -292,7 +293,7 @@ def test_gui_pages_enabled():
         link.events.put(("frame", p.decode(a9)))
         view.pump()
         assert view.storage_button.cget("text") == "Stop storage mode"
-        assert view.storage_text.cget("text") == "Target 3.80 V · bleeding cells 1, 3, 5, 7, 9, 12"
+        assert view.storage_text.cget("text") == f"Target 3.80 V · bleeding cells 1, 3, 5, 7, 9, {p.CELLS}"
         view.storage_button.invoke()
         view.pump()
         assert link.sent[-1] == bytes((0x1E, 3, 0, 0))

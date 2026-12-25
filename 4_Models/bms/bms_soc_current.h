@@ -13,7 +13,7 @@ typedef struct
     uint8_t socPercent;
     uint8_t cycleState;
     float   cycleCount;  /**< Whole cycles, starts at 1. */
-    float   capacitySum; /**< Progress to the next one.  */
+    float   capacitySum; /**< Progress to the next one: Ah in and out, a cycle at twice the capacity (voltage model: 0..50). */
 } BmsSocCurrent_Out;
 
 /** @brief After a gap: restart the voltage filter. With newSoc also restart the SOC from the OCV. */
@@ -29,6 +29,6 @@ void BmsSocCurrent_Step(float cellV, float capacityAh, uint32_t stepTicks, BmsSo
 /** @brief Go on from this SOC, %, instead of the OCV one: after a restart, following BmsSocCurrent_Step. */
 void BmsSocCurrent_Seed(uint8_t socPercent);
 
-/** @brief Set the progress towards the next cycle, Ah. */
+/** @brief Set the charge summed towards the next cycle, Ah. */
 void BmsSocCurrent_SetCapacitySum(float ah);
 #endif

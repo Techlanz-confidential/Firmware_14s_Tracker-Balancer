@@ -173,7 +173,7 @@ bool BmsCore_ChargeHigh(void);
 #define BMS_CORE_WARN_POV (1u << 4) /**< Pack overvoltage warning active.  */
 #define BMS_CORE_WARN_PUV (1u << 5) /**< Pack undervoltage warning active. */
 
-/** DIO23 state and the six thermistors, bit n = ntcDc[n] (TS1, TS3, CFETOFF, DFETOFF, DCHG, DDSG). */
+/** DIO23 state and the six thermistors, bit n = ntcDc[n] (NTC1..NTC6). */
 typedef struct
 {
     uint8_t cutReasons; /**< BMS_CORE_CUT_* bits.                                       */

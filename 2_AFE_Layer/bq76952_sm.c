@@ -28,6 +28,7 @@
 #include DeviceFamily_constructPath(inc/hw_systim.h)
 /* clang-format on */
 #include "ti_drivers_config.h"
+#include "1_Init/bms_board.h"
 #include "1_Init/bms_version.h"
 #include "5_Storage/bms_current_cal.h"
 #include "6_SOC_Indicator/bms_features.h"
@@ -129,6 +130,10 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_DM_OTINT_DELAY        (0x92A4u) /* Protections:OTINT:Delay, U1 (1 s/LSB)        */
 #define AFE_DM_OTINT_RECOVERY     (0x92A5u) /* Protections:OTINT:Recovery, I1 (1 degC/LSB)  */
 #define AFE_DM_PROT_RECOVERY_TIME (0x92AFu) /* Protections:Recovery:Time, U1 (1 s/LSB)    */
+/* CC3 averages this many 3 ms conversions (TRM 4.3, 13.3.2.20; default 80). It is read once a second:
+ * 255 makes that 0.77 s of the second instead of 0.24 s, so a changing current is counted properly. */
+#define AFE_DM_CC3_SAMPLES        (0x9307u)
+#define AFE_CC3_SAMPLES           (255u)
 #define AFE_DM_DA_CONFIG          (0x9303u) /* 1 byte; bit 2 USER_VOLTS_CV: 1 = 10 mV units */
 #define AFE_DM_VCELL_MODE     (0x9304u) /* 2 bytes */
 #define AFE_DA_USER_VOLTS_CV  (1u << 2) /* DA Configuration bit 2 */
@@ -160,7 +165,7 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_DM_BAL_MAX_CELL_TEMP  (0x9337u) /* TRM 13.3: Max Cell Temp (+127 C; host validates all 1-6 NTCs)       */
 #define AFE_DM_BAL_MAX_INT_TEMP   (0x9338u) /* TRM 13.3: Max Internal Temp (70 C die thermal safeguard)            */
 #define AFE_DM_BALANCE_INTERVAL   (0x9339u) /* TRM 10.1: Cell Balance Interval watchdog (20 s)                     */
-#define AFE_DM_BAL_MAX_CELLS      (0x933Au) /* TRM 13.3: Max simultaneous non-adjacent cells (12S max 6; die-temp guarded) */
+#define AFE_DM_BAL_MAX_CELLS      (0x933Au) /* TRM 13.3: Max simultaneous non-adjacent cells (half the cells; die-temp guarded) */
 /* When passive balancing is disabled, set CB_NO_CMD (0x10) with CB_SLEEP/CB_RLX/CB_CHG all 0. */
 /* Enabled: 0x00 = host commands only, never in AFE SLEEP (CB_SLEEP 0: the host balances awake,
  * so an AFE in SLEEP stops at the end of its Cell Balance Interval). Disabled: 0x10 CB_NO_CMD. */
@@ -333,6 +338,7 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_CC_GAIN, 4u, AFE_FIXED, 0u},
     {AFE_DM_CAP_GAIN, 4u, AFE_FIXED, 0u},
     {AFE_DM_DA_CONFIG, 1u, AFE_FIXED, 0u},
+    {AFE_DM_CC3_SAMPLES, 1u, AFE_FIXED, AFE_CC3_SAMPLES},
 #if BMS_PACK_GAIN_CAL_ENABLED
     {AFE_DM_PACK_GAIN, 2u, AFE_FIXED, 0u},                        /* PACK pin gain (Afe_WriteValue) */
 #endif
@@ -371,15 +377,15 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_BAL_MAX_CELL_TEMP, 1u, AFE_FIXED, 0x7Fu},             /* +127 C; host validates all enabled NTCs  */
     {AFE_DM_BAL_MAX_INT_TEMP, 1u, AFE_FIXED, 70u},                /* 70 C internal die safety cutoff          */
     {AFE_DM_BALANCE_INTERVAL, 1u, AFE_FIXED, 20u},                /* stop bleeding after 20 s without refresh */
-    {AFE_DM_BAL_MAX_CELLS, 1u, AFE_FIXED, 6u},                    /* max 6 non-adjacent simultaneous cells    */
+    {AFE_DM_BAL_MAX_CELLS, 1u, AFE_FIXED, BMS_BOARD_BALANCE_MAX}, /* never two neighbours at once             */
     {0x92FCu, 1u, AFE_FIXED, 0x82u},                              /* ALERT open drain, active low */
     {0x92FDu, 1u, AFE_FIXED, 0x07u},                              /* TS1 */
-    {0x92FEu, 1u, AFE_FIXED, 0x00u},                              /* TS2 unused on the 12S PCB */
+    {0x92FEu, 1u, AFE_FIXED, BMS_BOARD_PIN_TS2},                  /* TS2: a thermistor on 14S, unused on 12S  */
     {0x92FFu, 1u, AFE_FIXED, 0x0Bu},                              /* TS3 */
     {0x92FAu, 1u, AFE_FIXED, 0x0Bu},                              /* CFETOFF */
     {0x92FBu, 1u, AFE_FIXED, 0x0Bu},                              /* DFETOFF */
     {0x9301u, 1u, AFE_FIXED, 0x0Bu},                              /* DCHG */
-    {0x9302u, 1u, AFE_FIXED, 0x0Bu},                              /* DDSG thermistor, reported to host */
+    {0x9302u, 1u, AFE_FIXED, BMS_BOARD_PIN_DDSG},                 /* DDSG: a thermistor on 12S, unused on 14S */
 };
 
 #define AFE_WRITE_COUNT (sizeof(afe_writes) / sizeof(afe_writes[0])) /* entries in afe_writes */
@@ -2998,9 +3004,8 @@ static void Afe_Absorb(void)
                     break;
                 case 5u: /* temperatures in 0.1 K */
                 {
-                    /* 12S connector order, also used for trims, protection masks and BLE 0xAA.
-                     * TS1 0x70, TS3 0x74, CFETOFF 0x6A, DFETOFF 0x6C, DCHG 0x78, DDSG 0x7A. */
-                    static const uint8_t offsets[] = {8u, 12u, 2u, 4u, 16u, 18u};
+                    /* NTC1..NTC6 of the board connector, also used for trims, protection masks and BLE 0xAA. */
+                    static const uint8_t offsets[] = BMS_BOARD_NTC_OFFSETS;
                     _Static_assert(AFE_TEMP_BYTES <= sizeof(afe_rx) && AFE_TEMP_BYTES >= 20u, "NTC read size");
                     _Static_assert(sizeof(offsets) == sizeof(afe_work.ntcDc) / sizeof(int16_t), "NTC map");
                     afe_work.dieTempDc = (int16_t)((int32_t)Afe_U16(afe_rx) - 2731); /* 0.1 K -> 0.1 degC */

@@ -9,9 +9,9 @@ from .theme import (COLORS, FONT_CELL, FONT_SMALL, FONT_TINY, Card, KeyValues, M
 from .trend import Trend
 
 if __package__ == "bms_dashboard":  # python tools/bms_dashboard
-    from bms_compact_cli import CHART_STATES, decode, dio23_text  # noqa: F401 (dio23_text: app.py)
+    from bms_compact_cli import CHART_STATES, decode, dio23_text, set_pack  # noqa: F401 (dio23_text: app.py)
 else:  # python -m tools.bms_dashboard
-    from ..bms_compact_cli import CHART_STATES, decode, dio23_text  # noqa: F401 (dio23_text: app.py)
+    from ..bms_compact_cli import CHART_STATES, decode, dio23_text, set_pack  # noqa: F401 (dio23_text: app.py)
 
 USAGE_STATUS = {0: "hourly checkpoint", 1: "record unreadable; counting this boot",
                 2: "checkpoint write failed"}
@@ -20,6 +20,7 @@ CELL_SET_STALE_S = 8.0
 
 
 CELLS = p.CELLS
+CELL_COLUMNS = (CELLS + 1) // 2  # two rows
 BAR_LOW_MV, BAR_HIGH_MV = 3000, 4400  # range of the level bar in each cell tile
 SPREAD_MARK_MV = 5                    # name the highest and lowest cell only from this spread up
 
@@ -87,14 +88,14 @@ class LivePanel(tk.Frame):
         self.sample_age_label.pack(side="right")
         self.cell_tiles = []
         for index in range(CELLS):
-            row, column = divmod(index, 6)
+            row, column = divmod(index, CELL_COLUMNS)
             cells.body.columnconfigure(column, weight=1, uniform="cell")
             tile = CellTile(cells.body, index + 1)
             tile.grid(row=row, column=column, sticky="nsew", padx=(0 if column == 0 else 6, 0), pady=(0 if row == 0 else 6, 0))
             self.cell_tiles.append(tile)
         self.cell_values = [tile.value for tile in self.cell_tiles]
         self.cell_caption = tk.Label(cells.body, text="", bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL, anchor="w")
-        self.cell_caption.grid(row=2, column=0, columnspan=6, sticky="ew", pady=(6, 0))
+        self.cell_caption.grid(row=2, column=0, columnspan=CELL_COLUMNS, sticky="ew", pady=(6, 0))
 
         controls = Card(self, "Controls")
         controls.grid(row=1, column=1, sticky="nsew")
@@ -120,12 +121,12 @@ class LivePanel(tk.Frame):
             [
                 "Pack voltage", "Cell delta (AFE)", "Stack voltage", "SOC", "Battery chart",
                 "Cycles",
-                "Current (CC3)", "CC3 raw", "Partial cycles", "DIO23", "AFE sleep",
+                "Current (CC3)", "CC3 raw", "Partial cycle", "DIO23", "AFE sleep",
                 "AFE cycles",
             ],
             multiline=("Cell delta (AFE)", "Battery chart", "AFE sleep"),
             mono=("Pack voltage", "Stack voltage", "SOC", "Cycles", "Current (CC3)", "CC3 raw",
-                  "Partial cycles", "AFE cycles"),
+                  "Partial cycle", "AFE cycles"),
         )
         board = Card(page, "Board telemetry")
         board.grid(row=0, column=1, sticky="nsew")
@@ -159,12 +160,16 @@ class LivePanel(tk.Frame):
         self.read_clock_button.configure(state=state)
         self.sync_clock_button.configure(state=state)
 
+    def set_pack(self, capacity_mah, build_mode) -> None:
+        """The configuration was read: the cycle progress is shown in Ah from now on."""
+        set_pack(self.state, capacity_mah, build_mode)
+
     def reset(self):
         self.state = {}
         self.last_set = None
         self.last_sequence = None
         self.set_count = 0      # complete cell sets received since the connection
-        self.bleeding = ()      # cells bleeding now, 1..12
+        self.bleeding = ()      # numbers of the cells bleeding now
         self.uptime_anchor = None
         self.uptime_seconds_sample = None
         self.published_cells = {}
@@ -215,7 +220,7 @@ class LivePanel(tk.Frame):
         self.trend.refresh()
 
     def _show_cells(self) -> None:
-        """Paint the 12 cell tiles from the last complete set and the latest balancing state."""
+        """Paint the cell tiles from the last complete set and the latest balancing state."""
         cells = self.state.get("cells", [])[:CELLS]
         if self.last_set is None or len(cells) < CELLS:
             return
@@ -327,6 +332,7 @@ class LivePanel(tk.Frame):
             self.pack_values.set("Cell delta (AFE)", s["cell_delta"],
                                  "text" if s["cell_delta_valid"] else "warn")
             self.pack_values.set("Stack voltage", s["cell_sum"])
+            self._show_cells()
         elif kind == 0xA7:
             self.pack_values.set("AFE cycles", str(s["cycles"]))
             if int.from_bytes(raw[14:16], "little", signed=True) != -32768:  # current in every set (~2 s)
@@ -366,8 +372,7 @@ class LivePanel(tk.Frame):
             self.temperature.set("Thermistors", s["thermistors"])
             self._show_temperature(received)
         elif kind == 0xB1:
-            self.pack_values.set("Partial cycles", f"{s['partial_cycles']:.3f}")
-            # V003 Vxx_asw_cycle_count: whole count restored at boot; partial progress is volatile.
+            self.pack_values.set("Partial cycle", s["partial_text"])
             self.pack_values.set("Cycles", f"{s['matlab_cycle_count']:g}")
 
     def _show_usage(self) -> None:

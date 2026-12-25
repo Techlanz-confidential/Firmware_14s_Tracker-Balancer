@@ -195,7 +195,7 @@ class ConfigPanel(ttk.Frame):
             if kind == "s" or count == 1:
                 values = [values]
             for index, value in enumerate(values):
-                if field == 16 and index >= 12:  # the record has 14 offsets, the pack 12 cells
+                if field == 16 and index >= p.CELLS:  # the record always has 14 offsets
                     break
                 if field == 15:
                     value = "Set (hidden)" if self.status.has_password else "Unset"

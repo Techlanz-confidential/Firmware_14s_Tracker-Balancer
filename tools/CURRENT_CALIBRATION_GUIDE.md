@@ -4,6 +4,18 @@ How to calibrate the measured current (`CC3`) with the dashboard, or over BLE.
 
 > **Sample while the current flows, save in Standby.**
 
+## In short
+
+1. Let a steady current flow.
+2. Press **Sample** in the row nearest to it, and read the clamp meter during the same 4 seconds.
+3. Type the clamp meter value next to it, without a sign.
+4. Repeat at another current. One point works; a low and a high one, charging and discharging, is best.
+5. Stop the current, wait for **Standby**, press **Apply and save**, hold **SW1** for 3 s.
+
+**What is written:** the AFE's **CC Gain** (`0x91A8`), and Capacity Gain (`0x91AC`), which belongs to it. The AFE multiplies the voltage across the shunt by CC Gain to get amps, `CC Gain = 7.4768 / shunt in mΩ`. So the board finds the shunt value that fits your points, stores it, and writes the gain from it at every start. What is then still off at a point, the firmware corrects.
+
+Example: the BMS shows 29.1 A, the meter 30.0 A. The shunt goes from 110.0 to 106.7 µΩ and CC Gain from 67.97 to 70.07: the BMS then shows 30.0 A.
+
 ## 1. Before you start
 
 - The board must be in current mode: **Configuration → Build mode = 2**, **Stage field**, **Submit changes**, confirm with **SW1**. In voltage mode the current always reads 0 and the calibration page is locked.
@@ -11,7 +23,7 @@ How to calibrate the measured current (`CC3`) with the dashboard, or over BLE.
 
 ## 2. What the board stores
 
-1. **One shunt value** (field `18`, 0.1 µΩ, default 110 µΩ). It sets the AFE current gain, and scales the AFE's own overcurrent limits.
+1. **One shunt value** (field `18`, 0.1 µΩ, default 110 µΩ). It sets the AFE current gain (CC Gain), and scales the AFE's own overcurrent limits.
 2. **A point table**: what is still wrong at each calibrated current after that. This is what corrects a zero offset, a difference between charge and discharge, or a bend in the curve. Between points the correction is linear, and 0 A always stays 0 A.
 
 Both survive a power cycle. The board does the calculation, so any BLE client can use it (command `0x23`).

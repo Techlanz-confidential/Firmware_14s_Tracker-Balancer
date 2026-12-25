@@ -44,7 +44,7 @@ real32_T rtasw_batt_soc_volt_based_est_e; /* estimator enable (1.0 = run)      *
 #define SLEEP_WAKE_V        (0.008F) /* Sleep: a change of 8 mV of the mean wakes the chart ...  */
 #define SLEEP_DRIFT_TICKS   (6000.0F) /* ... within about a minute: a cell recovers slower       */
 #define BOOT_SOC_TRUST      (15)     /* %: a saved SOC this close to the voltage one is used at boot */
-#define CYCLE_STEPS         (200u)   /* SOC % steps in one cycle                                 */
+#define CHARGE_GAP_TICKS    (12000u) /* the charge of a pause up to 2 min is counted, too        */
 #define CYCLE_SUMMING       (1u)     /* cycle_count chart: adding up                             */
 #define CELL_IR_MAX_MOHM    (50u)    /* larger configured values are not a cell resistance       */
 
@@ -61,8 +61,9 @@ static uint16_t lastMap;       /* cell map of the previous reading              
 static uint32_t socGained;
 static uint32_t cycleBase = 1u;
 static volatile uint32_t totalCycles = 1u;
-static volatile uint8_t  cycleProgress; /* SOC % steps towards the next cycle            */
-static uint8_t           cycleCarry;    /* steps to add once the cycle chart is summing  */
+static volatile uint16_t cycleProgress; /* towards the next cycle, BMS_CYCLE_PROGRESS_FULL */
+static uint16_t          cycleCarry;    /* to add once the cycle chart is summing        */
+static float             previousAmps;  /* pack current of the previous reading          */
 static volatile bool     cycleClear;    /* the count was reset over BLE                  */
 
 /**
@@ -71,7 +72,7 @@ static volatile bool     cycleClear;    /* the count was reset over BLE         
  * @param[in] count     Saved cycle count returned by BmsUsage_SavedCycles() (from app_main.c).
  * @param[in] progress  Saved progress towards the next one, BmsUsage_SavedProgress().
  */
-void BmsModels_RestoreCycles(uint32_t count, uint8_t progress)
+void BmsModels_RestoreCycles(uint32_t count, uint16_t progress)
 {
     /* Anchor whole cycle accumulator and telemetry total to restored NV baseline. */
     cycleBase = count;
@@ -103,7 +104,7 @@ uint8_t BmsModels_ReadySoc(void)
     return readySoc;
 }
 
-uint8_t BmsModels_CycleProgress(void)
+uint16_t BmsModels_CycleProgress(void)
 {
     return cycleProgress;
 }
@@ -226,9 +227,14 @@ static float Models_CleanScan(float *mean, uint16_t *minMv, uint16_t *maxMv)
     return filtered;
 }
 
-/** @brief Step the selected SOC model on this reading. */
-static void Models_StepSoc(float cellV, uint32_t intervalTicks, BmsSocCurrent_Out *out)
+/**
+ * @brief Step the selected SOC model on this reading.
+ * @param gapTicks  Current mode: the readings paused this long before this one (0: they did not).
+ */
+static void Models_StepSoc(float cellV, uint32_t intervalTicks, uint32_t gapTicks, BmsSocCurrent_Out *out)
 {
+    float amps = rtVxx_bsw_batt_current;
+
     /* Voltage model: always stepped. It also filters the voltage and slope the chart uses. */
     rtVxx_bsw_batt_voltage          = cellV;
     rtasw_batt_soc_volt_based_est_e = 1.0F;
@@ -237,8 +243,15 @@ static void Models_StepSoc(float cellV, uint32_t intervalTicks, BmsSocCurrent_Ou
 
     if (currentBased == true)
     {
-        BmsSocCurrent_Step(cellV - (rtVxx_bsw_batt_current * (float)cellIrMohm * 0.001F),
-                           (float)packCapacityMah * 0.001F, intervalTicks, out);
+        if (gapTicks != 0u) /* nobody saw the current during the pause: the mean of before and after */
+        {
+            rtVxx_bsw_batt_current = 0.5F * (previousAmps + amps);
+            intervalTicks          = gapTicks;
+        }
+        BmsSocCurrent_Step(cellV - (amps * (float)cellIrMohm * 0.001F), (float)packCapacityMah * 0.001F,
+                           intervalTicks, out);
+        rtVxx_bsw_batt_current = amps; /* the state chart uses it next */
+        previousAmps           = amps;
         return;
     }
 
@@ -280,12 +293,13 @@ static void Models_SeedSoc(BmsSocCurrent_Out *soc)
 /**
  * @brief Carry the cycle progress over a restart, and publish it for the NV checkpoint.
  *
- * Both cycle charts add one step per SOC % change and count a cycle at 200 steps; only the
- * size of a step differs (0.25, or 1 % of the capacity).
+ * The voltage chart counts a cycle at a sum of 50 (0.25 per SOC % change), the current model at
+ * twice the pack capacity in Ah.
  */
 static void Models_StepCycleProgress(BmsSocCurrent_Out *soc)
 {
-    float step = (currentBased == true) ? ((float)packCapacityMah * 0.00001F) : 0.25F;
+    float full = (currentBased == true) ? ((float)packCapacityMah * 0.002F) : 50.0F;
+    float progress;
 
     if (cycleClear == true)
     {
@@ -304,14 +318,14 @@ static void Models_StepCycleProgress(BmsSocCurrent_Out *soc)
     }
     else if (cycleCarry != 0u)
     {
-        soc->capacitySum += (float)cycleCarry * step;
+        soc->capacitySum += ((float)cycleCarry / (float)BMS_CYCLE_PROGRESS_FULL) * full;
         cycleCarry        = 0u;
     }
     else
     {
-        cycleProgress = (soc->capacitySum >= ((float)(CYCLE_STEPS - 1u) * step))
-                            ? (uint8_t)(CYCLE_STEPS - 1u)
-                            : (uint8_t)((soc->capacitySum / step) + 0.5F);
+        progress      = ((soc->capacitySum / full) * (float)BMS_CYCLE_PROGRESS_FULL) + 0.5F;
+        cycleProgress = (progress >= (float)(BMS_CYCLE_PROGRESS_FULL - 1u)) ? (uint16_t)(BMS_CYCLE_PROGRESS_FULL - 1u)
+                                                                           : (uint16_t)progress;
         return;
     }
 
@@ -332,7 +346,7 @@ static void Models_StepCycleProgress(BmsSocCurrent_Out *soc)
  * @brief Execute one BMS SOC/cycle/chart step using a completed BQ76952 cell reading burst.
  *
  * @param[in]  cells          16 raw AFE channel voltages in mV (from BmsAfe_Reading.channelMv).
- * @param[in]  cellMap        Bitmask of populated VC channels (0xC3FF on 12S).
+ * @param[in]  cellMap        Bitmask of populated VC channels (0xC3FF on 12S, 0xCFFF on 14S).
  * @param[in]  tick           Current 10 ms core tick count (from bms_core.c).
  * @param[in]  periodTicks    Active sampling cadence in ticks (10 = 100 ms awake, 500 = 5 s sleep).
  * @param[in]  currentMa      Pack current in mA, + charging (current-based mode only).
@@ -357,6 +371,7 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     bool newSoc;                            /* restart the SOC from the OCV           */
     bool wakeStep = false;                  /* first awake reading after Sleep's poll */
     bool restart  = false;                  /* the filters start again on this one    */
+    uint32_t gap;                           /* a pause the coulomb counter bridges    */
     BmsSocCurrent_Out soc;
 
     /* Reject null output buffer so SWI never dereferences invalid pointer. */
@@ -388,7 +403,7 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     /* Validate every populated channel and extract min, max, and sum for mean cell voltage. */
     for (i = 0; i < 16; i++) /* the 16 AFE channels */
     {
-        /* Skip unpopulated BQ76952 pins (e.g. VC11..VC14 shorted on 12S). */
+        /* Skip unpopulated BQ76952 pins (VC11..VC14 on 12S, VC13..VC14 on 14S). */
         if ((cellMap & (1u << i)) == 0u) /* channel not used on this pack */
         {
             continue;
@@ -487,7 +502,8 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
 #ifdef BMS_MODELS_DEBUG
     result->intervalTicks = (lastPeriod == 0u) ? 0u : ((interval > UINT16_MAX) ? UINT16_MAX : (uint16_t)interval);
 #endif
-    interval   = (warmup == 0u) ? periodTicks : interval; /* do not integrate across a gap */
+    gap        = ((restart == true) && (newSoc == false) && (interval <= CHARGE_GAP_TICKS)) ? interval : 0u;
+    interval   = (warmup == 0u) ? periodTicks : interval; /* the voltage filters do not run across a gap */
     lastTick   = tick;
     lastPeriod = periodTicks;
     lastMap    = cellMap;
@@ -513,7 +529,7 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
         filtered = Models_CleanScan(&mean, &minMv, &maxMv);
     }
 
-    Models_StepSoc(filtered, interval, &soc);
+    Models_StepSoc(filtered, interval, gap, &soc);
     if (newSoc == true)
     {
         Models_SeedSoc(&soc);

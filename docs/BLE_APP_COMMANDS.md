@@ -167,8 +167,9 @@ Once notifications on `0xFFF4` are enabled, the BMS streams frames at `~3` frame
 | `6..7` | `uint16` | `deltaMv` | Cell imbalance `max - min`, `mV`. |
 | `8..11` | `uint32` | `cellSumMv` | AFE stack voltage (register `0x34`), `mV`, without the pack offset. |
 | `12..15` | `uint32` | `statsCycle` | AFE cycle when these were read (`0` = not read yet). |
-| `16` | `uint8` | `flags` | Bit `0` (`0x01`) = stats valid; Bit `1` (`0x02`) = cellMap verified; Bit `2` (`0x04`) = charger balance-lead skew active & corrected (min/max/delta from corrected cells). |
-| `17..19` | 3 B | Unused | Ignore. |
+| `16` | `uint8` | `flags` | Bit `0` (`0x01`) = stats valid; Bit `1` (`0x02`) = cellMap verified; Bit `2` (`0x04`) = charger balance-lead skew active & corrected (min/max/delta from corrected cells); Bit `3` (`0x08`) = **passive balancing is running**; Bit `4` (`0x10`) = the last reading was not usable; Bit `5` (`0x20`) = bytes `18..19` are sent. |
+| `17` | `uint8` | `warnings` | Early warnings, bits `0..5`: COV, CUV, OT, UT, POV, PUV. |
+| `18..19` | `uint16` | `balMask` | **Balancing status, in every set** (firmware 0.6.53 and later, only when flag `0x20` is set): cells bleeding now, `VC1`=`bit 0` .. `VC16`=`bit 15`, `0` = none. The same as `0xA9[10..11]`. |
 
 ### 4.5 `0xA7` (`HEALTH`) — Live Pack Current & Link Health
 
@@ -212,10 +213,31 @@ Once notifications on `0xFFF4` are enabled, the BMS streams frames at `~3` frame
 | Offset | Type | Field | Parsing & Display |
 |---|---|---|---|
 | `0..1` | `uint8[2]` | Header | `0xAA`, `setSeq` |
-| `2..13` | `6 × int16` | `ntcDc[0..5]` | **All 6 thermistor channels** (`0`=TS1, `1`=TS2, `2`=TS3, `3`=CFETOFF, `4`=DFETOFF, `5`=DCHG) in `0.1 °C` (`°C = raw / 10.0`).<br>- `raw <= -450` (`-45.0 °C`): sensor **Open / not fitted**<br>- `raw >= 1400` (`+140.0 °C`): sensor **Shorted** |
+| `2..13` | `6 × int16` | `ntcDc[0..5]` | **All 6 thermistor channels** (`0`=NTC1 .. `5`=NTC6, as numbered on the board connector) in `0.1 °C` (`°C = raw / 10.0`).<br>- `raw <= -450` (`-45.0 °C`): sensor **Open / not fitted**<br>- `raw >= 1400` (`+140.0 °C`): sensor **Shorted** |
 | `14` | `uint8` | `ntcMeasuredMask` | Bit `n` (`0..5`) = channel measured (`0x3F` when all 6 active; `0` = not measured yet). |
 | `15` | `uint8` | `periphFaults` | Bits `3..0` = active, Bits `7..4` = latched since boot:<br>- Bit `0`/`4`: AFE retry<br>- Bit `1`/`5`: I2C driver recovery<br>- Bit `2`/`6`: BLE notify error<br>- Bit `3`/`7`: Usage NVM storage error |
 | `16..19` | `uint32` | `cycle` | AFE cycle of this snapshot. |
+
+#### Thermistor count and order
+
+The dashboard uses **Configuration → Read live → Active NTC count (1–6)**. Set the count to the number of sensors installed in order, select **Stage field**, then **Submit changes** in Standby. Stay connected and hold SW1 for 3 seconds during the 12-second confirmation window. Check the result and read the live count again. The value at byte 88 of the joined 0xAE record is a count despite its legacy name.
+
+| Count | Last sensor included | Direct register | 0xAA data bytes | 0xAA byte 14 after AFE verification |
+|---:|---|---|---|---|
+| 1 | NTC1 on TS1 | 0x70 | 2–3 | 0x01 |
+| 2 | NTC2 on DDSG (12S) or TS2 (14S) | 0x7A or 0x72 | 4–5 | 0x03 |
+| 3 | NTC3 on TS3 | 0x74 | 6–7 | 0x07 |
+| 4 | NTC4 on CFETOFF | 0x6A | 8–9 | 0x0F |
+| 5 | NTC5 on DFETOFF | 0x6C | 10–11 | 0x1F |
+| 6 | NTC6 on DCHG | 0x78 | 12–13 | 0x3F |
+
+Up to firmware 0.6.52 the 12S board sent NTC2 last (NTC1, NTC3, NTC4, NTC5, NTC6, NTC2). From 0.6.53 value `n` is NTC `n+1`. The frame is the same, so the app needs no change.
+
+For a BLE client, write `19 17 00 01 06` to 0xFFF3 for six sensors. Only the final byte changes for counts 1–6. Wait for a successful 0xA6 acknowledgement, submit `1A 01 00 00`, and complete SW1 confirmation. Read back with `18 00 00 00`. Never send 0x3F as a count. The 0xAA notification on 0xFFF4 uses the mask in the last column.
+
+If the mask stays zero, check **Faults and recovery → Board configuration → Settings on the AFE**. Byte 7 of 0xA3 contains the applied and verified bits. With verified setup, a nonzero count and a completed slow temperature sample, the mask should match the table. A sealed AFE or a failed configuration readback prevents verified temperatures. Previously saved zero counts remain readable and can be corrected in Configuration.
+
+The order above also applies to trims and protection bits. Check existing channel-specific offsets after changing the harness. Pre-change fault history uses the previous channel order and is not rewritten on upgrade. [BQ76952 reference, direct temperature commands](https://www.ti.com/lit/ug/sluuby2b/sluuby2b.pdf#page=25).
 
 ### 4.9 `0xAB` (`FAULT_MAP`) — Unified Active/Latched Faults, POV/PUV & Fault Log Sequence *(Slow Page)*
 
@@ -258,7 +280,7 @@ Once notifications on `0xFFF4` are enabled, the BMS streams frames at `~3` frame
 |---|---|---|---|
 | `0..1` | `uint8[2]` | Header | `0xB1`, `setSeq` |
 | `2..5` | `float32` | `cycleCount` | IEEE-754 32-bit float total battery cycles (display integer/rounded cycle count). |
-| `6..9` | `float32` | `capacitySum` | IEEE-754 32-bit float SOC/capacity progress toward next cycle (`0..50` -> `0.000..1.000` partial cycles). |
+| `6..9` | `float32` | `capacitySum` | Progress towards the next cycle. **Voltage mode** (`buildMode` 1): `0..50`, so `partial = capacitySum / 50`. **Current mode** (`buildMode` 2): the charge that went in and out, in Ah, so `partial = capacitySum / (2 x capacityMah / 1000)` (22 Ah: `0..44`). |
 | `10..13` | 4 B | Unused | Ignore. |
 | `14..17` | `uint32` | `afeCycle` | AFE cycle number. |
 | `18` | `uint8` | `cycleChartState` | Model sub-chart state. |
@@ -406,7 +428,7 @@ Records written by firmware up to `0.6.47` stay on the board: `version 2` with `
 | `8..11` | `uint32` | `newFaults` | Fault bitmask that triggered this log (decode with **Section 4.9 fault table** — **bit 4 = POV, bit 5 = PUV**). |
 | `12..15` | `uint32` | `activeFaults` | Full 32-bit active fault bitmap at capture. |
 | **`16..47`** | **`16 × uint16`** | **`cellMv[0..15]`** | **ALL 16 VC channels in mV (`VC1..VC16`).** Active 14S cells are channels `1..12` & `15..16` (indices `0..11`, `14..15`); unused channels read **`0xFFFF`** — filter those out and display all 14 cell voltages! |
-| **`48..59`** | **`6 × int16`** | **`ntcDc[0..5]`** | **ALL 6 NTC temperatures** (`TS1`, `TS2`, `TS3`, `CFETOFF`, `DFETOFF`, `DCHG`) in `0.1 °C` (`value / 10.0 °C`; `<= -450` open, `>= 1400` short). Valid when `(byte[77] & 0x08) != 0`. |
+| **`48..59`** | **`6 × int16`** | **`ntcDc[0..5]`** | **ALL 6 NTC temperatures** (`NTC1`..`NTC6`) in `0.1 °C` (`value / 10.0 °C`; `<= -450` open, `>= 1400` short). Valid when `(byte[77] & 0x08) != 0`. |
 | `60..61` | `int16` | `currentCa` | Pack current in `10 mA` units (`value / 100.0` A, `+` charging). `0x8000` (`-32768`) = not measured. |
 | `62..63` | `uint16` | `stack10mV` | Pack voltage (AFE stack) in `10 mV` (`value / 100.0` V). |
 | `64..65` | `uint16` | `batteryStatus` | BQ76952 Battery Status (`0x12`) at capture. |
@@ -500,7 +522,7 @@ Records written by firmware up to `0.6.47` stay on the board: `version 2` with `
 | `68..79` | `21` | `ntcNominalR[6]` | `6×uint16` | R25 thermistor ohm (index `0..5`) | `1000..50000` (default `10000`) |
 | `80..81` | `24` | `cellIrMilliOhm` | `uint16` | Cell IR, mΩ | `0..65535` |
 | `82..87` | `22` | `ntcOffsetC[6]` | `6×int8` | Trim per NTC, °C (index `0..5`) | `-20..20` |
-| `88` | `23` | `ntcEnabledMask` | `uint8` | Active thermistor count (`1`=TS1, `2`=TS1..TS2, ..., `6`=all 6) | `0..6` (default `6`, expands to `0x3F` in `0xAA`) |
+| `88` | `23` | `ntcEnabledMask` | `uint8` | Active thermistor count (`1`=NTC1, `2`=NTC1 and NTC2, `6`=all six) | `1..6` (default `6`, expands to `0x3F` in `0xAA`) |
 | `89` | `1` | `cellCount` | `uint8` | Series cells | `1..16` (default `14`) |
 | `90..100` | `0` | `chemistry` | `char[11]` | `"SSB"` or `"LiPo"` (4.2 V cells), `"LiHV"` (4.35 V, default) or `"Custom"`; not case-sensitive, anything else counts as LiHV. Selects the SOC curve **and** the voltage-mode state detection (a custom curve full at 4.25 V or less uses the LiPo one) | Up to 10 ASCII chars |
 | `101..121` | `13` | `deviceName` | `char[21]` | BLE name (must start with `"Vouwl"`) | `5..20` ASCII chars |
@@ -619,7 +641,7 @@ Drains every cell above the storage voltage (field `9`, `storageMv`, default 380
 | `3` | No cell is more than 10 mV above the target |
 | `4` | Bleeding not allowed now: an enabled thermistor outside 10..60 °C or not fitted, AFE at 70 °C or not set up, charging cut by a protection, or a cell at the OV limit |
 
-- **While it runs:** `0xA9[4]` = `12`, `0xA9[10..11]` = bleeding cells (AFE mask: bits 0..9 = cells 1..10, bits 14 and 15 = cells 11 and 12), `0xA9[12..13]` = `storageMv`. Up to 6 cells bleed at once, never two neighbours; cells 10 and 11 count as neighbours across the shorted VC11..VC14. A hot AFE pauses it.
+- **While it runs:** `0xA9[4]` = `12`, `0xA9[10..11]` = bleeding cells (AFE mask: 12S: bits 0..9 = cells 1..10, bits 14 and 15 = cells 11 and 12; 14S: bits 0..11 = cells 1..12, bits 14 and 15 = cells 13 and 14), `0xA9[12..13]` = `storageMv`. Up to half the cells bleed at once, never two neighbours, also not across the unused inputs. A hot AFE pauses it.
 - **It ends** (to Standby) when every cell is at the target, on the stop command, after SW1 is held 10 s, or on a fault; and at once when a charger or load is detected. Disconnecting does not end it. An MCU restart does.
 
 ---

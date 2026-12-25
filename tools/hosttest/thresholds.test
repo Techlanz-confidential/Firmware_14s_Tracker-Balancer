@@ -28,15 +28,16 @@ int osal_snv_write(unsigned id, osalSnvLen_t length, void *data)
     memcpy(records[slot], data, tearAt);
     return SUCCESS; /* Even a falsely successful partial write must be caught. */
 }
+#define PACK(perCell10mV) ((perCell10mV) * BMS_BOARD_CELLS) /* a pack limit from one cell, 10 mV */
 int main(void)
 {
     BmsThresholds a, b, loaded;
     uint16_t crc;
     unsigned cut;
     assert(BmsThresholds_Load(&a) == BMS_THRESHOLDS_FROM_DEFAULTS && writes == 0);
-    assert(a.packOvTrip10mV == 5280u && a.packOvClear10mV == 5220u);
-    assert(a.packUvTrip10mV == 3360u && a.packUvClear10mV == 3600u);
-    assert(a.cellMap == BMS_THRESHOLDS_CELL_MAP_12S);
+    assert(a.packOvTrip10mV == PACK(440u) && a.packOvClear10mV == PACK(435u));
+    assert(a.packUvTrip10mV == PACK(280u) && a.packUvClear10mV == PACK(300u));
+    assert(a.cellMap == BMS_THRESHOLDS_CELL_MAP);
     assert(a.packOvDelayMs == 6700u && a.packUvDelayMs == 6700u);
     assert(BmsThresholds_Valid(&a));
     /* Overcurrent limits (used with buildMode 2). */
@@ -48,10 +49,17 @@ int main(void)
     b = a; b.ocd1DelayMs = 2u; assert(!BmsThresholds_Valid(&b));
     b = a; b.ocd2Trip10mA = 10999u; assert(!BmsThresholds_Valid(&b)); /* fast level under the slow one */
     b = a; b.ocd1DelayMs = 6u; assert(!BmsThresholds_Valid(&b));
-    /* This board has 12 wired inputs. Neither enabling a short nor omitting VC16 is valid. */
+#if BMS_BOARD_CELL_MAP_FIXED
+    /* The 12S board has 12 wired inputs. Neither enabling a short nor omitting VC16 is valid. */
     b = a; b.cellMap = 0xCFFFu; assert(!BmsThresholds_Valid(&b));
     b = a; b.cellMap = 0x83FFu; assert(!BmsThresholds_Valid(&b));
     b = a; b.cellMap = 0x43FFu; assert(!BmsThresholds_Valid(&b));
+#else
+    /* The 14S board can be used with fewer cells; the AFE needs VC1, VC2, VC16 and three cells. */
+    b = a; b.cellMap = 0x83FFu; assert(BmsThresholds_Valid(&b));
+    b = a; b.cellMap = 0x4FFFu; assert(!BmsThresholds_Valid(&b));
+    b = a; b.cellMap = 0x8001u; assert(!BmsThresholds_Valid(&b));
+#endif
     /* Pack OV/UV range and ordering validation checks. */
     b = a; b.packOvTrip10mV = 7201u; assert(!BmsThresholds_Valid(&b));
     b = a; b.packOvClear10mV = a.packOvTrip10mV; assert(!BmsThresholds_Valid(&b));
@@ -74,8 +82,8 @@ int main(void)
     assert(BmsThresholds_Save(&a) && writes == 1);
     b = a;
     b.fullChargeMv--;
-    b.packOvTrip10mV = 5320u;
-    b.packUvTrip10mV = 3300u;
+    b.packOvTrip10mV = (PACK(440u) + 40u);
+    b.packUvTrip10mV = (PACK(280u) - 60u);
     for (cut = 0; cut < 54; cut++) {
         memset(records[3], 0xA5, 54);
         tearAt = cut;
@@ -86,7 +94,7 @@ int main(void)
     tearAt = 54;
     assert(BmsThresholds_Save(&b));
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.fullChargeMv == b.fullChargeMv);
-    assert(loaded.packOvTrip10mV == 5320u && loaded.packUvTrip10mV == 3300u);
+    assert(loaded.packOvTrip10mV == (PACK(440u) + 40u) && loaded.packUvTrip10mV == (PACK(280u) - 60u));
     records[3][4] ^= 1;
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.fullChargeMv == a.fullChargeMv);
     readFault = 3;
@@ -106,7 +114,7 @@ int main(void)
     crc = BmsCrc16(&a, 24);
     memcpy(records[0] + 28, &crc, sizeof(crc));
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM);
-    assert(loaded.packOvTrip10mV == 5280u && loaded.packUvTrip10mV == 3360u);
+    assert(loaded.packOvTrip10mV == PACK(440u) && loaded.packUvTrip10mV == PACK(280u));
     assert(loaded.occTrip10mA == 3500u);
     assert(BmsThresholds_Save(&b) && present[2] && storedLen[2] == 54u);
 
@@ -124,10 +132,10 @@ int main(void)
         memcpy(records[2] + 28, &crc, 2);
     }
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM);
-    assert(loaded.covTripMv == a.covTripMv && loaded.packOvTrip10mV == 5280u && loaded.packUvTrip10mV == 3360u);
+    assert(loaded.covTripMv == a.covTripMv && loaded.packOvTrip10mV == PACK(440u) && loaded.packUvTrip10mV == PACK(280u));
     assert(loaded.ocd2Trip10mA == 16500u);
     assert(BmsThresholds_Save(&b) && present[3] && storedLen[3] == 54u);
-    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.packOvTrip10mV == 5320u);
+    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.packOvTrip10mV == (PACK(440u) + 40u));
 
     /* V3 records (42 bytes: Pack OV/UV, no overcurrent), as boards in the field have them now. */
     memset(present, 0, sizeof(present));
@@ -146,21 +154,40 @@ int main(void)
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM);
     assert(memcmp(&loaded, &b, sizeof(b)) == 0); /* every old setting kept, overcurrent at defaults */
     records[3][10] ^= 1; /* the newer one damaged: the older one serves, and saving still works */
-    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.packOvTrip10mV == 5320u);
+    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.packOvTrip10mV == (PACK(440u) + 40u));
     loaded.occTrip10mA = 2000u;
     assert(BmsThresholds_Save(&loaded) && storedLen[3] == 54u && storedLen[2] == 42u);
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.occTrip10mA == 2000u);
+    /* The old current builds wrote the same 42 bytes with the overcurrent limits in the place of Pack OV/UV. */
+    memset(present, 0, sizeof(present));
+    b = a; b.covTripMv = 4390u; b.occTrip10mA = 4000u; b.ocd1DelayMs = 100u;
+    for (unsigned s = 2; s < 4; s++) {
+        uint16_t v3ver = 3u, v3seq = (uint16_t)(40u + s);
+        present[s] = 1;
+        storedLen[s] = 42;
+        memcpy(records[s] + 0, &v3ver, 2);
+        memcpy(records[s] + 2, &v3seq, 2);
+        memcpy(records[s] + 4, &b, 24);
+        memcpy(records[s] + 28, &b.occTrip10mA, 12);
+        crc = BmsCrc16(records[s], 40u);
+        memcpy(records[s] + 40, &crc, 2);
+    }
+    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && memcmp(&loaded, &b, sizeof(b)) == 0);
+    assert(BmsThresholds_Save(&a) && BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM);
+#if BMS_BOARD_CELL_MAP_FIXED
     /* A CRC-valid 14S A/B record must not put the previous harness back into service. */
     memset(present, 0, sizeof(present));
     present[3] = 1;
     storedLen[3] = 54;
+    records[3][0] = 4u; /* slot version */
     b = a; b.cellMap = 0xCFFFu; b.packOvTrip10mV = 6160u; b.packOvClear10mV = 6090u;
     memcpy(records[3]+4u, &b, sizeof(b));
     crc = BmsCrc16(records[3], 52u);
     memcpy(records[3]+52u, &crc, 2u);
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_DEFAULTS);
-    assert(loaded.cellMap == 0xC3FFu && loaded.packOvTrip10mV == 5280u);
+    assert(loaded.cellMap == 0xC3FFu && loaded.packOvTrip10mV == PACK(440u));
     assert(BmsThresholds_Save(&a));
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.cellMap == 0xC3FFu);
+#endif
     return 0;
 }

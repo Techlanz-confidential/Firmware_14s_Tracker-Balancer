@@ -1,5 +1,7 @@
 """Build and run native firmware tests outside the CCS source tree."""
+import base64
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -260,6 +262,22 @@ with tempfile.TemporaryDirectory() as tmp:
                         str(root / "1_Init/bms_scheduler.c"), "-o", str(scheduler)], check=True)
         subprocess.run([scheduler], check=True)
         print("Bare-metal RTC scheduler, rollover, and ClockP tests passed")
+
+    @jobs.append
+    def _():
+        keystore = Path(tmp) / "keystore.exe"
+        subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DKEY_STORE_HOST_TEST", "-DOADSIG_HOST_TEST",
+                        "-I", str(here), "-I", str(root), "-I", str(root / "3_BLE/Security"),
+                        "-x", "c", str(here / "keystore.test"), str(root / "3_BLE/Security/key_storage.c"),
+                        str(root / "3_BLE/Security/key_rotation.c"), "-o", str(keystore)], check=True)
+        subprocess.run([keystore], check=True)
+        # The keys compiled in are the ones the updater checks against.
+        for header, pem in (("public_key_bytes.h", "public_p256.pem"), ("root_public_key.h", "root_public_key.pem")):
+            text = (root / "3_BLE/Security" / header).read_text(encoding="utf-8")
+            compiled = bytes(int(b, 16) for b in re.findall(r"0x([0-9a-f]{2}),", text[text.index("[64] ="):]))
+            der = base64.b64decode("".join((root / "tools" / pem).read_text().splitlines()[1:-1]))
+            assert len(der) == 91 and compiled == der[27:], f"{header} and tools/{pem} hold different keys"
+        print("Signing keys in the firmware match tools/*.pem")
 
     with ThreadPoolExecutor(4) as pool:
         for done in [pool.submit(job) for job in jobs]:

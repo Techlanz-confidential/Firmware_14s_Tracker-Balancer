@@ -55,6 +55,9 @@ Target Device: cc23xx
 #include "ti/ble/stack_util/health_toolkit/assert.h" /* HAL_ASSERT_CAUSE_HARDWARE_ERROR */
 #include "1_Init/app_main.h"
 #include "bms_telemetry.h"
+#if defined(OAD_CFG) && defined(OAD_DUAL_IMAGE)
+#include "3_BLE/Security/key_rotation_service.h"
+#endif
 
 //*****************************************************************************
 //! Prototypes
@@ -72,7 +75,9 @@ static BLEAppUtil_EventHandler_t connectionConnHandler =
 {
     .handlerType    = BLEAPPUTIL_GAP_CONN_TYPE,
     .pEventHandler  = Connection_ConnEventHandler,
-    .eventMask      = BLEAPPUTIL_LINK_PARAM_UPDATE_REQ_EVENT
+    .eventMask      = BLEAPPUTIL_LINK_ESTABLISHED_EVENT |
+                      BLEAPPUTIL_LINK_TERMINATED_EVENT |
+                      BLEAPPUTIL_LINK_PARAM_UPDATE_REQ_EVENT
 };
 
 /* The controller's HCI Hardware Error event (TI host_test does the same). */
@@ -104,6 +109,19 @@ static BLEAppUtil_EventHandler_t connectionGattHandler =
 static void Connection_ConnEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData)
 {
     gapUpdateLinkParamReqEvent_t *pReq;
+
+#if defined(OAD_CFG) && defined(OAD_DUAL_IMAGE)
+    if (event == BLEAPPUTIL_LINK_ESTABLISHED_EVENT)
+    {
+        KeyRotation_setActiveConnHandle(((gapEstLinkReqEvent_t *)pMsgData)->connectionHandle);
+        return;
+    }
+    if (event == BLEAPPUTIL_LINK_TERMINATED_EVENT)
+    {
+        KeyRotation_setActiveConnHandle(LINKDB_CONNHANDLE_INVALID);
+        return;
+    }
+#endif
 
     /* Check that this callback was triggered by a central connection-parameter update request. */
     if (event == BLEAPPUTIL_LINK_PARAM_UPDATE_REQ_EVENT)

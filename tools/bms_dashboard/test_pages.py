@@ -133,7 +133,7 @@ class SocTestPage(ttk.Frame):
         if "chart_label" in state:
             self.state_var.set(state["chart_label"])
         if "matlab_cycle_count" in state:
-            self.cycles_var.set(f"{state['matlab_cycle_count']:g} (partial {state.get('partial_cycles', 0.0):.3f})")
+            self.cycles_var.set(f"{state['matlab_cycle_count']:g} · next cycle {state.get('partial_text', '—')}")
 
     def _update_controls(self) -> None:
         self.test_button.configure(state="normal" if self.connected and self.enabled_in_fw else "disabled")

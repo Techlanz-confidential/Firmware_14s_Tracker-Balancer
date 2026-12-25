@@ -35,6 +35,7 @@
 #include <ti/drivers/dpl/HwiP.h>
 #include <ti/drivers/dpl/SwiP.h>
 #include "ti_drivers_config.h"
+#include "1_Init/bms_board.h"
 #include "6_SOC_Indicator/bms_features.h"
 
 /*============================================================================*/
@@ -64,8 +65,8 @@
 #define BMS_CORE_OC_DELAY_TICKS   (50u)   /* a second reading over the limit confirms it      */
 #define BMS_CORE_OCC_HOLD_TICKS   (3000u) /* the cut itself stops the current: retry after 30 s */
 #define BMS_CORE_PACK_MIN_MV      (5000u) /* under 5 V: no reading, not a pack voltage */
-#define BMS_CORE_LEVEL_MAX_CELLS   (6u) /* Standby levelling: up to 6 non-adj cells (12S max; die/NTC protected) */
-#define BMS_CORE_STORAGE_MAX_CELLS (6u) /* Storage: up to 6 non-adjacent cells (guarded by 70 C die & NTC OT)    */
+#define BMS_CORE_LEVEL_MAX_CELLS   BMS_BOARD_BALANCE_MAX /* Standby levelling: never two neighbours (die/NTC protected) */
+#define BMS_CORE_STORAGE_MAX_CELLS BMS_BOARD_BALANCE_MAX /* Storage: the same (guarded by 70 C die & NTC OT)           */
 #define BMS_CORE_BAL_HOLD_MV      (10)  /* a bleeding cell keeps its slot unless beaten by 10 mV  */
 #define BMS_CORE_DIE_HOT_DC       (700) /* AFE die >= 70.0 C: pause all balancing               */
 #define BMS_CORE_DIE_COOL_DC      (600) /* ... until it is back <= 60.0 C                         */
@@ -2053,7 +2054,7 @@ static int32_t BmsCore_ChargeMa(const BmsAfe_Reading *pstSample)
  * changed. The AFE's own protections (COV/CUV) still see the raw cells.
  *
  * @param[in,out] ps16Mv  The 16 channel voltages, mV.
- * @param[in]     u16Map  Populated channels; adjacency follows this order (VC13/14 skipped on 14S).
+ * @param[in]     u16Map  Populated channels; adjacency follows this order (VC11..14 skipped on 12S, VC13/14 on 14S).
  *
  * @return The channels replaced (0 = none).
  */
@@ -2146,7 +2147,7 @@ static uint16_t BmsCore_CorrectSkew(int16_t *ps16Mv, uint16_t u16Map)
  * @brief Apply calibrated logical per-cell trims (mV) at cell-burst completion.
  *
  * Maps logical cells 0..11 across populated cellMap bits (skipping unpopulated VC11..14
- * on 12S 0xC3FF) before skew correction and models run.
+ * BMS_BOARD_CELL_MAP) before skew correction and models run.
  */
 static void BmsCore_ApplyCellOffsets(BmsAfe_Reading *pstSample)
 {

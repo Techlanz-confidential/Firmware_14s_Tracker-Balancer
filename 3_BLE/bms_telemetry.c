@@ -607,10 +607,11 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
                 flags |= 0x01u;
             }
 
-            if ((r->configFlags & BMS_AFE_CFG_VERIFIED) != 0u) /* Vcell Mode 0xC3FF on the AFE: 12 cells only */
+            if ((r->configFlags & BMS_AFE_CFG_VERIFIED) != 0u) /* Vcell Mode on the AFE: the fitted cells only */
             {
                 flags |= 0x02u;
             }
+            flags |= 0x20u; /* [18..19] are sent */
             if (BmsCore_BalanceMask() != 0u)
             {
                 flags |= 0x08u; /* passive balancing active */
@@ -629,6 +630,7 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
             BmsTlm_Put32(&out[12], r->cellStatsCycle); /* [12..15] cycle of these, 0 = none  */
             out[16] = flags;
             out[17] = BmsCore_WarningMask();           /* [17] early-warning bits 0..5        */
+            BmsTlm_Put16(&out[18], BmsCore_BalanceMask()); /* [18..19] cells bleeding, as 0xA9 [10..11] */
             break;
         }
 
@@ -2246,7 +2248,7 @@ static bool BmsTlm_BuildNextStreamFrame(uint32_t u32NowMs)
 
             BmsCore_GetChargeStatus(&stCharge);
             bmsTlm_dataValue[10] = stCharge.cutReasons; /* BMS_CORE_CUT_*: why DIO23 is Low */
-            bmsTlm_dataValue[11] = stCharge.openMask;   /* bit n = NTC n (TS1, TS3, CFETOFF, DFETOFF, DCHG, DDSG) */
+            bmsTlm_dataValue[11] = stCharge.openMask;   /* bit n = NTC n+1 */
             bmsTlm_dataValue[12] = stCharge.shortMask;
             bmsTlm_dataValue[13] = stCharge.overMask;
             bmsTlm_dataValue[14] = stCharge.underMask;

@@ -563,6 +563,7 @@ class Dashboard:
             self.read_log_all()
 
     def _on_config_loaded(self, record: dict, status: p.ConfigStatus) -> None:
+        self.live.set_pack(record.get("capacityMah"), record.get("buildMode"))
         if self.calibration_page is not None:
             self.calibration_page.on_config_loaded(record, status.shunt_cal_enabled)
 
