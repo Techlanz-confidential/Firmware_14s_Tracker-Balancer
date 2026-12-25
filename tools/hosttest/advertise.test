@@ -87,8 +87,8 @@ static BmsAfe_Reading reading(void)
     memset(&r, 0, sizeof(r));
     r.cellMap = 0x0007;
     r.channelMv[0] = 3301; r.channelMv[1] = 3299; r.channelMv[2] = 3410; r.channelMv[5] = 4999;
-    r.afeCellSumMv = 10010;
-    r.stackMv = 12340; /* advertising must send afeCellSumMv, not stackMv */
+    r.packMv = 10010;
+    r.stackMv = 12340; /* advertising must send packMv, not stackMv */
     r.state = BMS_AFE_ST_RUN;
     r.model.ready = 1; r.model.socPercent = 57; r.model.batteryState = 3;
     r.ntcMeasured = true;
@@ -105,7 +105,7 @@ int main(void)
 
     /* No reading: everything marked unknown, capacity still present (22000 mAh = 2200 = 0x0898). */
     BmsAdv_Encode(p, NULL, 0x21, 22000u);
-    assert(p[0] == 5 && p[1] == 0x4F && p[2] == 0xFF && p[5] == 0x00 && p[6] == 0x80);
+    assert(p[0] == 5 && p[1] == 0x4F && p[2] == 0xFF && p[5] == 0x00 && p[6] == 0x00);
     assert(p[7] == 0x80 && p[8] == 0x80 && p[9] == 0 && p[12] == 0 && p[13] == 0 && p[15] == 0x21);
     assert(p[16] == BMS_BUILD_VARIANT && BMS_BUILD_VARIANT == 1u); /* voltage build */
     assert(p[17] == BMS_PRODUCT_ID && p[17] >= BMS_PRODUCT_IBIS && p[17] <= BMS_PRODUCT_MERLIN);
@@ -114,8 +114,8 @@ int main(void)
     BmsAdv_Encode(p, &r, 0, 30000u);
     assert(p[0] == 5 && p[1] == (3 | 0x80) && p[2] == 57 && p[3] == (1001 & 255) && p[4] == (1001 >> 8));
     assert(p[18] == 0xB8 && p[19] == 0x0B); /* 30000 mAh -> 3000 = 0x0BB8 */
-    assert((int8_t)p[7] == -40 && (int8_t)p[8] == 26);           /* all six NTCs, TS2 included, rounded */
-    r.ntcDc[1] = BMS_AFE_NTC_OPEN_DC; r.ntcDc[3] = BMS_AFE_NTC_SHORT_DC; /* open TS2, shorted CFETOFF */
+    assert((int8_t)p[7] == -40 && (int8_t)p[8] == 26);           /* all six NTCs, TS3 included, rounded */
+    r.ntcDc[1] = BMS_AFE_NTC_OPEN_DC; r.ntcDc[3] = BMS_AFE_NTC_SHORT_DC; /* open TS3, shorted DFETOFF */
     BmsAdv_Encode(p, &r, 0, 30000u);
     assert((int8_t)p[7] == -6 && (int8_t)p[8] == 26);            /* open and shorted pins are not temperatures */
     r.ntcDc[3] = 800; BmsAdv_Encode(p, &r, 0, 30000u);
@@ -128,9 +128,19 @@ int main(void)
     assert((p[9] | (p[10] << 8)) == 3299 && (p[11] | (p[12] << 8)) == 3410); /* used cells only */
     assert(p[16] == 1u && p[17] == BMS_PRODUCT_ID && p[18] == 0xB8 && p[19] == 0x0B);
 
-    /* Pack current [5..6], signed 10 mA: only once CC3 has been read with a known scale. */
+    /* Pack current [5..6], signed 10 mA: always 0 in voltage mode; CC3 scaled in current mode. */
     r.currentUnit = 2u; r.cc3Current = -1234;                     /* 1 mA userA: -1.234 A */
     BmsAdv_Encode(p, &r, 0, 30000u);
+    assert(p[5] == 0x00 && p[6] == 0x00);                         /* voltage build: hardcoded 0 */
+    r.currentsCycle = 1u;
+    BmsAdv_Encode(p, &r, 0, 30000u);
+    assert(p[5] == 0x00 && p[6] == 0x00);
+    r.currentUnit = 0u;
+    BmsAdv_Encode(p, &r, 0, 30000u);
+    assert(p[5] == 0x00 && p[6] == 0x00);
+    r.currentUnit = 2u; r.currentsCycle = 0u; r.currentMode = true; /* buildMode 2 */
+    BmsAdv_Encode(p, &r, 0, 30000u);
+    assert(p[16] == 2u);
     assert(p[5] == 0x00 && p[6] == 0x80);                         /* DASTATUS5 not read yet */
     r.currentsCycle = 1u;
     BmsAdv_Encode(p, &r, 0, 30000u);
@@ -138,6 +148,7 @@ int main(void)
     r.currentUnit = 0u;
     BmsAdv_Encode(p, &r, 0, 30000u);
     assert(p[5] == 0x00 && p[6] == 0x80);                         /* scale unknown (sealed) */
+    r.currentMode = false;
     r.currentsCycle = 0u; r.cc3Current = 0;
 
     r.activeAfeFaults = (1u << 14) | (1u << 15);                 /* sealed and POR: states */

@@ -9,19 +9,20 @@ from . import protocol as p
 
 # Labels follow BmsConfig_Field order. Values use the same units as the wire record.
 LABELS = (
-    "Chemistry", "Cells in series", "Capacity (mAh)", "Maximum charge current (mA)",
-    "Maximum discharge current (mA)", "Balance start (mV)", "Balance stop (mV)",
+    "Chemistry (LiHV, SSB, LiPo or Custom)", "Cells in series", "Capacity (mAh): LiHV 22000, SSB 30000", "Rated charge current (mA, information)",
+    "Rated discharge current (mA, information)", "Balance start (mV)", "Balance stop (mV)",
     "Balance margin (mV)", "Minimum cell voltage for balancing (mV)", "Storage voltage (mV/cell)",
     "Automatic storage delay (min)", "Landing threshold 1 (0.1 V)", "Landing threshold 2 (0.1 V)",
     "BLE name", "Battery ID", "Password", "Cell {} offset (mV)", "Pack offset (mV)",
     "Shunt (0.1 micro-ohm)", "Calibration meter current (mA)", "Calibration AFE current (mA)",
-    "NTC {} nominal resistance (ohm)", "NTC {} offset (°C)", "NTC enable mask", "Cell resistance (milliohm)",
+    "NTC {} nominal resistance (ohm)", "NTC {} offset (°C)", "Active NTC count (1–6)", "Cell resistance (milliohm)",
     "Active balancing start (mV)", "Active balancing stop (mV)", "Passive balancing stop (mV)",
     "Protection recovery time (ms)", "Charge overtemperature delay (ms)",
     "Cell OV warning (mV)", "Cell UV warning (mV)",
     "Overtemperature warning (0.1 degC)", "Undertemperature warning (0.1 degC)",
     "Pack OV warning (10 mV)", "Pack UV warning (10 mV)",
     "Warning detection delay (ms)", "Warning recovery delay (ms)",
+    None, "Build mode (1 = voltage, 2 = current)",
 )
 
 
@@ -180,6 +181,10 @@ class ConfigPanel(ttk.Frame):
         previous = self.table.selection()
         self.table.delete(*self.table.get_children())
         for field, name, kind, count in p.CFG_FIELDS:
+            if field >= len(LABELS) or LABELS[field] is None:  # The firmware can include fields outside this editor.
+                continue
+            if field >= 38 and self.status.version < 6:
+                continue
             if field >= 25 and self.status.version < 2:
                 continue
             if field >= 28 and self.status.version < 3:
@@ -190,6 +195,8 @@ class ConfigPanel(ttk.Frame):
             if kind == "s" or count == 1:
                 values = [values]
             for index, value in enumerate(values):
+                if field == 16 and index >= p.CELLS:  # the record always has 14 offsets
+                    break
                 if field == 15:
                     value = "Set (hidden)" if self.status.has_password else "Unset"
                 self.table.insert("", "end", iid=f"{field}.{index}", text=LABELS[field].format(index+1),

@@ -49,8 +49,9 @@ extern "C"
 #define BMS_CFG_REQUIRE_SW1_CONFIRM (1) /* 0: chart confirms in Standby itself; 1: needs a 3 s SW1 hold */
 #endif
 
-#define BMS_CFG_VERSION        (5u)
-#define BMS_CFG_CELLS          (14u)
+#define BMS_CFG_VERSION        (6u)
+#define BMS_CFG_CELLS          (14u) /* Wire array size kept at 14 for 172 B BmsConfig compatibility. */
+#define BMS_CFG_DEFAULT_CELLS  BMS_BOARD_CELLS /* the cells of this board (bms_board.h) */
 #define BMS_CFG_NTCS           (6u)
 #define BMS_CFG_CHEMISTRY_LEN  (11u) /* buffers include the terminator */
 #define BMS_CFG_NAME_LEN       (21u)
@@ -61,6 +62,13 @@ extern "C"
 #define BMS_CFG_CONFIRM_HOLD_S (3u)
 #define BMS_CFG_EDIT_IDLE_MS   (60000u)
 #define BMS_CFG_WRITE_MAX      (16u) /* data bytes in one field write */
+
+/* Field 23 stores the number of fitted sensors in connector order. Only telemetry
+ * and the protection engine use a bit mask. A legacy count of zero stays off. */
+static inline uint8_t BmsConfig_NtcMask(uint8_t count)
+{
+    return (uint8_t)((1u << ((count > BMS_CFG_NTCS) ? BMS_CFG_NTCS : count)) - 1u);
+}
 
 /** The record, little endian, natural alignment, no padding (asserted). */
 typedef struct
@@ -93,7 +101,7 @@ typedef struct
     uint16_t cellIrMilliOhm;
     /* One signed temperature trim in whole degrees Celsius per NTC input. */
     int8_t ntcOffsetC[BMS_CFG_NTCS];
-    uint8_t ntcEnabledMask; /**< Bit n: NTC n fitted.               */
+    uint8_t ntcEnabledMask; /**< Field 23 stores a count, despite the legacy name. */
     /* Configured number of series cells. */
     uint8_t cellCount;
     /* Fixed-width, NUL-terminated pack chemistry label. */
@@ -116,7 +124,8 @@ typedef struct
     uint16_t puvWarn10mV;    /* v4: Pack undervoltage warning threshold (10 mV).      */
     uint16_t warnDetectMs;   /* v5: BMS warning detection debounce time (ms).         */
     uint16_t warnRecoveryMs; /* v5: BMS warning recovery debounce time (ms).          */
-    uint8_t reserved[2];     /**< Zero.                                           */
+    uint8_t flightLogEnabled;/* v6 (field 38, offset 170): 0 = off (default), 1 = on. */
+    uint8_t buildMode;       /* v6 (field 39, offset 171): 1 = voltage, 2 = current.  */
 } BmsConfig;
 
 /** Field ids for BLE writes (command 0x19) and the GUI. */
@@ -160,6 +169,8 @@ typedef enum
     BMS_CFG_F_PUV_WARN,
     BMS_CFG_F_WARN_DETECT,
     BMS_CFG_F_WARN_RECOVERY,
+    BMS_CFG_F_FLIGHT_LOG_ENABLED, /* 38 (0x26): 0 = off, 1 = on            */
+    BMS_CFG_F_BUILD_MODE,         /* 39 (0x27): 1 = voltage, 2 = current   */
     BMS_CFG_FIELD_COUNT
 } BmsConfig_Field;
 
@@ -187,6 +198,7 @@ typedef enum
     BMS_CFG_ERR_LENGTH = 1,
     BMS_CFG_ERR_ID = 2,
     BMS_CFG_ERR_RANGE = 3,
+    BMS_CFG_ERR_NVM = 4,      /**< Custom curve persistence failed.              */
     BMS_CFG_ERR_DISABLED = 6, /**< Field cannot be written in this build.        */
     BMS_CFG_ERR_STATE = 7     /**< Not now (waiting for confirmation, or idle).  */
 } BmsConfig_Answer;
@@ -218,6 +230,16 @@ const BmsConfig *BmsConfig_View(bool staged);
 
 /** @brief Field write into the staged copy (starts editing). */
 BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *data, uint8_t len, uint32_t nowMs);
+
+/**
+ * @brief Stage the AFE Pack Gain (0 = factory trim); saved by the same submit and confirmation.
+ *
+ * Stored beside the record, not in it: the 172 bytes of 0x18 do not change.
+ */
+BmsConfig_Answer BmsConfig_StagePackGain(uint16_t gain, uint32_t nowMs);
+
+/** @brief Pack Gain in use, or the staged one while editing/awaiting. */
+uint16_t BmsConfig_PackGain(bool staged);
 
 /** @brief Submit (validate, then wait for Configuration confirmation) the staged copy. */
 BmsConfig_Answer BmsConfig_Submit(const BmsThresholds *t, uint32_t nowMs);

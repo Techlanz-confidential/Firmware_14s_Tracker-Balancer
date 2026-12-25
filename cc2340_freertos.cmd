@@ -24,6 +24,11 @@
 /* of the regions                                                            */
 #include "ti_utils_build_linker.cmd.genmap"
 
+/* .stack is placed HIGH. A map of the 12S device would put the initial MSP inside the SRAM in use. */
+#if (ti_utils_build_GenMap_RAM0_BASE != 0x20000000) || (ti_utils_build_GenMap_RAM0_SIZE != 0x10000)
+#error "CC2340R53 requires 64 KiB of SRAM. Select LP_EM_CC2340R53 in SysConfig."
+#endif
+
 --stack_size=1024
 --heap_size=0
 --entry_point resetISR

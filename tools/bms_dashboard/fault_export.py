@@ -1,6 +1,6 @@
 """Fault log export to an Excel workbook (.xlsx, openpyxl).
 
-One row per record, newest first: when it rose, the faults, and the pack as it was
+One row per fault, newest first: when it rose and cleared, the faults, and the pack as it was
 then: every cell voltage, every thermistor, current, stack, AFE status. Records copied
 from firmware up to 0.6.31 carry only min/max cell and thermistor; their cell columns
 stay empty and the "Record" column says so.
@@ -28,11 +28,11 @@ def default_path(device: str = "") -> Path:
     return Path.home() / "Documents" / "BMS fault logs" / f"fault_log_{safe}_{stamp}.xlsx"
 
 
-def _when(record: p.LogRecord) -> Optional[datetime]:
-    if not record.epoch:
+def _when(epoch: int) -> Optional[datetime]:
+    if not epoch:
         return None
     # Excel has no time zones: local wall-clock time of this PC.
-    return datetime.fromtimestamp(record.epoch, timezone.utc).astimezone().replace(tzinfo=None)
+    return datetime.fromtimestamp(epoch, timezone.utc).astimezone().replace(tzinfo=None)
 
 
 def _ntc_text(dc: int):
@@ -57,9 +57,10 @@ def export_fault_log(records: Iterable[p.LogRecord], path: Path,
     book = Workbook()
     sheet = book.active
     sheet.title = "Fault log"
-    headers = (["#", "When (local)", "Time", "Record", "New faults", "Active then", "Merged"]
+    headers = (["#", "When (local)", "Time", "Record", "New faults", "Active then", "Merged",
+                "Cleared (local)", "Lasted s", "Max cell at clear V", "Min cell at clear V"]
                + [f"Cell {i + 1} V" for i in range(max_cells)]
-               + ["Min cell V", "Max cell V", "Spread mV", "Stack V", "Current A"]
+               + ["Min cell V", "Max cell V", "Spread mV", "Pack V", "Current A"]
                + [f"{name} °C" for name in p.NTC_NAMES]
                + ["Min NTC °C", "Max NTC °C", "AFE die °C", "Battery status", "Alarm status",
                   "Safety A", "Safety B", "Safety C", "AFE state", "AFE error", "Board faults", "REG2",
@@ -72,14 +73,16 @@ def export_fault_log(records: Iterable[p.LogRecord], path: Path,
         cell.alignment = Alignment(wrap_text=True, vertical="center")
 
     for record in rows:
-        when = _when(record)
+        when = _when(record.epoch)
+        kind = "cleared (older firmware)" if record.clear_only else "full snapshot"
         measured = record.measured
         cells = record.cells if record.full else []
         values = [record.seq, when,
                   "board clock" if when else "clock was not set",
-                  "full snapshot" if record.full else "older firmware: min/max only",
+                  kind if record.full else "older firmware: min/max only",
                   p.describe_mask(record.new_faults), p.describe_mask(record.active_faults),
-                  record.merged]
+                  record.merged, _when(record.clear_epoch), record.lasted_s,
+                  record.clear_max_mv / 1000 or None, record.clear_min_mv / 1000 or None]
         values += [mv / 1000 for mv in cells] + [None] * (max_cells - len(cells))
         values += [record.min_cell_mv / 1000 if measured else None,
                    record.max_cell_mv / 1000 if measured else None,
@@ -102,14 +105,15 @@ def export_fault_log(records: Iterable[p.LogRecord], path: Path,
                    "ok" if record.crc_ok else "DAMAGED"]
         sheet.append(values)
         row = sheet.max_row
-        sheet.cell(row=row, column=2).number_format = "yyyy-mm-dd hh:mm:ss"
+        for column in (2, 8):
+            sheet.cell(row=row, column=column).number_format = "yyyy-mm-dd hh:mm:ss"
         if not when:
             sheet.cell(row=row, column=3).fill = PatternFill("solid", fgColor=STALE_FILL)
         sheet.cell(row=row, column=5).fill = PatternFill("solid", fgColor=FAULT_FILL)
-        for column in range(8, 8 + max_cells + 4):
+        for column in (10, 11, *range(12, 12 + max_cells + 4)):
             sheet.cell(row=row, column=column).number_format = "0.000"
 
-    widths = {1: 7, 2: 20, 3: 15, 4: 24, 5: 40, 6: 40, 7: 8}
+    widths = {1: 7, 2: 20, 3: 15, 4: 24, 5: 40, 6: 40, 7: 8, 8: 20}
     for column in range(1, len(headers) + 1):
         sheet.column_dimensions[get_column_letter(column)].width = widths.get(column, 11)
     sheet.row_dimensions[1].height = 32
@@ -129,7 +133,8 @@ def export_fault_log(records: Iterable[p.LogRecord], path: Path,
                   ("Waiting to be written", p.describe_mask(summary.pending) if summary.pending else "nothing")]
     lines += [("Records in this file", len(rows)),
               ("Note", "Times are this PC's local time. A record is written only once the board clock is set; "
-                       "it carries the time the fault rose.")]
+                       "it carries the time the fault rose. No cleared time: the fault was still active, or the "
+                       "power was lost first.")]
     for key, value in lines:
         about.append([key, value])
         about.cell(row=about.max_row, column=1).font = Font(bold=True)

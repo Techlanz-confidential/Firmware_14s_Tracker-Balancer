@@ -45,4 +45,10 @@
 #define BMS_SW1_TEST_CMD_ENABLED (1)
 #endif
 
+/* PACK pin gain calibration (command 0x22, AFE Pack Gain 0x91A0). 0: compiled out, the AFE keeps
+ * its factory trim and 0x22 is an unknown command. Set the same value in tools/bms_dashboard/features.py. */
+#ifndef BMS_PACK_GAIN_CAL_ENABLED
+#define BMS_PACK_GAIN_CAL_ENABLED (0)
+#endif
+
 #endif /* BMS_FEATURES_H */

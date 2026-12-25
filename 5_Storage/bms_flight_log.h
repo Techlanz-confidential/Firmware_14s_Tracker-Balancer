@@ -20,7 +20,7 @@ extern "C"
 #endif
 
 #ifndef BMS_FLIGHT_LOG_DUMMY
-#define BMS_FLIGHT_LOG_DUMMY (1) /**< 1: seed 10 dummy records once when NVM is empty. */
+#define BMS_FLIGHT_LOG_DUMMY (0) /**< Disabled: 0 (was 1 to seed 10 dummy records once when NVM is empty). */
 #endif
 
 #define BMS_FLIGHT_LOG_DEPTH   (10u)   /**< Ring buffer capacity (records).              */

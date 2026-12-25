@@ -28,6 +28,9 @@
 #include DeviceFamily_constructPath(inc/hw_systim.h)
 /* clang-format on */
 #include "ti_drivers_config.h"
+#include "1_Init/bms_board.h"
+#include "1_Init/bms_version.h"
+#include "5_Storage/bms_current_cal.h"
 #include "6_SOC_Indicator/bms_features.h"
 
 /* Bus-busy probe and the standby constraint: target only (the gcc host tests
@@ -56,13 +59,14 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_CMD_SAFETY_ALERT_A (0x02u) /* 6 bytes: alert/status A, B, C */
 #define AFE_CMD_BATTERY_STATUS (0x12u) /* 2 bytes: security, CFGUPDATE, POR, SLEEP */
 #define AFE_CMD_CELL1          (0x14u) /* 32 bytes: VC1..VC16 */
-#define AFE_CMD_STACK          (0x34u) /* 2 bytes: stack voltage, user units */
+#define AFE_CMD_STACK          (0x34u) /* 4 bytes: stack, then PACK pin (0x36), user units */
 #define AFE_CMD_SUBCMD         (0x3Eu) /* 0x3E/0x3F: subcommand address, echo */
 #define AFE_CMD_DATA           (0x40u) /* 0x40..0x5F: 32-byte transfer buffer */
 #define AFE_CMD_CHECKSUM       (0x60u) /* 0x60 checksum (read alone, after the data) */
 #define AFE_CMD_LENGTH         (0x61u) /* 0x61 length (read alone, before the data) */
 #define AFE_CMD_ALARM_STATUS   (0x62u) /* 2 bytes, latched; write 1s to clear */
-#define AFE_CMD_INT_TEMP       (0x68u) /* 18 bytes: Int, CFETOFF, DFETOFF, ALERT, TS1..3, HDQ, DCHG */
+#define AFE_CMD_INT_TEMP       (0x68u) /* First direct temperature register (0.1 K) */
+#define AFE_TEMP_BYTES         (20u)   /* 0x68 through DDSG at 0x7A..0x7B */
 
 #define AFE_SUB_DEVICE_NUMBER (0x0001u) /* 2 data bytes */
 #define AFE_SUB_CONFIG_ENTER  (0x0090u) /* SET_CFGUPDATE: protections paused */
@@ -71,11 +75,17 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_SUB_SLEEP_DISABLE (0x009Au) /* AFE stays in NORMAL mode */
 #define AFE_SUB_REG12_CONTROL (0x0098u) /* 1 data byte, REG12 Config layout; RAM only */
 #define AFE_SUB_DASTATUS5     (0x0075u) /* 32 bytes; 4..5 max cell, 6..7 min cell, 8..9 sum (TRM Table 4-5) */
+#define AFE_SUB_READ_CAL1     (0xF081u) /* 6..7: raw PACK pin counts (TRM 12.4; not when sealed) */
+#define AFE_READ_CAL1_LEN     (8u)      /* bytes used: sample counter, CC2 counts, PACK counts */
 #define AFE_DASTATUS5_LEN     (10u)     /* bytes used: VREG18, VSS, max, min, sum */
 
 #define AFE_BATT_CFGUPDATE     (1u << 0)  /* in CONFIG_UPDATE mode */
 #define AFE_BATT_SLEEP_ALLOWED (1u << 2)  /* SLEEP_EN: the AFE may sleep */
 #define AFE_BATT_SLEEP         (1u << 15) /* the AFE is in SLEEP now */
+#define AFE_BATT_RSVD          (1u << 14) /* TRM 12.2.16: always 0. 1 means a corrupted read */
+#define AFE_BATT_SS            (1u << 11) /* an enabled safety fault is triggered */
+#define AFE_ALARM_SSBC         (1u << 15) /* Alarm Status: a bit in Safety Status B or C */
+#define AFE_ALARM_SSA          (1u << 14) /* Alarm Status: a bit in Safety Status A */
 #define AFE_BATT_POR           (1u << 3)  /* reset since the bit was cleared (settings lost) */
 #define AFE_BATT_SEC_MASK      (3u << 8)  /* SEC1:0 security state */
 #define AFE_BATT_SEC_SEALED    (3u << 8)  /* sealed: no data memory access */
@@ -97,7 +107,7 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_DM_SHUT_STACK     (0x9241u) /* 2 bytes, 0 = off */
 #define AFE_DM_AUTO_SHUT_MIN  (0x9254u) /* 1 byte,  0 = off */
 #define AFE_DM_PROT_A         (0x9261u) /* Enabled Protections A, 1 byte */
-#define AFE_DM_PROT_B         (0x9262u) /* Enabled Protections B, 1 byte (0: none) */
+#define AFE_DM_PROT_B         (0x9262u) /* Enabled Protections B, 1 byte */
 #define AFE_DM_PROT_C         (0x9263u) /* Enabled Protections C, 1 byte (0: none) */
 #define AFE_DM_CUV_THRESHOLD  (0x9275u) /* 1 byte, 50.6 mV units */
 #define AFE_DM_CUV_DELAY      (0x9276u) /* 2 bytes, 3.3 ms units */
@@ -105,10 +115,25 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_DM_COV_DELAY      (0x9279u) /* 2 bytes, 3.3 ms units */
 #define AFE_DM_CUV_HYST           (0x927Bu) /* 1 byte, 50.6 mV units */
 #define AFE_DM_COV_HYST           (0x927Cu) /* 1 byte, 50.6 mV units */
+#define AFE_DM_OCC_THRESHOLD      (0x9280u) /* Protections:OCC:Threshold, U1 (2 mV/LSB, 2..62)       */
+#define AFE_DM_OCC_DELAY          (0x9281u) /* Protections:OCC:Delay, U1 (3.3 ms/LSB + 6.6 ms)        */
+#define AFE_DM_OCD1_THRESHOLD     (0x9282u) /* Protections:OCD1:Threshold, U1 (2 mV/LSB, 2..100)      */
+#define AFE_DM_OCD1_DELAY         (0x9283u) /* Protections:OCD1:Delay, as OCC                         */
+#define AFE_DM_OCD2_THRESHOLD     (0x9284u) /* Protections:OCD2:Threshold, as OCD1                    */
+#define AFE_DM_OCD2_DELAY         (0x9285u) /* Protections:OCD2:Delay, as OCC                         */
+#define AFE_DM_OCC_RECOVERY       (0x9288u) /* Protections:OCC:Recovery Threshold, I2: current <= it  */
+#define AFE_DM_OCD_RECOVERY       (0x928Du) /* Protections:OCD:Recovery Threshold, I2: current >= it  */
 #define AFE_DM_OTC_THRESHOLD      (0x929Au) /* Protections:OTC:Threshold, I1 (1 degC/LSB) */
 #define AFE_DM_OTC_DELAY          (0x929Bu) /* Protections:OTC:Delay, U1 (1 s/LSB, 0..255) */
 #define AFE_DM_OTC_RECOVERY       (0x929Cu) /* Protections:OTC:Recovery, I1 (1 degC/LSB)  */
+#define AFE_DM_OTINT_THRESHOLD    (0x92A3u) /* Protections:OTINT:Threshold, I1 (1 degC/LSB) */
+#define AFE_DM_OTINT_DELAY        (0x92A4u) /* Protections:OTINT:Delay, U1 (1 s/LSB)        */
+#define AFE_DM_OTINT_RECOVERY     (0x92A5u) /* Protections:OTINT:Recovery, I1 (1 degC/LSB)  */
 #define AFE_DM_PROT_RECOVERY_TIME (0x92AFu) /* Protections:Recovery:Time, U1 (1 s/LSB)    */
+/* CC3 averages this many 3 ms conversions (TRM 4.3, 13.3.2.20; default 80). It is read once a second:
+ * 255 makes that 0.77 s of the second instead of 0.24 s, so a changing current is counted properly. */
+#define AFE_DM_CC3_SAMPLES        (0x9307u)
+#define AFE_CC3_SAMPLES           (255u)
 #define AFE_DM_DA_CONFIG          (0x9303u) /* 1 byte; bit 2 USER_VOLTS_CV: 1 = 10 mV units */
 #define AFE_DM_VCELL_MODE     (0x9304u) /* 2 bytes */
 #define AFE_DA_USER_VOLTS_CV  (1u << 2) /* DA Configuration bit 2 */
@@ -118,36 +143,62 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
  * 0.12 mOhm shunt is linear far past 100 A (12 mV). The limit is the 16-bit
  * current in userA (CC3, read from DASTATUS5): +-32.767 A at the default 1 mA,
  * +-327.67 A at 10 mA (Table 4-3, DA Configuration USER_AMPS = 2, 13.3.2.18).
- * CC Gain = 7.4768 / Rsense(mOhm) (13.2.2.1, its default is the 1 mOhm value),
+ * CC Gain = 7.4768 / Rsense(mOhm) (13.2.2.1, its default is the 1 mOhm value; this board
+ * uses the trimmed 7.5684 below),
  * Capacity Gain = CC Gain x 298261.6178 (13.2.2.2); both IEEE-754 F4.
  */
 #define AFE_DM_CC_GAIN       (0x91A8u) /* Calibration:Current:CC Gain, F4       */
 #define AFE_DM_CAP_GAIN      (0x91ACu) /* Calibration:Current:Capacity Gain, F4 */
+#define AFE_DM_PACK_GAIN     (0x91A0u) /* Calibration:Voltage:Pack Gain, U2; 0 = factory trim */
 #define AFE_DA_USER_AMPS_MASK (0x03u)
 #define AFE_DA_USER_AMPS_10MA (0x02u)  /* centiamp userA */
 #define AFE_CC_GAIN_X10       (7.5684F * 10000.0F)
 #define AFE_CAP_GAIN_FACTOR   (298261.6178F)
 #define AFE_DM_POWER_CONFIG       (0x9234u) /* TRM 13.3.2.1: Power Config (0x2982 default; bit 4 CB_LOOP_SLOW_0) */
 #define AFE_DM_POWER_CFG_VALUE    (0x2992u) /* Half-speed ADC scan during cell balancing (SLUAA81A p.13)          */
+#define AFE_DM_OPEN_WIRE_TIME     (0x9314u) /* TRM 13.3.8.1: Cell Open-Wire Check Time, U1 (1 s/LSB)      */
+/* An open cell input falls by one 3 ms, 55 uA pulse per check: 1 s (factory 5 s) drains it five times
+ * faster, for 0.165 uA on average per cell (TRM 5.3.24). */
+#define AFE_OPEN_WIRE_CHECK_S     (1u)
 #define AFE_DM_BALANCE_CONFIG     (0x9335u) /* TRM 10.1 / 13.3: Balancing Configuration                            */
 #define AFE_DM_BAL_MIN_CELL_TEMP  (0x9336u) /* TRM 13.3: Min Cell Temp (-128 C so disabled TS1/3 don't block 1-6) */
 #define AFE_DM_BAL_MAX_CELL_TEMP  (0x9337u) /* TRM 13.3: Max Cell Temp (+127 C; host validates all 1-6 NTCs)       */
 #define AFE_DM_BAL_MAX_INT_TEMP   (0x9338u) /* TRM 13.3: Max Internal Temp (70 C die thermal safeguard)            */
 #define AFE_DM_BALANCE_INTERVAL   (0x9339u) /* TRM 10.1: Cell Balance Interval watchdog (20 s)                     */
-#define AFE_DM_BAL_MAX_CELLS      (0x933Au) /* TRM 13.3: Max simultaneous non-adjacent cells (14S max 7; die-temp guarded) */
+#define AFE_DM_BAL_MAX_CELLS      (0x933Au) /* TRM 13.3: Max simultaneous non-adjacent cells (half the cells; die-temp guarded) */
 /* When passive balancing is disabled, set CB_NO_CMD (0x10) with CB_SLEEP/CB_RLX/CB_CHG all 0. */
 /* Enabled: 0x00 = host commands only, never in AFE SLEEP (CB_SLEEP 0: the host balances awake,
  * so an AFE in SLEEP stops at the end of its Cell Balance Interval). Disabled: 0x10 CB_NO_CMD. */
 #define AFE_DM_BAL_CFG_VALUE      (BMS_PASSIVE_BALANCER_ENABLED ? 0x00u : 0x10u)
 #define AFE_SUB_CB_ACTIVE_CELLS   (0x0083u) /* TRM 10.1: Host-controlled passive balance mask     */
 #define AFE_BAL_SETTLE_CYCLES     (3u)      /* Cycles required after valid preconditions          */
-#define AFE_BAL_REFRESH_TICKS     (500u)    /* 5 s refresh inside 20 s Cell Balance Interval      */
+/* TRM 10.1: a CB_ACTIVE_CELLS write may take about 1 s to take effect. So while cells bleed, a new
+ * or unchanged mask is written only every 5 s (well inside the 20 s Cell Balance Interval): without
+ * this a few mV of noise swaps cells every 100 ms and may never let them bleed. A stop is immediate. */
+#define AFE_BAL_REFRESH_TICKS     (500u)
+#define AFE_BAL_BUSY_TICKS        (110u)    /* that second: no other subcommand, the AFE may answer busy */
+#define AFE_BAL_CONFIRM_TICKS     (250u)    /* read back what the AFE really balances, once a write */
+#define AFE_FAULT_COV             (1u << 0) /* activeAfeFaults bit 0                              */
+#define AFE_FAULT_OCC             (1u << 2) /* bit 2: charge overcurrent                          */
+#define AFE_FAULT_OCD             (1u << 3) /* bit 3: discharge overcurrent                       */
+#define AFE_FAULT_POR             (1u << 15) /* bit 15: the AFE reset, settings lost              */
+#define AFE_SAFETY_REJECTS        (2u)      /* doubtful safety reads ignored in a row; each is read again in 100 ms */
+#define AFE_SSA_COV               (0x08u)   /* Safety Status A bit 3                              */
 #define AFE_BAL_TS1_MIN_DC        (100)     /* 10.0 degC minimum NTC temperature for balancing    */
 #define AFE_BAL_TS1_MAX_DC        (600)     /* 60.0 degC maximum NTC temperature for balancing    */
 #define AFE_BAL_CHART_STANDBY     (0u)
 
 #define AFE_PROT_A_COV_CUV (0x0Cu) /* COV | CUV: alarms only, no FETs here */
-#define AFE_PROT_B_OTC     (0x10u) /* OTC (charge overtemperature on TS1 0x07 only) */
+#define AFE_PROT_A_CURRENT (0x7Cu) /* the same with OCC, OCD1 and OCD2 (buildMode 2). Never SCD (0x80) */
+/* The factory recovery limits need a load after OCC and a charger after OCD (200 mA the other way).
+ * Here both end when the current is gone. Negative = discharging; the TRM gives mA. */
+#define AFE_OCC_RECOVERY   (500u)
+#define AFE_OCD_RECOVERY   ((uint16_t)-3000)
+#define AFE_PROT_B_BITS    (0x50u) /* OTC (charge overtemperature on TS1 0x07 only) | OTINT (AFE die) */
+/* AFE die overtemperature, fixed: the TRM defaults, written so that they are read back too. */
+#define AFE_OTINT_TRIP_C   (85u)
+#define AFE_OTINT_DELAY_S  (2u)
+#define AFE_OTINT_CLEAR_C  (80u)
 
 /* Timing, in 10 ms ticks. */
 #define AFE_TICKS_IO_TIMEOUT   (5u)  /* one transaction: 50 ms */
@@ -167,6 +218,7 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_CFG_POLLS         (20u)  /* CFGUPDATE polls (~200 ms) before giving up */
 #define AFE_FAILS_TO_RECOVER  (3u)   /* timeouts/bus errors in a row */
 #define AFE_CFG_ATTEMPTS      (3u)   /* then measure unverified, never loop in CONFIG_UPDATE */
+#define AFE_TICKS_CFG_RETRY   (3000u) /* ... and try one more pass every 30 s                 */
 #define AFE_TICKS_REG2_EXPIRY (500u) /* a REG2 request not started in 5 s is dropped */
 #define AFE_TICKS_REG2_SETTLE (20u)  /* 200 ms after a REG2 switch for J12 display rail/I2C settle */
 #define AFE_TICKS_REG2_GRACE  (60u)  /* 600 ms grace absorbing J12 boot glitches on shared SDA/SCL */
@@ -268,6 +320,13 @@ enum
     AFE_OTC_DELAY,    /* charge overtemperature delay (s)       */
     AFE_OTC_RECOV,    /* charge overtemperature recovery (C)    */
     AFE_PROT_RECOV,   /* global protections recovery time (s)   */
+    AFE_PROT_A_BITS,  /* enabled protections A                  */
+    AFE_OCC_TRIP,     /* charge overcurrent threshold           */
+    AFE_OCC_DELAY,
+    AFE_OCD1_TRIP,    /* discharge overcurrent threshold        */
+    AFE_OCD1_DELAY,
+    AFE_OCD2_TRIP,    /* fast discharge overcurrent threshold   */
+    AFE_OCD2_DELAY,
     AFE_SETTING_COUNT /* count, for the value array             */
 };
 
@@ -279,10 +338,14 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_CC_GAIN, 4u, AFE_FIXED, 0u},
     {AFE_DM_CAP_GAIN, 4u, AFE_FIXED, 0u},
     {AFE_DM_DA_CONFIG, 1u, AFE_FIXED, 0u},
+    {AFE_DM_CC3_SAMPLES, 1u, AFE_FIXED, AFE_CC3_SAMPLES},
+#if BMS_PACK_GAIN_CAL_ENABLED
+    {AFE_DM_PACK_GAIN, 2u, AFE_FIXED, 0u},                        /* PACK pin gain (Afe_WriteValue) */
+#endif
     {AFE_DM_POWER_CONFIG, 2u, AFE_FIXED, AFE_DM_POWER_CFG_VALUE}, /* CB_LOOP_SLOW=1 (half-speed scan) */
     {AFE_DM_VCELL_MODE, 2u, AFE_CELL_MAP, 0u},                    /* used cells                   */
-    {AFE_DM_PROT_A, 1u, AFE_FIXED, AFE_PROT_A_COV_CUV},           /* COV and CUV only             */
-    {AFE_DM_PROT_B, 1u, AFE_FIXED, AFE_PROT_B_OTC},               /* OTC on TS1 (0x07): alarm only, DIO23 uses all six NTCs (bms_core.c) */
+    {AFE_DM_PROT_A, 1u, AFE_PROT_A_BITS, 0u},                     /* COV, CUV; overcurrent with buildMode 2 */
+    {AFE_DM_PROT_B, 1u, AFE_FIXED, AFE_PROT_B_BITS},              /* OTC on TS1 (0x07) and die OT: alarms only, bms_core.c drives DIO23 */
     {AFE_DM_PROT_C, 1u, AFE_FIXED, 0u},                           /* none                         */
     {AFE_DM_CUV_THRESHOLD, 1u, AFE_CUV_TRIP, 0u},                 /* user                         */
     {AFE_DM_CUV_DELAY, 2u, AFE_CUV_DELAY, 0u},                    /* user                         */
@@ -290,26 +353,39 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_COV_THRESHOLD, 1u, AFE_COV_TRIP, 0u},                 /* user                         */
     {AFE_DM_COV_DELAY, 2u, AFE_COV_DELAY, 0u},                    /* user                         */
     {AFE_DM_COV_HYST, 1u, AFE_COV_HYST, 0u},                      /* user                         */
+    {AFE_DM_OCC_THRESHOLD, 1u, AFE_OCC_TRIP, 0u},                 /* user                         */
+    {AFE_DM_OCC_DELAY, 1u, AFE_OCC_DELAY, 0u},                    /* user                         */
+    {AFE_DM_OCC_RECOVERY, 2u, AFE_FIXED, AFE_OCC_RECOVERY},
+    {AFE_DM_OCD1_THRESHOLD, 1u, AFE_OCD1_TRIP, 0u},               /* user                         */
+    {AFE_DM_OCD1_DELAY, 1u, AFE_OCD1_DELAY, 0u},                  /* user                         */
+    {AFE_DM_OCD2_THRESHOLD, 1u, AFE_OCD2_TRIP, 0u},               /* user                         */
+    {AFE_DM_OCD2_DELAY, 1u, AFE_OCD2_DELAY, 0u},                  /* user                         */
+    {AFE_DM_OCD_RECOVERY, 2u, AFE_FIXED, AFE_OCD_RECOVERY},
     {AFE_DM_OTC_THRESHOLD, 1u, AFE_OTC_TRIP, 0u},                 /* user OT trip (1 degC/LSB)    */
     {AFE_DM_OTC_DELAY, 1u, AFE_OTC_DELAY, 0u},                    /* user OT delay (1 s/LSB)      */
     {AFE_DM_OTC_RECOVERY, 1u, AFE_OTC_RECOV, 0u},                 /* user OT recovery (1 degC)    */
+    {AFE_DM_OTINT_THRESHOLD, 1u, AFE_FIXED, AFE_OTINT_TRIP_C},    /* AFE die overtemperature      */
+    {AFE_DM_OTINT_DELAY, 1u, AFE_FIXED, AFE_OTINT_DELAY_S},
+    {AFE_DM_OTINT_RECOVERY, 1u, AFE_FIXED, AFE_OTINT_CLEAR_C},
     {AFE_DM_PROT_RECOVERY_TIME, 1u, AFE_PROT_RECOV, 0u},          /* global HW recovery time (s)  */
     {AFE_DM_SHUT_CELL_MV, 2u, AFE_FIXED, 0u},                     /* no cell-voltage shutdown     */
     {AFE_DM_SHUT_STACK, 2u, AFE_FIXED, 0u},                       /* no stack-voltage shutdown    */
     {AFE_DM_AUTO_SHUT_MIN, 1u, AFE_FIXED, 0u},                    /* no automatic shutdown        */
+    {AFE_DM_OPEN_WIRE_TIME, 1u, AFE_FIXED, AFE_OPEN_WIRE_CHECK_S}, /* an open cell wire shows sooner  */
     {AFE_DM_BALANCE_CONFIG, 1u, AFE_FIXED, AFE_DM_BAL_CFG_VALUE}, /* 0x00 host only, awake; 0x10 CB_NO_CMD */
     {AFE_DM_BAL_MIN_CELL_TEMP, 1u, AFE_FIXED, 0x80u},             /* -128 C so disabled TS1/3 don't block 1-6 */
     {AFE_DM_BAL_MAX_CELL_TEMP, 1u, AFE_FIXED, 0x7Fu},             /* +127 C; host validates all enabled NTCs  */
     {AFE_DM_BAL_MAX_INT_TEMP, 1u, AFE_FIXED, 70u},                /* 70 C internal die safety cutoff          */
     {AFE_DM_BALANCE_INTERVAL, 1u, AFE_FIXED, 20u},                /* stop bleeding after 20 s without refresh */
-    {AFE_DM_BAL_MAX_CELLS, 1u, AFE_FIXED, 7u},                    /* max 7 non-adjacent simultaneous cells    */
+    {AFE_DM_BAL_MAX_CELLS, 1u, AFE_FIXED, BMS_BOARD_BALANCE_MAX}, /* never two neighbours at once             */
     {0x92FCu, 1u, AFE_FIXED, 0x82u},                              /* ALERT open drain, active low */
     {0x92FDu, 1u, AFE_FIXED, 0x07u},                              /* TS1 */
-    {0x92FEu, 1u, AFE_FIXED, 0x0Bu},                              /* TS2 thermistor, as TS3 (measured, no AFE protection) */
+    {0x92FEu, 1u, AFE_FIXED, BMS_BOARD_PIN_TS2},                  /* TS2: a thermistor on 14S, unused on 12S  */
     {0x92FFu, 1u, AFE_FIXED, 0x0Bu},                              /* TS3 */
     {0x92FAu, 1u, AFE_FIXED, 0x0Bu},                              /* CFETOFF */
     {0x92FBu, 1u, AFE_FIXED, 0x0Bu},                              /* DFETOFF */
     {0x9301u, 1u, AFE_FIXED, 0x0Bu},                              /* DCHG */
+    {0x9302u, 1u, AFE_FIXED, BMS_BOARD_PIN_DDSG},                 /* DDSG: a thermistor on 12S, unused on 14S */
 };
 
 #define AFE_WRITE_COUNT (sizeof(afe_writes) / sizeof(afe_writes[0])) /* entries in afe_writes */
@@ -384,6 +460,7 @@ static uint32_t afe_backoffUntil;  /* BACKOFF ends at this tick                 
 static BmsAfe_State afe_backoffTo; /* state to retry after BACKOFF                     */
 static uint8_t afe_failsInRow;     /* timeouts/bus errors in a row (3 -> RECOVER)      */
 static uint8_t afe_slowCount;      /* cycles since the last slow cycle                 */
+static volatile bool afe_currentMode; /* configuration buildMode 2: report CC3 */
 static bool afe_slowCycle;         /* this cycle also reads safety, temps, PF, alarm clear */
 
 /* Low power: requested by the BLE task, taken at a cycle boundary. */
@@ -391,6 +468,7 @@ static volatile bool afe_lowPowerReq;
 static bool afe_lowPower;
 static uint8_t afe_cfgAttempts; /* failed CONFIG/VERIFY passes (3 -> exit only) */
 static bool afe_exitOnly;       /* settings would not verify: only leave CONFIG_UPDATE */
+static uint32_t afe_cfgRetryAt; /* tick of the next pass after giving up                 */
 
 /* Settings to write, built from the thresholds. */
 static uint16_t afe_values[AFE_SETTING_COUNT - 1]; /* one per user setting (AFE_FIXED needs none) */
@@ -399,6 +477,15 @@ static uint16_t afe_recoveryMs = 10000u;           /* BQ76952 0x92AF Protections
 static uint16_t afe_otDelayMs = 10000u;            /* BQ76952 0x929B Protections:OTC:Delay        */
 static uint16_t afe_shuntX10 = (uint16_t)(BMS_AFE_SHUNT_UOHM * 10u); /* requested shunt, 0.1 uOhm */
 static uint16_t afe_writesShuntX10 = (uint16_t)(BMS_AFE_SHUNT_UOHM * 10u); /* shunt of afe_values */
+
+#if BMS_PACK_GAIN_CAL_ENABLED
+/* PACK pin calibration: the gain to write, and the raw counts measured on request. */
+static uint16_t afe_packGain;                /* requested Pack Gain, 0 = factory trim     */
+static uint16_t afe_writesPackGain;          /* Pack Gain of the table being written      */
+static volatile uint16_t afe_packGainUsed;   /* read back in VERIFY: the gain in use      */
+static volatile uint8_t afe_packSamples;     /* count readings still to take              */
+static volatile uint32_t afe_packCountSum;   /* sum of BMS_AFE_PACK_CAL_SAMPLES readings  */
+#endif
 
 /* Staged by the BLE task; taken by the engine with interrupts off. */
 static BmsThresholds afe_staged;
@@ -411,6 +498,13 @@ static volatile uint8_t afe_reg2Request;
 /* Fault bits that rose or cleared, ORed by the engine, taken by the BLE task. */
 static volatile uint32_t afe_faultEdges;
 static volatile uint32_t afe_faultClearEdges;
+static uint16_t afe_statusSeen;       /* reset, config and security bits of the last status read, unconfirmed */
+static uint32_t afe_newEdges;         /* faults that rose or cleared in the cycle being read: handed out   */
+static uint32_t afe_newClears;        /* only with the finished cycle, so the log gets the readings of it  */
+static uint8_t  afe_safetyRejects;    /* doubtful safety reads in a row */
+static uint8_t  afe_pfSeen[4];        /* PF Status A..D of the slow cycle before */
+static bool     afe_hwdSeen;          /* host watchdog flag in the slow cycle before */
+static volatile bool     afe_reopened; /* the I2C driver was reopened; no status read since */
 static volatile bool afe_reg2Stamped; /* afe_reg2Since is valid for this request      */
 static uint32_t afe_reg2Since;        /* tick the request was first seen (5 s expiry) */
 static uint32_t afe_reg2GraceUntil;   /* settle grace deadline after a REG2 switch    */
@@ -633,6 +727,13 @@ static uint32_t Afe_WriteValue(const Afe_Write *write)
         return Afe_FloatBits(ccGain * AFE_CAP_GAIN_FACTOR);
     }
 
+#if BMS_PACK_GAIN_CAL_ENABLED
+    if (write->addr == AFE_DM_PACK_GAIN) /* TRM 13.2.1.17 */
+    {
+        return afe_writesPackGain;
+    }
+#endif
+
     if (write->addr == AFE_DM_DA_CONFIG) /* keep the other bits (stack units); 10 mA userA: +-327 A */
     {
         return (uint32_t)((afe_daConfig & (uint8_t)~AFE_DA_USER_AMPS_MASK) | AFE_DA_USER_AMPS_10MA);
@@ -642,9 +743,28 @@ static uint32_t Afe_WriteValue(const Afe_Write *write)
 }
 
 /**
+ * @brief Overcurrent threshold code: 2 mV steps across the shunt, 18 A at 110 uOhm.
+ *
+ * Rounded up, so the AFE never trips below the limit; bms_core checks the exact limit on CC3.
+ */
+static uint16_t Afe_OverCurrentCode(uint16_t trip10mA, uint16_t shuntX10, uint32_t max)
+{
+    return Afe_Clamp((((uint32_t)trip10mA * shuntX10) + 1999999u) / 2000000u, 2u, max);
+}
+
+/** @brief Overcurrent delay code, TRM 13.6.4.2: 3.3 ms units with a 6.6 ms offset (1 = 10 ms). */
+static uint16_t Afe_OverCurrentDelay(uint16_t delayMs)
+{
+    uint32_t steps = (((uint32_t)delayMs * 10u) + 16u) / 33u;
+
+    return Afe_Clamp((steps <= 3u) ? 1u : (steps - 2u), 1u, 127u);
+}
+
+/**
  * @brief Encode engineering thresholds and timing into BQ76952 DM register values.
  */
 static void Afe_EncodeThresholds(const BmsThresholds *t, uint16_t otDelayMs, uint16_t recoveryMs,
+                                 uint16_t shuntX10, bool currentMode,
                                  uint16_t valuesOut[AFE_SETTING_COUNT - 1u])
 {
     /* Round HW COV up / CUV down so 50.6 mV steps never false-trip early; bms_core enforces exact 1 mV trip/recovery. */
@@ -678,6 +798,13 @@ static void Afe_EncodeThresholds(const BmsThresholds *t, uint16_t otDelayMs, uin
     valuesOut[AFE_OTC_DELAY - 1u] = Afe_Clamp(((uint32_t)otDelayMs + 500u) / 1000u, 0u, 255u);
     valuesOut[AFE_OTC_RECOV - 1u] = (uint8_t)(int8_t)otRecC;
     valuesOut[AFE_PROT_RECOV - 1u] = Afe_Clamp(((uint32_t)recoveryMs + 500u) / 1000u, 0u, 255u);
+    valuesOut[AFE_PROT_A_BITS - 1u] = (currentMode == true) ? AFE_PROT_A_CURRENT : AFE_PROT_A_COV_CUV;
+    valuesOut[AFE_OCC_TRIP - 1u]    = Afe_OverCurrentCode(t->occTrip10mA, shuntX10, 62u);
+    valuesOut[AFE_OCC_DELAY - 1u]   = Afe_OverCurrentDelay(t->occDelayMs);
+    valuesOut[AFE_OCD1_TRIP - 1u]   = Afe_OverCurrentCode(t->ocd1Trip10mA, shuntX10, 100u);
+    valuesOut[AFE_OCD1_DELAY - 1u]  = Afe_OverCurrentDelay(t->ocd1DelayMs);
+    valuesOut[AFE_OCD2_TRIP - 1u]   = Afe_OverCurrentCode(t->ocd2Trip10mA, shuntX10, 100u);
+    valuesOut[AFE_OCD2_DELAY - 1u]  = Afe_OverCurrentDelay(t->ocd2DelayMs);
 }
 
 /**
@@ -689,14 +816,19 @@ static void Afe_BuildWrites(const BmsThresholds *t)
 {
     uint16_t otDelayMs;
     uint16_t recoveryMs;
+    bool currentMode;
     uintptr_t key = HwiP_disable();
 
     otDelayMs          = afe_otDelayMs;
     recoveryMs         = afe_recoveryMs;
+    currentMode        = afe_currentMode;
     afe_writesShuntX10 = afe_shuntX10; /* CC/Capacity Gain comes from this shunt snapshot */
+#if BMS_PACK_GAIN_CAL_ENABLED
+    afe_writesPackGain = afe_packGain;
+#endif
     HwiP_restore(key);
 
-    Afe_EncodeThresholds(t, otDelayMs, recoveryMs, afe_values);
+    Afe_EncodeThresholds(t, otDelayMs, recoveryMs, afe_writesShuntX10, currentMode, afe_values);
     afe_work.cellMap = t->cellMap;        /* reported with each reading                    */
     afe_work.ntcMeasured = false;         /* NTC values count only after this config is verified */
     afe_writesCrc = BmsThresholds_Crc(t); /* reported as "applied" after VERIFY            */
@@ -711,6 +843,22 @@ static void Afe_NotifyStagedChange(bool bChanged)
     {
         afe_wakeFn();
     }
+}
+
+void BmsAfe_SetCurrentMode(bool currentMode)
+{
+    bool bChanged = false;
+    uintptr_t key = HwiP_disable();
+
+    if (currentMode != afe_currentMode)
+    {
+        afe_currentMode   = currentMode;
+        afe_stagedPending = true; /* the overcurrent protections go on or off with it */
+        bChanged          = true;
+    }
+
+    HwiP_restore(key);
+    Afe_NotifyStagedChange(bChanged);
 }
 
 /**
@@ -742,6 +890,91 @@ void BmsAfe_SetShunt(uint16_t shuntUohmX10)
     Afe_NotifyStagedChange(bChanged);
 }
 
+#if BMS_PACK_GAIN_CAL_ENABLED
+/**
+ * @brief Store the PACK pin gain (0 = factory trim); a change rebuilds the register table.
+ */
+void BmsAfe_SetPackGain(uint16_t gain)
+{
+    bool bChanged;
+    uintptr_t key = HwiP_disable();
+
+    bChanged = (gain != afe_packGain);
+    if (bChanged == true)
+    {
+        afe_packGain      = gain;
+        afe_stagedPending = true;
+    }
+
+    HwiP_restore(key);
+    Afe_NotifyStagedChange(bChanged);
+}
+
+uint16_t BmsAfe_PackGainUsed(void)
+{
+    return afe_packGainUsed;
+}
+
+/**
+ * @brief Start averaging the raw PACK pin counts, one reading per fast cycle (about 2 s).
+ *
+ * Only on request: normal monitoring never depends on READ_CAL1.
+ */
+bool BmsAfe_StartPackCal(void)
+{
+    if (((afe_work.configFlags & BMS_AFE_CFG_VERIFIED) == 0u) || (afe_lowPower == true))
+    {
+        return false; /* sealed or not set up (READ_CAL1 and the gain are refused), or asleep */
+    }
+
+    afe_packSamples  = 0u; /* the engine leaves the sum alone from here */
+    afe_packCountSum = 0u;
+    afe_packSamples  = BMS_AFE_PACK_CAL_SAMPLES;
+
+    return true;
+}
+
+/**
+ * @brief Gain that makes the averaged counts read @p refMv (TRM 4.10: 65536 x V[cV] / counts).
+ *
+ * @return BMS_AFE_PACK_CAL_BUSY while measuring, _DONE with @p gain and @p counts set, or
+ *         _FAILED (a bus error dropped the request, or the result is not plausible).
+ */
+BmsAfe_PackCal BmsAfe_PackCalResult(uint16_t refMv, uint16_t *gain, uint16_t *counts)
+{
+    uint32_t used = afe_packGainUsed;
+    uint32_t sum;
+    uint64_t value;
+
+    if (afe_packSamples != 0u)
+    {
+        return BMS_AFE_PACK_CAL_BUSY;
+    }
+
+    sum = afe_packCountSum; /* only now: the engine interrupts this task */
+
+    if (sum == 0u)
+    {
+        return BMS_AFE_PACK_CAL_FAILED;
+    }
+
+    *counts = (uint16_t)(sum / BMS_AFE_PACK_CAL_SAMPLES);
+    value = (((uint64_t)refMv * (65536u * BMS_AFE_PACK_CAL_SAMPLES / 2u)) + (((uint64_t)sum * 5u) / 2u)) /
+            ((uint64_t)sum * 5u); /* mV to cV: / 10 */
+
+    /* The AFE answers with the gain it uses now (0 if it does not tell): stay within 10 %. */
+    if ((value == 0u) || (value > 0xFFFFu) ||
+        ((used != 0u) && (((value * 10u) < (used * 9u)) || ((value * 10u) > (used * 11u)))))
+    {
+        return BMS_AFE_PACK_CAL_FAILED;
+    }
+
+    *gain = (uint16_t)value;
+
+    return BMS_AFE_PACK_CAL_DONE;
+}
+
+#endif
 /**
  * @brief Return the effective shunt in whole micro-ohms used for the active gain table.
  */
@@ -1483,7 +1716,7 @@ typedef enum
 {
     AFE_BAL_SM_IDLE = 0u,
     AFE_BAL_SM_WRITE_MASK,
-    AFE_BAL_SM_VERIFY_OFF
+    AFE_BAL_SM_READ
 } Afe_BalAction_t;
 
 static uint16_t Afe_u16RequestedBalance;
@@ -1491,6 +1724,10 @@ static uint16_t Afe_u16IssuedBalance;
 static uint8_t  Afe_u8BalanceSettle;
 static bool     Afe_bPassiveOff;
 static bool     Afe_bCheckPassiveOff;
+static volatile uint16_t Afe_u16BalanceRead;  /* CB_ACTIVE_CELLS as the AFE last answered         */
+static volatile bool     Afe_bBalanceRead;    /* it answered since bleeding started               */
+static bool     Afe_bConfirmDue;              /* not read back since the last nonzero write       */
+static bool     Afe_bConfirming;              /* the read in flight is that one                   */
 static uint32_t Afe_u32BalanceTick;
 static uint32_t Afe_u32LastBalanceWriteTick;
 
@@ -1517,6 +1754,12 @@ void BmsAfe_RequestBalance(uint16_t u16Mask)
     Afe_u16RequestedBalance = u16Mask;
 }
 
+bool BmsAfe_BalanceConfirmed(uint16_t *pu16Mask)
+{
+    *pu16Mask = Afe_u16BalanceRead;
+    return Afe_bBalanceRead;
+}
+
 static volatile uint8_t afe_ntcMask = BMS_AFE_NTC_ALL_MASK;
 
 /**
@@ -1533,7 +1776,9 @@ void BmsAfe_SetNtcMask(uint8_t u8EnabledMask)
  * Ensures state allows balancing (awake only: chart Standby or application Storage; never in
  * low power, Charge or Discharge), samples & NTCs are fresh, AFE configuration is verified, zero
  * AFE faults/safety flags are active, and all configured thermistors (1..6 sensors) fall within
- * safe balancing temperature limits.
+ * safe balancing temperature limits. A COV fault alone does not stop it: the AFE goes on bleeding
+ * (TRM 10.1), its coarse hysteresis can hold the fault long after the core has recovered, and
+ * bleeding is what brings the cell down. The core decides when a COV forbids balancing.
  *
  * @return true when all passive balancing safety preconditions pass.
  */
@@ -1552,8 +1797,8 @@ static bool Afe_IsBalanceEligible(void)
         (afe_work.model.sampleValid == false) ||
         (afe_work.ntcMeasured == false) ||
         ((afe_work.configFlags & BMS_AFE_CFG_VERIFIED) == 0u) ||
-        (afe_work.activeAfeFaults != 0u) ||
-        (afe_work.safety[1] != 0u) ||
+        ((afe_work.activeAfeFaults & ~AFE_FAULT_COV) != 0u) ||
+        ((afe_work.safety[1] & (uint8_t)~AFE_SSA_COV) != 0u) ||
         (afe_work.safety[3] != 0u) ||
         (afe_work.safety[5] != 0u) ||
         (u8Mask == 0u))
@@ -1576,6 +1821,13 @@ static bool Afe_IsBalanceEligible(void)
     return true;
 }
 
+/** @brief In the second after a balance write the AFE may answer other subcommands with busy. */
+static bool Afe_BalanceBusy(void)
+{
+    return (Afe_u32LastBalanceWriteTick != 0u) &&
+           ((Afe_u32BalanceTick - Afe_u32LastBalanceWriteTick) < AFE_BAL_BUSY_TICKS);
+}
+
 /**
  * @brief Select the next CB_ACTIVE_CELLS (0x0083) subcommand operation for this cycle.
  *
@@ -1588,8 +1840,12 @@ static bool Afe_IsBalanceEligible(void)
  */
 static bool Afe_BalanceOp(Afe_Op *pstOp)
 {
-    uint16_t u16Mask = Afe_u16RequestedBalance;
+    /* Whatever is asked for, only fitted cells ever bleed: never the shorted VC11..VC14 inputs. */
+    uint16_t u16Mask = Afe_u16RequestedBalance & afe_work.cellMap;
     Afe_BalAction_t eAction = AFE_BAL_SM_IDLE;
+    uint32_t u32Age = Afe_u32BalanceTick - Afe_u32LastBalanceWriteTick;
+
+    Afe_bConfirming = false;
 
     /* Force stop (0x0000) immediately whenever disabled or thermal/state/fault guards fail. */
     if (!BMS_PASSIVE_BALANCER_ENABLED || (Afe_IsBalanceEligible() == false))
@@ -1611,12 +1867,13 @@ static bool Afe_BalanceOp(Afe_Op *pstOp)
     /* Choose between verifying off-state readback, refreshing active mask, or idling. */
     if ((u16Mask == 0u) && (Afe_u16IssuedBalance == 0u))
     {
-        eAction = (Afe_bCheckPassiveOff == true) ? AFE_BAL_SM_VERIFY_OFF : AFE_BAL_SM_IDLE;
+        eAction = ((Afe_bCheckPassiveOff == true) && (Afe_BalanceBusy() == false)) ? AFE_BAL_SM_READ : AFE_BAL_SM_IDLE;
     }
-    else if ((u16Mask != 0u) && (u16Mask == Afe_u16IssuedBalance) &&
-             ((Afe_u32BalanceTick - Afe_u32LastBalanceWriteTick) < AFE_BAL_REFRESH_TICKS))
+    else if ((u16Mask != 0u) && (Afe_u16IssuedBalance != 0u) && (u32Age < AFE_BAL_REFRESH_TICKS))
     {
-        eAction = AFE_BAL_SM_IDLE;
+        /* Running: leave it alone, except to read back once what really bleeds. */
+        Afe_bConfirming = (Afe_bConfirmDue == true) && (u32Age >= AFE_BAL_CONFIRM_TICKS);
+        eAction         = (Afe_bConfirming == true) ? AFE_BAL_SM_READ : AFE_BAL_SM_IDLE;
     }
     else
     {
@@ -1625,8 +1882,8 @@ static bool Afe_BalanceOp(Afe_Op *pstOp)
 
     switch (eAction)
     {
-        case AFE_BAL_SM_VERIFY_OFF:
-            /* Poll CB_ACTIVE_CELLS (0x0083) until hardware reports 0x0000 active. */
+        case AFE_BAL_SM_READ:
+            /* CB_ACTIVE_CELLS (0x0083): verify it is off, or confirm what bleeds. */
             Afe_Set(pstOp, AFE_OP_SUB_READ, AFE_SUB_CB_ACTIVE_CELLS, 2u);
             return true;
 
@@ -1634,6 +1891,12 @@ static bool Afe_BalanceOp(Afe_Op *pstOp)
             /* Issue little-endian VC channel mask write to 0x0083 and record write tick. */
             Afe_bPassiveOff = false;
             Afe_u32LastBalanceWriteTick = Afe_u32BalanceTick;
+            Afe_bConfirmDue = (u16Mask != 0u);
+            if (u16Mask == 0u)
+            {
+                Afe_bBalanceRead   = false;
+                Afe_u16BalanceRead = 0u;
+            }
             Afe_Set(pstOp, AFE_OP_RAM_WRITE, AFE_SUB_CB_ACTIVE_CELLS, 2u);
             pstOp->data[0] = (uint8_t)u16Mask;
             pstOp->data[1] = (uint8_t)(u16Mask >> 8);
@@ -1647,6 +1910,23 @@ static bool Afe_BalanceOp(Afe_Op *pstOp)
     }
 }
 
+#if BMS_PACK_GAIN_CAL_ENABLED
+/**
+ * @brief PACK calibration reading, in place of the balance op of a fast cycle that has none.
+ */
+static bool Afe_PackCalOp(Afe_Op *op)
+{
+    if (afe_packSamples == 0u)
+    {
+        return false;
+    }
+
+    Afe_Set(op, AFE_OP_SUB_READ, AFE_SUB_READ_CAL1, AFE_READ_CAL1_LEN);
+
+    return true;
+}
+
+#endif
 /* CYCLE script: one measurement cycle (every 100 ms awake, 5 s in low power). */
 /**
  * @brief Sequence each I2C operation inside one measurement cycle (BMS_AFE_ST_RUN).
@@ -1672,8 +1952,8 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
             Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_CELL1, 32u);
 
             return true;
-        case 2u: /* Stack voltage (0x34): 2 bytes. The current is CC3, from DASTATUS5 (op 7). */
-            Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_STACK, 2u);
+        case 2u: /* Stack (0x34) and PACK pin (0x36). The current is CC3, from DASTATUS5 (op 7). */
+            Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_STACK, 4u);
 
             return true;
         case 3u: /* Alarm Status (0x62), 2 bytes */
@@ -1686,7 +1966,11 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
                 /* Fast cycle: the passive balance mask (0x0083) is written, refreshed or
                  * stopped here, so the 3-cycle settle is 300 ms and a stop lands within
                  * 100 ms. The fast cycle ends after it (case 5 returns false). */
+#if BMS_PACK_GAIN_CAL_ENABLED
+                return Afe_BalanceOp(op) || Afe_PackCalOp(op);
+#else
                 return Afe_BalanceOp(op);
+#endif
             }
 
             /* Safety Alert/Status A, B, C (0x02..0x07): 6 bytes */
@@ -1694,9 +1978,9 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
 
             return true;
         case 5u:
-            if (afe_slowCycle == true) /* Int temp .. TS3 .. DCHG (0x68..0x79): 9 x 2 = 18 bytes */
+            if (afe_slowCycle == true) /* Int temperature through DDSG */
             {
-                Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_INT_TEMP, 18u);
+                Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_INT_TEMP, AFE_TEMP_BYTES);
 
                 return true;
             }
@@ -1707,9 +1991,16 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
             return true;                                /* reached only after the two slow-cycle reads */
 
         case 7u:
-            /* DASTATUS5: the AFE's own max/min cell and cell sum, for delta V,
+            /* DASTATUS5: the AFE's own max/min cell, for delta V,
              * and the CC3 current and its raw counts (the reply is the
              * whole 32-byte block; slow cycles only; readable when SEALED too). */
+            if (Afe_BalanceBusy() == true)
+            {
+                /* The AFE is starting or ending a bleed: asked now it may only answer busy, the cycle would
+                 * fail and the readings pause. The next slow cycle reads the block (1 s later). */
+                Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_BATTERY_STATUS, 2u);
+                return true;
+            }
             Afe_Set(op, AFE_OP_SUB_READ, AFE_SUB_DASTATUS5, AFE_DASTATUS5_LEN);
 
             return true;
@@ -1879,6 +2170,8 @@ static void Afe_Enter(BmsAfe_State state)
         Afe_bPassiveOff      = true;
         Afe_u8BalanceSettle  = 0u;
         Afe_bCheckPassiveOff = false;
+        Afe_bBalanceRead     = false;
+        Afe_u16BalanceRead   = 0u;
     }
 
     Afe_RecordState(state);
@@ -2259,6 +2552,10 @@ static void Afe_Fail(uint32_t tick)
         afe_work.readsFailed++;
     }
 
+#if BMS_PACK_GAIN_CAL_ENABLED
+    afe_packCountSum = 0u; /* a calibration in progress is dropped, never retried */
+    afe_packSamples = 0u;
+#endif
     Afe_bPassiveOff = false;
     Afe_u8BalanceSettle = 0u;
     Afe_Reg2Failed(); /* a REG2 request in flight is reported failed */
@@ -2358,7 +2655,11 @@ static bool Afe_TryConsumeUnchangedStaged(void)
     uint16_t otDelayMs;
     uint16_t recoveryMs;
     uint16_t shuntX10;
+#if BMS_PACK_GAIN_CAL_ENABLED
+    uint16_t packGain;
+#endif
     uint16_t candidate[AFE_SETTING_COUNT - 1u];
+    bool currentMode;
     bool consumed = false;
 
     if (((afe_work.configFlags & BMS_AFE_CFG_VERIFIED) == 0u) || (afe_exitOnly == true) ||
@@ -2372,9 +2673,19 @@ static bool Afe_TryConsumeUnchangedStaged(void)
     otDelayMs  = afe_otDelayMs;
     recoveryMs = afe_recoveryMs;
     shuntX10   = afe_shuntX10;
+    currentMode = afe_currentMode;
+#if BMS_PACK_GAIN_CAL_ENABLED
+    packGain   = afe_packGain;
+#endif
     HwiP_restore(key);
 
-    Afe_EncodeThresholds(&thresholds, otDelayMs, recoveryMs, candidate);
+    Afe_EncodeThresholds(&thresholds, otDelayMs, recoveryMs, shuntX10, currentMode, candidate);
+#if BMS_PACK_GAIN_CAL_ENABLED
+    if (packGain != afe_writesPackGain)
+    {
+        return false;
+    }
+#endif
     if ((shuntX10 != afe_writesShuntX10) || (memcmp(candidate, afe_values, sizeof(afe_values)) != 0))
     {
         return false;
@@ -2383,6 +2694,10 @@ static bool Afe_TryConsumeUnchangedStaged(void)
     /* Confirm nothing changed concurrently before clearing afe_stagedPending. */
     key = HwiP_disable();
     if ((afe_otDelayMs == otDelayMs) && (afe_recoveryMs == recoveryMs) && (afe_shuntX10 == shuntX10) &&
+        (afe_currentMode == currentMode) &&
+#if BMS_PACK_GAIN_CAL_ENABLED
+        (afe_packGain == packGain) &&
+#endif
         (memcmp(&afe_staged, &thresholds, sizeof(thresholds)) == 0))
     {
         afe_stagedPending = false;
@@ -2403,15 +2718,106 @@ static bool Afe_TryConsumeUnchangedStaged(void)
 #endif
 
 /**
+ * @brief Battery Status as it may be acted on: direct reads carry no checksum, and one bad read
+ *        with POR set would reconfigure the AFE and log a reset that never was.
+ *
+ * A bad change (POR or CONFIG_UPDATE appears, or another security state) counts only when the
+ * next cycle reads the same; a good one counts at once.
+ */
+static uint16_t Afe_ConfirmStatus(uint16_t status)
+{
+    const uint16_t watched = AFE_BATT_POR | AFE_BATT_CFGUPDATE | AFE_BATT_SEC_MASK;
+    uint16_t old  = afe_work.batteryStatus;
+    uint16_t rise = (uint16_t)(status & (AFE_BATT_POR | AFE_BATT_CFGUPDATE) & ~old);
+    uint16_t now  = status & watched;
+
+    if ((status & AFE_BATT_RSVD) != 0u)
+    {
+        return old;
+    }
+    if (((rise != 0u) || (((status ^ old) & AFE_BATT_SEC_MASK) != 0u)) && (now != afe_statusSeen))
+    {
+        afe_statusSeen = now;
+        return (uint16_t)((status & ~(rise | AFE_BATT_SEC_MASK)) | (old & AFE_BATT_SEC_MASK));
+    }
+    afe_statusSeen = now;
+
+    if ((rise & AFE_BATT_POR) != 0u)
+    {
+        /* Logged here: the reconfiguration that follows clears POR before the fault map is built. */
+        afe_newEdges |= AFE_FAULT_POR;
+        afe_work.activeAfeFaults  |= AFE_FAULT_POR;
+        afe_work.latchedAfeFaults |= AFE_FAULT_POR;
+    }
+    return status;
+}
+
+/**
+ * @brief Take over a Safety Alert/Status A..C read, unless it cannot be true.
+ *
+ * The read has no checksum, so it is checked against two others of the same cycle:
+ *  - TRM 13.3.3: only enabled protections set their status. With the settings verified, any
+ *    other bit is a corrupted read.
+ *  - A new fault must show in Battery Status [SS] or Alarm Status [SSA, SSBC]; "all clear" must
+ *    not come while [SS] still says there is a fault.
+ * A doubtful read leaves the last good one and is repeated in the next cycle (100 ms). If it
+ * persists it is used, without the bits that cannot be.
+ */
+static void Afe_AbsorbSafety(const uint8_t *raw)
+{
+    const uint8_t statusA = (uint8_t)afe_values[AFE_PROT_A_BITS - 1u];
+    bool verified = (afe_work.configFlags & BMS_AFE_CFG_VERIFIED) != 0u;
+    bool odd = ((raw[1] & (uint8_t)~statusA) | (raw[3] & (uint8_t)~AFE_PROT_B_BITS) | raw[5]) != 0u;
+
+    bool ss = (afe_work.batteryStatus & AFE_BATT_SS) != 0u;
+    bool alarm = (afe_work.alarmStatus & (AFE_ALARM_SSA | AFE_ALARM_SSBC)) != 0u;
+    bool fresh = ((raw[1] & (uint8_t)~afe_work.safety[1]) | (raw[3] & (uint8_t)~afe_work.safety[3]) |
+                  (raw[5] & (uint8_t)~afe_work.safety[5])) != 0u;
+    bool gone = ((raw[1] | raw[3] | raw[5]) == 0u) &&
+                ((afe_work.safety[1] | afe_work.safety[3] | afe_work.safety[5]) != 0u);
+
+    if (((verified && odd) || (fresh && !ss && !alarm) || (gone && ss)) && (afe_safetyRejects < AFE_SAFETY_REJECTS))
+    {
+        afe_safetyRejects++;
+        afe_slowCount = AFE_SLOW_EVERY; /* read it again in the next cycle */
+        return;
+    }
+    if ((verified && odd) == false)
+    {
+        afe_safetyRejects = 0u;
+    }
+
+    (void)memcpy(afe_work.safety, raw, sizeof(afe_work.safety));
+    if (verified)
+    {
+        afe_work.safety[1] &= statusA;
+        afe_work.safety[3] &= AFE_PROT_B_BITS;
+        afe_work.safety[5] = 0u; /* nothing in C is enabled: no COV latch, no host watchdog */
+    }
+}
+
+/**
  * @brief Build unified 32-bit AFE fault map and capture rising fault edges for NV logging.
  *
- * @param[in] pf  8-byte burst read from BQ76952 0x0A..0x11 (odd indices = PF Status A..D).
+ * A permanent failure never clears by itself, and the host watchdog is not enabled: both count
+ * only when two slow cycles in a row show them.
+ *
+ * @param[in] raw  8-byte burst read from BQ76952 0x0A..0x11 (odd indices = PF Status A..D).
  */
-static void Afe_UpdateFaultMap(const uint8_t pf[8])
+static void Afe_UpdateFaultMap(const uint8_t raw[8])
 {
+    uint8_t pf[8] = {0};
+    uint8_t n;
+    bool    hwd = (afe_work.safety[5] & 0x02u) != 0u; /* Status C bit 1 */
     /* safety[] = Alert A, Status A, Alert B, Status B, Alert C, Status C: odd bytes are status. */
     uint8_t a = afe_work.safety[1], b = afe_work.safety[3], c = afe_work.safety[5];
     uint32_t faults = 0; /* bit set = fault active this cycle */
+
+    for (n = 0u; n < sizeof(afe_pfSeen); n++)
+    {
+        pf[(2u * n) + 1u] = raw[(2u * n) + 1u] & afe_pfSeen[n];
+        afe_pfSeen[n]     = raw[(2u * n) + 1u];
+    }
 
     if ((a & 0x08u) || (c & 0x10u)) /* Status A bit 3 COV, Status C bit 4 COVL */
     {
@@ -2423,15 +2829,29 @@ static void Afe_UpdateFaultMap(const uint8_t pf[8])
         faults |= 1u << 1; /* CUV */
     }
 
+    if (afe_currentMode == true)
+    {
+        if (a & 0x10u) /* Status A bit 4 */
+        {
+            faults |= AFE_FAULT_OCC;
+        }
+
+        if (a & 0x60u) /* Status A bits 5 OCD1, 6 OCD2 */
+        {
+            faults |= AFE_FAULT_OCD;
+        }
+    }
+
     if (b & 0x40u) /* Status B bit 6 */
     {
         faults |= 1u << 8; /* internal OT */
     }
 
-    if (c & 0x02u) /* Status C bit 1 */
+    if (hwd && afe_hwdSeen)
     {
         faults |= 1u << 9; /* AFE host watchdog */
     }
+    afe_hwdSeen = hwd;
 
     if (pf[5] & 0x10u) /* PF Status C bit 4 */
     {
@@ -2468,8 +2888,13 @@ static void Afe_UpdateFaultMap(const uint8_t pf[8])
         faults |= 1u << 28;
     }
 
-    afe_faultEdges |= (faults & ~afe_work.activeAfeFaults);      /* new faults only. SWI: the task cannot interleave */
-    afe_faultClearEdges |= (afe_work.activeAfeFaults & ~faults); /* cleared faults only                              */
+    afe_newEdges |= (faults & ~afe_work.activeAfeFaults);   /* new faults only     */
+    afe_newClears |= (afe_work.activeAfeFaults & ~faults);  /* cleared faults only */
+    if (afe_reopened == true) /* the AFE answers again after an I2C restart */
+    {
+        afe_reopened = false;
+        afe_newClears |= BMS_AFE_EDGE_I2C_REOPEN;
+    }
     afe_work.activeAfeFaults = faults;                      /* this cycle            */
     afe_work.latchedAfeFaults |= faults;                    /* since boot            */
     afe_work.faultSampleCycle = afe_work.cycles + 1u;       /* the cycle being built */
@@ -2503,11 +2928,31 @@ static void Afe_Absorb(void)
             break;
 
         case BMS_AFE_ST_RUN: /* afe_seq matches the Afe_CycleOp index */
+#if BMS_PACK_GAIN_CAL_ENABLED
+            if (afe_op.addr == AFE_SUB_READ_CAL1)
+            {
+                if (afe_packSamples != 0u)
+                {
+                    afe_packCountSum += Afe_U16(&afe_rx[6]);
+                    afe_packSamples--;
+                }
+
+                break;
+            }
+#endif
+
             /* The balance op (CB_ACTIVE_CELLS) runs at step 4 on fast cycles and 8/9 on
              * slow ones, so it is recognised by its address, not its step. */
             if (afe_op.addr == AFE_SUB_CB_ACTIVE_CELLS)
             {
-                if (afe_op.kind == AFE_OP_SUB_READ)
+                if (Afe_bConfirming == true)
+                {
+                    Afe_u16BalanceRead = Afe_U16(afe_rx); /* reported only: the 5 s refresh repairs it */
+                    Afe_bBalanceRead   = true;
+                    Afe_bConfirmDue    = false;
+                    Afe_bConfirming    = false;
+                }
+                else if (afe_op.kind == AFE_OP_SUB_READ)
                 {
                     Afe_u16IssuedBalance = Afe_U16(afe_rx);
                     Afe_bPassiveOff      = (Afe_u16IssuedBalance == 0u);
@@ -2524,7 +2969,7 @@ static void Afe_Absorb(void)
             switch (afe_seq)
             {
                 case 0u: /* Battery Status */
-                    Afe_SetBatteryStatus(Afe_U16(afe_rx));
+                    Afe_SetBatteryStatus(Afe_ConfirmStatus(Afe_U16(afe_rx)));
                     break;
                 case 1u: /* 32 bytes: 16 cells x 2 bytes, little-endian mV */
                     for (channel = 0u; channel < BMS_AFE_CHANNELS; channel++)
@@ -2533,23 +2978,39 @@ static void Afe_Absorb(void)
                     }
 
                     break;
-                case 2u: /* stack voltage in user units */
+                case 2u: /* stack and PACK pin voltage in user units */
                     afe_work.stackMv = (uint32_t)Afe_U16(afe_rx) * afe_stackUnitMv;
+#if BMS_PACK_GAIN_CAL_ENABLED
+                    afe_work.packMv  = (uint32_t)Afe_U16(&afe_rx[2]) * afe_stackUnitMv; /* the calibration is of the PACK pin */
+#else
+                    afe_work.packMv  = afe_work.stackMv; /* the pack voltage is the stack: top cell + to cell 1 - */
+#endif
                     break; /* user-volts */
                 case 3u:   /* Alarm Status (cleared by op 8 if non-zero) */
                     afe_work.alarmStatus = Afe_U16(afe_rx);
+                    /* The AFE says it has a new safety fault: read which one in this same cycle, right
+                     * after its cells, not up to a second later. */
+                    if ((afe_slowCycle == false) &&
+                        ((((afe_work.alarmStatus & AFE_ALARM_SSA) != 0u) && (afe_work.safety[1] == 0u)) ||
+                         (((afe_work.alarmStatus & AFE_ALARM_SSBC) != 0u) &&
+                          ((afe_work.safety[3] | afe_work.safety[5]) == 0u))))
+                    {
+                        afe_slowCycle = true;
+                        afe_slowCount = 0u;
+                    }
                     break;
-                case 4u: /* 6 bytes of Safety Alert/Status A..C, copied as read */
-                    (void)memcpy(afe_work.safety, afe_rx, sizeof(afe_work.safety));
+                case 4u: /* 6 bytes of Safety Alert/Status A..C */
+                    Afe_AbsorbSafety(afe_rx);
                     break;
-                case 5u: /* 18 bytes of temperatures in 0.1 K */
+                case 5u: /* temperatures in 0.1 K */
                 {
-                    /* Direct registers 0x68..0x79, two bytes per pin. */
-                    static const uint8_t offsets[] = {8u, 10u, 12u, 2u, 4u, 16u};
+                    /* NTC1..NTC6 of the board connector, also used for trims, protection masks and BLE 0xAA. */
+                    static const uint8_t offsets[] = BMS_BOARD_NTC_OFFSETS;
+                    _Static_assert(AFE_TEMP_BYTES <= sizeof(afe_rx) && AFE_TEMP_BYTES >= 20u, "NTC read size");
                     _Static_assert(sizeof(offsets) == sizeof(afe_work.ntcDc) / sizeof(int16_t), "NTC map");
                     afe_work.dieTempDc = (int16_t)((int32_t)Afe_U16(afe_rx) - 2731); /* 0.1 K -> 0.1 degC */
 
-                    for (channel = 0u; channel < sizeof(offsets); channel++) /* 6 pins; max offset 16 + 1 < 18 */
+                    for (channel = 0u; channel < sizeof(offsets); channel++)
                     {
                         uint16_t raw = Afe_U16(&afe_rx[offsets[channel]]);
                         afe_work.ntcDc[channel] = raw > INT16_MAX ? INT16_MAX : (int16_t)((int32_t)raw - 2731);
@@ -2561,16 +3022,25 @@ static void Afe_Absorb(void)
                 case 6u: /* 8 bytes of PF Alert/Status A..D */
                     Afe_UpdateFaultMap(afe_rx);
                     break;
-                case 7u: /* DASTATUS5 bytes 4..9: max/min cell (mV), cell sum; 20..21 CC3, 28..31 CC3 counts */
+                case 7u: /* DASTATUS5 bytes 4..7: max/min cell (mV); 20..21 CC3, 28..31 CC3 counts */
+                    if (afe_op.addr != AFE_SUB_DASTATUS5) /* left out this time (Afe_CycleOp) */
+                    {
+                        break;
+                    }
                     afe_work.afeMaxCellMv = (int16_t)Afe_U16(&afe_rx[4]);
                     afe_work.afeMinCellMv = (int16_t)Afe_U16(&afe_rx[6]);
-                    afe_work.afeCellSumMv = (uint32_t)Afe_U16(&afe_rx[8]) * afe_stackUnitMv;
                     afe_work.cellStatsCycle = afe_work.cycles + 1u; /* the cycle being completed */
 
                     if (afe_subLen >= 32u) /* the whole block came back (it is always 32 bytes) */
                     {
-                        afe_work.cc3Current    = (int16_t)Afe_U16(&afe_rx[20]);
-                        afe_work.cc3Counts     = Afe_CcCounts(&afe_rx[28]);
+                        /* Voltage mode (no shunt): the current reads 0. */
+                        afe_work.currentMode   = afe_currentMode;
+                        afe_work.cc3Current    = afe_work.currentMode ? (int16_t)Afe_U16(&afe_rx[20]) : 0;
+                        if (afe_work.currentUnit == (1u + AFE_DA_USER_AMPS_10MA)) /* the calibration table is in 10 mA */
+                        {
+                            afe_work.cc3Current = BmsCurrentCal_Apply(afe_work.cc3Current, afe_writesShuntX10);
+                        }
+                        afe_work.cc3Counts     = afe_work.currentMode ? Afe_CcCounts(&afe_rx[28]) : 0;
                         afe_work.currentsCycle = afe_work.cycles + 1u;
                     }
                     break;
@@ -2732,6 +3202,7 @@ static bool Afe_ScriptDone(uint32_t tick)
             if (afe_exitOnly == true) /* that pass only left CONFIG_UPDATE */
             {
                 afe_work.configFlags = 0u; /* settings not applied: measure anyway */
+                afe_cfgRetryAt = tick + AFE_TICKS_CFG_RETRY;
                 afe_nextCycle = tick;
                 Afe_Enter(BMS_AFE_ST_WAKE);
 
@@ -2781,6 +3252,10 @@ static bool Afe_ScriptDone(uint32_t tick)
             afe_failsInRow = 0u;       /* the bus works                   */
             afe_reg2Settling = false;
             afe_reading = afe_work;    /* publish the whole cycle at once */
+            afe_faultEdges |= afe_newEdges;
+            afe_faultClearEdges |= afe_newClears;
+            afe_newEdges = 0u;
+            afe_newClears = 0u;
             Afe_Enter(BMS_AFE_ST_RUN); /* next cycle from op 0            */
 
 #if BMS_AFE_OTP_PROVISION
@@ -2809,6 +3284,15 @@ static bool Afe_ScriptDone(uint32_t tick)
                 }
 
                 afe_work.configFlags = 0u;
+                Afe_Enter(BMS_AFE_ST_CONFIG);
+            }
+            /* Gave up before: without the settings there is no thermistor protection, so
+             * keep trying, one pass at a time (a failure goes back to measuring). */
+            else if ((afe_exitOnly == true) && (Afe_Reached(tick, afe_cfgRetryAt) == true) &&
+                     ((afe_work.batteryStatus & AFE_BATT_SEC_MASK) != AFE_BATT_SEC_SEALED))
+            {
+                afe_exitOnly    = false;
+                afe_cfgAttempts = AFE_CFG_ATTEMPTS - 1u;
                 Afe_Enter(BMS_AFE_ST_CONFIG);
             }
 #endif
@@ -2848,6 +3332,20 @@ static bool Afe_VerifyMatches(void)
     {
         afe_work.currentUnit = 1u + (afe_rx[0] & 3u);
     }
+
+#if BMS_PACK_GAIN_CAL_ENABLED
+    if (write->addr == AFE_DM_PACK_GAIN)
+    {
+        /* Outside CONFIG_UPDATE the AFE answers with the gain in use (TRM 4.10), so after
+         * writing 0 the answer may be the factory trim instead of 0. */
+        afe_packGainUsed = Afe_U16(afe_rx);
+
+        if (expected == 0u)
+        {
+            return true;
+        }
+    }
+#endif
 
     return memcmp(afe_rx, &expected, write->len) == 0; /* little-endian CC2340 */
 }
@@ -2931,6 +3429,11 @@ const BmsAfe_Reading *BmsAfe_Latest(void)
 uint8_t BmsAfe_EngineState(void)
 {
     return (uint8_t)afe_state;
+}
+
+uint8_t BmsAfe_LastError(void)
+{
+    return afe_work.lastError;
 }
 
 /**
@@ -3273,6 +3776,7 @@ void BmsAfe_Recover(void)
 
     key = HwiP_disable(); /* report the reopen to the fault log (shared with the SWI) */
     afe_faultEdges |= BMS_AFE_EDGE_I2C_REOPEN;
+    afe_reopened = true;
     HwiP_restore(key);
 
     if (afe_work.busRecoveries < 255u) /* saturating count (one telemetry byte) */

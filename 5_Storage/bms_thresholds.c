@@ -33,17 +33,22 @@
 #define BMS_THR_UT_MIN_DC       (-200)
 #define BMS_THR_UT_MAX_DC       (100)
 #define BMS_THR_UT_CLEAR_MAX_DC (150)
-/* Pack OV / UV (firmware stack voltage monitoring via BQ76952 Stack Voltage 0x34, 10 mV units). */
+/* Pack OV / UV (firmware monitoring of the BQ76952 stack voltage 0x34, 10 mV units). */
 #define BMS_THR_PACK_OV_MIN_10MV   (1200u)  /* 12.00 V (3S x 4.00 V)                 */
 #define BMS_THR_PACK_OV_MAX_10MV   (7200u)  /* 72.00 V (> 16S x 4.40 V = 70.40 V)    */
 #define BMS_THR_PACK_UV_MIN_10MV   (750u)   /* 7.50 V  (3S x 2.50 V)                 */
 #define BMS_THR_PACK_UV_MAX_10MV   (6300u)  /* 63.00 V (14S x 4.50 V)                */
 #define BMS_THR_PACK_HYST_MAX_10MV (1500u)  /* <= 15.00 V hysteresis                 */
 #define BMS_THR_PACK_DELAY_MAX_MS  (60000u) /* 10..60000 ms                          */
-/* VC1, VC2 and VC16 always carry a cell on the BQ76952. */
-#define BMS_THR_CELL_MAP_REQUIRED (0x8003u)
 
-#define BMS_THR_V1_SIZE (24u) /* legacy V1/V2 BmsThresholds payload size (12 x 2 bytes) */
+/* Overcurrent: 10 mA units; AFE delays of 3.3 ms steps. */
+#define BMS_THR_OC_MIN_10MA     (500u)
+#define BMS_THR_OC_MAX_10MA     (32700u)
+#define BMS_THR_OC_DELAY_MIN_MS (3u)
+#define BMS_THR_OC_DELAY_MAX_MS (419u)
+
+#define BMS_THR_V1_SIZE   (24u) /* V1/V2 payload: fields 0..11             */
+#define BMS_THR_PACK_SIZE (12u) /* V3 payload: V1 plus the six Pack fields */
 
 typedef struct
 {
@@ -54,36 +59,11 @@ typedef struct
 } Bms_ThrRecordV1;
 
 /*============================================================================*/
-/*                                 HELPERS                                    */
-/*============================================================================*/
-
-/**
- * @brief Count set cell channels inside a 16-bit VCell Mode bitmask.
- *
- * @param[in] bms_value  16-bit channel mask passed from BmsThresholds_Valid().
- *
- * @return Number of enabled series cells (0..16).
- */
-static uint8_t Bms_Thr_BitCount(uint16_t bms_value)
-{
-    uint8_t bms_count = 0u;
-
-    /* Each iteration counts one selected VC input and consumes its bit. */
-    while (bms_value != 0u)
-    {
-        bms_count = (uint8_t)(bms_count + (uint8_t)(bms_value & 1u));
-        bms_value = (uint16_t)(bms_value >> 1);
-    }
-
-    return bms_count;
-}
-
-/*============================================================================*/
 /*                                   API                                      */
 /*============================================================================*/
 
 /**
- * @brief Populate caller BmsThresholds structure with factory-safe 14S lithium limits.
+ * @brief Populate caller BmsThresholds structure with factory-safe lithium limits.
  *
  * @param[out] out  Caller threshold buffer (from BmsThresholds_Load or BLE 0x12).
  */
@@ -97,7 +77,7 @@ void BmsThresholds_Defaults(BmsThresholds *out)
 
     (void)memset(out, 0, sizeof(*out));
 
-    /* Apply proven production pack limits (mV, ms, 0.1 degC, 14S VC mask 0xCFFF). */
+    /* Apply proven production pack limits (mV, ms, 0.1 degC). */
     out->covTripMv = 4400u;
     out->covClearMv = 4350u;
     out->cuvTripMv = 2800u;
@@ -109,14 +89,46 @@ void BmsThresholds_Defaults(BmsThresholds *out)
     out->otClearDc = 550;
     out->utTripDc = 0;
     out->utClearDc = 50;
-    out->cellMap = BMS_THRESHOLDS_CELL_MAP_14S;
-    /* 14S pack OV/UV equivalents of cell COV/CUV defaults (4400/4350/2800/3000 mV x 14, 10 mV units). */
-    out->packOvTrip10mV = 6160u;
-    out->packOvClear10mV = 6090u;
-    out->packUvTrip10mV = 3920u;
-    out->packUvClear10mV = 4200u;
+    out->cellMap = BMS_THRESHOLDS_CELL_MAP;
+    out->occTrip10mA  = 3500u;  /* 35 A charge              */
+    out->occDelayMs   = 419u;
+    out->ocd1Trip10mA = 11000u; /* 110 A discharge          */
+    out->ocd1DelayMs  = 419u;
+    out->ocd2Trip10mA = 16500u; /* 165 A, fast              */
+    out->ocd2DelayMs  = 7u;
+    /* The cell COV/CUV defaults times the cells, in 10 mV. */
+    out->packOvTrip10mV = (uint16_t)(440u * BMS_BOARD_CELLS);
+    out->packOvClear10mV = (uint16_t)(435u * BMS_BOARD_CELLS);
+    out->packUvTrip10mV = (uint16_t)(280u * BMS_BOARD_CELLS);
+    out->packUvClear10mV = (uint16_t)(300u * BMS_BOARD_CELLS);
     out->packOvDelayMs = 6700u;
     out->packUvDelayMs = 6700u;
+}
+
+/** @brief True for a cell map this board can have. */
+static bool Thr_CellMapOk(uint16_t map)
+{
+#if BMS_BOARD_CELL_MAP_FIXED
+    /* The PCB shorts the unused inputs. Never enable them or omit a wired cell via BLE. */
+    return map == BMS_THRESHOLDS_CELL_MAP;
+#else
+    uint8_t cells = 0u;
+    uint8_t i;
+
+    for (i = 0u; i < 16u; i++)
+    {
+        cells = (uint8_t)(cells + ((map >> i) & 1u));
+    }
+
+    /* The BQ76952 needs VC1, VC2 and VC16, and three cells. */
+    return ((map & 0x8003u) == 0x8003u) && (cells >= 3u);
+#endif
+}
+
+static bool Thr_OverCurrentOk(uint16_t trip10mA, uint16_t delayMs)
+{
+    return (trip10mA >= BMS_THR_OC_MIN_10MA) && (trip10mA <= BMS_THR_OC_MAX_10MA) &&
+           (delayMs >= BMS_THR_OC_DELAY_MIN_MS) && (delayMs <= BMS_THR_OC_DELAY_MAX_MS);
 }
 
 /**
@@ -194,13 +206,16 @@ bool BmsThresholds_Valid(const BmsThresholds *t)
         return false;
     }
 
-    /* Require the mandatory physical channels and at least three active inputs. */
-    if (((t->cellMap & BMS_THR_CELL_MAP_REQUIRED) != BMS_THR_CELL_MAP_REQUIRED) || (Bms_Thr_BitCount(t->cellMap) < 3u))
+    /* Overcurrent: the fast discharge level is the higher one, and not slower. */
+    if ((Thr_OverCurrentOk(t->occTrip10mA, t->occDelayMs) == false) ||
+        (Thr_OverCurrentOk(t->ocd1Trip10mA, t->ocd1DelayMs) == false) ||
+        (Thr_OverCurrentOk(t->ocd2Trip10mA, t->ocd2DelayMs) == false) ||
+        (t->ocd2Trip10mA < t->ocd1Trip10mA) || (t->ocd2DelayMs > t->ocd1DelayMs))
     {
         return false;
     }
 
-    return true;
+    return Thr_CellMapOk(t->cellMap);
 }
 
 #if defined(__ti__) || defined(__TI_COMPILER_VERSION__)
@@ -240,20 +255,21 @@ uint16_t BmsCrc16(const void *data, size_t length)
 #endif
 
 /**
- * @brief Compute 16-bit CCITT CRC over all 24 bytes of @p t for NV checks & 0xA3 telemetry.
+ * @brief Compute 16-bit CCITT CRC over all of @p t for NV checks & 0xA3 telemetry.
  */
 uint16_t BmsThresholds_Crc(const BmsThresholds *t)
 {
     return BmsCrc16(t, sizeof(*t));
 }
 
-_Static_assert(sizeof(BmsThresholds) == 36u, "threshold record payload");
+_Static_assert(offsetof(BmsThresholds, packOvTrip10mV) == 36u, "threshold record payload");
+_Static_assert(sizeof(BmsThresholds) == 48u, "threshold record payload");
 _Static_assert(sizeof(Bms_ThrRecordV1) == 30u, "version 1 record layout");
 
 /* Keep ID +0 readable for installed V1 images; +1 is the usage record. */
 #define SLOT_FIRST   BMS_NV_THRESHOLDS_A
 #define SLOT_COUNT   2u
-#define SLOT_VERSION 3u
+#define SLOT_VERSION 4u /* 2: fields 0..11, 3: with Pack OV/UV, 4: with overcurrent */
 _Static_assert(SLOT_FIRST + SLOT_COUNT - 1u <= BLE_NVID_CUST_END, "threshold NV IDs");
 
 typedef struct
@@ -268,12 +284,22 @@ typedef struct
 {
     uint16_t version;
     uint16_t sequence;
+    uint8_t  values[BMS_THR_V1_SIZE];
+    uint8_t  pack[BMS_THR_PACK_SIZE];
+    uint16_t crc;
+} ThresholdSlotV3;
+
+typedef struct
+{
+    uint16_t version;
+    uint16_t sequence;
     BmsThresholds values;
     uint16_t crc;
 } ThresholdSlot;
 
 _Static_assert(sizeof(ThresholdSlotV2) == 30u && offsetof(ThresholdSlotV2, crc) == 28u, "threshold v2 slot ABI");
-_Static_assert(sizeof(ThresholdSlot) == 42u && offsetof(ThresholdSlot, crc) == 40u, "threshold v3 slot ABI");
+_Static_assert(sizeof(ThresholdSlotV3) == 42u && offsetof(ThresholdSlotV3, crc) == 40u, "threshold v3 slot ABI");
+_Static_assert(sizeof(ThresholdSlot) == 54u && offsetof(ThresholdSlot, crc) == 52u, "threshold v4 slot ABI");
 
 typedef struct
 {
@@ -285,22 +311,70 @@ typedef struct
     uint8_t damaged;
 } SlotSelection;
 
-static void Thr_FillPackDefaults(BmsThresholds *t)
+/**
+ * @brief Read one slot; an older record (V2, V3) is converted, its new fields at their defaults.
+ *
+ * NV checks the length on a read, so each format is read with its own size.
+ */
+static int ReadSlot(uint8_t slot, ThresholdSlot *record, bool *upgraded)
 {
-    BmsThresholds def;
-    BmsThresholds_Defaults(&def);
-    t->packOvTrip10mV  = def.packOvTrip10mV;
-    t->packOvClear10mV = def.packOvClear10mV;
-    t->packUvTrip10mV  = def.packUvTrip10mV;
-    t->packUvClear10mV = def.packUvClear10mV;
-    t->packOvDelayMs   = def.packOvDelayMs;
-    t->packUvDelayMs   = def.packUvDelayMs;
+    union
+    {
+        ThresholdSlotV3 v3;
+        ThresholdSlotV2 v2;
+    } old;
+    int rc = osal_snv_read(SLOT_FIRST + slot, sizeof(*record), record);
+    int rc3;
+    int rc2 = -1;
+
+    *upgraded = false;
+    if ((rc == NVINTF_NOTFOUND) || ((rc == SUCCESS) && (record->version != 2u) && (record->version != 3u)))
+    {
+        return rc;
+    }
+
+    rc3 = osal_snv_read(SLOT_FIRST + slot, sizeof(old.v3), &old.v3);
+    if ((rc3 == SUCCESS) && (old.v3.version == 3u) &&
+        (old.v3.crc == BmsCrc16(&old.v3, offsetof(ThresholdSlotV3, crc))))
+    {
+        BmsThresholds_Defaults(&record->values);
+        memcpy(&record->values, old.v3.values, sizeof(old.v3.values));
+        memcpy(&record->values.packOvTrip10mV, old.v3.pack, sizeof(old.v3.pack));
+        if (BmsThresholds_Valid(&record->values) == false)
+        {
+            /* The old current builds (VWL_Curr) kept their overcurrent limits in the same place. */
+            BmsThresholds_Defaults(&record->values);
+            memcpy(&record->values, old.v3.values, sizeof(old.v3.values));
+            memcpy(&record->values.occTrip10mA, old.v3.pack, sizeof(old.v3.pack));
+        }
+        record->sequence = old.v3.sequence;
+        *upgraded = true;
+    }
+    else if (((rc2 = osal_snv_read(SLOT_FIRST + slot, sizeof(old.v2), &old.v2)) == SUCCESS) && (old.v2.version == 2u) &&
+             (old.v2.crc == BmsCrc16(&old.v2, offsetof(ThresholdSlotV2, crc))))
+    {
+        BmsThresholds_Defaults(&record->values);
+        memcpy(&record->values, old.v2.values, sizeof(old.v2.values));
+        record->sequence = old.v2.sequence;
+        *upgraded = true;
+    }
+    else if ((rc3 == SUCCESS) || (rc2 == SUCCESS))
+    {
+        record->crc = (uint16_t)~BmsCrc16(record, offsetof(ThresholdSlot, crc)); /* an old record, damaged */
+        return SUCCESS;
+    }
+    else
+    {
+        return rc; /* unreadable */
+    }
+
+    record->version = SLOT_VERSION;
+    record->crc     = BmsCrc16(record, offsetof(ThresholdSlot, crc));
+    return SUCCESS;
 }
 
 /**
  * @brief Scan both redundant NVOCMP threshold slots (A/B) and pick newest valid copy + next write slot.
- *
- * Supports seamless read migration of installed 30-byte V2 records in addition to 42-byte V3 records.
  *
  * @param[out] selection  Destination summary holding latest copy, next slot index, and error flags.
  */
@@ -311,41 +385,8 @@ static void SelectSlots(SlotSelection *selection)
     memset(selection, 0, sizeof(*selection));
     for (i = 0; i < SLOT_COUNT; i++)
     {
-        bool fromV2 = false;
-        /* Read current V3 size (42 B); fall back to legacy V2 size (30 B) when migrating. */
-        int rc = osal_snv_read(SLOT_FIRST + i, sizeof(record), &record);
-        if ((rc != SUCCESS) && (rc != NVINTF_NOTFOUND))
-        {
-            ThresholdSlotV2 v2;
-            int rc2 = osal_snv_read(SLOT_FIRST + i, sizeof(v2), &v2);
-            if ((rc2 == SUCCESS) && (v2.version == 2u) &&
-                (v2.crc == BmsCrc16(&v2, offsetof(ThresholdSlotV2, crc))))
-            {
-                memset(&record, 0, sizeof(record));
-                record.version  = SLOT_VERSION;
-                record.sequence = v2.sequence;
-                memcpy(&record.values, v2.values, BMS_THR_V1_SIZE);
-                Thr_FillPackDefaults(&record.values);
-                record.crc = BmsCrc16(&record, offsetof(ThresholdSlot, crc));
-                rc = SUCCESS;
-                fromV2 = true;
-            }
-        }
-        else if ((rc == SUCCESS) && (record.version == 2u))
-        {
-            ThresholdSlotV2 v2;
-            memcpy(&v2, &record, sizeof(v2));
-            if (v2.crc == BmsCrc16(&v2, offsetof(ThresholdSlotV2, crc)))
-            {
-                memset(&record, 0, sizeof(record));
-                record.version  = SLOT_VERSION;
-                record.sequence = v2.sequence;
-                memcpy(&record.values, v2.values, BMS_THR_V1_SIZE);
-                Thr_FillPackDefaults(&record.values);
-                record.crc = BmsCrc16(&record, offsetof(ThresholdSlot, crc));
-                fromV2 = true;
-            }
-        }
+        bool upgraded;
+        int rc = ReadSlot(i, &record, &upgraded);
         /* A missing slot is available; a driver read error makes overwriting unsafe. */
         if (rc == NVINTF_NOTFOUND)
         {
@@ -373,6 +414,16 @@ static void SelectSlots(SlotSelection *selection)
             selection->readError = true;
             continue;
         }
+        /* A valid record from another harness is not an NV read error. Leave it
+         * alone on boot and allow an explicit save to use the alternate slot. */
+        if (Thr_CellMapOk(record.values.cellMap) == false)
+        {
+            if (!selection->valid)
+            {
+                selection->next = (uint8_t)(1u - i);
+            }
+            continue;
+        }
         /* A valid checksum alone cannot establish that the protection values are usable. */
         if (!BmsThresholds_Valid(&record.values))
         {
@@ -393,7 +444,7 @@ static void SelectSlots(SlotSelection *selection)
         {
             selection->latest   = record;
             selection->valid    = true;
-            selection->upgraded = fromV2;
+            selection->upgraded = upgraded;
             selection->next     = (uint8_t)(1u - i);
         }
     }
@@ -422,9 +473,12 @@ static int ReadLegacy(BmsThresholds *out)
     {
         return -1;
     }
-    memset(&migrated, 0, sizeof(migrated));
+    BmsThresholds_Defaults(&migrated);
     memcpy(&migrated, record.values, BMS_THR_V1_SIZE);
-    Thr_FillPackDefaults(&migrated);
+    if (Thr_CellMapOk(migrated.cellMap) == false)
+    {
+        return NVINTF_NOTFOUND; /* legacy item belongs to another board */
+    }
     if (!BmsThresholds_Valid(&migrated))
     {
         return -1;
@@ -458,7 +512,7 @@ bool BmsThresholds_Save(const BmsThresholds *t)
     }
     if (selection.valid)
     {
-        /* An unchanged V3 value is already persistent; avoid a flash write (migrated V2 upgrades on save). */
+        /* An unchanged value is already persistent; avoid a flash write (a migrated record upgrades on save). */
         if (!selection.upgraded && (memcmp(t, &selection.latest.values, sizeof(*t)) == 0))
         {
             return true;

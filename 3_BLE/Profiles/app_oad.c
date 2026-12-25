@@ -3,8 +3,9 @@
  * @brief Compact Dual-Image On-Chip OAD integration using MCUboot swap trailers.
  *
  * Design notes:
- * - Relies on MCUboot (0x00000..0x05FFF) for SHA-256 and ECDSA-P256 verification
- *   during swap, avoiding duplicate crypto/bootloader code in application flash.
+ * - MCUboot (0x00000..0x05FFF) verifies SHA-256 and ECDSA-P256 before it swaps. The same check
+ *   runs here when the transfer ends: a wrongly signed image is refused at once, and a new
+ *   signing key (3_BLE/Security, service 0xFFB0) is stored only when an image fits it.
  * - Uses ROM DriverLib HAPI calls with stack RAM buffers to write the MCUboot
  *   test-swap trailer in the secondary slot and confirm image_ok after boot.
  */
@@ -12,6 +13,10 @@
 #if defined(OAD_CFG) && defined(OAD_DUAL_IMAGE)
 
 #include "3_BLE/Profiles/app_oad.h"
+#include "3_BLE/Security/key_rotation.h"
+#include "3_BLE/Security/key_rotation_service.h"
+#include "3_BLE/Security/key_storage.h"
+#include "3_BLE/Security/oad_signature_verify.h"
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -90,6 +95,7 @@ static const uint8_t Oad_au8BootMagic[16] = {
 
 static bool    Oad_bConfirmDone = false;
 static uint8_t Oad_u8ConfirmTicks = 0u;
+static bool    Oad_bCandidateRejected = false;
 
 /*============================================================================*/
 /*                           SAFETY & TRAILER HELPERS                         */
@@ -209,6 +215,15 @@ static bool Oad_SetBootPending(void)
     return (u32Status == FAPI_STATUS_SUCCESS);
 }
 
+/** @brief Erase the header of a refused image, so that nothing can start it. */
+static void Oad_InvalidateCandidateImage(void)
+{
+    uintptr_t uKey = HwiP_disable();
+
+    (void)FlashEraseSector(OAD_SECONDARY_BASE);
+    HwiP_restore(uKey);
+}
+
 /**
  * @brief Application callback invoked by the TI OAD profile state machine.
  */
@@ -217,6 +232,7 @@ static OADProfile_AppCommand_e Oad_ProfileCallback(OADProfile_App_Msg_e eMsg, vo
     switch (eMsg)
     {
         case OAD_PROFILE_MSG_NEW_IMG_IDENTIFY:
+            Oad_bCandidateRejected = false;
             if (Oad_IsPackSafe() && Oad_IsVersionAccepted((const struct image_header *)pData))
             {
                 return OAD_PROFILE_PROCEED;
@@ -224,9 +240,20 @@ static OADProfile_AppCommand_e Oad_ProfileCallback(OADProfile_App_Msg_e eMsg, vo
             return OAD_PROFILE_CANCEL;
 
         case OAD_PROFILE_MSG_START_DOWNLOAD:
+            Oad_bCandidateRejected = false;
             return Oad_IsPackSafe() ? OAD_PROFILE_PROCEED : OAD_PROFILE_CANCEL;
 
         case OAD_PROFILE_MSG_FINISH_DOWNLOAD:
+            if (Oad_bCandidateRejected)
+            {
+                return OAD_PROFILE_CANCEL;
+            }
+            if (KeyRotation_VerifyImage(OAD_SECONDARY_BASE) != OAD_SIG_OK)
+            {
+                Oad_bCandidateRejected = true;
+                Oad_InvalidateCandidateImage();
+                return OAD_PROFILE_CANCEL;
+            }
             return Oad_SetBootPending() ? OAD_PROFILE_PROCEED : OAD_PROFILE_CANCEL;
 
         case OAD_PROFILE_MSG_REVOKE_IMG_HDR:
@@ -245,6 +272,16 @@ static OADProfile_AppCommand_e Oad_ProfileCallback(OADProfile_App_Msg_e eMsg, vo
 
 bStatus_t OAD_Start(void)
 {
+    /* The signing key: rotated ones come from flash, a blank board gets the factory default. */
+    KeyStore_Init();
+    if (KeyStore_HasValidKey() == false)
+    {
+        (void)KeyStore_ProvisionDefaultKey();
+    }
+    (void)OadSigVerify_Init();
+    KeyRotation_SetPolicyCheck(Oad_IsPackSafe);
+    (void)KeyRotation_AddService();
+
     return OADProfile_start(&Oad_ProfileCallback);
 }
 

@@ -1,0 +1,132 @@
+/* Multi-point current calibration: fit, correction, storage, refusals. */
+#include <assert.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include "5_Storage/bms_current_cal.h"
+#include "ti/ble/stack_util/icall/app/icall_ble_api.h"
+#include "ti/common/nv/nvintf.h"
+#include <ti/common/nv/nvocmp.h>
+
+static uint8_t store[64];
+static uint16_t storeLen;
+static int failWrite;
+static uint8_t rd(NVINTF_itemID_t id, uint16_t off, uint16_t len, void *out)
+{
+    assert(id.systemID == NVINTF_SYSID_APP && id.itemID == 8u && off == 0u);
+    if (storeLen != len) return NVINTF_NOTFOUND;
+    memcpy(out, store, len);
+    return SUCCESS;
+}
+static uint8_t wr(NVINTF_itemID_t id, uint16_t len, void *in)
+{
+    assert(id.itemID == 8u && len <= sizeof(store));
+    if (failWrite) return 1;
+    memcpy(store, in, len);
+    storeLen = len;
+    return SUCCESS;
+}
+void NVOCMP_loadApiPtrsMin(NVINTF_nvFuncts_t *p) { p->readItem = rd; p->writeItem = wr; }
+
+static const int amps[5] = {1000, 2000, 3000, 4000, 5000}; /* 10..50 A */
+
+/* What the AFE reads for a real current: true shunt, a gain set for another one, an input offset, a
+ * different gain when discharging. */
+static double trueShunt = 90.0, offset10mA, dischargeGain = 1.0;
+static int16_t afe(double real10mA, uint16_t shuntX10)
+{
+    return (int16_t)lround(real10mA * ((real10mA < 0) ? dischargeGain : 1.0) * trueShunt * 10.0 / shuntX10 + offset10mA * 1100.0 / shuntX10);
+}
+static int16_t shown(double real10mA, uint16_t shuntX10) { return BmsCurrentCal_Apply(afe(real10mA, shuntX10), shuntX10); }
+
+/* Calibrate at 10..50 A both ways from what the BMS shows. */
+static uint16_t calibrate(uint16_t live)
+{
+    uint16_t next = 0;
+    uint8_t bad, n = 0;
+    for (int d = 1; d >= -1; d -= 2)
+        for (int i = 0; i < 5; i++) assert(BmsCurrentCal_SetPoint(n++, shown(d * amps[i], live), (int16_t)(d * amps[i])));
+    assert(BmsCurrentCal_Fit(n, live, &next, &bad) && bad == 0xFFu);
+    assert(BmsCurrentCal_GetState() == BMS_CURRENT_CAL_STAGED);
+    BmsCurrentCal_Commit(next);
+    assert(BmsCurrentCal_GetState() == BMS_CURRENT_CAL_SAVED && BmsCurrentCal_Count(next) == 10u);
+    return next;
+}
+static double worst(uint16_t shunt, int from, int to)
+{
+    double w = 0;
+    for (int a = from; a <= to; a += 10)
+        for (int d = -1; d <= 1; d += 2) {
+            double e = fabs((double)shown(d * a, shunt) - d * a);
+            if (e > w) w = e;
+        }
+    return w;
+}
+
+int main(void)
+{
+    uint16_t shunt, next;
+    uint8_t bad;
+
+    BmsCurrentCal_Load();
+    assert(BmsCurrentCal_Count(1100) == 0u);
+    for (int v = -32767; v <= 32767; v += 97) assert(BmsCurrentCal_Apply((int16_t)v, 1100) == v); /* no table: untouched */
+
+    /* Only the gain is wrong: the shunt alone puts it right. */
+    shunt = calibrate(1100);
+    assert(shunt == 900u && worst(shunt, 100, 20000) <= 2.0);
+
+    /* An offset of 0.3 A and 4 % more when discharging: no single shunt value fits both. */
+    offset10mA = 30; dischargeGain = 1.04;
+    shunt = calibrate(1100);
+    assert(worst(shunt, 1000, 5000) <= 3.0);            /* 0.03 A over the calibrated range */
+    {
+        double w = 0; /* the best that the shunt alone can do */
+        for (int i = 0; i < 5; i++) for (int d = -1; d <= 1; d += 2) w = fmax(w, fabs(afe(d * amps[i], shunt) - d * (double)amps[i]));
+        assert(w > 50.0); /* 0.5 A or more */
+    }
+    assert(BmsCurrentCal_Apply(0, shunt) == 0);         /* rest stays 0 A */
+    for (int v = -32000; v < 32000; v += 7) {           /* rising everywhere, and invertible */
+        int16_t y = BmsCurrentCal_Apply((int16_t)v, shunt);
+        assert(BmsCurrentCal_Apply((int16_t)(v + 7), shunt) >= y);
+        assert(abs(BmsCurrentCal_Raw(y, shunt) - v) <= 2);
+    }
+    assert(BmsCurrentCal_Apply(5000, 1100) == 5000);    /* a table never applies to another shunt */
+
+    /* Calibrating again from corrected readings gives the same answer: nothing is corrected twice. */
+    next = calibrate(shunt);
+    assert(abs((int)next - (int)shunt) <= 2 && worst(next, 1000, 5000) <= 4.0);
+    shunt = next;
+
+    /* It comes back after a reboot; a damaged record is ignored. */
+    BmsCurrentCal_Load();
+    assert(BmsCurrentCal_Count(shunt) == 10u && worst(shunt, 1000, 5000) <= 4.0);
+    store[9] ^= 1; BmsCurrentCal_Load(); assert(BmsCurrentCal_Count(shunt) == 0u);
+    store[9] ^= 1; BmsCurrentCal_Load(); assert(BmsCurrentCal_Count(shunt) == 10u);
+
+    /* Refused: wrong order, sign, range; a mistyped point is named; the same current twice. */
+    assert(!BmsCurrentCal_SetPoint(10, 1000, 1000) && !BmsCurrentCal_SetPoint(0, 1000, -1000));
+    assert(!BmsCurrentCal_SetPoint(0, 99, 1000) && !BmsCurrentCal_SetPoint(0, 1000, 0) && !BmsCurrentCal_SetPoint(0, INT16_MIN, -1000));
+    assert(BmsCurrentCal_SetPoint(0, 1000, 1000) && !BmsCurrentCal_SetPoint(2, 2000, 2000));
+    assert(BmsCurrentCal_SetPoint(1, 2000, 2000) && BmsCurrentCal_SetPoint(2, 3000, 2400) && BmsCurrentCal_SetPoint(3, 4000, 4000));
+    assert(!BmsCurrentCal_Fit(3, 1100, &next, &bad));   /* not the number entered */
+    assert(!BmsCurrentCal_Fit(4, 1100, &next, &bad) && bad == 2u);
+    assert(BmsCurrentCal_SetPoint(0, 2000, 2000) && BmsCurrentCal_SetPoint(1, 2010, 2010));
+    assert(!BmsCurrentCal_Fit(2, 1100, &next, &bad) && bad == 1u);
+    assert(BmsCurrentCal_SetPoint(0, 1000, 5000) && !BmsCurrentCal_Fit(1, 1100, &next, &bad)); /* more than 4 times off */
+
+    /* A single point, discharging. */
+    assert(BmsCurrentCal_SetPoint(0, -2000, -2200) && BmsCurrentCal_Fit(1, 1100, &next, &bad) && next == 1000u);
+    BmsCurrentCal_Commit(1234); /* another shunt was typed in after the fit: dropped */
+    assert(BmsCurrentCal_GetState() == BMS_CURRENT_CAL_IDLE && BmsCurrentCal_Count(shunt) == 10u);
+
+    /* Not confirmed: nothing changes. NV failure: reported, the old table stays with its own shunt. */
+    BmsCurrentCal_StageClear(shunt); BmsCurrentCal_Drop(); BmsCurrentCal_Commit(shunt);
+    assert(BmsCurrentCal_Count(shunt) == 10u);
+    failWrite = 1; BmsCurrentCal_StageClear(shunt); BmsCurrentCal_Commit(shunt); failWrite = 0;
+    assert(BmsCurrentCal_GetState() == BMS_CURRENT_CAL_SAVE_FAILED && BmsCurrentCal_Count(shunt) == 10u);
+    BmsCurrentCal_StageClear(shunt); BmsCurrentCal_Commit(shunt);
+    assert(BmsCurrentCal_Count(shunt) == 0u);
+    BmsCurrentCal_Load(); assert(BmsCurrentCal_Count(shunt) == 0u);
+    return 0;
+}

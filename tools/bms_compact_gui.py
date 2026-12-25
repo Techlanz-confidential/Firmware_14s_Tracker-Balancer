@@ -276,7 +276,7 @@ class Monitor:
             self.rows["AFE fault map"].set(s["afe_fault_map"])
         elif data[0] == 0xB1:
             self.rows["Cycles"].set(f"{s['matlab_cycle_count']:g}")
-            self.rows["Partial cycles"].set(f"{s['partial_cycles']:.3f}")
+            self.rows["Partial cycles"].set(s["partial_text"])
         elif data[0] == 0xB3:
             if "current_display" in s:
                 self.rows["Current (CC3)"].set(s["current_display"])

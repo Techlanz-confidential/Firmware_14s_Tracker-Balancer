@@ -83,7 +83,7 @@ flowchart TD
 | Protection settings | `5_Storage/bms_thresholds.c/.h` | thresholds record, validation, CRC, NV A/B | `Load`, `Save`, `Valid`, `Crc` | NV | app_main, telemetry | `bms_nv_layout.h` |
 | Faults | `5_Storage/bms_fault_log.c/.h` | 44-record NV fault log | `Note`, `Due`, `Write`, `Read` | NV | telemetry | |
 | Config | `5_Storage/bms_config.c/.h` | 152-byte device configuration, staging, SW1 confirm | `Load`, `Write`, `Submit`, `Step` | NV | telemetry | |
-| Usage / time | `5_Storage/bms_usage.c` | usage seconds, hourly checkpoint, Unix clock | `Start`, `Update`, `SetEpoch` | NV, RTC | telemetry | |
+| Usage / time | `5_Storage/bms_usage.c` | usage seconds, cycle progress, 2 min checkpoint, Unix clock | `Start`, `Update`, `SetEpoch` | NV, RTC | telemetry | |
 | Advertising | `3_BLE/bms_advertise.c` | 16-byte pack summary in adverts | `BmsAdv_Service`, `BmsAdv_Encode` | GAP adv | telemetry, peripheral | |
 | Indicator | `6_SOC_Indicator/bms_soc_display.c`, `6_SOC_Indicator/indicator/` | Button-operated J12 display and timed REG2 power (0.6.3) | | UART2 | telemetry | |
 | NV driver | `common/Drivers/NV/nvocmp.c` (TI) | NV pages, compaction | | flash | BLE NV API | `NVOCMP_NVPAGES=6` |
@@ -102,7 +102,7 @@ Balancing: not implemented (configuration fields only). Current: not measured (0
 | BLE disconnects frequently | `3_BLE/bms_telemetry.c` | `BmsLinkGuard_*`, `BmsTelemetry_LinkTerminated` | 1. 0xA8 last reason: 0x08 radio/range, 0x13 PC closed, 0x16 board closed (guard). 2. "Stalled-link drops" > 0: the stack refused notifications for 10 s. 3. Heap minimum in 0xA8. 4. BLE sniffer. |
 | Dashboard shows wrong values | `tools/bms_dashboard/protocol.py`, `tools/bms_compact_cli.py` | `decode`, frame layouts | 1. Run `python tools/hosttest/test_dashboard.py` (C-to-Python layout cross-check). 2. Capture raw frames with `tools/bms_compact_cli.py`. 3. Compare with `bms_telemetry.h`. |
 | Cell voltage readings wrong | `2_AFE_Layer/bq76952_sm.c` | measurement ops, thresholds `cellMap` | 1. Cell map must be 0xCFFF for the 14S tracker wiring (VC13/VC14 unused). 2. 0 mV = open wire or unmapped channel. 3. Stack vs sum of cells. 4. AFE state/last error in 0xA3. |
-| Temperature readings wrong | `2_AFE_Layer/bq76952_sm.c` | NTC reads, 0xAA mask | 1. Order TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG (schematic ADC_IN1..6). 2. TS2 is not measured (mask 0x3D). 3. Open ≤ −45 °C, short ≥ 140 °C in the dashboard. |
+| Temperature readings wrong | `2_AFE_Layer/bq76952_sm.c` | NTC reads, 0xAA mask | 1. Order NTC1..NTC6 of the connector: TS1, DDSG (12S) or TS2 (14S), TS3, CFETOFF, DFETOFF, DCHG (`1_Init/bms_board.h`). 2. Channels over the configured NTC count read as disabled. 3. Open ≤ −45 °C, short ≥ 140 °C in the dashboard. |
 | SOC wrong | `4_Models/bms/bms_models.c` | `BmsModels_Step`, generated V003 | 1. "ready" needs 20 valid samples. 2. All 14 cells must be valid. 3. Generated code is never edited; inputs only. |
 | Protection fault triggers wrongly | `5_Storage/bms_thresholds.c`, `bq76952_sm.c` | `Valid`, config/verify, fault map | 1. Read thresholds (0x10). 2. Applied CRC = stored CRC (0xA3). 3. Safety status A/B/C (0xA3). 4. Fault log record. |
 | NVM data corrupted | `5_Storage/bms_thresholds.c`, `bms_config.c`, `bms_fault_log.c` | Load paths, CRC checks | 1. Source in 0xA3 [12] (NVM / defaults). 2. Fault log status bit0 (unreadable slot). 3. Flash with "necessary sectors" erase only (mass erase wipes NV). |

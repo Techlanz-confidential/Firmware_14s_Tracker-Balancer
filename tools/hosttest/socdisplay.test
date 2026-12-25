@@ -36,13 +36,16 @@ int_fast16_t UART2_write(UART2_Handle h, const void *b, size_t n, size_t *w)
     assert(h == &port && port.open && n <= sizeof(last));
     memcpy(last, b, n); lastLen = n; *w = n; writes++; return 0;
 }
+static uint32_t packCycles = 42u;
+uint32_t BmsModels_TotalCycles(void) { return packCycles + 3u; }
+uint32_t BmsUsage_Cycles(uint32_t total) { return total - 3u; } /* reset over BLE at 3 */
 bool BmsCore_GetReading(BmsAfe_Reading *out) { if (have) *out = reading; return have; }
 static uint32_t pressMs, serviceMs;
 uint32_t BmsCore_UptimeMs(void) { return serviceMs; }
 uint32_t BmsCore_ButtonPresses(uint32_t *ms) { if (ms) *ms = pressMs; return presses; }
 static uint8_t warnMask;
 static bool activeFault;
-static uint8_t ntcMask = 0x3Du; /* initially TS1 + TS3..6 enabled, TS2 (bit 1) off */
+static uint8_t ntcMask = 0x3Du; /* sparse test mask with TS3 (bit 1) off */
 static bool lowPowerMode;
 uint8_t BmsCore_WarningMask(void) { return warnMask; }
 bool BmsCore_HasActiveFault(void) { return activeFault; }
@@ -59,6 +62,7 @@ static void checkLoad(uint8_t counter)
     assert(lastLen == 22u + 2u * 14u && last[0] == 5 && last[1] == 1 && last[2] == lastLen && last[3] == counter);
     assert(last[lastLen - 1] == protocol_crc8(last, (uint8_t)(lastLen - 1)));
     assert(last[4] == 14 && last[5] == 64 && (last[7] | (last[8] << 8)) == 4620);   /* cells, SOC, pack cV */
+    assert((last[9] | (last[10] << 8)) == 42); /* cycle count, as telemetry 0xB1 */
     assert((int8_t)last[11] == 31 && (int8_t)last[12] == 20 && (last[13] | (last[14] << 8)) == 2);
     assert((last[21] | (last[22] << 8)) == 330);                                   /* cell 1, cV */
 }
@@ -70,7 +74,7 @@ int main(void)
     memset(&reading, 0, sizeof(reading));
     reading.cellMap = 0xCFFF;                       /* 14 cells */
     for (ch = 0; ch < 16; ch++) reading.channelMv[ch] = (int16_t)(3300 + (ch == 3 ? 20 : 0));
-    reading.stackMv = 46200;
+    reading.packMv = 46200;
     reading.model.ready = 1; reading.model.socPercent = 64;
     reading.ntcMeasured = true;
     reading.ntcDc[0] = 200; reading.ntcDc[1] = 900; reading.ntcDc[2] = 305; reading.ntcDc[3] = 250;
@@ -270,7 +274,7 @@ int main(void)
         rail = BMS_AFE_REG2_LIVE_OFF;
     }
 
-    /* Dynamic NTC mask: enabling all 6 sensors includes TS2 when configured (90 C now dominates). */
+    /* Dynamic NTC mask: enabling all 6 sensors includes TS3 when configured (90 C now dominates). */
     ntcMask = 0x3Fu;
     pressMs = (t += 200u);
     presses++;

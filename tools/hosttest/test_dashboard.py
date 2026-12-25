@@ -20,7 +20,7 @@ here = Path(__file__).resolve().parent
 project = here.parents[1]
 sys.path.insert(0, str(project / "tools"))
 from bms_dashboard import protocol as p  # noqa: E402
-from bms_dashboard.app import Dashboard  # noqa: E402
+from bms_dashboard.app import Dashboard, cleared_text, detail_text  # noqa: E402
 
 DUMP_C = r"""
 #include <stdio.h>
@@ -40,6 +40,8 @@ static uint8_t appRead(NVINTF_itemID_t id, uint16_t off, uint16_t len, void *out
 static uint8_t appWrite(NVINTF_itemID_t id, uint16_t len, void *data)
 { return osal_snv_write(id.subID, len, data); }
 void NVOCMP_loadApiPtrsMin(NVINTF_nvFuncts_t *f) { f->readItem = appRead; f->writeItem = appWrite; }
+uint8_t BmsAfe_EngineState(void) { return 4; }
+uint8_t BmsAfe_LastError(void) { return 0; }
 static uint8_t flash[BMS_FLASH_LOG_SIZE];
 const uint8_t *BmsFlash_LogPtr(uint32_t o) { return &flash[o]; }
 bool BmsFlash_LogErase(uint32_t o) { memset(&flash[o], 0xFF, BMS_FLASH_PAGE); return true; }
@@ -54,7 +56,7 @@ int main(void)
 {
     BmsAfe_Reading r; uint8_t adv[20]; unsigned i;
     memset(&r, 0, sizeof(r));
-    r.cellMap = 0x0003; r.channelMv[0] = 3321; r.channelMv[1] = 3456; r.afeCellSumMv = 6777; r.stackMv = 6800;
+    r.cellMap = 0x0003; r.channelMv[0] = 3321; r.channelMv[1] = 3456; r.packMv = 6777; r.stackMv = 6800;
     r.activeAfeFaults = 0x00000102u; r.batteryStatus = 0x0208; r.alarmStatus = 0xA55A;
     r.safety[1] = 0x04; r.safety[3] = 0x40; r.safety[5] = 0x02; r.dieTempDc = -15;
     r.ntcMeasured = 1; r.ntcDc[0] = -55; r.ntcDc[2] = 301; r.ntcDc[3] = 0; r.ntcDc[4] = 1; r.ntcDc[5] = 2;
@@ -71,10 +73,11 @@ int main(void)
     }
     memset(flash, 0xFF, sizeof(flash));
     BmsFaultLog_Init(0);
-    BmsFaultLog_StepWithClear(0x80000001u, 0u, &r, 0, 60, 0x21, 1, 312u);   /* captured, clock not set */
-    BmsFaultLog_StepWithClear(0x2u, 0u, &r, 1700000123ull, 70, 0, 1, 313u); /* merged, clock set: written */
+    BmsFaultLog_StepWithClear(0x80000003u, 0u, &r, 0, 60, 0x21, 1, 312u);   /* captured, clock not set */
+    BmsFaultLog_StepWithClear(0u, 0u, &r, 1700000123ull, 70, 0, 1, 313u); /* clock set: written */
+    BmsFaultLog_StepWithClear(0u, 0x80000003u, &r, 1700000200ull, 147, 0, 1, 313u); /* 24 s later both are gone */
     if (flash[96] == 0xFF) return 1;
-    for (i = 96; i < 192; i++) printf("%02x", flash[i]);
+    for (i = 0; i < 96; i++) printf("%02x", ((const unsigned char *)BmsFaultLog_Read(0))[i]);
     printf("\n");
     BmsAdv_Encode(adv, &r, 0x12, 22000u);
     for (i = 0; i < 20; i++) printf("%02x", adv[i]);
@@ -101,7 +104,8 @@ def c_bytes():
         subprocess.run(["gcc", "-std=c11", "-Wall", "-Werror", "-Wno-unused-parameter", "-I", str(here),
                         "-I", str(project), str(src), str(project / "5_Storage/bms_fault_log.c"),
                         str(project / "3_BLE/bms_advertise.c"), str(project / "5_Storage/bms_config.c"),
-                        str(project / "5_Storage/bms_thresholds.c"), "-o", str(exe)], check=True)
+                        str(project / "5_Storage/bms_thresholds.c"), str(project / "5_Storage/bms_current_cal.c"),
+                        "-o", str(exe)], check=True)
         out = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split()
     return tuple(bytes.fromhex(part) for part in out)
 
@@ -109,31 +113,37 @@ def c_bytes():
 def test_layouts_match_firmware():
     record_bytes, adv_bytes, cfg_bytes, old_bytes = c_bytes()
     cfg = p.config_record(cfg_bytes)
-    assert cfg["deviceName"] == "VouwlBatt" and cfg["batteryId"] == "VOUWL_Batt_01" and cfg["chemistry"] == "LiPo"
-    assert cfg["cellCount"] == 14 and cfg["capacityMah"] == 30000 and cfg["maxDischargeCurrentMa"] == 110000
+    assert cfg["deviceName"] == "VouwlBatt" and cfg["batteryId"] == "VOUWL_Batt_01" and cfg["chemistry"] == {12: "LiHV", 14: "LiPo"}[p.CELLS]
+    assert cfg["cellCount"] == p.CELLS and cfg["capacityMah"] == {12: 22000, 14: 30000}[p.CELLS] and cfg["maxDischargeCurrentMa"] == 110000
     assert cfg["cellOffsetMv"][13] == -9 and cfg["ntcOffsetC"][5] == -3 and cfg["currentCalAfeMa"] == 2
     assert cfg["ntcNominalR"] == [10000] * 6 and cfg["ntcEnabledMask"] == 6 and cfg["shuntUohmX10"] == 1100
-    assert cfg["lvl1LandingDv"] == 609 and cfg["lvl2LandingDv"] == 469 and cfg["password"] == ""
+    assert cfg["lvl1LandingDv"] == round(43.5 * p.CELLS) and cfg["lvl2LandingDv"] == round(33.5 * p.CELLS) and cfg["password"] == ""
     assert cfg["protRecoveryMs"] == 10000 and cfg["otDelayMs"] == 10000
     assert cfg["covWarnMv"] == 4360 and cfg["cuvWarnMv"] == 3000
     assert cfg["otWarnDc"] == 550 and cfg["utWarnDc"] == 50
-    assert cfg["povWarn10mV"] == 6104 and cfg["puvWarn10mV"] == 4200
+    assert cfg["povWarn10mV"] == 436 * p.CELLS and cfg["puvWarn10mV"] == 300 * p.CELLS
     assert cfg["warnDetectMs"] == 2000 and cfg["warnRecoveryMs"] == 2000
+    assert cfg["flightLogEnabled"] == 0 and cfg["buildMode"] == 1
     assert p.config_record(cfg_bytes[:152])["passiveStopMv"] == cfg["passiveStopMv"]
     assert p.config_record(cfg_bytes[:156])["otDelayMs"] == 10000
     # Full snapshot (firmware 0.6.32+): written once the clock was set, stamped when the fault rose.
     record = p.log_record(record_bytes)
     assert len(record_bytes) == 96 and record.full and record.crc_ok and record.cycle_count == 312
     assert record.seq == 6 and record.epoch == 1700000123 - 10 and record.uptime_s == 0
-    assert record.new_faults == 0x80000003 and record.merged == 1 and record.active_faults == 0x102
+    assert record.clear_epoch == 1700000200 and record.lasted_s == 87 and not record.clear_only
+    assert (record.clear_max_mv, record.clear_min_mv) == (3456, 3321)
+    assert cleared_text(record).endswith(" · 1m 27s")
+    detail = detail_text(record)
+    assert "1: 3.321 V   2: 3.456 V" in detail and "Pack 6.77 V" in detail and "When it cleared: cells 3.321 to 3.456 V" in detail
+    assert record.new_faults == 0x80000003 and record.merged == 0 and record.active_faults == 0x102
     assert record.battery_status == 0x0208 and record.alarm_status == 0xA55A
     assert record.cells_mv == (3321, 3456) + (None,) * 14 and record.cells == [3321, 3456]
     assert (record.min_cell_mv, record.max_cell_mv, record.stack_10mv) == (3321, 3456, 677)
-    assert record.ntc_dc == (-55, 0, 301, 0, 1, 2) and record.current_ca == 2500
+    assert record.ntc_dc == (-55, 0, 301, 0, 1, 2) and record.current_ca == 0
     assert (record.die_dc, record.min_ntc_dc, record.max_ntc_dc) == (-15, -55, 301)
     assert record.safety == bytes((4, 0x40, 2)) and record.afe_state == 4 and record.last_error == 6
     assert record.peripheral == 0x21 and record.measured and record.reg2_live == 2
-    assert p.describe_mask(record.new_faults) == "Cell overvoltage, Cell undervoltage, I2C driver reopened"
+    assert p.describe_mask(record.new_faults) == "Cell overvoltage, Cell undervoltage, AFE communication lost / I2C restarted"
     damaged = bytearray(record_bytes)
     damaged[20] ^= 1
     assert not p.log_record(bytes(damaged)).crc_ok
@@ -203,7 +213,12 @@ def test_commands_and_frames():
                                                           bytes((0x19, 13, 16, 4)) + b"BCDE"]
     assert p.config_write(16, -7, index=3) == [bytes((0x19, 16, 3, 2, 0xF9, 0xFF))]
     assert p.config_submit() == bytes((0x1A, 1, 0, 0)) and p.config_discard() == bytes((0x1A, 0, 0, 0))
-    for bad in (lambda: p.config_write(13, "x" * 21), lambda: p.config_write(16, 1, index=14),
+    from bms_dashboard.config_panel import LABELS
+    assert "count" in LABELS[23] and p.CFG_FIELDS[23][1] == "ntcEnabledMask"
+    for n in range(1, 7):
+        assert p.config_write(23, n) == [bytes((0x19, 0x17, 0, 1, n))]
+    for bad in (lambda: p.config_write(23, 0), lambda: p.config_write(23, 7),
+                lambda: p.config_write(23, 0x3f), lambda: p.config_write(13, "x" * 21), lambda: p.config_write(16, 1, index=14),
                 lambda: p.config_write(99, 1)):
         try:
             bad()
@@ -332,16 +347,16 @@ def test_dashboard_view():
         assert str(view.live.read_clock_button.cget("state")) == "normal"
         assert view.board.get("Settings on the AFE") == "applied, verified"
         assert not any(cmd[0] == p.CMD_FAULT_LOG for cmd in link.sent)
-        view.tabs.select(1)  # the cells page does not ask for the fault log
+        view.tabs.select(1)  # the details page does not ask for the fault log
         view._tab_changed()
         view.pump()
         assert not any(cmd[0] == p.CMD_FAULT_LOG for cmd in link.sent)
-        assert view.tabs.tab(1, "text") == "Cells and temperatures"
+        assert view.tabs.tab(1, "text") == "Details"
         view.tabs.select(view.faults_page)
         view._tab_changed()
         view.pump()
         rows = [view.log_table.item(item, "values") for item in view.log_table.get_children()]
-        assert [int(row[0]) for row in rows] == [2, 1] and rows[0][2] == "Cell undervoltage"
+        assert [int(row[0]) for row in rows] == [2, 1] and rows[0][3] == "Cell undervoltage" and rows[0][2] == "not recorded"
 
         # Faults: chips and events.
         link.events.put(("frame", p.decode(struct.pack("<BBIIIBBBBH", 0xAB, 1, 0, 0, 5, 0, 0, 0x0D, 0, 2))))
@@ -383,11 +398,39 @@ def test_dashboard_view():
             wire = struct.pack("<BBff4xIBB", 0xB1, 4, 3.0, 12.5, 99, 1, 1)
             link.events.put(("frame", p.decode(wire)))
             view.pump()
+
+            def cell_set(seq, mvs, at, skip=(), again=False):
+                """The three frames of one set, 40 ms apart, as the board sends them."""
+                mvs = (list(mvs) + [0, 0])[:14]
+                frames = [struct.pack("<BB8HH", 0xA1, seq, *mvs[:8], 4958), struct.pack("<BB6HhHH", 0xA2, seq, *mvs[8:], 251, 0x0100, 0),
+                          struct.pack("<BB3BBBBHHBBHHH", 0xA3, seq, 0, 0, 0, 4, 0, 3, 0, 0, 1, 4, 17, 100, 0)]
+                for i, raw in enumerate(frames + ([frames[2]] if again else [])):
+                    if i not in skip:
+                        body = p.decode(raw)
+                        body.received_at = at + 0.04 * i
+                        link.events.put(("frame", body))
+                view.pump()
+
+            first = [4120, 4120, 4121, 4116, 4220, 4117, 4121, 4127, 4122, 4131, 4125, 4122, 4123, 4124][:p.CELLS]
+            cell_set(254, first, 1700000000.0, again=True)
+            cell_set(255, [mv + 1 for mv in first], 1700000002.0, skip=(1,))  # a frame lost: no row
+            cell_set(0, [0] + first[1:], 1700000004.0)                        # wire 1 open
             view.csv_button.invoke()
+            with (Path(tmp) / "charge-cells.csv").open(encoding="utf-8-sig", newline="") as file:
+                cells = list(csv.DictReader(file))
+            assert len(cells) == 2  # each whole set once
+            a, b = cells
+            assert [int(a[f"cell_{n}_mv"]) for n in range(1, p.CELLS + 1)] == first and f"cell_{p.CELLS + 1}_mv" not in a
+            assert a["received_utc"].startswith("2023-11-14T22:13:20.000") and a["set_seq"] == "254" and a["missed_sets"] == ""
+            assert (a["min_mv"], a["max_mv"], a["spread_mv"], a["lowest_cell"], a["highest_cell"]) == ("4116", "4220", "104", "4", "5")
+            assert a["sum_mv"] == str(sum(first)) and a["pack_mv"] == "49580" and a["die_c"] == "25.1"
+            assert b["received_utc"].startswith("2023-11-14T22:13:24.000") and b["missed_sets"] == "1"
+            assert b["cell_1_mv"] == "" and b["sum_mv"] == "" and b["min_mv"] == "4116"
             with path.open(encoding="utf-8-sig", newline="") as file:
                 rows = list(csv.DictReader(file))
             assert rows[0]["event"] == "recording_started" and rows[0]["device"] == "AA:BB"
             assert any(r["event"] == "device_info" for r in rows)
+            rows = [r for r in rows if r["raw_hex"] in ("", wire.hex())]
             assert rows[-1]["raw_hex"] == wire.hex() and rows[-1]["matlab_cycle_count"] == "3.0"
             assert rows[-1]["FaultMap_reg12_config"] == "13" and rows[-1]["cc3_ma"] == "0"  # 0xA7 [14..15] = 0 mA
             assert abs(float(rows[-1]["matlab_capacity_sum"]) - 12.5) < 1e-6
@@ -415,6 +458,40 @@ def test_dashboard_view():
         root.destroy()
 
 
+def test_calibration_points_link():
+    """The points go one by one, then the fit, then the submit; a refused fit names its point and submits nothing."""
+    from bms_dashboard.link import BmsLink, CommandError
+    link = BmsLink()
+    try:
+        sent, bad = [], [0xFF]
+
+        async def answer(payload):
+            sent.append(bytes(payload))
+            extra = struct.pack("<4BHH", 1, 0, 10, bad[0], 1100, 917) + bytes(8)
+            return p.Ack(payload[0], 3 if payload[0] == 0x23 and payload[1] == 2 and bad[0] != 0xFF else 0, extra)
+
+        link._send_locked, link._check_client = answer, lambda client: None
+        cal = link.calibrate_points([(10.0, 12.0), (-20.0, -21.0)]).result(5)
+        assert cal.staged_shunt_x10 == 917
+        assert sent == [bytes((0x23, 1, 0, 0)) + struct.pack("<hh", 1000, 1200),
+                        bytes((0x23, 1, 1, 0)) + struct.pack("<hh", -2000, -2100),
+                        bytes((0x23, 2, 2, 0)), bytes((0x1A, 1, 0, 0))]
+        sent.clear()
+        bad[0] = 1
+        try:
+            link.calibrate_points([(10.0, 12.0), (-20.0, -30.0)]).result(5)
+            raise AssertionError("a refused fit must not be submitted")
+        except CommandError as exc:
+            assert "30 A" in str(exc)
+        assert sent[-1] == bytes((0x23, 2, 2, 0))
+        bad[0] = 0xFF
+        sent.clear()
+        link.calibrate_points([]).result(5)
+        assert sent == [bytes((0x23, 3, 0, 0)), bytes((0x1A, 1, 0, 0))]
+    finally:
+        link.close()
+
+
 def test_current_calibration_pair():
     from bms_dashboard.config_panel import calibration_pair
     assert calibration_pair(40.6, [-22740] * 16) == (40600, 22740)   # discharge: magnitudes
@@ -428,10 +505,11 @@ def test_current_calibration_pair():
         raise AssertionError((meter, samples))
 
 
-def full_record(seq, faults, epoch, cells=(3301, 3302, 3303), ntcs=(250, -450, 260, 200, 1400, -5), cycles=0):
+def full_record(seq, faults, epoch, cells=(3301, 3302, 3303), ntcs=(250, -450, 260, 200, 1400, -5), cycles=0,
+                cleared=(0, 0, 0)):
     channels = list(cells) + [p.NO_CELL] * (16 - len(cells))
-    raw = struct.pack("<IIII16H6hhHHHh3sBBBBB2xI10x", seq, epoch, faults, faults, *channels, *ntcs, -1234, 990,
-                      0x0208, 0x1234, 315, bytes((4, 0x40, 2)), 4, 0, 0, 1, 0x2B, cycles)
+    raw = struct.pack("<IIII16H6hhHHHh3sBBBBB2xIIHH2x", seq, epoch, faults, faults, *channels, *ntcs, -1234, 990,
+                      0x0208, 0x1234, 315, bytes((4, 0x40, 2)), 4, 0, 0, 1, 0x2B, cycles, *cleared)
     raw += struct.pack("<H", p.crc16_ccitt(raw))
     return p.log_record(raw)
 
@@ -445,7 +523,7 @@ def test_excel_export():
         target = Path(tmp) / "out" / "log.xlsx"
         try:
             link = FakeLink()
-            link.records = {1: record(1, 1 << 15), 2: full_record(2, 1 << 1, 1700000000),
+            link.records = {1: record(1, 1 << 15), 2: full_record(2, 1 << 1, 1700000000, cleared=(1700000152, 3320, 3305)),
                             3: full_record(3, 1 << 3, 1700000600, cells=(3001,) * 14)}
             view = Dashboard(root, link, confirm=lambda *_: True, opener=opened.append,
                              export_path=lambda device: target)
@@ -467,17 +545,19 @@ def test_excel_export():
         rows = list(sheet.iter_rows(values_only=True))
         head = rows[0]
         assert head[:5] == ("#", "When (local)", "Time", "Record", "New faults")
-        assert [f"Cell {i} V" for i in range(1, 15)] == list(head[7:21]) and "Cell 15 V" not in head
+        assert [f"Cell {i} V" for i in range(1, 15)] == list(head[11:25]) and "Cell 15 V" not in head
         col = {name: i for i, name in enumerate(head)}
         newest, middle, oldest = rows[1:4]
         assert (newest[0], middle[0], oldest[0]) == (3, 2, 1)
         assert newest[col["Record"]] == "full snapshot" and newest[col["Cell 14 V"]] == 3.001
         assert middle[col["Cell 3 V"]] == 3.303 and middle[col["Cell 4 V"]] is None
-        assert middle[col["TS1 °C"]] == 25.0 and middle[col["TS2 °C"]] == "open" and middle[col["DFETOFF °C"]] == "short"
-        assert middle[col["DCHG °C"]] == -0.5 and middle[col["Current A"]] == -12.34
+        assert middle[col["NTC1 °C"]] == 25.0 and middle[col["NTC2 °C"]] == "open" and middle[col["NTC5 °C"]] == "short"
+        assert middle[col["NTC6 °C"]] == -0.5 and middle[col["Current A"]] == -12.34
         assert middle[col["Min NTC °C"]] == -0.5 and middle[col["Max NTC °C"]] == 26.0
         assert middle[col["Spread mV"]] == 2 and middle[col["New faults"]] == "Cell undervoltage"
         assert middle[col["When (local)"]] == datetime.fromtimestamp(1700000000) and middle[col["CRC"]] == "ok"
+        assert middle[col["Cleared (local)"]] == datetime.fromtimestamp(1700000152) and middle[col["Lasted s"]] == 152
+        assert middle[col["Max cell at clear V"]] == 3.32 and newest[col["Cleared (local)"]] is None
         assert oldest[col["Record"]] == "older firmware: min/max only" and oldest[col["Cell 1 V"]] is None
         assert oldest[col["Time"]] == "clock was not set" and oldest[col["Min cell V"]] == 3.3
         board = dict(book["Board"].iter_rows(values_only=True))
@@ -502,4 +582,5 @@ if __name__ == "__main__":
     test_dashboard_view()
     test_excel_export()
     test_current_calibration_pair()
+    test_calibration_points_link()
     print("Dashboard protocol, layout cross-check and view tests passed")

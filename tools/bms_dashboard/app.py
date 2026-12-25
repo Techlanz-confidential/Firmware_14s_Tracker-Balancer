@@ -7,17 +7,19 @@ import tkinter as tk
 from concurrent.futures import Future
 from dataclasses import asdict
 from datetime import datetime
-from tkinter import filedialog, font as tkfont, messagebox, ttk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
 from typing import Callable, Optional
 
 from . import fault_export
 from . import features
 from . import protocol as p
 from .live import CHART_STATES, LivePanel
-from .csv_capture import CsvCapture
+from .csv_capture import CellLog, CsvCapture
 from .config_panel import ConfigPanel
 from .protection import ProtectionPanel
-
+from .theme import (COLORS, FONT_CARD, FONT_MONO, FONT_NAV, FONT_SMALL, FONT_TITLE, Card, Chips, KeyValues, apply_theme,
+                    button as theme_button, px)
 from .calibration_panel import CalibrationPanel
 if features.BMS_SW1_TEST_CMD_ENABLED:
     from .test_pages import SocTestPage, Sw1ConfirmBar
@@ -25,19 +27,6 @@ if features.BMS_SW1_TEST_CMD_ENABLED:
 STALE_FRAME_S = 5.0
 STALE_CYCLES_S = 8.0  # Normally ~1.7 s between HEALTH pages, ~3.7 s across slow pages + retries.
 MAX_EVENTS = 300
-
-COLORS = {
-    "bg": "#0e1117", "card": "#161b22", "edge": "#262d36", "text": "#e6edf3", "muted": "#8b949e",
-    "accent": "#58a6ff", "ok": "#3fb950", "warn": "#d29922", "bad": "#f85149",
-    "chip_off": "#21262d", "chip_latched": "#3d2e0a", "chip_active": "#4a1414",
-}
-FONT = ("Segoe UI", 10)
-FONT_SMALL = ("Segoe UI", 9)
-FONT_TITLE = ("Segoe UI Semibold", 15)
-FONT_CARD = ("Segoe UI Semibold", 11)
-FONT_MONO = ("Consolas", 9)
-FONT_MONO_VALUE = ("Consolas", 10)
-
 
 def uptime_text(seconds: int) -> str:
     hours, rest = divmod(int(seconds), 3600)
@@ -51,94 +40,40 @@ def when_text(record: p.LogRecord) -> str:
     return f"up {uptime_text(record.uptime_s)}"
 
 
-class Card(tk.Frame):
-    def __init__(self, parent, title: str):
-        super().__init__(parent, bg=COLORS["card"], highlightbackground=COLORS["edge"], highlightthickness=1)
-        tk.Label(self, text=title, bg=COLORS["card"], fg=COLORS["text"], font=FONT_CARD,
-                 anchor="w").pack(fill="x", padx=14, pady=(10, 6))
-        self.body = tk.Frame(self, bg=COLORS["card"])
-        self.body.pack(fill="both", expand=True, padx=14, pady=(0, 12))
+def cleared_text(record: p.LogRecord, active: bool = False) -> str:
+    """When the fault ended and how long it lasted. active: the board reports it now."""
+    if record.clear_only:
+        return "at that time"  # older firmware: this record is the clear itself
+    if not record.clear_epoch:
+        return "still active" if active else "not recorded"
+    cleared, start = (datetime.fromtimestamp(t) for t in (record.clear_epoch, record.epoch))
+    day = "" if cleared.date() == start.date() else "%Y-%m-%d "
+    minutes, seconds = divmod(record.lasted_s, 60)
+    hours, minutes = divmod(minutes, 60)
+    lasted = f"{hours}h {minutes:02d}m" if hours else f"{minutes}m {seconds:02d}s" if minutes else f"{seconds}s"
+    return cleared.strftime(day + "%H:%M:%S") + f" · {lasted}"
 
 
-class KeyValues:
-    """Two-column label grid with pinned column widths so live updates never jiggle."""
-
-    def __init__(self, parent, keys: list[str], multiline: tuple[str, ...] = (), mono: tuple[str, ...] = ()):
-        self.values: dict[str, tk.Label] = {}
-        self.keys: list[tk.Label] = []
-        self._cache: dict[str, tuple[str, str]] = {}
-        self._last_wrap = 0
-        key_font = tkfont.Font(root=parent.winfo_toplevel(), font=FONT_SMALL)
-        self._key_width = max((key_font.measure(key) for key in keys), default=80) + 18
-        multiline_set = set(multiline)
-        mono_set = set(mono)
-        for row, key in enumerate(keys):
-            label = tk.Label(parent, text=key, bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL, anchor="nw")
-            label.grid(row=row, column=0, sticky="nw", padx=(0, 14), pady=1)
-            value = tk.Label(
-                parent, text="—", bg=COLORS["card"], fg=COLORS["text"],
-                font=FONT_MONO_VALUE if key in mono_set else FONT,
-                anchor="nw", justify="left",
-                height=2 if key in multiline_set else 1,
-            )
-            value.grid(row=row, column=1, sticky="new", pady=1)
-            self.keys.append(label)
-            self.values[key] = value
-        parent.columnconfigure(0, minsize=self._key_width)
-        parent.columnconfigure(1, weight=1, minsize=180)
-        parent.bind("<Configure>", self._wrap, add="+")
-
-    def _wrap(self, event) -> None:
-        """Wrap values to the card's current width with hysteresis to avoid feedback jitter."""
-        if event.width < 120:
-            return
-        wrap = max(140, event.width - self._key_width - 8)
-        if abs(wrap - self._last_wrap) < 4:
-            return
-        self._last_wrap = wrap
-        for value in self.values.values():
-            value.configure(wraplength=wrap)
-
-    def set(self, key: str, text: str, tone: str = "text") -> None:
-        if self._cache.get(key) == (text, tone):
-            return
-        self._cache[key] = (text, tone)
-        self.values[key].configure(text=text, fg=COLORS[tone])
-
-    def get(self, key: str) -> str:
-        return self.values[key].cget("text")
-
-
-class Chips:
-    """One chip per fault: red while active, amber when seen since boot, dark when clear."""
-
-    def __init__(self, parent, bits: dict[int, str], columns: int = 3):
-        self.chips: dict[int, tk.Label] = {}
-        self._cache: dict[int, tuple[int, int]] = {}
-        for index, (bit, name) in enumerate(sorted(bits.items())):
-            chip = tk.Label(parent, text=name, bg=COLORS["chip_off"], fg=COLORS["muted"], font=FONT_SMALL,
-                            padx=8, pady=4, anchor="w")
-            chip.grid(row=index // columns, column=index % columns, sticky="ew", padx=3, pady=3)
-            self.chips[bit] = chip
-        for column in range(columns):
-            parent.columnconfigure(column, weight=1, uniform="chip")
-
-    def show(self, active: int, latched: int) -> None:
-        for bit, chip in self.chips.items():
-            state = (1 if (active & (1 << bit)) else 0, 1 if (latched & (1 << bit)) else 0)
-            if self._cache.get(bit) == state:
-                continue
-            self._cache[bit] = state
-            if state[0]:
-                chip.configure(bg=COLORS["chip_active"], fg=COLORS["bad"])
-            elif state[1]:
-                chip.configure(bg=COLORS["chip_latched"], fg=COLORS["warn"])
-            else:
-                chip.configure(bg=COLORS["chip_off"], fg=COLORS["muted"])
-
-    def state(self, bit: int) -> str:
-        bg = self.chips[bit].cget("bg")
-        return {COLORS["chip_active"]: "active", COLORS["chip_latched"]: "latched"}.get(bg, "clear")
+def detail_text(record: p.LogRecord) -> str:
+    """Everything the board measured in the very cycle that showed the fault."""
+    if not record.crc_ok:
+        return "Damaged record: its checksum does not match."
+    if not record.measured:
+        return "No AFE reading existed when this fault was logged."
+    if not record.full:
+        return "Older firmware: this record holds the lowest and highest cell only."
+    cells = [f"{i:>2}: {mv / 1000:.3f} V" for i, mv in enumerate(record.cells, 1)]
+    lines = [f"Fault {record.seq}, when it started"]
+    lines += ["  ".join(cells[i:i + 4]) for i in range(0, len(cells), 4)]
+    lines.append(f"Pack {record.stack_10mv / 100:.2f} V  ·  "
+                 + ("current not measured" if record.current_ca is None else f"{record.current_ca / 100:+.2f} A")
+                 + f"  ·  AFE die {record.die_dc / 10:.1f} °C  ·  cycle {record.cycle_count}")
+    sensors = [f"{name} " + ("open" if dc <= p.NTC_OPEN_DC else "short" if dc >= p.NTC_SHORT_DC else f"{dc / 10:.1f}")
+               for name, dc in zip(p.NTC_NAMES, record.ntc_dc)]
+    lines += ["  ".join(sensors[i:i + 3]) + " °C" for i in range(0, len(sensors), 3)]
+    if record.clear_epoch and record.clear_max_mv:
+        lines.append(f"When it cleared: cells {record.clear_min_mv / 1000:.3f} to {record.clear_max_mv / 1000:.3f} V")
+    return "\n".join(lines)
 
 
 class Dashboard:
@@ -153,7 +88,9 @@ class Dashboard:
         self.connected = False
         self.session = 0
         self.address = ""
-        self.capture = None
+        self.capture = None   # CSV of every notification, and beside it ...
+        self.cell_log = None  # ... one row per complete cell set
+        self.cells_at = None  # when the first frame of the present cell set came
         self.advertising = None
         self.device_info = None
         self.needs_history = False
@@ -187,85 +124,84 @@ class Dashboard:
         width = min(root.winfo_screenwidth() - 40, int(1180 * scale))
         height = min(root.winfo_screenheight() - int(110 * scale), int(860 * scale))  # clear of the taskbar
         root.geometry(f"{width}x{height}+20+10")
-        root.minsize(int(900 * scale), int(600 * scale))
-        style = ttk.Style(root)
-        style.theme_use("clam")
-        style.configure("Dark.TCombobox", fieldbackground=COLORS["chip_off"], background=COLORS["chip_off"],
-                        foreground=COLORS["text"], arrowcolor=COLORS["text"], bordercolor=COLORS["edge"],
-                        lightcolor=COLORS["chip_off"], darkcolor=COLORS["chip_off"], padding=4)
-        style.map("Dark.TCombobox",
-                  fieldbackground=[("readonly", COLORS["chip_off"])], foreground=[("readonly", COLORS["text"])],
-                  selectbackground=[("readonly", COLORS["chip_off"])], selectforeground=[("readonly", COLORS["text"])])
-        root.option_add("*TCombobox*Listbox.background", COLORS["card"])
-        root.option_add("*TCombobox*Listbox.foreground", COLORS["text"])
-        root.option_add("*TCombobox*Listbox.selectBackground", "#1f3b5c")
-        root.option_add("*TCombobox*Listbox.font", FONT_SMALL)
-        style.configure("Dark.Treeview", background=COLORS["card"], fieldbackground=COLORS["card"],
-                        foreground=COLORS["text"], rowheight=int(22 * root.winfo_fpixels("1i") / 96),
-                        font=FONT_SMALL, borderwidth=0, bordercolor=COLORS["edge"],
-                        lightcolor=COLORS["card"], darkcolor=COLORS["card"])
-        style.configure("Dark.Treeview.Heading", background=COLORS["chip_off"], foreground=COLORS["muted"],
-                        font=FONT_SMALL, relief="flat")
-        style.map("Dark.Treeview", background=[("selected", "#1f3b5c")])
+        root.minsize(min(width, int(1090 * scale)), min(height, int(660 * scale)))
+        apply_theme(root)
 
-        header = tk.Frame(root, bg=COLORS["bg"])
-        header.pack(fill="x", padx=18, pady=(14, 8))
-        tk.Label(header, text="VouwlBatt BMS", bg=COLORS["bg"], fg=COLORS["text"],
-                 font=FONT_TITLE).pack(side="left")
-        self.pill = tk.Label(header, text="  Not connected  ", bg=COLORS["chip_off"], fg=COLORS["muted"],
-                             font=FONT_SMALL, width=22, padx=6, pady=3, anchor="center")
+        header = tk.Frame(root, bg=COLORS["side"])
+        header.pack(fill="x")
+        inner = tk.Frame(header, bg=COLORS["side"])
+        inner.pack(fill="x", padx=18, pady=(10, 4))
+        brand = tk.Frame(inner, bg=COLORS["side"], width=px(root, 160), height=px(root, 30))
+        brand.pack_propagate(False)
+        brand.pack(side="left")
+        tk.Label(brand, text="VouwlBatt BMS", bg=COLORS["side"], fg=COLORS["text"], font=FONT_TITLE).pack(side="left")
+        self.pill = tk.Label(inner, text="  Not connected  ", bg=COLORS["chip_off"], fg=COLORS["muted"],
+                             font=FONT_SMALL, padx=8, pady=4)
         self.pill.pack(side="right", padx=(10, 0))
-        self.connect_button = self._button(header, "Connect", self.toggle_connection)
-        self.connect_button.configure(width=11)
-        self.connect_button.pack(side="right", padx=4)
-        self._button(header, "Scan", self.scan).pack(side="right", padx=4)
-
-        # Board picker on its own full-width row, so the whole advert summary fits.
-        pick = tk.Frame(root, bg=COLORS["bg"])
-        pick.pack(fill="x", padx=18, pady=(0, 4))
-        tk.Label(pick, text="Board", bg=COLORS["bg"], fg=COLORS["muted"], font=FONT_SMALL,
-                 width=10, anchor="w").pack(side="left")
-        self.device = ttk.Combobox(pick, state="readonly", style="Dark.TCombobox", font=FONT_MONO)
+        # Two buttons in one place: connecting is the main action, disconnecting is not.
+        self.connect_button = theme_button(inner, "Connect", self.toggle_connection, "primary")
+        self.connect_button.configure(width=10)
+        self.connect_button.pack(side="right", padx=(6, 0))
+        self.disconnect_button = theme_button(inner, "Disconnect", self.toggle_connection)
+        self.disconnect_button.configure(width=10)
+        self._button(inner, "Scan", self.scan).pack(side="right", padx=(10, 0))
+        self.device = ttk.Combobox(inner, state="readonly", style="Dark.TCombobox", font=FONT_MONO)
         self.device.pack(side="left", fill="x", expand=True)
         self.device.bind("<<ComboboxSelected>>", lambda _event: self.show_advert())
 
         # What the selected board advertises, read without connecting (a connection wakes it from Sleep).
-        adv = tk.Frame(root, bg=COLORS["bg"])
-        adv.pack(fill="x", padx=18, pady=(0, 8))
-        tk.Label(adv, text="Advertised", bg=COLORS["bg"], fg=COLORS["muted"], font=FONT_SMALL,
-                 width=10, anchor="w").pack(side="left")
+        adv = tk.Frame(header, bg=COLORS["side"])
+        adv.pack(fill="x", padx=18, pady=(0, 9))
+        tk.Label(adv, text="Advertised", bg=COLORS["side"], fg=COLORS["muted"], font=FONT_SMALL, anchor="w").pack(side="left")
         self.adv_state = tk.Label(adv, text="  —  ", bg=COLORS["chip_off"], fg=COLORS["muted"],
-                                  font=FONT_CARD, padx=10, pady=1)
-        self.adv_state.pack(side="left")
-        self.adv_text = tk.Label(adv, text="Scan: the state and pack summary of the selected board show here, "
-                                 "no connection needed", bg=COLORS["bg"], fg=COLORS["muted"],
-                                 font=FONT_MONO_VALUE, anchor="w", justify="left")
+                                  font=FONT_SMALL, padx=6, pady=1)
+        self.adv_state.pack(side="left", padx=(10, 0))
+        self.adv_text = tk.Label(adv, text="Scan to see a board's state and pack summary here without connecting",
+                                 bg=COLORS["side"], fg=COLORS["muted"], font=FONT_SMALL, anchor="w", justify="left")
         self.adv_text.pack(side="left", fill="x", expand=True, padx=(10, 0))
-        adv.bind("<Configure>", lambda event: self.adv_text.configure(wraplength=max(200, event.width - 260)))
+        adv.bind("<Configure>", lambda event: self.adv_text.configure(wraplength=max(200, event.width - px(root, 220))))
 
         self.sw1_bar = None
         if features.BMS_SW1_TEST_CMD_ENABLED:
             self.sw1_bar = Sw1ConfirmBar(root, self.link, self.later, self.note)
-            self.sw1_bar.pack(side="bottom", fill="x", padx=18, pady=(0, 8))
+            self.sw1_bar.pack(side="bottom", fill="x", padx=18, pady=(0, 6))
 
-        self.tabs = ttk.Notebook(root)
-        self.tabs.pack(fill="both", expand=True, padx=18, pady=(0, 8))
+        self.sidebar = tk.Frame(root, bg=COLORS["side"], width=px(root, 178))
+        self.sidebar.pack_propagate(False)
+        self.sidebar.pack(side="left", fill="y")
+        self.nav: list[tk.Label] = []
+
+        self.tabs = ttk.Notebook(root, style="Pages.TNotebook")
+        self.tabs.pack(fill="both", expand=True, padx=(14, 18), pady=(12, 8))
         self.live = LivePanel(self.tabs, self.link, self.later)
-        tools_row = tk.Frame(self.live.actions, bg=COLORS["card"])
-        tools_row.pack(fill="x", anchor="w", pady=(6, 0))
-        self.csv_button = self._button(tools_row, "Start CSV", self.toggle_csv)
-        self.csv_button.pack(side="left", padx=(0, 6))
-        self.reset_cycles = self._button(tools_row, "Reset cycle count", self.arm_cycle_reset)
-        self.reset_cycles.pack(side="left")
+        actions = self.live.actions
+
+        def section(text: str) -> None:
+            tk.Label(actions, text=text, bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL,
+                     anchor="w").pack(fill="x", pady=(0, 3))
+
+        section("Charging")
+        row = tk.Frame(actions, bg=COLORS["card"])
+        row.pack(fill="x", pady=(0, 8))
         self.mos_buttons = []
-        for level in (0, 1):
-            label = "Allow charging (DIO23 High)" if level else "Cut off charging (DIO23 Low)"
-            mos_row = tk.Frame(self.live.actions, bg=COLORS["card"])
-            mos_row.pack(fill="x", anchor="w", pady=(6, 0))
-            button = self._button(mos_row, label, lambda value=level: self.set_mos(value))
-            button.pack(side="left")
-            self.mos_buttons.append(button)
+        for level, label in ((0, "Cut off"), (1, "Allow")):
+            made = self._button(row, label, lambda value=level: self.set_mos(value))
+            made.pack(side="left", fill="x", expand=True, padx=(0 if level == 0 else 6, 0))
+            self.mos_buttons.append(made)
+        section("Storage")
+        self.storage_button = self._button(actions, "Start storage mode", self.toggle_storage)
+        self.storage_button.pack(fill="x")
+        self.storage_text = tk.Label(actions, text="", bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL,
+                                     anchor="nw", justify="left", height=2, wraplength=px(root, 200))
+        self.storage_text.pack(fill="x", pady=(2, 2))
+        row = tk.Frame(actions, bg=COLORS["card"])
+        row.pack(fill="x")
+        self.csv_button = self._button(row, "Start CSV", self.toggle_csv)
+        self.csv_button.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.reset_cycles = self._button(row, "Reset cycles", self.arm_cycle_reset)
+        self.reset_cycles.pack(side="left", fill="x", expand=True)
         grid = tk.Frame(self.tabs, bg=COLORS["bg"])
+        board_page = tk.Frame(self.tabs, bg=COLORS["bg"])
         self.calibration_page = None
         self.soc_test_page = None
         self.fault_inject_page = None
@@ -277,8 +213,8 @@ class Dashboard:
         )
         self.protection = ProtectionPanel(self.tabs, self.link, self.later, self.log_event)
         self.faults_page = grid
-        for panel, title in ((self.live, "Live telemetry"), (self.live.cells_page, "Cells and temperatures"),
-                             (grid, "Faults and recovery"),
+        for panel, title in ((self.live, "Overview"), (self.live.details_page, "Details"),
+                             (grid, "Faults and recovery"), (board_page, "Board and events"),
                              (self.configuration, "Configuration"), (self.protection, "Protection thresholds")):
             self.tabs.add(panel, text=title)
         if features.BMS_SW1_TEST_CMD_ENABLED:
@@ -294,6 +230,21 @@ class Dashboard:
         )
         self.tabs.add(self.calibration_page, text="Current Calibration")
         self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
+        for index in range(self.tabs.index("end")):
+            item = tk.Label(self.sidebar, text=self.tabs.tab(index, "text"), bg=COLORS["side"], fg=COLORS["muted"],
+                            font=FONT_NAV, anchor="w", padx=18, pady=8, cursor="hand2")
+            item.pack(fill="x", pady=(10 if index == 0 else 0, 0))
+            item.bind("<Button-1>", lambda _e, i=index: self.tabs.select(i))
+            item.bind("<Enter>", lambda _e, i=index: self._paint_nav(i))
+            item.bind("<Leave>", lambda _e: self._paint_nav())
+            self.nav.append(item)
+        # The latest event, whatever page is open.
+        self.last_note = tk.Label(self.sidebar, text="", bg=COLORS["side"], fg=COLORS["muted"], font=FONT_SMALL,
+                                  anchor="sw", justify="left", wraplength=px(root, 148))
+        self.last_note.pack(side="bottom", fill="x", padx=18, pady=(0, 12))
+        self.fault_pill = tk.Label(self.sidebar, text="", bg=COLORS["side"], fg=COLORS["muted"], font=FONT_SMALL,
+                                   anchor="w", padx=8, pady=4)
+        self.fault_pill.pack(side="bottom", fill="x", padx=12, pady=(0, 8))
         grid.columnconfigure(0, weight=1, uniform="col")
         grid.columnconfigure(1, weight=1, uniform="col")
         scale = root.winfo_fpixels("1i") / 96
@@ -312,6 +263,9 @@ class Dashboard:
         self.fault_caption = tk.Label(faults.body, text="Red: active now · amber: seen since boot",
                                       bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL, anchor="w")
         self.fault_caption.pack(fill="x", pady=(8, 0))
+        self.log_detail = tk.Label(faults.body, text="Select a fault in the log below to see its readings", bg=COLORS["card"],
+                                   fg=COLORS["muted"], font=FONT_MONO, anchor="nw", justify="left")
+        self.log_detail.pack(fill="both", expand=True, pady=(10, 0))
 
         recovery = Card(grid, "Recovery")
         recovery.grid(row=0, column=1, sticky="nsew", padx=(8, 0), pady=(0, 10))
@@ -326,14 +280,12 @@ class Dashboard:
             mono=("I2C driver reopened", "Failed AFE transactions", "Notification failures", "MCU uptime"),
         )
 
-        bottom = tk.Frame(grid, bg=COLORS["bg"])
-        bottom.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(10, 0))
-        for column in range(3):
-            bottom.columnconfigure(column, weight=1, uniform="bottom")
-        bottom.rowconfigure(0, weight=1)
+        for column in range(2):
+            board_page.columnconfigure(column, weight=1, uniform="board")
+        board_page.rowconfigure(1, weight=1)
 
-        reg2 = Card(bottom, "REG2 supply")
-        reg2.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        reg2 = Card(board_page, "REG2 supply")
+        reg2.grid(row=0, column=1, sticky="nsew")
         self.reg2 = KeyValues(
             reg2.body,
             ["Commanded", "Last request", "REG12 Config", "Last byte sent"],
@@ -349,8 +301,8 @@ class Dashboard:
         self.find_button = self._button(buttons, "Find my battery", self.find_battery)
         self.find_button.pack(side="left", padx=(6, 0))
 
-        board = Card(bottom, "Board configuration")
-        board.grid(row=0, column=1, sticky="nsew", padx=8)
+        board = Card(board_page, "Board configuration")
+        board.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
         self.board = KeyValues(
             board.body,
             ["Firmware", "AFE", "Settings on the AFE", "Thresholds", "Advertising", "Regulator OTP"],
@@ -369,10 +321,10 @@ class Dashboard:
         self.log_caption = tk.Label(bar, text="Connect to read the log", bg=COLORS["card"], fg=COLORS["muted"],
                                     font=FONT_SMALL, anchor="w")
         self.log_caption.pack(side="left", fill="x", expand=True)
-        columns = ("seq", "when", "new", "active", "cells", "stack", "ntc", "afe", "merged")
+        columns = ("seq", "when", "cleared", "new", "active", "cells", "stack", "ntc", "afe", "merged")
         self.log_table = ttk.Treeview(log.body, columns=columns, show="headings", height=6, style="Dark.Treeview")
-        widths = (60, 150, 220, 200, 110, 70, 90, 170, 60)
-        titles = ("#", "When", "New faults", "Active then", "Cells mV", "Stack V", "NTC °C", "AFE", "Merged")
+        widths = (45, 135, 135, 170, 150, 90, 60, 80, 110, 60)
+        titles = ("#", "Started", "Cleared · lasted", "Faults", "Active then", "Cells mV", "Pack V", "NTC °C", "AFE", "Merged")
         for column, title, width in zip(columns, titles, widths):
             self.log_table.heading(column, text=title, anchor="w")
             self.log_table.column(column, width=int(width * scale), anchor="w", stretch=column in ("new", "active"))
@@ -380,25 +332,51 @@ class Dashboard:
         self.log_table.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.log_table.pack(fill="both", expand=True)
+        self.log_table.bind("<<TreeviewSelect>>", self._show_log_detail)
 
-        events = Card(bottom, "Events")
-        events.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
+        events = Card(board_page, "Events")
+        events.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(10, 0))
         self.events = tk.Text(events.body, height=8, width=10, bg=COLORS["card"], fg=COLORS["text"], font=FONT_MONO,
                               relief="flat", insertbackground=COLORS["text"], wrap="word")
         self.events.pack(fill="both", expand=True)
         self.events.configure(state="disabled")
         self._set_controls()
 
-    def _button(self, parent, text: str, command) -> tk.Button:
-        return tk.Button(parent, text=text, command=command, bg=COLORS["chip_off"], fg=COLORS["text"],
-                         activebackground="#30363d", activeforeground=COLORS["text"], relief="flat",
-                         font=FONT_SMALL, padx=12, pady=4, cursor="hand2", disabledforeground="#484f58")
+    @staticmethod
+    def _button(parent, text: str, command) -> tk.Button:
+        return theme_button(parent, text, command)
+
+    def _paint_nav(self, hover: int = -1) -> None:
+        current = self.tabs.index("current")
+        for index, item in enumerate(self.nav):
+            bg = "accent_bg" if index == current else "raised" if index == hover else "side"
+            item.configure(bg=COLORS[bg], fg=COLORS["text" if index in (current, hover) else "muted"])
+
+    def _show_fault_count(self) -> None:
+        active = self.fault_map.active if self.fault_map is not None and self.fault_map.cycle else None
+        board = self.peripheral.active if self.peripheral is not None else 0
+        if not self.connected or active is None:
+            text, bg, fg = "", "side", "muted"
+        elif active or board:
+            count = bin(active).count("1") + bin(board).count("1")
+            text, bg, fg = f"⚠ {count} active fault{'s' if count > 1 else ''}", "chip_active", "bad"
+        else:
+            text, bg, fg = "✓ No active faults", "ok_bg", "ok"
+        if self.fault_pill.cget("text") != text:
+            self.fault_pill.configure(text=text, bg=COLORS[bg], fg=COLORS[fg])
 
     def _set_controls(self) -> None:
         state = "normal" if self.connected else "disabled"
-        for button in (self.reg2_on, self.reg2_off, self.find_button, self.reset_cycles, *self.mos_buttons):
+        for button in (self.reg2_on, self.reg2_off, self.find_button, self.reset_cycles, *self.mos_buttons,
+                       self.storage_button):
             button.configure(state=state)
-        self.connect_button.configure(text="Disconnect" if self.connected else "Connect")
+        if not self.connected:
+            self.show_storage()
+        show, hide = ((self.disconnect_button, self.connect_button) if self.connected else
+                      (self.connect_button, self.disconnect_button))
+        if not show.winfo_manager():
+            hide.pack_forget()
+            show.pack(side="right", padx=(6, 0), after=self.pill)
 
     # ------------------------------------------------------------------ plumbing
 
@@ -435,6 +413,7 @@ class Dashboard:
         self.events.insert("1.0", f"{time.strftime('%H:%M:%S')}  {text}\n")
         self.events.delete(f"{MAX_EVENTS}.0", "end")
         self.events.configure(state="disabled")
+        self.last_note.configure(text=text)
 
     # ------------------------------------------------------------------ link events
 
@@ -503,9 +482,9 @@ class Dashboard:
         if s.fault:
             bg, fg = COLORS["chip_active"], COLORS["bad"]
         elif s.state in (11, 12):  # Sleep, Storage
-            bg, fg = "#1f3b5c", COLORS["accent"]
+            bg, fg = COLORS["accent_bg"], COLORS["accent"]
         elif s.state == 0:
-            bg, fg = "#12301b", COLORS["ok"]
+            bg, fg = COLORS["ok_bg"], COLORS["ok"]
         elif s.state == 15:
             bg, fg = COLORS["chip_off"], COLORS["muted"]
         else:
@@ -568,7 +547,7 @@ class Dashboard:
                           self.calibration_page, self.sw1_bar):
                 if panel is not None:
                     panel.set_connected(connected)
-        self.pill.configure(text=f"  {text}  ", bg=COLORS["chip_off"] if not connected else "#12301c",
+        self.pill.configure(text=f"  {text}  ", bg=COLORS["chip_off"] if not connected else COLORS["ok_bg"],
                             fg=COLORS["ok"] if connected else COLORS["muted"])
         self.note(text)
         self._set_controls()
@@ -579,17 +558,30 @@ class Dashboard:
             self._tab_changed()
 
     def _tab_changed(self, event=None):
+        self._paint_nav()
         if self.connected and self.needs_history and self.tabs.select() == str(self.faults_page):
             self.read_log_all()
 
     def _on_config_loaded(self, record: dict, status: p.ConfigStatus) -> None:
+        self.live.set_pack(record.get("capacityMah"), record.get("buildMode"))
         if self.calibration_page is not None:
             self.calibration_page.on_config_loaded(record, status.shunt_cal_enabled)
 
     def frame(self, frame: p.Frame) -> None:
         self.last_frame = frame.received_monotonic if frame.received_monotonic is not None else time.monotonic()
         if frame.raw:
+            sets = self.live.set_count
+            if frame.kind == 0xA1:
+                self.cells_at = frame.received_at if frame.received_at is not None else time.time()
             self.live.receive(frame.raw, self.last_frame)
+            if self.cell_log is not None and self.live.set_count != sets and self.cells_at is not None:
+                try:
+                    self.cell_log.write(self.address, self.cells_at, self.live)
+                except OSError as exc:
+                    self.stop_csv()
+                    messagebox.showerror("CSV recording stopped", str(exc), parent=self.root)
+            if frame.kind == 0xA9:
+                self.show_storage()
             if self.soc_test_page is not None and frame.kind in (0xA9, 0xB1):
                 self.soc_test_page.update_state(self.live.state)
             if self.storage_test_page is not None and frame.kind in (0xA9, 0xAF):
@@ -692,6 +684,7 @@ class Dashboard:
 
     def refresh(self) -> None:
         self.live.refresh()
+        self._show_fault_count()
         seconds, stale_time = self.live.uptime()
         if seconds is not None:
             text = uptime_text(seconds) + (" · stale" if stale_time else "")
@@ -733,11 +726,12 @@ class Dashboard:
 
     def stop_csv(self):
         if self.capture is not None:
-            file = self.capture.file
-            self.capture = None
+            files = [self.capture.file] + ([self.cell_log.file] if self.cell_log is not None else [])
+            self.capture = self.cell_log = None
             self.csv_button.configure(text="Start CSV")
             try:
-                file.close()
+                for file in files:
+                    file.close()
             except OSError as exc:
                 messagebox.showerror("Closing CSV", str(exc), parent=self.root)
 
@@ -750,17 +744,20 @@ class Dashboard:
                                             defaultextension=".csv", filetypes=[("CSV", "*.csv")])
         if not path:
             return
+        cells_path = Path(path).with_name(Path(path).stem + "-cells.csv")
+        files = []
         try:
-            file = open(path, "w", encoding="utf-8-sig", newline="")
-            try:
-                self.capture = CsvCapture(file)
-            except OSError:
-                file.close()
-                raise
+            files = [open(path, "w", encoding="utf-8-sig", newline="")]
+            files.append(open(cells_path, "w", encoding="utf-8-sig", newline=""))
+            self.capture, self.cell_log = CsvCapture(files[0]), CellLog(files[1])
         except OSError as exc:
+            self.capture = self.cell_log = None
+            for file in files:
+                file.close()
             messagebox.showerror("Opening CSV", str(exc), parent=self.root)
             return
         self.csv_button.configure(text="Stop CSV")
+        self.note(f"Recording cells to {cells_path.name}, everything to {Path(path).name}")
         self.log_event("recording_started", {"connected": self.connected})
         if self.device_info is not None:
             self.log_event("device_info", asdict(self.device_info))
@@ -796,6 +793,36 @@ class Dashboard:
             except Exception as exc:
                 self.note(f"DIO23 command failed: {exc}")
         self.later(self.link.send(p.command(0x1B, level)), completed)
+
+    def in_storage(self) -> bool:
+        return self.connected and self.live.state.get("battery_state") == p.CHART_STORAGE
+
+    def toggle_storage(self):
+        """One press starts Storage (bleed every cell down to the storage voltage); in Storage it stops it."""
+        start = not self.in_storage()
+
+        def completed(done):
+            try:
+                refused, target = p.storage_answer(done.result())
+                if refused:
+                    self.note(f"Storage mode refused: {refused}")
+                elif start:
+                    self.note(f"Storage mode started: cells drain to {target / 1000:.2f} V. It continues after you disconnect.")
+                else:
+                    self.note("Storage mode stopped")
+            except Exception as exc:
+                self.note(f"Storage command failed: {exc}")
+        self.later(self.link.send(p.storage_command(start)), completed)
+
+    def show_storage(self) -> None:
+        active = self.in_storage()
+        self.storage_button.configure(text="Stop storage mode" if active else "Start storage mode")
+        text = ""
+        if active:
+            cells = p.pack_cells(self.live.state.get("bal_mask", 0))
+            text = f"Target {self.live.state.get('storage_target_mv', 0) / 1000:.2f} V · " + (
+                "bleeding cells " + ", ".join(map(str, cells)) if cells else "paused (temperature or protection)")
+        self.storage_text.configure(text=text)
 
     def arm_cycle_reset(self):
         def armed(done):
@@ -940,6 +967,12 @@ class Dashboard:
             self.add_record(record)
         self._read_ages(remaining)
 
+    def _show_log_detail(self, _event=None) -> None:
+        chosen = self.log_table.selection()
+        record = self.log_records.get(int(self.log_table.item(chosen[0], "values")[0])) if chosen else None
+        if record is not None:
+            self.log_detail.configure(text=detail_text(record), fg=COLORS["text"])
+
     def add_record(self, record: p.LogRecord) -> None:
         self.log_records[record.seq] = record
         self.log_event("fault_log_record", asdict(record))
@@ -950,11 +983,13 @@ class Dashboard:
         afe = f"{p.AFE_STATES.get(record.afe_state, record.afe_state)}"
         if record.last_error:
             afe += f" · {p.AFE_ERRORS.get(record.last_error, record.last_error)}"
-        values = (record.seq, when_text(record), p.describe_mask(record.new_faults),
+        active = self.fault_map is not None and bool(record.new_faults & self.fault_map.active) and \
+            record.seq == max(self.log_records)
+        values = (record.seq, when_text(record), cleared_text(record, active), p.describe_mask(record.new_faults),
                   p.describe_mask(record.active_faults), cells, stack, ntc, afe,
                   record.merged if record.merged else "")
         if not record.crc_ok:
-            values = (record.seq, "damaged record",) + ("",) * 7
+            values = (record.seq, "damaged record",) + ("",) * 8
         if record.seq in self.log_rows:
             self.log_table.item(self.log_rows[record.seq], values=values)
             return

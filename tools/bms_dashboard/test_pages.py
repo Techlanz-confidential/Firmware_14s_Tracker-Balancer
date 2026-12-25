@@ -23,7 +23,7 @@ class Sw1ConfirmBar(ttk.Frame):
 
         self.button = ttk.Button(self, text="SW1 (Confirm Config)", command=self.trigger_sw1)
         self.button.pack(side="left", padx=(0, 10))
-        ttk.Label(self, textvariable=self.status_var).pack(side="left", fill="x", expand=True)
+        ttk.Label(self, textvariable=self.status_var, style="Muted.TLabel").pack(side="left", fill="x", expand=True)
         self._update_controls()
 
     def set_connected(self, connected: bool) -> None:
@@ -133,7 +133,7 @@ class SocTestPage(ttk.Frame):
         if "chart_label" in state:
             self.state_var.set(state["chart_label"])
         if "matlab_cycle_count" in state:
-            self.cycles_var.set(f"{state['matlab_cycle_count']:g} (partial {state.get('partial_cycles', 0.0):.3f})")
+            self.cycles_var.set(f"{state['matlab_cycle_count']:g} · next cycle {state.get('partial_text', '—')}")
 
     def _update_controls(self) -> None:
         self.test_button.configure(state="normal" if self.connected and self.enabled_in_fw else "disabled")

@@ -1,0 +1,1 @@
+pc_rx_time_ist,last_reset,assert_cause,reboots_since_power_on,heap_min_free_B,heap_free_B,ble_task_stack_min_free_B,afe_task_stack_min_free_B,rststa_raw,afe_reg12_control,afe_regs_switched_off
