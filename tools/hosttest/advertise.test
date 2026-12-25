@@ -174,7 +174,7 @@ int main(void)
     assert(prepares == 1 && loads == 1 && advertising && loaded);
     assert(loaded[0] == 2 && loaded[1] == 1 && loaded[2] == 6 && loaded[3] == 3 && loaded[4] == 2);
     assert(loaded[5] == 0xF0 && loaded[6] == 0xFF && loaded[7] == 23 && loaded[8] == 0xFF);
-    assert(loaded[9] == 0xFF && loaded[10] == 0xFF && loaded[11] == 5 && loaded[27] == 1 && loaded[28] == BMS_PRODUCT_ID);
+    assert(loaded[9] == 0xFF && loaded[10] == 0xFF && loaded[11] == 5 && loaded[27] == BMS_BUILD_VARIANT && loaded[28] == BMS_PRODUCT_ID);
     assert(loaded[29] == 0xB8 && loaded[30] == 0x0B);
 
     /* Changed: not before 2 s after the last publish. */
