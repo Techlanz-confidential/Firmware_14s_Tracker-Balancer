@@ -2428,30 +2428,24 @@ void BmsTelemetry_SyncPowerMode(uint32_t u32NowMs)
  */
 void BmsTelemetry_ServiceFaultLog(uint32_t u32NowMs)
 {
+    static BmsCore_FaultEvent stEvent; /* BLE task only; too large for its stack */
     uint32_t u32UptimeS = BmsCore_UptimeSeconds();
-    uint32_t u32Risen   = BmsAfe_TakeFaultEdges() | BmsCore_TakePackFaultEdges();
-    uint32_t u32Cleared = BmsAfe_TakeFaultClearEdges() | BmsCore_TakePackFaultClearEdges();
-    uint32_t u32Cycles  = 0u;
-    bool     bHave      = false;
+    uint32_t u32AgeS;
+    uint8_t  u8Periph = (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits());
 
     (void)u32NowMs;
 
-    /* Snapshot the pack only when a fault rose or cleared: the log captures it as it was then. */
-    if ((u32Risen != 0u) || (u32Cleared != 0u))
+    /* Each fault with the reading and the time of the AFE cycle that showed it (captured in RAM only). */
+    while (BmsCore_TakeFaultEvent(&stEvent, &u32AgeS) == true)
     {
-        u32Cycles = BmsUsage_Cycles(BmsModels_TotalCycles());
-        bHave     = BmsCore_GetReading(&BmsTlm_stReading);
-        if (bHave == true)
-        {
-            /* Bits 0..3 and 12 can be driven by both AFE and CC2340; log clear only once both sources clear. */
-            u32Cleared &= ~(BmsTlm_stReading.activeAfeFaults & (0x0Fu | BMS_CORE_FAULT_THERM));
-        }
+        BmsFaultLog_StepWithClear(stEvent.u32Risen, stEvent.u32Cleared, stEvent.bHave ? &stEvent.stReading : NULL,
+                                  BmsUsage_Epoch(), (u32UptimeS > u32AgeS) ? (u32UptimeS - u32AgeS) : 0u, u8Periph,
+                                  false, BmsUsage_Cycles(BmsModels_TotalCycles()));
     }
 
-    /* Fault-log state machine: capture & merge in RAM; flush all flash writes only while BLE is disconnected. */
-    BmsFaultLog_StepWithClear(u32Risen, u32Cleared, bHave ? &BmsTlm_stReading : NULL, BmsUsage_Epoch(), u32UptimeS,
-                              (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()),
-                              (bmsTlm_slot == 0u) && (linkDB_NumActive() == 0u), u32Cycles);
+    /* Flush all flash writes only while BLE is disconnected. */
+    BmsFaultLog_StepWithClear(0u, 0u, NULL, BmsUsage_Epoch(), u32UptimeS, u8Periph,
+                              (bmsTlm_slot == 0u) && (linkDB_NumActive() == 0u), 0u);
 }
 
 /**

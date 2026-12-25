@@ -27,6 +27,7 @@ static const char *scenario;
 static uint8_t reg12Live;
 static unsigned reg12Writes;
 static bool cfgOnce;
+static uint8_t glitch; /* one corrupted read: 1..4 Battery Status, 5 6 8 safety, 7 PF */
 /* Shared bus (J12 STM8 as a second master): bus-busy checks, the last answer,
  * transfers started, arbitrations lost, a driver wedged by a BUS_BUSY start,
  * and standby constraints released by a forced close. */
@@ -176,7 +177,7 @@ static void respond(void)
             configEntries++;
             battery |= 1;
         } else if (selected == 0x0092) {
-            battery &= (uint16_t)~9u;
+            battery &= (uint16_t)~0x19u; /* TRM: POR and WD */
         } else if (selected == 0x00a0 || selected == 0x00a1) {
             /* OTP_WR_CHECK / OTP_WRITE: provisioning images only, in CONFIG_UPDATE, FULLACCESS. */
             assert(BMS_AFE_OTP_PROVISION != 0);
@@ -285,8 +286,8 @@ static void respond(void)
         memcpy(rx, memory + selected + (pageAdvanced ? 32u : 0u), txn->readCount);
     } else if (reg == 0x0a) {
         assert(txn->readCount == 8);
-        if (!balMode()) rx[5] = 0x30;
-        if (!balMode()) rx[7] = 1;
+        if (!balMode() && !mode("glitch")) { rx[5] = 0x30; rx[7] = 1; }
+        if (glitch == 7u) { memset(rx, 0xFF, 8); glitch = 0u; }
     } else if (reg == 0x68) {
         assert(txn->readCount == 20);
         tempReads++;
@@ -304,6 +305,12 @@ static void respond(void)
         assert(txn->writeCount == 3 && bits != 0 && (bits & ~alarm) == 0); /* only what was read */
         alarm &= (uint16_t)~bits;
         alarmClears++;
+    } else if (reg == 0x02 && (glitch == 5u || glitch == 6u || glitch == 8u)) {
+        if (glitch == 5u) memset(rx, 0xFF, 6); else if (glitch == 6u) rx[5] = 0x02; /* host watchdog, never enabled */
+        else rx[1] = 0x08; /* COV out of nowhere */
+        glitch = 0u;
+    } else if (reg == 0x02 && glitch == 9u) {
+        glitch = 0u; /* zeros */
     } else if (reg == 0x02 && (balSafetyA || balSafetyB)) {
         assert(txn->readCount == 6);
         rx[1] = balSafetyA; rx[3] = balSafetyB; /* Safety Status A, B */
@@ -312,7 +319,12 @@ static void respond(void)
         rx[0] = 0xBF; rx[1] = 0xCB; rx[2] = 0x85; rx[3] = 0xCB;
     } else if (reg == 0x12) {
         uint16_t shown = battery;
+        if (balSafetyA || balSafetyB) shown |= 0x0800u; /* SS */
         if (cfgOnce) { shown |= 1; cfgOnce = false; }
+        if (glitch >= 1u && glitch <= 4u) {
+            shown = (glitch == 1u) ? 0xFFFFu : (glitch == 2u) ? (shown | 0x18u) : (glitch == 3u) ? (shown | 0x300u) : 0u;
+            glitch = 0u;
+        }
         rx[0] = (uint8_t)shown;
         rx[1] = (uint8_t)(shown >> 8);
     }
@@ -621,7 +633,7 @@ int main(int argc, char **argv)
                         balSafetyA = 0x08u; at = tick; n = balWrites; step = 2u; /* COV: bleeding goes on */
                     } else if (step == 2u && tick > at + 1500u) {
                         assert(issued != 0u && balWrites >= n + 2u);
-                        balSafetyA = 0x20u; at = tick; step = 3u;   /* any other fault: off within one slow cycle */
+                        balSafetyA = 0x04u; at = tick; step = 3u;   /* any other fault: off within one slow cycle */
                     } else if (step == 3u && tick > at + 130u) {
                         assert(issued == 0u && !BmsAfe_BalanceConfirmed(&seen) && seen == 0u);
                         balSafetyA = 0u; at = tick; step = 4u;
@@ -774,7 +786,7 @@ int main(int argc, char **argv)
                         assert(memory[0x9261] == 0x0Cu);
                         balSafetyA = 0x70u; from = r->cycles; step = 1u;
                     } else if (step == 1u && r->cycles > from + 24u) {
-                        assert((r->safety[1] & 0x70u) == 0x70u && (r->activeAfeFaults & oc) == 0u && r->cc3Current == 0);
+                        assert((r->safety[1] & 0x70u) == 0u && (r->activeAfeFaults & oc) == 0u && r->cc3Current == 0); /* not enabled: not believed */
                         balSafetyA = 0u; (void)BmsAfe_TakeFaultEdges();
                         BmsAfe_SetCurrentMode(true); /* the switch alone reconfigures the AFE */
                         step = 2u;
@@ -832,6 +844,39 @@ int main(int argc, char **argv)
                     assert(r->cycles < 1000u);
                     continue;
                 }
+                if (mode("glitch")) {
+                    static uint8_t kind, step; static uint32_t from;
+                    static uint32_t edges, clears;
+                    edges |= BmsAfe_TakeFaultEdges(); clears |= BmsAfe_TakeFaultClearEdges();
+                    if (step == 0u && r->cycles >= 30u + 25u * kind) { /* one bad read each time: nobody notices */
+                        assert(!glitch && edges == 0u && clears == 0u && r->activeAfeFaults == 0u && r->latchedAfeFaults == 0u);
+                        assert(configEntries == 1u && r->configFlags == 3u && (r->batteryStatus & 0x4319u) == 0x0100u);
+                        assert(!r->safety[1] && !r->safety[3] && !r->safety[5]);
+                        if (kind < 8u) glitch = ++kind;
+                        else { battery |= 0x18u; from = r->cycles; step = 1u; } /* now a real reset, by the AFE's watchdog */
+                    } else if (step == 1u && edges != 0u) {
+                        assert(edges == (1u << 15) && r->cycles <= from + 3u);
+                        assert((r->batteryStatus & 0x18u) == 0x18u && (r->activeAfeFaults & (1u << 15)));
+                        edges = 0u; step = 2u;
+                    } else if (step == 2u && clears != 0u) {   /* configured again: cleared, and only once */
+                        assert(clears == (1u << 15) && configEntries == 2u && r->configFlags == 3u && r->activeAfeFaults == 0u);
+                        from = r->cycles; step = 3u;
+                    } else if (step == 3u && r->cycles > from + 33u) {
+                        assert(edges == 0u && clears == (1u << 15) && configEntries == 2u);
+                        clears = 0u; alarm = 0x4000u; balSafetyA = 0x04u; from = r->cycles; step = 4u; /* a real CUV */
+                    } else if (step == 4u && r->cycles == from + 1u) { /* in the very next cycle, not up to 1 s later */
+                        assert(edges == (1u << 1) && (r->activeAfeFaults & (1u << 1)) && (r->safety[1] == 0x04u));
+                        edges = 0u; glitch = 9u; step = 5u;        /* one read says all clear: not believed */
+                    } else if (step == 5u && r->cycles > from + 30u) {
+                        assert(glitch == 0u && edges == 0u && clears == 0u && (r->activeAfeFaults & (1u << 1)));
+                        balSafetyA = 0u; from = r->cycles; step = 6u;
+                    } else if (step == 6u && r->cycles > from + 12u) {
+                        assert(edges == 0u && clears == (1u << 1) && r->activeAfeFaults == 0u);
+                        return 0;
+                    }
+                    assert(r->cycles < from + 400u);
+                    continue;
+                }
                 if (mode("cfg_coexist")) {
                     static uint8_t step;
                     static uint32_t expectedCycle;
@@ -875,9 +920,9 @@ int main(int argc, char **argv)
                         }
                         continue;
                     }
-                    if (r->cycles >= 12) {
+                    if (r->cycles >= 23) { /* a permanent failure needs two slow cycles */
                         bool retried = mode("por") || mode("sealed") || mode("wake_nack") || mode("wake_ignored");
-                        assert(sleepDisables == (retried ? 2u : 1u));
+                        assert(sleepDisables == (mode("wake_ignored") ? 3u : retried ? 2u : 1u)); /* ignored: again every second */
                         assert(((r->batteryStatus & 0x8004u) != 0u) == mode("wake_ignored"));
                         uint32_t pf = (1u << 10) | (1u << 11) | (1u << 28);
                         assert((r->activeAfeFaults & pf) == pf && (r->latchedAfeFaults & pf) == pf);

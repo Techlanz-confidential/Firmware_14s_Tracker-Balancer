@@ -323,6 +323,20 @@ BmsOcv_Curve BmsOcv_ActiveCurve(void)
     return bmsOcv_requested;
 }
 
+uint16_t BmsOcv_FullMv(void)
+{
+    switch (BmsOcv_ActiveCurve())
+    {
+        case BMS_OCV_LIPO:
+            return 4200u;
+        case BMS_OCV_CUSTOM:
+            return bmsOcv_customMv[BMS_OCV_CUSTOM_POINTS - 1u];
+        case BMS_OCV_LIHV:
+        default:
+            return 4350u;
+    }
+}
+
 float BmsOcv_Percent(float cellVolts)
 {
     const float voltageMv = cellVolts * 1000.0F;

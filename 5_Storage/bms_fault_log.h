@@ -1,25 +1,31 @@
 /**
  * @file  bms_fault_log.h
- * @brief Fault log: one 96-byte record per fault, with every cell, thermistor, and
- *        MATLAB charge cycle count as they were when the fault rose (BLE task only).
+ * @brief Fault log: one 96-byte record per fault, with every cell, thermistor, and MATLAB
+ *        charge cycle count as they were when it rose, and when it cleared (BLE task only).
  *
  * Storage: a ring of BMS_FAULT_LOG_DEPTH (210) slots in its own ten flash pages
  * (bms_flash.h), 21 records per page. The oldest page is erased only when the ring
  * comes round, so at least BMS_FAULT_LOG_MIN_KEPT (189) records are always kept.
- * Records are read in place from flash (no RAM copy).
  *
- * State machine (BmsFaultLog_Step, every scheduler tick):
- *   STARTUP    first 60 s after boot: fault edges are ignored (bench/debugger
- *              transients); protection stays active independently.
- *   IDLE       nothing pending. A fault edge captures the snapshot (cells, NTCs,
- *              current, AFE status) into RAM -> WAIT_CLOCK.
- *   WAIT_CLOCK the board clock is not set yet: nothing is written without a real
- *              time. Later edges merge into the snapshot (newFaults ORed, merged++).
+ * One record per fault: it is written when the fault rises, with its last bytes (the clear
+ * time) left blank. They are programmed when every fault in the record has cleared; that needs
+ * no erase. A power cut before that leaves them blank: "clear not recorded". A fault that
+ * is already in an open record is not logged again until it has cleared.
+ *
+ * Steps (BmsFaultLog_StepWithClear, every scheduler tick):
+ *   STARTUP    first 60 s after boot: a fault that comes and goes is ignored (bench/debugger
+ *              transients); one that is still there at 60 s is logged, with the
+ *              readings and time of when it rose. Protection is active independently.
+ *   IDLE       nothing waits. A fault edge captures the snapshot (cells, NTCs, current, AFE
+ *              status) into RAM -> WAIT_CLOCK.
+ *   WAIT_CLOCK the board clock is not set yet: nothing is written without a real time.
  *              Lost on reset before the clock is set.
- *   WAIT_SLOT  the clock is set: the record is written, stamped with the time the
- *              fault rose (clock minus time since capture), once a write token is
- *              free, writes are 10 s apart and no BLE read-out is in progress.
- *              -> IDLE when written and verified; stays here after a failed write.
+ *   WAIT_SLOT  the clock is set: the record is written, stamped with the time the fault rose
+ *              (clock minus time since capture), once a write token is free, writes are 1 s
+ *              apart and no BLE read-out is in progress. -> IDLE when written and verified;
+ *              stays here after a failed write.
+ * Eight snapshots can wait, each fault with its own readings and time. Only when all are taken
+ * does a further fault merge into the newest (newFaults ORed, merged++).
  *
  * Flash wear: a token bucket allows BMS_FAULT_LOG_BURST records, then one per
  * BMS_FAULT_LOG_REFILL_S; a page is erased once per 21 records.
@@ -55,20 +61,24 @@ extern "C"
 /** @brief Record format: full snapshot, fault occurred (this firmware). */
 #define BMS_FAULT_LOG_FORMAT_FULL     (2u)
 
-/** @brief Record format: full snapshot, fault cleared (epoch = clear time, newFaults = bits cleared). */
+/** @brief Record format: a cleared fault as a record of its own (firmware up to 0.6.47; only read). */
 #define BMS_FAULT_LOG_FORMAT_CLEARED  (3u)
+
+/** @brief Record format in flash: as FULL, but crc covers bytes 0..83 and bytes 84..93 are the
+ *         clear time with a CRC of their own (blank: not cleared). Read as FULL (BmsFaultLog_Read). */
+#define BMS_FAULT_LOG_FORMAT_EVENT    (4u)
 
 /** @brief Maximum accumulated write tokens in the wear-limiting bucket. */
 #define BMS_FAULT_LOG_BURST           (8u)
 
 /** @brief Initial write tokens available at boot (limits reset-loop flash wear). */
-#define BMS_FAULT_LOG_BOOT_TOKENS     (2u)
+#define BMS_FAULT_LOG_BOOT_TOKENS     (8u)
 
 /** @brief Token refill interval in seconds. */
 #define BMS_FAULT_LOG_REFILL_S        (600u)
 
 /** @brief Minimum spacing between consecutive fault-log writes in seconds. */
-#define BMS_FAULT_LOG_SPACING_S       (10u)
+#define BMS_FAULT_LOG_SPACING_S       (1u)
 
 /** @brief Startup fault-log suppression window in seconds (protection stays active). */
 #define BMS_FAULT_LOG_STARTUP_DELAY_S (60u)
@@ -115,7 +125,10 @@ typedef struct
     uint8_t  format;        /**< 77 bits 7..4 BMS_FAULT_LOG_FORMAT_*, 3..0 F_* flags.      */
     uint8_t  pad[2];        /**< 78 Alignment padding (0 in FULL/CLEARED, 0xFF in V1).     */
     uint32_t cycleCount;    /**< 80 MATLAB whole charge cycle count at capture.            */
-    uint8_t  reserved[10];  /**< 84 Reserved (0 in FULL/CLEARED, 0xFF in V1).              */
+    uint32_t clearEpoch;    /**< 84 Unix seconds when every fault in it had cleared, 0 not recorded. */
+    uint16_t clearMaxMv;    /**< 88 Highest cell then, mV (0 unknown).                     */
+    uint16_t clearMinMv;    /**< 90 Lowest cell then, mV (0 unknown).                      */
+    uint16_t clearCrc;      /**< 92 In flash: CRC16-CCITT over bytes 84..91. Read as 0.    */
     uint16_t crc;           /**< 94 CRC16-CCITT over bytes 0..93.                          */
 } BmsFaultLog_Record;
 
@@ -192,19 +205,17 @@ void BmsFaultLog_Step(uint32_t u32Risen, const BmsAfe_Reading *pstReading, uint6
 
 /**
  * @brief Advance the state machine with both rising and clearing fault edges.
- *
- * Rising edges are stored as BMS_FAULT_LOG_FORMAT_FULL (2) and clearing edges as
- * BMS_FAULT_LOG_FORMAT_CLEARED (3) in separate RAM pending slots, flushed in
- * chronological order so occurred and cleared timestamps are both preserved.
  */
 void BmsFaultLog_StepWithClear(uint32_t u32Risen, uint32_t u32Cleared, const BmsAfe_Reading *pstReading,
                                uint64_t u64Epoch, uint32_t u32NowS, uint8_t u8Periph, bool bMayWrite,
                                uint32_t u32CycleCount);
 
 /**
- * @brief Record by age from newest (0 = newest), read in place from flash.
+ * @brief Record by age from newest (0 = newest).
  *
- * Holds the ring (no erase or write) until BmsFaultLog_Release().
+ * An EVENT record is handed out as FULL (a RAM copy, valid until the next call, crc over bytes
+ * 0..93), so a reader that knows nothing of the clear time still accepts it. Others are read in
+ * place. Holds the ring (no erase or write) until BmsFaultLog_Release().
  *
  * @return The record, or NULL past the oldest.
  */

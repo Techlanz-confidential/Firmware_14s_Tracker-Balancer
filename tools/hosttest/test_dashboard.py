@@ -20,7 +20,7 @@ here = Path(__file__).resolve().parent
 project = here.parents[1]
 sys.path.insert(0, str(project / "tools"))
 from bms_dashboard import protocol as p  # noqa: E402
-from bms_dashboard.app import Dashboard  # noqa: E402
+from bms_dashboard.app import Dashboard, cleared_text  # noqa: E402
 
 DUMP_C = r"""
 #include <stdio.h>
@@ -73,10 +73,11 @@ int main(void)
     }
     memset(flash, 0xFF, sizeof(flash));
     BmsFaultLog_Init(0);
-    BmsFaultLog_StepWithClear(0x80000001u, 0u, &r, 0, 60, 0x21, 1, 312u);   /* captured, clock not set */
-    BmsFaultLog_StepWithClear(0x2u, 0u, &r, 1700000123ull, 70, 0, 1, 313u); /* merged, clock set: written */
+    BmsFaultLog_StepWithClear(0x80000003u, 0u, &r, 0, 60, 0x21, 1, 312u);   /* captured, clock not set */
+    BmsFaultLog_StepWithClear(0u, 0u, &r, 1700000123ull, 70, 0, 1, 313u); /* clock set: written */
+    BmsFaultLog_StepWithClear(0u, 0x80000003u, &r, 1700000200ull, 147, 0, 1, 313u); /* 24 s later both are gone */
     if (flash[96] == 0xFF) return 1;
-    for (i = 96; i < 192; i++) printf("%02x", flash[i]);
+    for (i = 0; i < 96; i++) printf("%02x", ((const unsigned char *)BmsFaultLog_Read(0))[i]);
     printf("\n");
     BmsAdv_Encode(adv, &r, 0x12, 22000u);
     for (i = 0; i < 20; i++) printf("%02x", adv[i]);
@@ -129,7 +130,10 @@ def test_layouts_match_firmware():
     record = p.log_record(record_bytes)
     assert len(record_bytes) == 96 and record.full and record.crc_ok and record.cycle_count == 312
     assert record.seq == 6 and record.epoch == 1700000123 - 10 and record.uptime_s == 0
-    assert record.new_faults == 0x80000003 and record.merged == 1 and record.active_faults == 0x102
+    assert record.clear_epoch == 1700000200 and record.lasted_s == 87 and not record.clear_only
+    assert (record.clear_max_mv, record.clear_min_mv) == (3456, 3321)
+    assert cleared_text(record).endswith(" · 1m 27s")
+    assert record.new_faults == 0x80000003 and record.merged == 0 and record.active_faults == 0x102
     assert record.battery_status == 0x0208 and record.alarm_status == 0xA55A
     assert record.cells_mv == (3321, 3456) + (None,) * 14 and record.cells == [3321, 3456]
     assert (record.min_cell_mv, record.max_cell_mv, record.stack_10mv) == (3321, 3456, 677)
@@ -350,7 +354,7 @@ def test_dashboard_view():
         view._tab_changed()
         view.pump()
         rows = [view.log_table.item(item, "values") for item in view.log_table.get_children()]
-        assert [int(row[0]) for row in rows] == [2, 1] and rows[0][2] == "Cell undervoltage"
+        assert [int(row[0]) for row in rows] == [2, 1] and rows[0][3] == "Cell undervoltage" and rows[0][2] == "not recorded"
 
         # Faults: chips and events.
         link.events.put(("frame", p.decode(struct.pack("<BBIIIBBBBH", 0xAB, 1, 0, 0, 5, 0, 0, 0x0D, 0, 2))))
@@ -392,11 +396,39 @@ def test_dashboard_view():
             wire = struct.pack("<BBff4xIBB", 0xB1, 4, 3.0, 12.5, 99, 1, 1)
             link.events.put(("frame", p.decode(wire)))
             view.pump()
+
+            def cell_set(seq, mvs, at, skip=(), again=False):
+                """The three frames of one set, 40 ms apart, as the board sends them."""
+                mvs = list(mvs) + [0, 0]
+                frames = [struct.pack("<BB8HH", 0xA1, seq, *mvs[:8], 4958), struct.pack("<BB6HhHH", 0xA2, seq, *mvs[8:], 251, 0x0100, 0),
+                          struct.pack("<BB3BBBBHHBBHHH", 0xA3, seq, 0, 0, 0, 4, 0, 3, 0, 0, 1, 4, 17, 100, 0)]
+                for i, raw in enumerate(frames + ([frames[2]] if again else [])):
+                    if i not in skip:
+                        body = p.decode(raw)
+                        body.received_at = at + 0.04 * i
+                        link.events.put(("frame", body))
+                view.pump()
+
+            first = [4120, 4120, 4121, 4116, 4220, 4117, 4121, 4127, 4122, 4131, 4125, 4122]
+            cell_set(254, first, 1700000000.0, again=True)
+            cell_set(255, [mv + 1 for mv in first], 1700000002.0, skip=(1,))  # a frame lost: no row
+            cell_set(0, [0] + first[1:], 1700000004.0)                        # wire 1 open
             view.csv_button.invoke()
+            with (Path(tmp) / "charge-cells.csv").open(encoding="utf-8-sig", newline="") as file:
+                cells = list(csv.DictReader(file))
+            assert len(cells) == 2  # each whole set once
+            a, b = cells
+            assert [int(a[f"cell_{n}_mv"]) for n in range(1, 13)] == first and "cell_13_mv" not in a
+            assert a["received_utc"].startswith("2023-11-14T22:13:20.000") and a["set_seq"] == "254" and a["missed_sets"] == ""
+            assert (a["min_mv"], a["max_mv"], a["spread_mv"], a["lowest_cell"], a["highest_cell"]) == ("4116", "4220", "104", "4", "5")
+            assert a["sum_mv"] == str(sum(first)) and a["pack_mv"] == "49580" and a["die_c"] == "25.1"
+            assert b["received_utc"].startswith("2023-11-14T22:13:24.000") and b["missed_sets"] == "1"
+            assert b["cell_1_mv"] == "" and b["sum_mv"] == "" and b["min_mv"] == "4116"
             with path.open(encoding="utf-8-sig", newline="") as file:
                 rows = list(csv.DictReader(file))
             assert rows[0]["event"] == "recording_started" and rows[0]["device"] == "AA:BB"
             assert any(r["event"] == "device_info" for r in rows)
+            rows = [r for r in rows if r["raw_hex"] in ("", wire.hex())]
             assert rows[-1]["raw_hex"] == wire.hex() and rows[-1]["matlab_cycle_count"] == "3.0"
             assert rows[-1]["FaultMap_reg12_config"] == "13" and rows[-1]["cc3_ma"] == "0"  # 0xA7 [14..15] = 0 mA
             assert abs(float(rows[-1]["matlab_capacity_sum"]) - 12.5) < 1e-6
@@ -471,10 +503,11 @@ def test_current_calibration_pair():
         raise AssertionError((meter, samples))
 
 
-def full_record(seq, faults, epoch, cells=(3301, 3302, 3303), ntcs=(250, -450, 260, 200, 1400, -5), cycles=0):
+def full_record(seq, faults, epoch, cells=(3301, 3302, 3303), ntcs=(250, -450, 260, 200, 1400, -5), cycles=0,
+                cleared=(0, 0, 0)):
     channels = list(cells) + [p.NO_CELL] * (16 - len(cells))
-    raw = struct.pack("<IIII16H6hhHHHh3sBBBBB2xI10x", seq, epoch, faults, faults, *channels, *ntcs, -1234, 990,
-                      0x0208, 0x1234, 315, bytes((4, 0x40, 2)), 4, 0, 0, 1, 0x2B, cycles)
+    raw = struct.pack("<IIII16H6hhHHHh3sBBBBB2xIIHH2x", seq, epoch, faults, faults, *channels, *ntcs, -1234, 990,
+                      0x0208, 0x1234, 315, bytes((4, 0x40, 2)), 4, 0, 0, 1, 0x2B, cycles, *cleared)
     raw += struct.pack("<H", p.crc16_ccitt(raw))
     return p.log_record(raw)
 
@@ -488,7 +521,7 @@ def test_excel_export():
         target = Path(tmp) / "out" / "log.xlsx"
         try:
             link = FakeLink()
-            link.records = {1: record(1, 1 << 15), 2: full_record(2, 1 << 1, 1700000000),
+            link.records = {1: record(1, 1 << 15), 2: full_record(2, 1 << 1, 1700000000, cleared=(1700000152, 3320, 3305)),
                             3: full_record(3, 1 << 3, 1700000600, cells=(3001,) * 14)}
             view = Dashboard(root, link, confirm=lambda *_: True, opener=opened.append,
                              export_path=lambda device: target)
@@ -510,7 +543,7 @@ def test_excel_export():
         rows = list(sheet.iter_rows(values_only=True))
         head = rows[0]
         assert head[:5] == ("#", "When (local)", "Time", "Record", "New faults")
-        assert [f"Cell {i} V" for i in range(1, 15)] == list(head[7:21]) and "Cell 15 V" not in head
+        assert [f"Cell {i} V" for i in range(1, 15)] == list(head[11:25]) and "Cell 15 V" not in head
         col = {name: i for i, name in enumerate(head)}
         newest, middle, oldest = rows[1:4]
         assert (newest[0], middle[0], oldest[0]) == (3, 2, 1)
@@ -521,6 +554,8 @@ def test_excel_export():
         assert middle[col["Min NTC °C"]] == -0.5 and middle[col["Max NTC °C"]] == 26.0
         assert middle[col["Spread mV"]] == 2 and middle[col["New faults"]] == "Cell undervoltage"
         assert middle[col["When (local)"]] == datetime.fromtimestamp(1700000000) and middle[col["CRC"]] == "ok"
+        assert middle[col["Cleared (local)"]] == datetime.fromtimestamp(1700000152) and middle[col["Lasted s"]] == 152
+        assert middle[col["Max cell at clear V"]] == 3.32 and newest[col["Cleared (local)"]] is None
         assert oldest[col["Record"]] == "older firmware: min/max only" and oldest[col["Cell 1 V"]] is None
         assert oldest[col["Time"]] == "clock was not set" and oldest[col["Min cell V"]] == 3.3
         board = dict(book["Board"].iter_rows(values_only=True))

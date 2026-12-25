@@ -241,15 +241,28 @@ bool BmsCore_HasActiveFault(void);
  */
 uint8_t BmsCore_WarningMask(void);
 
-/**
- * @brief Consume and clear rising Pack OV/UV and NTC OT/UT fault bits for flash fault logging (bit 4/5/12).
- */
-uint32_t BmsCore_TakePackFaultEdges(void);
+/** @brief Fault events kept for the log task (it runs far more often than faults come). */
+#define BMS_CORE_FAULT_EVENTS (3u)
+
+/** @brief Faults that rose or cleared in one AFE cycle, with that cycle's own reading. */
+typedef struct
+{
+    uint32_t       u32Risen;
+    uint32_t       u32Cleared;
+    uint32_t       u32Tick;   /**< 10 ms core tick of that cycle                     */
+    bool           bHave;     /**< stReading is valid (a cycle completed since boot) */
+    BmsAfe_Reading stReading;
+} BmsCore_FaultEvent;
 
 /**
- * @brief Consume and clear falling Pack OV/UV and NTC OT/UT fault bits for flash fault logging (bit 4/5/12).
+ * @brief BLE task: take the oldest fault event.
+ *
+ * @param[out] pstOut    The event.
+ * @param[out] pu32AgeS  Whole seconds since it happened.
+ *
+ * @return false if there is none.
  */
-uint32_t BmsCore_TakePackFaultClearEdges(void);
+bool BmsCore_TakeFaultEvent(BmsCore_FaultEvent *pstOut, uint32_t *pu32AgeS);
 
 /**
  * @brief Configure logical per-cell and pack voltage calibration offsets (mV).

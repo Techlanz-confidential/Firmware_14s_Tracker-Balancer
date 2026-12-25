@@ -86,6 +86,7 @@ extern uint8_T rtVnx_asw_batt_stt;     /* '<Root>/Vnx_asw_batt_stt' */
 extern uint8_T rtVnx_asw_mode;         /* '<Root>/Vnx_asw_mode' */
 
 /* Data with Imported storage */
+extern boolean_T rtVbx_asw_chem_lipo;  /* HAND EDIT: 4.2 V cells: the original conditions */
 extern boolean_T rtVbx_asw_current_based;/* HAND EDIT: true = use the current     */
 extern real32_T rtVxx_bsw_batt_current;/* HAND EDIT: '<Root>/Vxx_bsw_batt_current' */
 extern boolean_T rtVbx_asw_ble_conn;   /* '<Root>/Vbx_asw_ble_conn' */

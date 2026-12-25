@@ -8,7 +8,7 @@
 /* Three version components share the configuration-summary frame with the protocol revision. */
 #define BMS_FW_VERSION_MAJOR (0u)
 #define BMS_FW_VERSION_MINOR (6u) /* 0.6.0: stalled-link guard, legitimate-only resets, watchdog */
-#define BMS_FW_VERSION_PATCH (47u) /* 0.6.47: 96 B fault log (cycleCount), 32 B flight log (seq), charge-only open-wire cutoff */
+#define BMS_FW_VERSION_PATCH (48u) /* 0.6.48: one fault record with start and clear time, exact samples, LiPo and LiHV detection by chemistry */
 
 /* Bumped whenever a frame or command layout in bms_telemetry.h changes.
  * 7: CC3-only currents (0xB4), find-my-battery command 0x1D, advertising format 3.

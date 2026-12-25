@@ -49,6 +49,12 @@ bool BmsOcv_GetCustom(uint16_t pu16Mv[BMS_OCV_CUSTOM_POINTS]);
 /** @brief Return the currently active OCV curve (falls back to LiHV if Custom is unset). */
 BmsOcv_Curve BmsOcv_ActiveCurve(void);
 
+/** @brief A curve that is full at or under this is a 4.2 V chemistry (LiPo), above it a high voltage one. */
+#define BMS_OCV_LIPO_FULL_MAX_MV (4250u)
+
+/** @brief Cell voltage at 100 % of the active curve, mV. */
+uint16_t BmsOcv_FullMv(void);
+
 /** @brief Convert single-cell open-circuit voltage (V) into SOC percentage [0.0, 100.0]. */
 float BmsOcv_Percent(float cellVolts);
 

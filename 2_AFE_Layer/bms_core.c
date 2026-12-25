@@ -60,7 +60,6 @@
 #define BMS_CORE_BAL_MAX_TEMP_DC  (600)
 #define BMS_CORE_AFE_STALE_TICKS  (500u)  /* 5 s without a completed AFE cycle: the stored state is old */
 #define BMS_CORE_AFE_LOST_TICKS   (1000u) /* 10 s: charging is cut, except from Discharge     */
-#define BMS_CORE_AFE_LOST_LOG_TICKS (6200u) /* logged from 62 s after boot: the fault log drops the first 60 s */
 /* Overcurrent (buildMode 2), checked on every new CC3 reading, one a second awake. */
 #define BMS_CORE_OC_DELAY_TICKS   (50u)   /* a second reading over the limit confirms it      */
 #define BMS_CORE_OCC_HOLD_TICKS   (3000u) /* the cut itself stops the current: retry after 30 s */
@@ -231,6 +230,10 @@ static volatile uint32_t      BmsCore_u32NtcActiveMask;
 static volatile uint32_t      BmsCore_u32PackLatchedMask;
 static volatile uint32_t      BmsCore_u32PackFaultEdges;
 static volatile uint32_t      BmsCore_u32PackFaultClearEdges;
+/* Faults that rose or cleared, each with the reading that showed it (oldest first, a ring). */
+static BmsCore_FaultEvent     BmsCore_astFaultEv[BMS_CORE_FAULT_EVENTS];
+static uint8_t                BmsCore_u8FaultEvHead;
+static uint8_t                BmsCore_u8FaultEvCount;
 
 /* Early warning thresholds (from BmsConfig, SWI reads, BLE task writes under IRQ lock). */
 #define BMS_CORE_WARN_CELL_HYST_MV (10)
@@ -2197,6 +2200,82 @@ static void BmsCore_ApplyPostCycleTrims(BmsAfe_Reading *pstSample)
 }
 
 /**
+ * @brief Complete a copy of the snapshot: the faults the core itself decides, and while no cycle
+ *        completes the engine's state and error of now.
+ */
+static void BmsCore_Compose(BmsAfe_Reading *pstOut)
+{
+    uint32_t u32Active = BmsCore_u32PackActiveMask | BmsCore_u32NtcActiveMask | BmsCore_u32SwVoltActiveMask |
+                         BmsCore_u32CurrentActiveMask;
+
+    if (((pstOut->safety[5] & BMS_CORE_AFE_SSC_COVL_BIT) == 0u) && (BmsCore_stCovRecov.bRecovered == true) &&
+        (BmsCore_stCovSw.bActive == false))
+    {
+        pstOut->activeAfeFaults &= ~(1u << 0);
+    }
+    if ((BmsCore_stCuvRecov.bRecovered == true) && (BmsCore_stCuvSw.bActive == false))
+    {
+        pstOut->activeAfeFaults &= ~(1u << 1);
+    }
+    pstOut->activeAfeFaults  |= u32Active;
+    pstOut->latchedAfeFaults |= BmsCore_u32PackLatchedMask;
+    if ((BmsCore_u32Tick - BmsCore_u32CycleTick) >= BMS_CORE_AFE_STALE_TICKS)
+    {
+        /* A completed cycle always stores RUN. This one is old, so report what the
+         * engine does now; RUN here is only a retry between failures. */
+        pstOut->state     = BmsAfe_EngineState();
+        pstOut->lastError = BmsAfe_LastError();
+        if (pstOut->state == (uint8_t)BMS_AFE_ST_RUN)
+        {
+            pstOut->state = (uint8_t)BMS_AFE_ST_BACKOFF;
+        }
+    }
+}
+
+/**
+ * @brief Freeze the reading that showed a fault rise or clear, in the same SWI run, for the log.
+ *
+ * The log task may come much later, after other cycles: it must not take the reading of then.
+ * If the ring is full the edges join the newest event, whose reading stays.
+ */
+static BMS_CORE_NOINLINE void BmsCore_FreezeFaults(void)
+{
+    uint32_t            u32Risen   = BmsAfe_TakeFaultEdges() | BmsCore_u32PackFaultEdges;
+    uint32_t            u32Cleared = BmsAfe_TakeFaultClearEdges() | BmsCore_u32PackFaultClearEdges;
+    BmsCore_FaultEvent *pstEv;
+    uint32_t            u32Active;
+
+    if ((u32Risen | u32Cleared) == 0u)
+    {
+        return;
+    }
+    BmsCore_u32PackFaultEdges      = 0u;
+    BmsCore_u32PackFaultClearEdges = 0u;
+
+    if (BmsCore_u8FaultEvCount < BMS_CORE_FAULT_EVENTS)
+    {
+        pstEv = &BmsCore_astFaultEv[(BmsCore_u8FaultEvHead + BmsCore_u8FaultEvCount) % BMS_CORE_FAULT_EVENTS];
+        BmsCore_u8FaultEvCount++;
+        pstEv->u32Risen   = 0u;
+        pstEv->u32Cleared = 0u;
+        pstEv->u32Tick    = BmsCore_u32Tick;
+        pstEv->bHave      = BmsCore_bHaveReading;
+        pstEv->stReading  = BmsCore_stSnapshot;
+        BmsCore_Compose(&pstEv->stReading);
+        u32Active = pstEv->stReading.activeAfeFaults;
+    }
+    else
+    {
+        pstEv     = &BmsCore_astFaultEv[(BmsCore_u8FaultEvHead + BmsCore_u8FaultEvCount - 1u) % BMS_CORE_FAULT_EVENTS];
+        u32Active = BmsCore_stSnapshot.activeAfeFaults | BmsCore_u32SwVoltActiveMask | BmsCore_u32CurrentActiveMask |
+                    BmsCore_u32NtcActiveMask;
+    }
+    pstEv->u32Risen |= u32Risen;
+    /* Bits 0..3 and 12 have two sources, the AFE and the core: cleared only once both are. */
+    pstEv->u32Cleared |= u32Cleared & ~(u32Active & (0x0Fu | BMS_CORE_FAULT_THERM));
+}
+
+/**
  * @brief Callback invoked by the AFE engine when the 32-byte cell burst completes.
  *
  * Charger balance-lead skew is corrected first, so the models, balancing, charge checks,
@@ -2320,7 +2399,7 @@ static void BmsCore_SwiHandler(uintptr_t uArg0, uintptr_t uArg1)
     }
 
     /* The same loss goes to the fault log, in every state, also if the AFE never answered since boot. */
-    if ((BmsCore_bAfeLostLogged == false) && (BmsCore_u32Tick >= BMS_CORE_AFE_LOST_LOG_TICKS) &&
+    if ((BmsCore_bAfeLostLogged == false) &&
         ((BmsCore_u32Tick - BmsCore_u32CycleTick) >= BMS_CORE_AFE_LOST_TICKS))
     {
         BmsCore_bAfeLostLogged = true;
@@ -2333,6 +2412,8 @@ static void BmsCore_SwiHandler(uintptr_t uArg0, uintptr_t uArg1)
     {
         BmsCore_StopBalance();
     }
+
+    BmsCore_FreezeFaults();
 
     /* Reprogram ClockP for next 10 ms tick or deep one-shot standby wait. */
     BmsCore_PlanClock();
@@ -2686,30 +2767,20 @@ uint8_t BmsCore_WarningMask(void)
     return BmsCore_u8WarnMask;
 }
 
-/**
- * @brief Consume and clear rising Pack OV/UV and NTC OT/UT fault edges captured for NV fault logging.
- */
-uint32_t BmsCore_TakePackFaultEdges(void)
+bool BmsCore_TakeFaultEvent(BmsCore_FaultEvent *pstOut, uint32_t *pu32AgeS)
 {
     uintptr_t uKey = HwiP_disable();
-    uint32_t  u32Edges = BmsCore_u32PackFaultEdges;
+    bool      bAny = (BmsCore_u8FaultEvCount != 0u);
 
-    BmsCore_u32PackFaultEdges = 0u;
+    if (bAny == true)
+    {
+        *pstOut   = BmsCore_astFaultEv[BmsCore_u8FaultEvHead];
+        *pu32AgeS = (BmsCore_u32Tick - pstOut->u32Tick) / BMS_CORE_TICKS_PER_SEC;
+        BmsCore_u8FaultEvHead = (uint8_t)((BmsCore_u8FaultEvHead + 1u) % BMS_CORE_FAULT_EVENTS);
+        BmsCore_u8FaultEvCount--;
+    }
     HwiP_restore(uKey);
-    return u32Edges;
-}
-
-/**
- * @brief Consume and clear falling Pack OV/UV and NTC OT/UT fault edges captured for NV fault logging.
- */
-uint32_t BmsCore_TakePackFaultClearEdges(void)
-{
-    uintptr_t uKey = HwiP_disable();
-    uint32_t  u32Edges = BmsCore_u32PackFaultClearEdges;
-
-    BmsCore_u32PackFaultClearEdges = 0u;
-    HwiP_restore(uKey);
-    return u32Edges;
+    return bAny;
 }
 
 /**
@@ -2718,9 +2789,6 @@ uint32_t BmsCore_TakePackFaultClearEdges(void)
 bool BmsCore_GetReading(BmsAfe_Reading *pstOut)
 {
     uint32_t u32Before;
-    uint32_t u32PackActive;
-    uint32_t u32PackLatched;
-    uint32_t u32Age;
     uint8_t  u8Try;
 
     /* Reject null buffer or requests before the first AFE cycle publishes. */
@@ -2739,40 +2807,13 @@ bool BmsCore_GetReading(BmsAfe_Reading *pstOut)
         }
 
         __atomic_signal_fence(__ATOMIC_SEQ_CST);
-        *pstOut        = BmsCore_stSnapshot;
-        u32PackActive  = BmsCore_u32PackActiveMask | BmsCore_u32NtcActiveMask | BmsCore_u32SwVoltActiveMask |
-                         BmsCore_u32CurrentActiveMask;
-        u32PackLatched = BmsCore_u32PackLatchedMask;
-        u32Age         = BmsCore_u32Tick - BmsCore_u32CycleTick;
-        bool bMaskCov  = ((pstOut->safety[5] & BMS_CORE_AFE_SSC_COVL_BIT) == 0u) &&
-                         (BmsCore_stCovRecov.bRecovered == true) && (BmsCore_stCovSw.bActive == false);
-        bool bMaskCuv  = (BmsCore_stCuvRecov.bRecovered == true) && (BmsCore_stCuvSw.bActive == false);
+        *pstOut = BmsCore_stSnapshot;
+        BmsCore_Compose(pstOut);
         __atomic_signal_fence(__ATOMIC_SEQ_CST);
 
         /* Succeed only if SWI did not start another write mid-copy. */
         if (BmsCore_u32Seq == u32Before)
         {
-            if (bMaskCov == true)
-            {
-                pstOut->activeAfeFaults &= ~(1u << 0);
-            }
-            if (bMaskCuv == true)
-            {
-                pstOut->activeAfeFaults &= ~(1u << 1);
-            }
-            pstOut->activeAfeFaults  |= u32PackActive;
-            pstOut->latchedAfeFaults |= u32PackLatched;
-            if (u32Age >= BMS_CORE_AFE_STALE_TICKS)
-            {
-                /* A completed cycle always stores RUN. This one is old, so report what the
-                 * engine does now; RUN here is only a retry between failures. */
-                pstOut->state     = BmsAfe_EngineState();
-                pstOut->lastError = BmsAfe_LastError();
-                if (pstOut->state == (uint8_t)BMS_AFE_ST_RUN)
-                {
-                    pstOut->state = (uint8_t)BMS_AFE_ST_BACKOFF;
-                }
-            }
             return true;
         }
     }

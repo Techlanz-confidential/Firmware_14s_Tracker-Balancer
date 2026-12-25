@@ -7,6 +7,7 @@ import tkinter as tk
 from concurrent.futures import Future
 from dataclasses import asdict
 from datetime import datetime
+from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Callable, Optional
 
@@ -14,7 +15,7 @@ from . import fault_export
 from . import features
 from . import protocol as p
 from .live import CHART_STATES, LivePanel
-from .csv_capture import CsvCapture
+from .csv_capture import CellLog, CsvCapture
 from .config_panel import ConfigPanel
 from .protection import ProtectionPanel
 from .theme import (COLORS, FONT_CARD, FONT_MONO, FONT_NAV, FONT_SMALL, FONT_TITLE, Card, Chips, KeyValues, apply_theme,
@@ -39,6 +40,20 @@ def when_text(record: p.LogRecord) -> str:
     return f"up {uptime_text(record.uptime_s)}"
 
 
+def cleared_text(record: p.LogRecord) -> str:
+    """When the fault ended and how long it lasted."""
+    if record.clear_only:
+        return "at that time"  # older firmware: this record is the clear itself
+    if not record.clear_epoch:
+        return "not recorded"
+    cleared, start = (datetime.fromtimestamp(t) for t in (record.clear_epoch, record.epoch))
+    day = "" if cleared.date() == start.date() else "%Y-%m-%d "
+    minutes, seconds = divmod(record.lasted_s, 60)
+    hours, minutes = divmod(minutes, 60)
+    lasted = f"{hours}h {minutes:02d}m" if hours else f"{minutes}m {seconds:02d}s" if minutes else f"{seconds}s"
+    return cleared.strftime(day + "%H:%M:%S") + f" · {lasted}"
+
+
 class Dashboard:
     def __init__(self, root: tk.Tk, link, confirm: Callable[[str, str], bool] = messagebox.askyesno,
                  opener: Callable = fault_export.open_file, export_path: Callable = fault_export.default_path):
@@ -51,7 +66,9 @@ class Dashboard:
         self.connected = False
         self.session = 0
         self.address = ""
-        self.capture = None
+        self.capture = None   # CSV of every notification, and beside it ...
+        self.cell_log = None  # ... one row per complete cell set
+        self.cells_at = None  # when the first frame of the present cell set came
         self.advertising = None
         self.device_info = None
         self.needs_history = False
@@ -279,10 +296,10 @@ class Dashboard:
         self.log_caption = tk.Label(bar, text="Connect to read the log", bg=COLORS["card"], fg=COLORS["muted"],
                                     font=FONT_SMALL, anchor="w")
         self.log_caption.pack(side="left", fill="x", expand=True)
-        columns = ("seq", "when", "new", "active", "cells", "stack", "ntc", "afe", "merged")
+        columns = ("seq", "when", "cleared", "new", "active", "cells", "stack", "ntc", "afe", "merged")
         self.log_table = ttk.Treeview(log.body, columns=columns, show="headings", height=6, style="Dark.Treeview")
-        widths = (60, 150, 220, 200, 110, 70, 90, 170, 60)
-        titles = ("#", "When", "New faults", "Active then", "Cells mV", "Pack V", "NTC °C", "AFE", "Merged")
+        widths = (50, 145, 145, 200, 200, 110, 70, 90, 170, 60)
+        titles = ("#", "Started", "Cleared · lasted", "Faults", "Active then", "Cells mV", "Pack V", "NTC °C", "AFE", "Merged")
         for column, title, width in zip(columns, titles, widths):
             self.log_table.heading(column, text=title, anchor="w")
             self.log_table.column(column, width=int(width * scale), anchor="w", stretch=column in ("new", "active"))
@@ -526,7 +543,16 @@ class Dashboard:
     def frame(self, frame: p.Frame) -> None:
         self.last_frame = frame.received_monotonic if frame.received_monotonic is not None else time.monotonic()
         if frame.raw:
+            sets = self.live.set_count
+            if frame.kind == 0xA1:
+                self.cells_at = frame.received_at if frame.received_at is not None else time.time()
             self.live.receive(frame.raw, self.last_frame)
+            if self.cell_log is not None and self.live.set_count != sets and self.cells_at is not None:
+                try:
+                    self.cell_log.write(self.address, self.cells_at, self.live)
+                except OSError as exc:
+                    self.stop_csv()
+                    messagebox.showerror("CSV recording stopped", str(exc), parent=self.root)
             if frame.kind == 0xA9:
                 self.show_storage()
             if self.soc_test_page is not None and frame.kind in (0xA9, 0xB1):
@@ -673,11 +699,12 @@ class Dashboard:
 
     def stop_csv(self):
         if self.capture is not None:
-            file = self.capture.file
-            self.capture = None
+            files = [self.capture.file] + ([self.cell_log.file] if self.cell_log is not None else [])
+            self.capture = self.cell_log = None
             self.csv_button.configure(text="Start CSV")
             try:
-                file.close()
+                for file in files:
+                    file.close()
             except OSError as exc:
                 messagebox.showerror("Closing CSV", str(exc), parent=self.root)
 
@@ -690,17 +717,20 @@ class Dashboard:
                                             defaultextension=".csv", filetypes=[("CSV", "*.csv")])
         if not path:
             return
+        cells_path = Path(path).with_name(Path(path).stem + "-cells.csv")
+        files = []
         try:
-            file = open(path, "w", encoding="utf-8-sig", newline="")
-            try:
-                self.capture = CsvCapture(file)
-            except OSError:
-                file.close()
-                raise
+            files = [open(path, "w", encoding="utf-8-sig", newline="")]
+            files.append(open(cells_path, "w", encoding="utf-8-sig", newline=""))
+            self.capture, self.cell_log = CsvCapture(files[0]), CellLog(files[1])
         except OSError as exc:
+            self.capture = self.cell_log = None
+            for file in files:
+                file.close()
             messagebox.showerror("Opening CSV", str(exc), parent=self.root)
             return
         self.csv_button.configure(text="Stop CSV")
+        self.note(f"Recording cells to {cells_path.name}, everything to {Path(path).name}")
         self.log_event("recording_started", {"connected": self.connected})
         if self.device_info is not None:
             self.log_event("device_info", asdict(self.device_info))
@@ -920,11 +950,11 @@ class Dashboard:
         afe = f"{p.AFE_STATES.get(record.afe_state, record.afe_state)}"
         if record.last_error:
             afe += f" · {p.AFE_ERRORS.get(record.last_error, record.last_error)}"
-        values = (record.seq, when_text(record), p.describe_mask(record.new_faults),
+        values = (record.seq, when_text(record), cleared_text(record), p.describe_mask(record.new_faults),
                   p.describe_mask(record.active_faults), cells, stack, ntc, afe,
                   record.merged if record.merged else "")
         if not record.crc_ok:
-            values = (record.seq, "damaged record",) + ("",) * 7
+            values = (record.seq, "damaged record",) + ("",) * 8
         if record.seq in self.log_rows:
             self.log_table.item(self.log_rows[record.seq], values=values)
             return

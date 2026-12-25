@@ -698,5 +698,47 @@ int main(void)
         assert(result.batteryState == 0u && fabsf((float)result.socPercent - base) <= 1.0F);
 #undef FEED
     }
+    {
+        /* The chemistry picks the state detection: 4.2 V cells (LiPo, or a custom curve full at 4.25 V or less)
+         * the one released on VWL_VTG_Prod, higher ones the LiHV one. Its Standby lasts 120 s, LiHV's 180 s. */
+        static const struct { const char *name; uint16_t full; bool lipo; } chem[] = {
+            {"LiPo", 0u, true}, {"LiHV", 0u, false}, {"Custom", 4200u, true}, {"Custom", 4350u, false}, {"lipo", 0u, true} };
+        int16_t c[16] = {0};
+        unsigned i, k, n;
+        uint32_t t = 900000000u;
+        for (k = 0; k < sizeof(chem) / sizeof(chem[0]); k++) {
+            float mv = 3800.0F;
+            if (chem[k].full != 0u) {
+                uint16_t pts[BMS_OCV_CUSTOM_POINTS];
+                for (i = 0; i < BMS_OCV_CUSTOM_POINTS; i++) pts[i] = (uint16_t)(chem[k].full - 50u * (20u - i));
+                assert(BmsOcv_SetCustom(pts));
+            }
+            BmsModels_SetChemistry(chem[k].name);
+            BmsModels_NotifyOcvUpdated();
+#define LFEED(v, conn) do { for (i = 0; i < 16u; i++) c[i] = (int16_t)((v) + 0.5F); \
+                            BmsModels_Step(c, 0xC3FFu, t += 10u, 10u, 0, (conn), 0, &result); } while (0)
+            for (n = 0; n < 6000u; n++) LFEED(mv, true); /* also ends what the case before left */
+            assert(result.batteryState == 0u);
+            for (n = 0; n < 40u; n++) BmsModels_Step(c, 0xC3FFu, t += 10u, 10u, 0, true, 1, &result); /* SW1: the timer starts */
+            for (n = 0; n < 1100u; n++) LFEED(mv, false);
+            assert(result.batteryState == 0u);
+            for (n = 0; n < 200u; n++) LFEED(mv, false);
+            assert(result.batteryState == (chem[k].lipo ? 11u : 0u));
+            for (n = 0; n < 700u; n++) LFEED(mv, false);
+            assert(result.batteryState == 11u);
+            for (n = 0; n < 50u; n++) LFEED(mv, true); /* connected: Standby */
+            assert(result.batteryState == 0u);
+            for (n = 0; n < 1200u; n++) { mv += 0.1F; LFEED(mv, true); } /* 1 mV/s: a charge */
+            assert(result.batteryState == 3u);
+            for (n = 0; n < 6000u; n++) LFEED(mv, true); /* flat: over (LiHV waits up to two 180 s windows) */
+            assert(result.batteryState == 0u);
+            for (n = 0; n < 900u; n++) { mv -= 0.15F; LFEED(mv, true); } /* a load */
+            assert(result.batteryState == 2u);
+            for (n = 0; n < 1500u; n++) LFEED(mv, true);
+            assert(result.batteryState == 0u);
+        }
+#undef LFEED
+        BmsModels_SetChemistry("LiHV");
+    }
     return 0;
 }

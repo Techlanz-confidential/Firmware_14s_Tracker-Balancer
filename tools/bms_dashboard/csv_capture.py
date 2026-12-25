@@ -1,4 +1,8 @@
-"""CSV snapshots at notification rate. frame_type and sequence identify each update."""
+"""Two recordings of the telemetry.
+
+CsvCapture: a snapshot at every notification (everything known then; cells repeat until the next set).
+CellLog: one row for each complete set of cells, once, with the time that set arrived.
+"""
 import csv
 from dataclasses import asdict, fields
 from datetime import datetime, timezone
@@ -11,7 +15,7 @@ from . import protocol as p
 # cc3_ma is the AFE's CC3 reading (DASTATUS5, ~1 s); cc3_counts its raw coulomb counter
 # counts, cc3_shunt_uv those counts across the shunt (29.56 nV each), and cc3_counts_ma
 # that voltage over shunt_uohm, with no AFE gain.
-CELL_FIELDS = tuple(f"cell_{n}_mv" for n in range(1, 15))
+CELL_FIELDS = tuple(f"cell_{n}_mv" for n in range(1, p.CELLS + 1))
 CURRENT_FIELDS = "cc3_ma cc3_counts cc3_shunt_uv cc3_counts_ma shunt_uohm currents_age".split()
 LIVE_FIELDS = (
     "cell_set_seq die_c battery_status alarm_status afe_sleep "
@@ -61,3 +65,48 @@ class CsvCapture:
             if body is not None:
                 values.update({f"{type(body).__name__}_{k}": v for k, v in asdict(body).items()})
         return values
+
+
+class CellLog:
+    """Cell voltages as the board sent them, for analysis: no repeated and no mixed rows.
+
+    The board sends a set in three frames with one sequence number; only a set that arrived whole is
+    written. ``received_utc`` is when its first frame came. ``missed_sets`` counts the sets lost over
+    the air since the row before (0: none). An open wire (0 mV) leaves the cell empty. The voltages
+    are the board's own telemetry values: the median of its last 3 readings, 0.3 s.
+    """
+    FIELDS = ("received_utc", "device", "set_seq", "missed_sets", *CELL_FIELDS, "min_mv", "max_mv", "spread_mv",
+              "lowest_cell", "highest_cell", "sum_mv", "pack_mv", "stack_mv", "current_ma", "state", "soc",
+              "bleeding_cells", "die_c", *(f"{pin}_c" for pin in p.NTC_NAMES))
+
+    def __init__(self, file):
+        self.file = file
+        self.last = None
+        self.writer = csv.DictWriter(file, fieldnames=self.FIELDS)
+        self.writer.writeheader()
+        self.file.flush()
+
+    def write(self, device, received_at, live):
+        s, sequence = live.state, live.last_sequence
+        cells = list(s["cells"][:p.CELLS])
+        used = [mv for mv in cells if mv]
+        stamp = datetime.fromtimestamp(received_at, timezone.utc)
+        row = {f"cell_{i}_mv": mv or None for i, mv in enumerate(cells, 1)}
+        row.update(received_utc=stamp.isoformat(timespec="milliseconds"), device=device, set_seq=sequence,
+                   missed_sets=None if self.last is None else (sequence - self.last - 1) % 256,
+                   pack_mv=s.get("stack_mv"), stack_mv=s.get("afe_stack_mv"), current_ma=s.get("cc3_ma"),
+                   state=s.get("chart_label"), soc=s.get("soc"), die_c=s.get("die_c"),
+                   bleeding_cells=" ".join(str(n) for n in sorted(live.bleeding)))
+        if used:
+            row.update(min_mv=min(used), max_mv=max(used), spread_mv=max(used) - min(used),
+                       lowest_cell=cells.index(min(used)) + 1, highest_cell=cells.index(max(used)) + 1)
+            if len(used) == len(cells):  # a sum with a cell missing is no pack voltage
+                row["sum_mv"] = sum(used)
+        mask, raw = s.get("ntc_mask", 0), s.get("ntc_raw", {})
+        for i, pin in enumerate(p.NTC_NAMES):
+            dc = raw.get(f"{pin}_deci_c")
+            if dc is not None and mask & (1 << i) and p.NTC_OPEN_DC < dc < p.NTC_SHORT_DC:
+                row[f"{pin}_c"] = dc / 10
+        self.last = sequence
+        self.writer.writerow(row)
+        self.file.flush()

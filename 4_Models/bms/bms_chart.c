@@ -38,6 +38,7 @@ real32_T rtVxx_bsw_max_cell_volt;        /* highest used cell, volts            
 real32_T rtVxx_bsw_min_cell_volt;        /* lowest used cell, volts                        */
 real32_T rtVxx_bsw_storage_mode_volt;    /* storage target, volts (5.0 = storage off)      */
 boolean_T rtasw_batt_stt_machine_enable; /* run the chart this step                        */
+boolean_T rtVbx_asw_chem_lipo;           /* 4.2 V cells in voltage mode: original detection */
 boolean_T rtVbx_asw_current_based;       /* detect by current (buildMode 2), else voltage  */
 real32_T rtVxx_bsw_batt_current;         /* pack current, A, + charging                    */
 

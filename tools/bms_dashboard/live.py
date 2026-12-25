@@ -19,7 +19,7 @@ USAGE_STATUS = {0: "hourly checkpoint", 1: "record unreadable; counting this boo
 CELL_SET_STALE_S = 8.0
 
 
-CELLS = 12
+CELLS = p.CELLS
 BAR_LOW_MV, BAR_HIGH_MV = 3000, 4400  # range of the level bar in each cell tile
 SPREAD_MARK_MV = 5                    # name the highest and lowest cell only from this spread up
 
@@ -163,6 +163,8 @@ class LivePanel(tk.Frame):
         self.state = {}
         self.last_set = None
         self.last_sequence = None
+        self.set_count = 0      # complete cell sets received since the connection
+        self.bleeding = ()      # cells bleeding now, 1..12
         self.uptime_anchor = None
         self.uptime_seconds_sample = None
         self.published_cells = {}
@@ -223,6 +225,7 @@ class LivePanel(tk.Frame):
         asked = p.pack_cells(self.state.get("bal_mask") or 0)
         confirmed = self.state.get("bal_confirmed")  # None: the AFE has not answered yet, or older firmware
         bleeding = asked if confirmed is None else p.pack_cells(confirmed)
+        self.bleeding = bleeding
         for index, (tile, mv) in enumerate(zip(self.cell_tiles, cells)):
             color = "muted" if self.stale else "text" if mv else "bad"
             tile.value.configure(text=f"{mv / 1000:.3f} V", fg=self.colors[color])
@@ -312,7 +315,8 @@ class LivePanel(tk.Frame):
             if used:
                 self.trend.add("Cell spread", max(used) - min(used), received)
             self.last_sequence = raw[1]
-            self.published_cells = {f"cell_{i}_mv": mv for i, mv in enumerate(s["cells"], 1)}
+            self.published_cells = {f"cell_{i}_mv": mv for i, mv in enumerate(s["cells"][:CELLS], 1)}
+            self.set_count += 1
             self.published_cells.update(cell_set_seq=raw[1], pack_mv=s["stack_mv"], die_c=s["die_c"],
                                         battery_status=s["batt"], alarm_status=s["alarm"], afe_sleep=s["afe_sleep"])
             s["cells_complete"] = False  # A repeated status page cannot refresh the display.

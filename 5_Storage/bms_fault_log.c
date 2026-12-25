@@ -2,9 +2,9 @@
  * @file  bms_fault_log.c
  * @brief Fault log state machine over a ten-page flash ring (BLE task only).
  *
- * See bms_fault_log.h for the states. RAM: two 96-byte records (rise/clear snapshots,
- * also the staging buffer for the one-time copy of old NVOCMP records) and a few
- * counters. Reads come straight from memory-mapped flash.
+ * See bms_fault_log.h for the states. RAM: eight waiting 96-byte records (the first is also the
+ * staging buffer for the one-time copy of old NVOCMP records), one read-out copy, the list of
+ * records whose faults are still active, and a few counters.
  */
 #include "bms_fault_log.h"
 
@@ -28,6 +28,11 @@
 #define FLT_NONE           (0xFFu)
 #define FLT_CRC_BYTES      (offsetof(BmsFaultLog_Record, crc))
 #define FLT_FORMAT(f)      ((uint8_t)((f) >> 4))
+#define FLT_CLEAR_OFFSET   (offsetof(BmsFaultLog_Record, clearEpoch))
+#define FLT_CLEAR_BYTES    (FLT_CRC_BYTES - FLT_CLEAR_OFFSET)
+#define FLT_CLEAR_CRC_LEN  (offsetof(BmsFaultLog_Record, clearCrc) - FLT_CLEAR_OFFSET)
+#define FLT_PENDING        (8u) /* snapshots waiting for the clock, a token or the link to end */
+#define FLT_OPEN           (6u) /* written records whose faults are still active               */
 #define FLT_V1_CRC_BYTES   (offsetof(BmsFaultLog_V1Record, crc))
 #define FLT_V1_VERSION     (1u)
 #define FLT_V1_DEPTH       (100u) /* NVOCMP app items, firmware 0.6.2 .. 0.6.31 */
@@ -41,6 +46,8 @@ _Static_assert(offsetof(BmsFaultLog_Record, currentCa) == 60u, "record layout");
 _Static_assert(offsetof(BmsFaultLog_Record, safety) == 70u, "record layout");
 _Static_assert(offsetof(BmsFaultLog_Record, format) == 77u, "record layout");
 _Static_assert(offsetof(BmsFaultLog_Record, cycleCount) == 80u, "record layout");
+_Static_assert(offsetof(BmsFaultLog_Record, clearEpoch) == 84u, "record layout");
+_Static_assert(offsetof(BmsFaultLog_Record, clearCrc) == 92u, "record layout");
 _Static_assert(offsetof(BmsFaultLog_Record, crc) == 94u, "record layout");
 _Static_assert(sizeof(BmsFaultLog_V1Record) == 48u, "old record is 48 bytes");
 _Static_assert(offsetof(BmsFaultLog_V1Record, version) == 44u, "old record layout");
@@ -57,19 +64,37 @@ _Static_assert(BMS_FAULT_LOG_BOOT_TOKENS <= BMS_FAULT_LOG_BURST, "token bucket")
 /*                                  STATE                                     */
 /*============================================================================*/
 
-#define FLT_SLOT_RISE      (0u)
-#define FLT_SLOT_CLEAR     (1u)
-#define FLT_SLOT_COUNT     (2u)
+/** @brief A captured record that is not in flash yet. */
+typedef struct
+{
+    BmsFaultLog_Record stRec;
+    uint32_t           u32Open;   /* its faults that are still active (0: all cleared) */
+    uint32_t           u32RiseS;  /* uptime when the first one rose                    */
+    uint32_t           u32ClearS; /* uptime when the last one cleared                  */
+} BmsFaultLog_Pending;
 
-static BmsFaultLog_Record BmsFaultLog_stPend[FLT_SLOT_COUNT]; /* [0] occurred, [1] cleared (and boot copy buffer) */
+/** @brief A record in flash whose clear time is not written yet (u32Seq 0: unused). */
+typedef struct
+{
+    uint32_t u32Seq;
+    uint32_t u32Open;   /* its faults that are still active; 0: write the clear time */
+    uint32_t u32ClearS;
+    uint16_t u16MaxMv;
+    uint16_t u16MinMv;
+    uint8_t  u8Slot;
+} BmsFaultLog_OpenRec;
+
+static BmsFaultLog_Pending BmsFaultLog_astPend[FLT_PENDING]; /* oldest first */
+static BmsFaultLog_OpenRec BmsFaultLog_astOpen[FLT_OPEN];
+static BmsFaultLog_Record  BmsFaultLog_stRead;     /* what BmsFaultLog_Read hands out    */
 static uint32_t           BmsFaultLog_u32LastSeq;
-static uint32_t           BmsFaultLog_au32CaptureS[FLT_SLOT_COUNT];
 static uint32_t           BmsFaultLog_u32RefillAtS;
-static uint32_t           BmsFaultLog_au32NextAtS[FLT_SLOT_COUNT]; /* per-slot write spacing */
+static uint32_t           BmsFaultLog_u32NextAtS;  /* write spacing                      */
 static uint32_t           BmsFaultLog_u32StartupEndS;
 static uint16_t           BmsFaultLog_u16WriteFailures;
 static uint16_t           BmsFaultLog_u16MergedTotal;
-static uint8_t            BmsFaultLog_au8State[FLT_SLOT_COUNT];
+static uint8_t            BmsFaultLog_u8Pending;   /* records waiting in astPend         */
+static bool               BmsFaultLog_bClockSet;
 static bool               BmsFaultLog_bInStartup;
 static uint8_t            BmsFaultLog_u8Head;      /* next slot to write                 */
 static uint8_t            BmsFaultLog_u8Stored;
@@ -106,6 +131,19 @@ static uint8_t BmsFaultLog_Prev(uint8_t u8Slot)
     return (uint8_t)((u8Slot + BMS_FAULT_LOG_DEPTH - 1u) % BMS_FAULT_LOG_DEPTH);
 }
 
+/** @brief The clear-time bytes (84..93) of a record. */
+static uint8_t *BmsFaultLog_ClearBytes(BmsFaultLog_Record *pstRec)
+{
+    return (uint8_t *)pstRec + FLT_CLEAR_OFFSET;
+}
+
+/** @brief What the crc field covers: in an EVENT record not the clear time, written later. */
+static uint16_t BmsFaultLog_Crc(const BmsFaultLog_Record *pstRec)
+{
+    return BmsCrc16(pstRec, (FLT_FORMAT(pstRec->format) == BMS_FAULT_LOG_FORMAT_EVENT) ? FLT_CLEAR_OFFSET
+                                                                                       : FLT_CRC_BYTES);
+}
+
 /** @brief A slot holds a complete record of a known format. */
 static bool BmsFaultLog_IsValid(const BmsFaultLog_Record *pstRec)
 {
@@ -113,8 +151,8 @@ static bool BmsFaultLog_IsValid(const BmsFaultLog_Record *pstRec)
 
     return (pstRec->seq != 0u) && (pstRec->seq != UINT32_MAX) &&
            ((u8Format == BMS_FAULT_LOG_FORMAT_V1) || (u8Format == BMS_FAULT_LOG_FORMAT_FULL) ||
-            (u8Format == BMS_FAULT_LOG_FORMAT_CLEARED)) &&
-           (BmsCrc16(pstRec, FLT_CRC_BYTES) == pstRec->crc);
+            (u8Format == BMS_FAULT_LOG_FORMAT_CLEARED) || (u8Format == BMS_FAULT_LOG_FORMAT_EVENT)) &&
+           (BmsFaultLog_Crc(pstRec) == pstRec->crc);
 }
 
 /** @brief Every byte of @p u32Len from @p u32Offset reads 0xFF. */
@@ -134,7 +172,7 @@ static bool BmsFaultLog_IsBlank(uint32_t u32Offset, uint32_t u32Len)
 }
 
 /**
- * @brief Store BmsFaultLog_stPend (seq, format set) in the next free slot and verify.
+ * @brief Store @p pstRec (seq, format set) in the next free slot and verify.
  *
  * At a page start a page that is not blank holds the oldest records: it is erased.
  * A non-blank slot inside a page is the remains of an interrupted write: skipped.
@@ -145,7 +183,7 @@ static bool BmsFaultLog_Append(BmsFaultLog_Record *pstRec)
     uint8_t u8Slot;
     uint8_t u8Idx;
 
-    pstRec->crc = BmsCrc16(pstRec, FLT_CRC_BYTES);
+    pstRec->crc = BmsFaultLog_Crc(pstRec);
 
     for (u8Tries = 0u; u8Tries < BMS_FAULT_LOG_DEPTH; u8Tries++)
     {
@@ -231,10 +269,10 @@ static osalSnvId_t BmsFaultLog_V1SnvId(uint8_t u8Slot)
     return (osalSnvId_t)((uint32_t)BMS_NV_FAULT_LOG_EXT_FIRST + (u8Slot - FLT_V1_LEGACY_32));
 }
 
-/** @brief The old record read into the first 48 bytes of BmsFaultLog_stPend[0] is valid. */
+/** @brief The old record read into the first 48 bytes of the first pending record is valid. */
 static const BmsFaultLog_V1Record *BmsFaultLog_V1Buf(void)
 {
-    return (const BmsFaultLog_V1Record *)(const void *)&BmsFaultLog_stPend[0];
+    return (const BmsFaultLog_V1Record *)(const void *)&BmsFaultLog_astPend[0].stRec;
 }
 
 static bool BmsFaultLog_V1Valid(void)
@@ -245,7 +283,7 @@ static bool BmsFaultLog_V1Valid(void)
            (BmsCrc16(pstV1, FLT_V1_CRC_BYTES) == pstV1->crc);
 }
 
-/** @brief Read old record @p u32Seq into BmsFaultLog_stPend from any of its three homes. */
+/** @brief Read old record @p u32Seq into the first pending record from any of its three homes. */
 static bool BmsFaultLog_V1Find(const NVINTF_nvFuncts_t *pstNv, uint32_t u32Seq)
 {
     static const uint8_t au8Depths[2] = { FLT_V1_LEGACY_44, FLT_V1_LEGACY_32 };
@@ -253,7 +291,7 @@ static bool BmsFaultLog_V1Find(const NVINTF_nvFuncts_t *pstNv, uint32_t u32Seq)
     uint8_t u8Rc;
 
     u8Rc = pstNv->readItem(BmsFaultLog_V1ItemId((uint8_t)(u32Seq % FLT_V1_DEPTH)), 0u,
-                           (uint16_t)sizeof(BmsFaultLog_V1Record), &BmsFaultLog_stPend[0]);
+                           (uint16_t)sizeof(BmsFaultLog_V1Record), &BmsFaultLog_astPend[0].stRec);
     if ((u8Rc == SUCCESS) && (BmsFaultLog_V1Valid() == true) && (BmsFaultLog_V1Buf()->seq == u32Seq))
     {
         return true;
@@ -262,7 +300,7 @@ static bool BmsFaultLog_V1Find(const NVINTF_nvFuncts_t *pstNv, uint32_t u32Seq)
     for (u8Idx = 0u; u8Idx < (uint8_t)sizeof(au8Depths); u8Idx++)
     {
         u8Rc = osal_snv_read(BmsFaultLog_V1SnvId((uint8_t)(u32Seq % au8Depths[u8Idx])),
-                             (osalSnvLen_t)sizeof(BmsFaultLog_V1Record), &BmsFaultLog_stPend[0]);
+                             (osalSnvLen_t)sizeof(BmsFaultLog_V1Record), &BmsFaultLog_astPend[0].stRec);
         if ((u8Rc == SUCCESS) && (BmsFaultLog_V1Valid() == true) && (BmsFaultLog_V1Buf()->seq == u32Seq))
         {
             return true;
@@ -281,7 +319,7 @@ static uint32_t BmsFaultLog_V1Newest(const NVINTF_nvFuncts_t *pstNv)
     for (u8Slot = 0u; u8Slot < FLT_V1_DEPTH; u8Slot++)
     {
         u8Rc = pstNv->readItem(BmsFaultLog_V1ItemId(u8Slot), 0u, (uint16_t)sizeof(BmsFaultLog_V1Record),
-                               &BmsFaultLog_stPend[0]);
+                               &BmsFaultLog_astPend[0].stRec);
         if ((u8Rc == SUCCESS) && (BmsFaultLog_V1Valid() == true) && (BmsFaultLog_V1Buf()->seq > u32Newest))
         {
             u32Newest = BmsFaultLog_V1Buf()->seq;
@@ -297,7 +335,7 @@ static uint32_t BmsFaultLog_V1Newest(const NVINTF_nvFuncts_t *pstNv)
         }
 
         u8Rc = osal_snv_read(BmsFaultLog_V1SnvId(u8Slot), (osalSnvLen_t)sizeof(BmsFaultLog_V1Record),
-                             &BmsFaultLog_stPend[0]);
+                             &BmsFaultLog_astPend[0].stRec);
         if ((u8Rc == SUCCESS) && (BmsFaultLog_V1Valid() == true) && (BmsFaultLog_V1Buf()->seq > u32Newest))
         {
             u32Newest = BmsFaultLog_V1Buf()->seq;
@@ -345,10 +383,10 @@ static void BmsFaultLog_CopyOld(const BmsFaultLog_Record *pstNewest)
         {
             continue;
         }
-        (void)memset((uint8_t *)&BmsFaultLog_stPend[0] + sizeof(BmsFaultLog_V1Record), 0xFF,
+        (void)memset((uint8_t *)&BmsFaultLog_astPend[0].stRec + sizeof(BmsFaultLog_V1Record), 0xFF,
                      FLT_REC_BYTES - sizeof(BmsFaultLog_V1Record));
-        BmsFaultLog_stPend[0].format = (uint8_t)(BMS_FAULT_LOG_FORMAT_V1 << 4);
-        if (BmsFaultLog_Append(&BmsFaultLog_stPend[0]) == false)
+        BmsFaultLog_astPend[0].stRec.format = (uint8_t)(BMS_FAULT_LOG_FORMAT_V1 << 4);
+        if (BmsFaultLog_Append(&BmsFaultLog_astPend[0].stRec) == false)
         {
             BmsFaultLog_u8Status |= BMS_FAULT_LOG_ST_WRITE_ERROR;
             return; /* resumed at the next boot */
@@ -390,21 +428,19 @@ static int16_t BmsFaultLog_CurrentCa(const BmsAfe_Reading *pstReading)
     return (int16_t)s32Ca;
 }
 
-/** @brief IDLE -> capture: snapshot as the fault rose or cleared, in BmsFaultLog_stPend[u8Slot]. */
-static void BmsFaultLog_Capture(uint8_t u8Slot, uint32_t u32Edges, const BmsAfe_Reading *pstReading,
-                                uint32_t u32NowS, uint8_t u8Periph, uint8_t u8Format, uint32_t u32CycleCount)
+/** @brief The snapshot as the faults @p u32Edges rose. */
+static void BmsFaultLog_Capture(BmsFaultLog_Record *pstRec, uint32_t u32Edges, const BmsAfe_Reading *pstReading,
+                                uint8_t u8Periph, uint32_t u32CycleCount)
 {
-    BmsFaultLog_Record *pstRec = &BmsFaultLog_stPend[u8Slot];
-    uint8_t             u8Ch;
-    uint8_t             u8Flags = 0u;
-    uint32_t            u32Stack;
+    uint8_t  u8Ch;
+    uint8_t  u8Flags = 0u;
+    uint32_t u32Stack;
 
     (void)memset(pstRec, 0, sizeof(*pstRec));
-    pstRec->newFaults                = u32Edges;
-    pstRec->periphFaults             = u8Periph;
-    pstRec->currentCa                = BMS_FAULT_LOG_NO_CURRENT;
-    pstRec->cycleCount               = u32CycleCount;
-    BmsFaultLog_au32CaptureS[u8Slot] = u32NowS;
+    pstRec->newFaults    = u32Edges;
+    pstRec->periphFaults = u8Periph;
+    pstRec->currentCa    = BMS_FAULT_LOG_NO_CURRENT;
+    pstRec->cycleCount   = u32CycleCount;
 
     if (pstReading != NULL)
     {
@@ -444,63 +480,269 @@ static void BmsFaultLog_Capture(uint8_t u8Slot, uint32_t u32Edges, const BmsAfe_
         pstRec->lastError = BmsAfe_LastError();
     }
 
-    pstRec->format = (uint8_t)((u8Format << 4) | u8Flags);
+    pstRec->format = (uint8_t)((BMS_FAULT_LOG_FORMAT_EVENT << 4) | u8Flags);
 }
 
-/** @brief WAIT_SLOT -> write: stamp the real time the event happened, append, verify. */
-static void BmsFaultLog_Commit(uint8_t u8Slot, uint64_t u64Epoch, uint32_t u32NowS)
+/** @brief Highest and lowest cell of @p pstReading, mV (0 if unknown). */
+static void BmsFaultLog_CellRange(const BmsAfe_Reading *pstReading, uint16_t *pu16Max, uint16_t *pu16Min)
 {
-    BmsFaultLog_Record *pstRec = &BmsFaultLog_stPend[u8Slot];
-    uint64_t            u64Ago = (uint64_t)(u32NowS - BmsFaultLog_au32CaptureS[u8Slot]);
-    uint64_t            u64At  = (u64Epoch > u64Ago) ? (u64Epoch - u64Ago) : u64Epoch;
+    uint8_t u8Ch;
 
-    pstRec->seq   = BmsFaultLog_u32LastSeq + 1u;
-    pstRec->epoch = (u64At > 0xFFFFFFFEull) ? 0xFFFFFFFEu : (uint32_t)u64At;
-
-    BmsFaultLog_u8Tokens--; /* every attempt costs a token: bounded wear on failures */
-    BmsFaultLog_au32NextAtS[u8Slot] = u32NowS + BMS_FAULT_LOG_SPACING_S;
-
-    if (BmsFaultLog_Append(pstRec) == false)
+    *pu16Max = 0u;
+    *pu16Min = 0u;
+    for (u8Ch = 0u; (pstReading != NULL) && (u8Ch < BMS_AFE_CHANNELS); u8Ch++)
     {
-        BmsFaultLog_u8Status |= BMS_FAULT_LOG_ST_WRITE_ERROR;
-        if (BmsFaultLog_u16WriteFailures < UINT16_MAX)
-        {
-            BmsFaultLog_u16WriteFailures++;
-        }
-        return; /* stays in WAIT_SLOT with the same snapshot */
-    }
+        int16_t s16Mv = pstReading->channelMv[u8Ch];
 
-    BmsFaultLog_u8Status &= (uint8_t)~BMS_FAULT_LOG_ST_WRITE_ERROR;
-    BmsFaultLog_au8State[u8Slot] = BMS_FAULT_LOG_IDLE;
+        if (((pstReading->cellMap & (1u << u8Ch)) == 0u) || (s16Mv <= 0))
+        {
+            continue;
+        }
+        if ((uint16_t)s16Mv > *pu16Max)
+        {
+            *pu16Max = (uint16_t)s16Mv;
+        }
+        if ((*pu16Min == 0u) || ((uint16_t)s16Mv < *pu16Min))
+        {
+            *pu16Min = (uint16_t)s16Mv;
+        }
+    }
 }
 
-static void BmsFaultLog_FeedSlot(uint8_t u8Slot, uint32_t u32Edges, const BmsAfe_Reading *pstReading,
-                                 uint64_t u64Epoch, uint32_t u32NowS, uint8_t u8Periph, uint8_t u8Format,
-                                 uint32_t u32CycleCount)
+/** @brief Unix seconds of an event at uptime @p u32AtS. */
+static uint32_t BmsFaultLog_EpochAt(uint32_t u32AtS, uint64_t u64Epoch, uint32_t u32NowS)
 {
-    if (BmsFaultLog_au8State[u8Slot] == BMS_FAULT_LOG_IDLE)
+    uint64_t u64Ago = (uint64_t)(u32NowS - u32AtS);
+    uint64_t u64At  = (u64Epoch > u64Ago) ? (u64Epoch - u64Ago) : u64Epoch;
+
+    return (u64At > 0xFFFFFFFEull) ? 0xFFFFFFFEu : (uint32_t)u64At;
+}
+
+/** @brief Fill in the clear time (cells set) and its CRC. */
+static void BmsFaultLog_SealClear(BmsFaultLog_Record *pstRec, uint32_t u32ClearEpoch)
+{
+    pstRec->clearEpoch = (u32ClearEpoch < pstRec->epoch) ? pstRec->epoch : u32ClearEpoch;
+    pstRec->clearCrc   = BmsCrc16(BmsFaultLog_ClearBytes(pstRec), FLT_CLEAR_CRC_LEN);
+}
+
+static void BmsFaultLog_CountFailure(void)
+{
+    BmsFaultLog_u8Status |= BMS_FAULT_LOG_ST_WRITE_ERROR;
+    if (BmsFaultLog_u16WriteFailures < UINT16_MAX)
     {
-        if (u32Edges == 0u)
-        {
-            return;
-        }
-        BmsFaultLog_Capture(u8Slot, u32Edges, pstReading, u32NowS, u8Periph, u8Format, u32CycleCount);
+        BmsFaultLog_u16WriteFailures++;
     }
-    else if (u32Edges != 0u)
+}
+
+/*============================================================================*/
+/*                              FAULT EDGES                                   */
+/*============================================================================*/
+
+/** @brief Faults in a record that has not cleared yet. */
+static uint32_t BmsFaultLog_Tracked(void)
+{
+    uint32_t u32Bits = 0u;
+    uint8_t  u8Idx;
+
+    for (u8Idx = 0u; u8Idx < BmsFaultLog_u8Pending; u8Idx++)
     {
-        BmsFaultLog_stPend[u8Slot].newFaults |= u32Edges;
-        if (BmsFaultLog_stPend[u8Slot].merged < UINT8_MAX)
+        u32Bits |= BmsFaultLog_astPend[u8Idx].u32Open;
+    }
+    for (u8Idx = 0u; u8Idx < FLT_OPEN; u8Idx++)
+    {
+        u32Bits |= BmsFaultLog_astOpen[u8Idx].u32Open;
+    }
+    return u32Bits;
+}
+
+/** @brief New faults: a record of their own, or into the newest waiting one if none is free. */
+static void BmsFaultLog_Rise(uint32_t u32Edges, const BmsAfe_Reading *pstReading, uint32_t u32NowS,
+                             uint8_t u8Periph, uint32_t u32CycleCount)
+{
+    BmsFaultLog_Pending *pstPend;
+
+    if (BmsFaultLog_u8Pending == FLT_PENDING)
+    {
+        pstPend = &BmsFaultLog_astPend[BmsFaultLog_u8Pending - 1u];
+        pstPend->stRec.newFaults |= u32Edges;
+        pstPend->u32Open         |= u32Edges;
+        if (pstPend->stRec.merged < UINT8_MAX)
         {
-            BmsFaultLog_stPend[u8Slot].merged++;
+            pstPend->stRec.merged++;
         }
         if (BmsFaultLog_u16MergedTotal < UINT16_MAX)
         {
             BmsFaultLog_u16MergedTotal++;
         }
+        return;
     }
 
-    /* No real time, no record. */
-    BmsFaultLog_au8State[u8Slot] = (u64Epoch == 0u) ? BMS_FAULT_LOG_WAIT_CLOCK : BMS_FAULT_LOG_WAIT_SLOT;
+    pstPend = &BmsFaultLog_astPend[BmsFaultLog_u8Pending];
+    BmsFaultLog_u8Pending++;
+    BmsFaultLog_Capture(&pstPend->stRec, u32Edges, pstReading, u8Periph, u32CycleCount);
+    pstPend->u32Open  = u32Edges;
+    pstPend->u32RiseS = u32NowS;
+}
+
+/** @brief Faults that ended: a record is closed once all of its own have. */
+static void BmsFaultLog_Clear(uint32_t u32Edges, const BmsAfe_Reading *pstReading, uint32_t u32NowS)
+{
+    uint8_t u8Idx;
+
+    for (u8Idx = 0u; u8Idx < BmsFaultLog_u8Pending; u8Idx++)
+    {
+        BmsFaultLog_Pending *pstPend = &BmsFaultLog_astPend[u8Idx];
+
+        if ((pstPend->u32Open & u32Edges) != 0u)
+        {
+            pstPend->u32Open &= ~u32Edges;
+            if (pstPend->u32Open == 0u)
+            {
+                pstPend->u32ClearS = u32NowS;
+                BmsFaultLog_CellRange(pstReading, &pstPend->stRec.clearMaxMv, &pstPend->stRec.clearMinMv);
+            }
+        }
+    }
+    for (u8Idx = 0u; u8Idx < FLT_OPEN; u8Idx++)
+    {
+        BmsFaultLog_OpenRec *pstOpen = &BmsFaultLog_astOpen[u8Idx];
+
+        if ((pstOpen->u32Open & u32Edges) != 0u)
+        {
+            pstOpen->u32Open &= ~u32Edges;
+            if (pstOpen->u32Open == 0u)
+            {
+                pstOpen->u32ClearS = u32NowS;
+                BmsFaultLog_CellRange(pstReading, &pstOpen->u16MaxMv, &pstOpen->u16MinMv);
+            }
+        }
+    }
+}
+
+/** @brief Take waiting record @p u8Idx out of the queue. */
+static void BmsFaultLog_Remove(uint8_t u8Idx)
+{
+    BmsFaultLog_u8Pending--;
+    for (; u8Idx < BmsFaultLog_u8Pending; u8Idx++)
+    {
+        BmsFaultLog_astPend[u8Idx] = BmsFaultLog_astPend[u8Idx + 1u];
+    }
+}
+
+/** @brief STARTUP: forget the waiting records whose faults are all gone. */
+static void BmsFaultLog_DropCleared(void)
+{
+    uint8_t u8Idx = 0u;
+
+    while (u8Idx < BmsFaultLog_u8Pending)
+    {
+        if (BmsFaultLog_astPend[u8Idx].u32Open == 0u)
+        {
+            BmsFaultLog_Remove(u8Idx);
+        }
+        else
+        {
+            BmsFaultLog_astPend[u8Idx].stRec.newFaults = BmsFaultLog_astPend[u8Idx].u32Open;
+            u8Idx++;
+        }
+    }
+}
+
+/*============================================================================*/
+/*                              FLASH WRITES                                  */
+/*============================================================================*/
+
+/** @brief Remember a written record whose faults are still active (the oldest makes room). */
+static void BmsFaultLog_Track(uint8_t u8Slot, uint32_t u32Seq, uint32_t u32Open)
+{
+    BmsFaultLog_OpenRec *pstUse = &BmsFaultLog_astOpen[0];
+    uint8_t              u8Idx;
+
+    for (u8Idx = 1u; u8Idx < FLT_OPEN; u8Idx++)
+    {
+        if (BmsFaultLog_astOpen[u8Idx].u32Seq < pstUse->u32Seq) /* unused (0) or older */
+        {
+            pstUse = &BmsFaultLog_astOpen[u8Idx];
+        }
+    }
+    pstUse->u32Seq  = u32Seq;
+    pstUse->u32Open = u32Open;
+    pstUse->u8Slot  = u8Slot;
+}
+
+/**
+ * @brief Program one clear time into its record. Each record gets it at most once and without
+ *        an erase, so it needs no token.
+ *
+ * @return true if a record was closed (at most one a step).
+ */
+static bool BmsFaultLog_CommitClear(uint64_t u64Epoch, uint32_t u32NowS)
+{
+    uint8_t u8Idx;
+
+    for (u8Idx = 0u; u8Idx < FLT_OPEN; u8Idx++)
+    {
+        BmsFaultLog_OpenRec      *pstOpen = &BmsFaultLog_astOpen[u8Idx];
+        const BmsFaultLog_Record *pstRec  = BmsFaultLog_Slot(pstOpen->u8Slot);
+        uint32_t                  u32At   = BmsFaultLog_SlotOffset(pstOpen->u8Slot) + (uint32_t)FLT_CLEAR_OFFSET;
+
+        if ((pstOpen->u32Seq == 0u) || (pstOpen->u32Open != 0u))
+        {
+            continue;
+        }
+
+        /* The ring may have come round and erased it. */
+        if ((BmsFaultLog_IsValid(pstRec) == true) && (pstRec->seq == pstOpen->u32Seq) &&
+            (BmsFaultLog_IsBlank(u32At, FLT_CLEAR_BYTES) == true))
+        {
+            BmsFaultLog_stRead            = *pstRec; /* no read-out is in progress (bHeld) */
+            BmsFaultLog_stRead.clearMaxMv = pstOpen->u16MaxMv;
+            BmsFaultLog_stRead.clearMinMv = pstOpen->u16MinMv;
+            BmsFaultLog_SealClear(&BmsFaultLog_stRead,
+                                  BmsFaultLog_EpochAt(pstOpen->u32ClearS, u64Epoch, u32NowS));
+            if (BmsFlash_LogProgram(u32At, BmsFaultLog_ClearBytes(&BmsFaultLog_stRead), FLT_CLEAR_BYTES) == false)
+            {
+                BmsFaultLog_CountFailure(); /* the bytes are spent: "clear not recorded" */
+            }
+        }
+        pstOpen->u32Seq = 0u;
+        return true;
+    }
+    return false;
+}
+
+/** @brief WAIT_SLOT -> write the oldest waiting record: stamp the real times, append, verify. */
+static void BmsFaultLog_Commit(uint64_t u64Epoch, uint32_t u32NowS)
+{
+    BmsFaultLog_Pending *pstPend = &BmsFaultLog_astPend[0];
+    BmsFaultLog_Record  *pstRec  = &pstPend->stRec;
+
+    pstRec->seq   = BmsFaultLog_u32LastSeq + 1u;
+    pstRec->epoch = BmsFaultLog_EpochAt(pstPend->u32RiseS, u64Epoch, u32NowS);
+    if (pstPend->u32Open == 0u)
+    {
+        BmsFaultLog_SealClear(pstRec, BmsFaultLog_EpochAt(pstPend->u32ClearS, u64Epoch, u32NowS));
+    }
+    else
+    {
+        (void)memset(BmsFaultLog_ClearBytes(pstRec), 0xFF, FLT_CLEAR_BYTES);
+    }
+
+    BmsFaultLog_u8Tokens--; /* every attempt costs a token: bounded wear on failures */
+    BmsFaultLog_u32NextAtS = u32NowS + BMS_FAULT_LOG_SPACING_S;
+
+    if (BmsFaultLog_Append(pstRec) == false)
+    {
+        BmsFaultLog_CountFailure();
+        return; /* stays in WAIT_SLOT with the same snapshot */
+    }
+
+    BmsFaultLog_u8Status &= (uint8_t)~BMS_FAULT_LOG_ST_WRITE_ERROR;
+    if (pstPend->u32Open != 0u)
+    {
+        BmsFaultLog_Track(BmsFaultLog_Prev(BmsFaultLog_u8Head), pstRec->seq, pstPend->u32Open);
+    }
+    BmsFaultLog_Remove(0u);
 }
 
 /*============================================================================*/
@@ -519,14 +761,13 @@ void BmsFaultLog_Init(uint32_t u32NowS)
     BmsFaultLog_bHeld            = false;
     BmsFaultLog_u16WriteFailures = 0u;
     BmsFaultLog_u16MergedTotal   = 0u;
-    BmsFaultLog_u8Tokens                = BMS_FAULT_LOG_BOOT_TOKENS;
-    BmsFaultLog_u32RefillAtS            = u32NowS + BMS_FAULT_LOG_REFILL_S;
-    BmsFaultLog_u32StartupEndS          = u32NowS + BMS_FAULT_LOG_STARTUP_DELAY_S;
-    BmsFaultLog_au32NextAtS[0]          = BmsFaultLog_u32StartupEndS;
-    BmsFaultLog_au32NextAtS[1]          = BmsFaultLog_u32StartupEndS;
-    BmsFaultLog_au8State[0]             = BMS_FAULT_LOG_IDLE;
-    BmsFaultLog_au8State[1]             = BMS_FAULT_LOG_IDLE;
-    BmsFaultLog_bInStartup              = true;
+    BmsFaultLog_u8Tokens         = BMS_FAULT_LOG_BOOT_TOKENS;
+    BmsFaultLog_u32RefillAtS     = u32NowS + BMS_FAULT_LOG_REFILL_S;
+    BmsFaultLog_u32StartupEndS   = u32NowS + BMS_FAULT_LOG_STARTUP_DELAY_S;
+    BmsFaultLog_u32NextAtS       = BmsFaultLog_u32StartupEndS;
+    BmsFaultLog_bInStartup       = true;
+    BmsFaultLog_bClockSet        = false;
+    BmsFaultLog_u8Pending        = 0u;
 
     /* Newest valid record; the next write goes after it. */
     for (u8Slot = 0u; u8Slot < BMS_FAULT_LOG_DEPTH; u8Slot++)
@@ -547,17 +788,18 @@ void BmsFaultLog_Init(uint32_t u32NowS)
     }
 
     BmsFaultLog_CopyOld(pstNewest);
-    (void)memset(BmsFaultLog_stPend, 0, sizeof(BmsFaultLog_stPend));
+    (void)memset(BmsFaultLog_astPend, 0, sizeof(BmsFaultLog_astPend));
+    (void)memset(BmsFaultLog_astOpen, 0, sizeof(BmsFaultLog_astOpen));
 }
 
 void BmsFaultLog_StepWithClear(uint32_t u32Risen, uint32_t u32Cleared, const BmsAfe_Reading *pstReading,
                                uint64_t u64Epoch, uint32_t u32NowS, uint8_t u8Periph, bool bMayWrite,
                                uint32_t u32CycleCount)
 {
-    bool bWait0;
-    bool bWait1;
-    bool bReady0;
-    bool bReady1;
+    uint32_t u32Tracked;
+    uint32_t u32New;
+
+    BmsFaultLog_bClockSet = (u64Epoch != 0u);
 
     /* Token bucket: one write permit per refill interval, up to the burst. */
     while ((BmsFaultLog_u8Tokens < BMS_FAULT_LOG_BURST) &&
@@ -571,63 +813,70 @@ void BmsFaultLog_StepWithClear(uint32_t u32Risen, uint32_t u32Cleared, const Bms
         BmsFaultLog_u32RefillAtS = u32NowS + BMS_FAULT_LOG_REFILL_S;
     }
 
+    /* A fault in both masks was seen by one step: if it was active before, it cleared first and
+     * rose again; if not, it rose and has cleared already. */
+    u32Tracked = BmsFaultLog_Tracked();
+    BmsFaultLog_Clear(u32Cleared & u32Tracked, pstReading, u32NowS);
+    u32New = u32Risen & ~(u32Tracked & ~u32Cleared); /* one still active is in its record already */
+    if (u32New != 0u)
+    {
+        BmsFaultLog_Rise(u32New, pstReading, u32NowS, u8Periph, u32CycleCount);
+        BmsFaultLog_Clear(u32New & u32Cleared & ~u32Tracked, pstReading, u32NowS);
+    }
+
     if (BmsFaultLog_bInStartup == true)
     {
+        BmsFaultLog_DropCleared(); /* a transient: never logged */
         if (BmsFaultLog_TimeReached(u32NowS, BmsFaultLog_u32StartupEndS) == false)
         {
-            return; /* edges during the first 60 s are dropped */
+            return;
         }
         BmsFaultLog_bInStartup = false;
     }
 
-    BmsFaultLog_FeedSlot(FLT_SLOT_RISE, u32Risen, pstReading, u64Epoch, u32NowS, u8Periph,
-                         BMS_FAULT_LOG_FORMAT_FULL, u32CycleCount);
-    BmsFaultLog_FeedSlot(FLT_SLOT_CLEAR, u32Cleared, pstReading, u64Epoch, u32NowS, u8Periph,
-                         BMS_FAULT_LOG_FORMAT_CLEARED, u32CycleCount);
-
-    if ((bMayWrite == false) || (BmsFaultLog_bHeld == true) || (BmsFaultLog_u8Tokens == 0u) ||
-        (BmsFaultLog_u32LastSeq >= (UINT32_MAX - 1u)))
+    /* No real time, no record. */
+    if ((bMayWrite == false) || (BmsFaultLog_bHeld == true) || (u64Epoch == 0u))
     {
         return;
     }
-
-    bWait0  = (BmsFaultLog_au8State[FLT_SLOT_RISE] == BMS_FAULT_LOG_WAIT_SLOT);
-    bWait1  = (BmsFaultLog_au8State[FLT_SLOT_CLEAR] == BMS_FAULT_LOG_WAIT_SLOT);
-    bReady0 = bWait0 && BmsFaultLog_TimeReached(u32NowS, BmsFaultLog_au32NextAtS[FLT_SLOT_RISE]);
-    bReady1 = bWait1 && BmsFaultLog_TimeReached(u32NowS, BmsFaultLog_au32NextAtS[FLT_SLOT_CLEAR]);
-
-    if ((bReady0 == false) && (bReady1 == false))
+    if (BmsFaultLog_CommitClear(u64Epoch, u32NowS) == true)
     {
-        return;
+        return; /* one write a step */
     }
-
-    /* Flush the chronologically earlier event first so seq numbers stay ordered. */
-    if ((bReady0 == true) && (bWait1 == true) &&
-        ((int32_t)(BmsFaultLog_au32CaptureS[FLT_SLOT_CLEAR] - BmsFaultLog_au32CaptureS[FLT_SLOT_RISE]) < 0))
+    if ((BmsFaultLog_u8Pending != 0u) && (BmsFaultLog_u8Tokens != 0u) &&
+        (BmsFaultLog_u32LastSeq < (UINT32_MAX - 1u)) &&
+        (BmsFaultLog_TimeReached(u32NowS, BmsFaultLog_u32NextAtS) == true))
     {
-        if (bReady1 == true)
-        {
-            BmsFaultLog_Commit(FLT_SLOT_CLEAR, u64Epoch, u32NowS);
-        }
-        return;
+        BmsFaultLog_Commit(u64Epoch, u32NowS);
     }
-    if ((bReady1 == true) && (bWait0 == true) &&
-        ((int32_t)(BmsFaultLog_au32CaptureS[FLT_SLOT_RISE] - BmsFaultLog_au32CaptureS[FLT_SLOT_CLEAR]) <= 0))
-    {
-        if (bReady0 == true)
-        {
-            BmsFaultLog_Commit(FLT_SLOT_RISE, u64Epoch, u32NowS);
-        }
-        return;
-    }
-
-    BmsFaultLog_Commit(bReady0 ? FLT_SLOT_RISE : FLT_SLOT_CLEAR, u64Epoch, u32NowS);
 }
 
 void BmsFaultLog_Step(uint32_t u32Risen, const BmsAfe_Reading *pstReading, uint64_t u64Epoch, uint32_t u32NowS,
                       uint8_t u8Periph, bool bMayWrite)
 {
     BmsFaultLog_StepWithClear(u32Risen, 0u, pstReading, u64Epoch, u32NowS, u8Periph, bMayWrite, 0u);
+}
+
+/** @brief An EVENT record as readers know it: FULL, clear time (0 if none), crc over bytes 0..93. */
+static const BmsFaultLog_Record *BmsFaultLog_Out(const BmsFaultLog_Record *pstRec)
+{
+    BmsFaultLog_Record *pstOut = &BmsFaultLog_stRead;
+
+    if (FLT_FORMAT(pstRec->format) != BMS_FAULT_LOG_FORMAT_EVENT)
+    {
+        return pstRec;
+    }
+
+    *pstOut = *pstRec;
+    if ((pstOut->clearEpoch == UINT32_MAX) ||
+        (BmsCrc16(BmsFaultLog_ClearBytes(pstOut), FLT_CLEAR_CRC_LEN) != pstOut->clearCrc))
+    {
+        (void)memset(BmsFaultLog_ClearBytes(pstOut), 0, FLT_CLEAR_CRC_LEN);
+    }
+    pstOut->clearCrc = 0u;
+    pstOut->format   = (uint8_t)((BMS_FAULT_LOG_FORMAT_FULL << 4) | (pstOut->format & 0x0Fu));
+    pstOut->crc      = BmsFaultLog_Crc(pstOut);
+    return pstOut;
 }
 
 const BmsFaultLog_Record *BmsFaultLog_Read(uint8_t u8Age)
@@ -647,7 +896,7 @@ const BmsFaultLog_Record *BmsFaultLog_Read(uint8_t u8Age)
             if (u8Seen == u8Age)
             {
                 BmsFaultLog_bHeld = true;
-                return pstRec;
+                return BmsFaultLog_Out(pstRec);
             }
             u8Seen++;
             u32Below = pstRec->seq;
@@ -665,27 +914,19 @@ void BmsFaultLog_Release(void)
 
 void BmsFaultLog_GetSummary(BmsFaultLog_Summary *pstOut)
 {
-    bool     bWaitClock;
-    bool     bWaitSlot;
     uint32_t u32Pending = 0u;
+    bool     bWait      = (BmsFaultLog_u8Pending != 0u);
+    bool     bWaitClock = bWait && (BmsFaultLog_bClockSet == false);
+    uint8_t  u8Idx;
 
     if (pstOut == NULL)
     {
         return;
     }
 
-    bWaitClock = (BmsFaultLog_au8State[FLT_SLOT_RISE] == BMS_FAULT_LOG_WAIT_CLOCK) ||
-                 (BmsFaultLog_au8State[FLT_SLOT_CLEAR] == BMS_FAULT_LOG_WAIT_CLOCK);
-    bWaitSlot  = (BmsFaultLog_au8State[FLT_SLOT_RISE] == BMS_FAULT_LOG_WAIT_SLOT) ||
-                 (BmsFaultLog_au8State[FLT_SLOT_CLEAR] == BMS_FAULT_LOG_WAIT_SLOT);
-
-    if (BmsFaultLog_au8State[FLT_SLOT_RISE] != BMS_FAULT_LOG_IDLE)
+    for (u8Idx = 0u; u8Idx < BmsFaultLog_u8Pending; u8Idx++)
     {
-        u32Pending |= BmsFaultLog_stPend[FLT_SLOT_RISE].newFaults;
-    }
-    if (BmsFaultLog_au8State[FLT_SLOT_CLEAR] != BMS_FAULT_LOG_IDLE)
-    {
-        u32Pending |= BmsFaultLog_stPend[FLT_SLOT_CLEAR].newFaults;
+        u32Pending |= BmsFaultLog_astPend[u8Idx].stRec.newFaults;
     }
 
     pstOut->lastSeq       = BmsFaultLog_u32LastSeq;
@@ -697,6 +938,6 @@ void BmsFaultLog_GetSummary(BmsFaultLog_Summary *pstOut)
     pstOut->status        = (uint8_t)(BmsFaultLog_u8Status | (bWaitClock ? BMS_FAULT_LOG_ST_WAIT_CLOCK : 0u));
     pstOut->state         = BmsFaultLog_bInStartup ? (uint8_t)BMS_FAULT_LOG_STARTUP
                             : bWaitClock           ? (uint8_t)BMS_FAULT_LOG_WAIT_CLOCK
-                            : bWaitSlot            ? (uint8_t)BMS_FAULT_LOG_WAIT_SLOT
+                            : bWait                ? (uint8_t)BMS_FAULT_LOG_WAIT_SLOT
                                                    : (uint8_t)BMS_FAULT_LOG_IDLE;
 }

@@ -14,6 +14,7 @@
 #include "bms_models.h"
 #include "bms_ocv.h"
 #include "bms_soc_current.h"
+#include "bms_lipo.h"
 #include "../generated/soc_v003/asw_batt_soc_vol_based_est_V003.h" /* SOC model API and its state */
 #include <math.h>                                                  /* fabsf                       */
 #include <stddef.h>                                                /* NULL                        */
@@ -47,6 +48,7 @@ static volatile uint16_t packCapacityMah = 30000u;
 static volatile uint16_t cellIrMohm;
 
 static bool     currentBased;  /* algorithm in use                               */
+static bool     lipoBased;     /* voltage mode with 4.2 V cells: bms_lipo.c      */
 static uint32_t lastTick;      /* 10 ms tick of the previous reading             */
 static uint32_t lastPeriod;    /* reading period (ticks) of the previous reading */
 static uint16_t lastMap;       /* cell map of the previous reading               */
@@ -280,11 +282,12 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     uint32_t interval;                      /* ticks since the previous valid reading */
     uint32_t completed;                     /* cycles the model counted since boot    */
 #ifdef BMS_MODELS_DEBUG
-    uint8_t previousState;
+    uint8_t previousState = 0u;
 #endif
     bool lowPower = periodTicks >= LOW_POWER_TICKS;
     bool newSoc;                            /* restart the SOC from the OCV           */
     bool wakeStep = false;                  /* first awake reading after Sleep's poll */
+    bool restart  = false;                  /* the filters start again on this one    */
     BmsSocCurrent_Out soc;
 
     /* Reject null output buffer so SWI never dereferences invalid pointer. */
@@ -364,6 +367,8 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
         rtDW_l.is_active_c1_asw_batt_soc_vol_b = 0U;
     }
     appliedOcvEpoch = ocvEpoch;
+    lipoBased       = (currentBased == false) && (BmsOcv_FullMv() <= BMS_OCV_LIPO_FULL_MAX_MV);
+    rtVbx_asw_chem_lipo = lipoBased;
     if ((newSoc == true) || (interval > SOC_RESTART_TICKS))
     {
         rtDW_l.is_active_c3_asw_batt_soc_vol_b = 0U; /* its chart starts over from the OCV */
@@ -380,8 +385,27 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
         sleepAnchorV  = (wakeStep == true) ? sleepAnchorV : mean;
         warmup        = 0u;
         socBaseline   = false;
-        rtDW_l.Integrator_IC_LOADING      = 1U;
-        rtM_j->Timing.TaskCounters.TID[1] = 0U;
+        restart       = true;
+        if (lipoBased == true) /* its chart comes before the SOC model: seed what it reads, too */
+        {
+            rtDW_l.UD_DSTATE_i               = mean;
+            rtDW_l.UD_DSTATE                 = mean * 10.0F;
+            rtDW_l.Saturation                = mean;
+            rtDW_l.Integrator_DSTATE         = mean;
+            rtDW_l.Integrator_IC_LOADING     = 0U;
+            rtDW_l.Integrator_PrevResetState = 0;
+            rtDW_l.Diff                      = 0.0F;
+            rtVxx_asw_filtered_voltage       = mean;
+            rtVxx_asw_filtered_voltage_deri  = 0.0F;
+        }
+        else
+        {
+            rtDW_l.Integrator_IC_LOADING = 1U;
+        }
+        if ((lipoBased == false) || (newSoc == true))
+        {
+            rtM_j->Timing.TaskCounters.TID[1] = 0U;
+        }
         if (currentBased == true)
         {
             BmsSocCurrent_Restart(newSoc);
@@ -399,7 +423,14 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     rtVbx_asw_current_based = currentBased;
     rtVxx_bsw_batt_current  = currentBased ? ((float)currentMa * 0.001F) : 0.0F;
 
-    if (lowPower == true) /* Sleep's poll is too slow for the model's 1 s filter: restart it on each one */
+    if (lipoBased == true)
+    {
+#ifdef BMS_MODELS_DEBUG
+        previousState = rtVnx_asw_batt_stt;
+#endif
+        filtered = BmsLipo_Step(&mean, minMv, maxMv, periodTicks, restart, connected, buttonSeconds);
+    }
+    else if (lowPower == true) /* Sleep's poll is too slow for the model's 1 s filter: restart it on each one */
     {
         filtered = mean;
         rtDW_l.Integrator_IC_LOADING      = 1U;
@@ -412,20 +443,28 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
 
     Models_StepSoc(filtered, interval, &soc);
     Models_StepCycleProgress(&soc);
+    if (lipoBased == true)
+    {
+        BmsLipo_SocDone(periodTicks);
+        wakeStep = false;
+    }
     if (wakeStep == true) /* the step that ended Sleep counts as the start of the load or charge */
     {
         rtDW_l.slope_slow = sleepAnchorV;
     }
-    if (lowPower == true) /* the slope the chart wakes on: a change since Sleep began */
+    if ((lowPower == true) && (lipoBased == false)) /* the slope the chart wakes on: a change since Sleep began */
     {
         float moved = mean - sleepAnchorV;
         rtVxx_asw_filtered_voltage_deri = (fabsf(moved) >= SLEEP_WAKE_V) ? moved : 0.0F;
     }
 
+    if (lipoBased == false)
+    {
 #ifdef BMS_MODELS_DEBUG
-    previousState = rtVnx_asw_batt_stt;
+        previousState = rtVnx_asw_batt_stt;
 #endif
-    BmsChart_Step(minMv, maxMv, connected, buttonSeconds);
+        BmsChart_Step(minMv, maxMv, connected, buttonSeconds);
+    }
     if (warmup < WARMUP_STEPS)
     {
         warmup++;

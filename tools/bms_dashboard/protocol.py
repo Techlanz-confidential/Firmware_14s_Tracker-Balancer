@@ -523,6 +523,18 @@ class LogRecord:
     ntc_dc: tuple = ()          # TS1, TS3, CFETOFF, DFETOFF, DCHG, DDSG, 0.1 degC (empty: not measured)
     current_ca: Optional[int] = None  # pack current, 10 mA (+ charging)
     cycle_count: int = 0              # MATLAB whole charge cycle count (96-byte records)
+    clear_epoch: int = 0              # when every fault in it had cleared (0: not recorded)
+    clear_max_mv: int = 0             # highest / lowest cell then (0: unknown)
+    clear_min_mv: int = 0
+
+    @property
+    def clear_only(self) -> bool:
+        """A cleared fault as a record of its own: firmware up to 0.6.47."""
+        return self.full and self.version == 3
+
+    @property
+    def lasted_s(self) -> Optional[int]:
+        return max(self.clear_epoch - self.epoch, 0) if self.clear_epoch and self.epoch else None
 
     @property
     def measured(self) -> bool:
@@ -548,9 +560,10 @@ def crc16_ccitt(data: bytes) -> int:
 
 
 FULL_FMT_80 = "<IIII16H6hhHHHh3sBBBBBH"
-FULL_FMT = "<IIII16H6hhHHHh3sBBBBB2xI10xH"
+FULL_FMT = "<IIII16H6hhHHHh3sBBBBB2xIIHH2xH"
 assert struct.calcsize(FULL_FMT_80) == 80
 assert struct.calcsize(FULL_FMT) == 96
+CELLS = 12  # populated cells of this pack
 NTC_NAMES = ("TS1", "TS3", "CFETOFF", "DFETOFF", "DCHG", "DDSG")
 NTC_OPEN_DC, NTC_SHORT_DC = -450, 1400  # bq76952_sm.h: at or past these a thermistor is open / shorted
 NO_CELL, NO_CURRENT = 0xFFFF, -32768
@@ -562,10 +575,10 @@ def _full_record(raw: bytes, fmt_str: str = FULL_FMT) -> LogRecord:
     cells = tuple(None if mv == NO_CELL else mv for mv in v[4:20])
     ntcs = v[20:26]
     current, stack, battery, alarm, die, safety, afe, error, periph, merged, fmt = v[26:37]
-    if len(v) == 39:
-        cycle_count, crc = v[37], v[38]
+    if len(v) == 42:
+        cycle_count, clear_epoch, clear_max, clear_min, crc = v[37:42]
     else:
-        cycle_count, crc = 0, v[37]
+        cycle_count, clear_epoch, clear_max, clear_min, crc = 0, 0, 0, 0, v[37]
     flags = fmt & 0x0F
     measured_ntc = bool(flags & 8)
     present = [mv for mv in cells if mv is not None]
@@ -576,7 +589,7 @@ def _full_record(raw: bytes, fmt_str: str = FULL_FMT) -> LogRecord:
                      safety, afe, error, periph, 0, merged, fmt >> 4, flags & 7, crc,
                      full=True, cells_mv=cells, ntc_dc=tuple(ntcs) if measured_ntc else (),
                      current_ca=None if current == NO_CURRENT else current,
-                     cycle_count=cycle_count)
+                     cycle_count=cycle_count, clear_epoch=clear_epoch, clear_max_mv=clear_max, clear_min_mv=clear_min)
 
 
 def log_record(raw: bytes) -> LogRecord:

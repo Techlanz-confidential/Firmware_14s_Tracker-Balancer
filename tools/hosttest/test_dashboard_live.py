@@ -86,13 +86,13 @@ def main():
         assert panel.pack_values.get("Cycles") == "3"
         capture.write("board", "notification", capture.snapshot(panel, []), frame=p.decode(cycles))
         row = list(csv.DictReader(io.StringIO(output.getvalue())))[-1]
-        assert row["cell_14_mv"] == "3714" and row["cell_set_seq"] == "255"
+        assert row["cell_12_mv"] == "3712" and "cell_13_mv" not in row and row["cell_set_seq"] == "255"
         assert row["raw_hex"] == cycles.hex() and row["uptime_ms"] == "1000"
         assert row["matlab_cycle_count"] == "3.0"
         assert row["matlab_capacity_sum"] == "12.5" and row["matlab_cycle_state"] == "1"
         # Cells and every current come first, right after time and frame type.
         header = next(csv.reader(io.StringIO(output.getvalue())))
-        assert header[5:22] == ["pack_mv", *(f"cell_{n}_mv" for n in range(1, 15)), "cc3_ma", "cc3_counts"]
+        assert header[5:20] == ["pack_mv", *(f"cell_{n}_mv" for n in range(1, 13)), "cc3_ma", "cc3_counts"]
         assert not any(name.startswith(("cc1", "cc2")) for name in header)
         currents = struct.pack("<BBhiBHB8x", 0xB4, 7, -2801, -104900, 3, 110, 1)
         panel.receive(currents)

@@ -81,6 +81,10 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_BATT_CFGUPDATE     (1u << 0)  /* in CONFIG_UPDATE mode */
 #define AFE_BATT_SLEEP_ALLOWED (1u << 2)  /* SLEEP_EN: the AFE may sleep */
 #define AFE_BATT_SLEEP         (1u << 15) /* the AFE is in SLEEP now */
+#define AFE_BATT_RSVD          (1u << 14) /* TRM 12.2.16: always 0. 1 means a corrupted read */
+#define AFE_BATT_SS            (1u << 11) /* an enabled safety fault is triggered */
+#define AFE_ALARM_SSBC         (1u << 15) /* Alarm Status: a bit in Safety Status B or C */
+#define AFE_ALARM_SSA          (1u << 14) /* Alarm Status: a bit in Safety Status A */
 #define AFE_BATT_POR           (1u << 3)  /* reset since the bit was cleared (settings lost) */
 #define AFE_BATT_SEC_MASK      (3u << 8)  /* SEC1:0 security state */
 #define AFE_BATT_SEC_SEALED    (3u << 8)  /* sealed: no data memory access */
@@ -167,6 +171,8 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_FAULT_COV             (1u << 0) /* activeAfeFaults bit 0                              */
 #define AFE_FAULT_OCC             (1u << 2) /* bit 2: charge overcurrent                          */
 #define AFE_FAULT_OCD             (1u << 3) /* bit 3: discharge overcurrent                       */
+#define AFE_FAULT_POR             (1u << 15) /* bit 15: the AFE reset, settings lost              */
+#define AFE_SAFETY_REJECTS        (2u)      /* doubtful safety reads ignored in a row; each is read again in 100 ms */
 #define AFE_SSA_COV               (0x08u)   /* Safety Status A bit 3                              */
 #define AFE_BAL_TS1_MIN_DC        (100)     /* 10.0 degC minimum NTC temperature for balancing    */
 #define AFE_BAL_TS1_MAX_DC        (600)     /* 60.0 degC maximum NTC temperature for balancing    */
@@ -480,6 +486,13 @@ static volatile uint8_t afe_reg2Request;
 /* Fault bits that rose or cleared, ORed by the engine, taken by the BLE task. */
 static volatile uint32_t afe_faultEdges;
 static volatile uint32_t afe_faultClearEdges;
+static uint16_t afe_statusSeen;       /* reset, config and security bits of the last status read, unconfirmed */
+static uint32_t afe_newEdges;         /* faults that rose or cleared in the cycle being read: handed out   */
+static uint32_t afe_newClears;        /* only with the finished cycle, so the log gets the readings of it  */
+static uint8_t  afe_safetyRejects;    /* doubtful safety reads in a row */
+static uint8_t  afe_pfSeen[4];        /* PF Status A..D of the slow cycle before */
+static bool     afe_hwdSeen;          /* host watchdog flag in the slow cycle before */
+static volatile bool     afe_reopened; /* the I2C driver was reopened; no status read since */
 static volatile bool afe_reg2Stamped; /* afe_reg2Since is valid for this request      */
 static uint32_t afe_reg2Since;        /* tick the request was first seen (5 s expiry) */
 static uint32_t afe_reg2GraceUntil;   /* settle grace deadline after a REG2 switch    */
@@ -2679,15 +2692,106 @@ static bool Afe_TryConsumeUnchangedStaged(void)
 #endif
 
 /**
+ * @brief Battery Status as it may be acted on: direct reads carry no checksum, and one bad read
+ *        with POR set would reconfigure the AFE and log a reset that never was.
+ *
+ * A bad change (POR or CONFIG_UPDATE appears, or another security state) counts only when the
+ * next cycle reads the same; a good one counts at once.
+ */
+static uint16_t Afe_ConfirmStatus(uint16_t status)
+{
+    const uint16_t watched = AFE_BATT_POR | AFE_BATT_CFGUPDATE | AFE_BATT_SEC_MASK;
+    uint16_t old  = afe_work.batteryStatus;
+    uint16_t rise = (uint16_t)(status & (AFE_BATT_POR | AFE_BATT_CFGUPDATE) & ~old);
+    uint16_t now  = status & watched;
+
+    if ((status & AFE_BATT_RSVD) != 0u)
+    {
+        return old;
+    }
+    if (((rise != 0u) || (((status ^ old) & AFE_BATT_SEC_MASK) != 0u)) && (now != afe_statusSeen))
+    {
+        afe_statusSeen = now;
+        return (uint16_t)((status & ~(rise | AFE_BATT_SEC_MASK)) | (old & AFE_BATT_SEC_MASK));
+    }
+    afe_statusSeen = now;
+
+    if ((rise & AFE_BATT_POR) != 0u)
+    {
+        /* Logged here: the reconfiguration that follows clears POR before the fault map is built. */
+        afe_newEdges |= AFE_FAULT_POR;
+        afe_work.activeAfeFaults  |= AFE_FAULT_POR;
+        afe_work.latchedAfeFaults |= AFE_FAULT_POR;
+    }
+    return status;
+}
+
+/**
+ * @brief Take over a Safety Alert/Status A..C read, unless it cannot be true.
+ *
+ * The read has no checksum, so it is checked against two others of the same cycle:
+ *  - TRM 13.3.3: only enabled protections set their status. With the settings verified, any
+ *    other bit is a corrupted read.
+ *  - A new fault must show in Battery Status [SS] or Alarm Status [SSA, SSBC]; "all clear" must
+ *    not come while [SS] still says there is a fault.
+ * A doubtful read leaves the last good one and is repeated in the next cycle (100 ms). If it
+ * persists it is used, without the bits that cannot be.
+ */
+static void Afe_AbsorbSafety(const uint8_t *raw)
+{
+    const uint8_t statusA = (uint8_t)afe_values[AFE_PROT_A_BITS - 1u];
+    bool verified = (afe_work.configFlags & BMS_AFE_CFG_VERIFIED) != 0u;
+    bool odd = ((raw[1] & (uint8_t)~statusA) | (raw[3] & (uint8_t)~AFE_PROT_B_BITS) | raw[5]) != 0u;
+
+    bool ss = (afe_work.batteryStatus & AFE_BATT_SS) != 0u;
+    bool alarm = (afe_work.alarmStatus & (AFE_ALARM_SSA | AFE_ALARM_SSBC)) != 0u;
+    bool fresh = ((raw[1] & (uint8_t)~afe_work.safety[1]) | (raw[3] & (uint8_t)~afe_work.safety[3]) |
+                  (raw[5] & (uint8_t)~afe_work.safety[5])) != 0u;
+    bool gone = ((raw[1] | raw[3] | raw[5]) == 0u) &&
+                ((afe_work.safety[1] | afe_work.safety[3] | afe_work.safety[5]) != 0u);
+
+    if (((verified && odd) || (fresh && !ss && !alarm) || (gone && ss)) && (afe_safetyRejects < AFE_SAFETY_REJECTS))
+    {
+        afe_safetyRejects++;
+        afe_slowCount = AFE_SLOW_EVERY; /* read it again in the next cycle */
+        return;
+    }
+    if ((verified && odd) == false)
+    {
+        afe_safetyRejects = 0u;
+    }
+
+    (void)memcpy(afe_work.safety, raw, sizeof(afe_work.safety));
+    if (verified)
+    {
+        afe_work.safety[1] &= statusA;
+        afe_work.safety[3] &= AFE_PROT_B_BITS;
+        afe_work.safety[5] = 0u; /* nothing in C is enabled: no COV latch, no host watchdog */
+    }
+}
+
+/**
  * @brief Build unified 32-bit AFE fault map and capture rising fault edges for NV logging.
  *
- * @param[in] pf  8-byte burst read from BQ76952 0x0A..0x11 (odd indices = PF Status A..D).
+ * A permanent failure never clears by itself, and the host watchdog is not enabled: both count
+ * only when two slow cycles in a row show them.
+ *
+ * @param[in] raw  8-byte burst read from BQ76952 0x0A..0x11 (odd indices = PF Status A..D).
  */
-static void Afe_UpdateFaultMap(const uint8_t pf[8])
+static void Afe_UpdateFaultMap(const uint8_t raw[8])
 {
+    uint8_t pf[8] = {0};
+    uint8_t n;
+    bool    hwd = (afe_work.safety[5] & 0x02u) != 0u; /* Status C bit 1 */
     /* safety[] = Alert A, Status A, Alert B, Status B, Alert C, Status C: odd bytes are status. */
     uint8_t a = afe_work.safety[1], b = afe_work.safety[3], c = afe_work.safety[5];
     uint32_t faults = 0; /* bit set = fault active this cycle */
+
+    for (n = 0u; n < sizeof(afe_pfSeen); n++)
+    {
+        pf[(2u * n) + 1u] = raw[(2u * n) + 1u] & afe_pfSeen[n];
+        afe_pfSeen[n]     = raw[(2u * n) + 1u];
+    }
 
     if ((a & 0x08u) || (c & 0x10u)) /* Status A bit 3 COV, Status C bit 4 COVL */
     {
@@ -2717,10 +2821,11 @@ static void Afe_UpdateFaultMap(const uint8_t pf[8])
         faults |= 1u << 8; /* internal OT */
     }
 
-    if (c & 0x02u) /* Status C bit 1 */
+    if (hwd && afe_hwdSeen)
     {
         faults |= 1u << 9; /* AFE host watchdog */
     }
+    afe_hwdSeen = hwd;
 
     if (pf[5] & 0x10u) /* PF Status C bit 4 */
     {
@@ -2757,8 +2862,13 @@ static void Afe_UpdateFaultMap(const uint8_t pf[8])
         faults |= 1u << 28;
     }
 
-    afe_faultEdges |= (faults & ~afe_work.activeAfeFaults);      /* new faults only. SWI: the task cannot interleave */
-    afe_faultClearEdges |= (afe_work.activeAfeFaults & ~faults); /* cleared faults only                              */
+    afe_newEdges |= (faults & ~afe_work.activeAfeFaults);   /* new faults only     */
+    afe_newClears |= (afe_work.activeAfeFaults & ~faults);  /* cleared faults only */
+    if (afe_reopened == true) /* the AFE answers again after an I2C restart */
+    {
+        afe_reopened = false;
+        afe_newClears |= BMS_AFE_EDGE_I2C_REOPEN;
+    }
     afe_work.activeAfeFaults = faults;                      /* this cycle            */
     afe_work.latchedAfeFaults |= faults;                    /* since boot            */
     afe_work.faultSampleCycle = afe_work.cycles + 1u;       /* the cycle being built */
@@ -2833,7 +2943,7 @@ static void Afe_Absorb(void)
             switch (afe_seq)
             {
                 case 0u: /* Battery Status */
-                    Afe_SetBatteryStatus(Afe_U16(afe_rx));
+                    Afe_SetBatteryStatus(Afe_ConfirmStatus(Afe_U16(afe_rx)));
                     break;
                 case 1u: /* 32 bytes: 16 cells x 2 bytes, little-endian mV */
                     for (channel = 0u; channel < BMS_AFE_CHANNELS; channel++)
@@ -2848,9 +2958,19 @@ static void Afe_Absorb(void)
                     break; /* user-volts */
                 case 3u:   /* Alarm Status (cleared by op 8 if non-zero) */
                     afe_work.alarmStatus = Afe_U16(afe_rx);
+                    /* The AFE says it has a new safety fault: read which one in this same cycle, right
+                     * after its cells, not up to a second later. */
+                    if ((afe_slowCycle == false) &&
+                        ((((afe_work.alarmStatus & AFE_ALARM_SSA) != 0u) && (afe_work.safety[1] == 0u)) ||
+                         (((afe_work.alarmStatus & AFE_ALARM_SSBC) != 0u) &&
+                          ((afe_work.safety[3] | afe_work.safety[5]) == 0u))))
+                    {
+                        afe_slowCycle = true;
+                        afe_slowCount = 0u;
+                    }
                     break;
-                case 4u: /* 6 bytes of Safety Alert/Status A..C, copied as read */
-                    (void)memcpy(afe_work.safety, afe_rx, sizeof(afe_work.safety));
+                case 4u: /* 6 bytes of Safety Alert/Status A..C */
+                    Afe_AbsorbSafety(afe_rx);
                     break;
                 case 5u: /* temperatures in 0.1 K */
                 {
@@ -3099,6 +3219,10 @@ static bool Afe_ScriptDone(uint32_t tick)
             afe_failsInRow = 0u;       /* the bus works                   */
             afe_reg2Settling = false;
             afe_reading = afe_work;    /* publish the whole cycle at once */
+            afe_faultEdges |= afe_newEdges;
+            afe_faultClearEdges |= afe_newClears;
+            afe_newEdges = 0u;
+            afe_newClears = 0u;
             Afe_Enter(BMS_AFE_ST_RUN); /* next cycle from op 0            */
 
 #if BMS_AFE_OTP_PROVISION
@@ -3619,6 +3743,7 @@ void BmsAfe_Recover(void)
 
     key = HwiP_disable(); /* report the reopen to the fault log (shared with the SWI) */
     afe_faultEdges |= BMS_AFE_EDGE_I2C_REOPEN;
+    afe_reopened = true;
     HwiP_restore(key);
 
     if (afe_work.busRecoveries < 255u) /* saturating count (one telemetry byte) */

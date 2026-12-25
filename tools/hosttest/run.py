@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as tmp:
     afe_runs = []
     for scenario in ("cadence", "nack", "timeout", "stuck", "held", "busy", "arb", "wedge", "boot_held", "wake_nack", "wake_ignored", "checksum", "mismatch", "persistent", "cfg_retry", "sealed", "por", "timing", "cfg_coexist",
                      "reg2", "reg2_no_reg1", "reg2_settle", "reg2_up", "reg2_offv", "reg2_sealed", "reg2_reg1", "reg2_voltage",
-                     "reg2_cfg", "reg2_por", "reg2_nack", "reg2_nack2", "reg2_expire", "lowpower", "storage", "balance", "overcurrent"):
+                     "reg2_cfg", "reg2_por", "reg2_nack", "reg2_nack2", "reg2_expire", "lowpower", "storage", "balance", "overcurrent", "glitch"):
         afe_runs.append([str(afe), scenario])
     together(afe_runs)
     # Everything below builds its own files: run it side by side, four at a time.
@@ -205,7 +205,7 @@ with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["gcc", "-O1", "-std=c11", "-Wall", "-Wextra", "-DBMS_MODELS_DEBUG", "-I", str(root),
                         "-x", "c", str(here / "models.test"), str(root / "4_Models/bms/bms_models.c"),
                         str(root / "4_Models/bms/bms_chart.c"), str(root / "4_Models/bms/bms_ocv.c"),
-                        str(root / "4_Models/bms/bms_soc_current.c"),
+                        str(root / "4_Models/bms/bms_soc_current.c"), str(root / "4_Models/bms/bms_lipo.c"),
                         *map(str, sorted(model_dir.glob("*.c"))),
                         "-lm", "-o", str(models)], check=True)
         subprocess.run([models], check=True)

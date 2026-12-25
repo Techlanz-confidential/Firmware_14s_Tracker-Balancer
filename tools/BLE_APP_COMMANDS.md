@@ -269,7 +269,7 @@ TS2 is unused for temperature. The order above also applies to trims and protect
 | `14` | `0x00004000` | AFE Sealed *(State)* | AFE is in `SEALED` security mode (cannot configure thresholds). Not counted as a fault in Adv `[1]` bit 4. |
 | `15` | `0x00008000` | AFE Power-On Reset *(State)* | AFE reset since last config (`POR = 1`). Not counted as a fault in Adv `[1]` bit 4. |
 | `28` | `0x10000000` | Other Permanent Failure | Any other BQ76952 `PF` bit set. |
-| `31` | `0x80000000` | I2C Driver Reopened | AFE communication fault, only in the fault log. Logged when the MCU recovered a wedged I2C bus, or when the AFE gave no data for 10 s (a second record when it answers again). `afeState` and `lastError` in the record say why; the cells are the last ones read. |
+| `31` | `0x80000000` | I2C Driver Reopened | AFE communication fault, only in the fault log. Logged when the MCU recovered a wedged I2C bus, or when the AFE gave no data for 10 s (its clear time is when it answered again). `afeState` and `lastError` in the record say why; the cells are the last ones read. |
 
 ### 4.10 `0xB1` (`MODEL_CYC`) — Cycle Count & Integrator *(Slow Page)*
 
@@ -392,8 +392,8 @@ Returns `ACK[3] = 0` with summary metadata in `ACK[4..19]`:
 | ACK Offset | Type | Field | Meaning |
 |---|---|---|---|
 | `4..7` | `uint32` | `lastSeq` | Newest stored record sequence (`0` if log empty). |
-| `8` | `uint8` | `storedCount` | Valid records currently in flash (`0..125`). |
-| `9` | `uint8` | `logDepth` | Ring capacity (`125` on Protocol `9+`, `100` earlier). |
+| `8` | `uint8` | `storedCount` | Valid records currently in flash (`0..210`). |
+| `9` | `uint8` | `logDepth` | Ring capacity (`210`; `125` or `100` on older firmware). |
 | `10..11` | `uint16` | `writeFailures` | Saturating flash erase/write failures. |
 | `12..13` | `uint16` | `mergedTotal` | Fault edges folded into a pending write while waiting. |
 | `14` | `uint8` | `tokens` | Flash wear-limiter write tokens left (`max 8`). |
@@ -401,13 +401,22 @@ Returns `ACK[3] = 0` with summary metadata in `ACK[4..19]`:
 | `16..19` | `uint32` | `pendingFaults` | Fault bitmap currently waiting in RAM to be written. |
 
 #### Read Record by Age: `16 <age> 00 00` (`age = 0` newest .. `storedCount - 1`)
-After `ACK[3] = 0`, the BMS streams **5 frames `0xAC`** (`part = 0x50 | 0..4`):
+After `ACK[3] = 0`, the BMS streams **6 frames `0xAC`** (`part = 0x60 | 0..5`):
 - `0xAC[2]` = `age`
-- `0xAC[3]` = `0x50..0x54` (join `0xAC[4..19]` for parts `0..4` in order into an **`80-byte` record**; `0x80` = missing/empty/corrupt slot -> stop reading). *(Older `<= 0.6.31` sends 3 frames `0x00..0x02` = `48 B`.)*
+- `0xAC[3]` = `0x60..0x65` (join `0xAC[4..19]` for parts `0..5` in order into a **`96-byte` record**; `0x80` = missing/empty/corrupt slot -> stop reading). *(Older firmware: high nibble `5` = 5 frames, `80 B`; `0x00..0x02` = 3 frames, `48 B`.)*
 
-#### Decoded 80-Byte `FORMAT_FULL` Fault Record (`version = byte[77] >> 4 == 2`)
+#### Decoded 96-Byte Fault Record (`version = byte[77] >> 4 == 2`)
 
-Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..77` matches `uint16` at `78..79`.
+Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..93` matches `uint16` at `94..95`.
+
+**One record per fault (this firmware).** The start is in `epoch`, the end in `clearEpoch` (bytes `84..87`), in the same record.
+**App change to show it, and nothing else:**
+1. If `clearEpoch != 0`: show "Cleared" with that time and `clearEpoch - epoch` as the duration.
+2. If `clearEpoch == 0`: show "Not cleared yet / not recorded" (still active, or the power was lost first).
+3. Re-read records that had `clearEpoch == 0` after each new connection: the clear time is added to the **same** `seq`, so `0xAB[18..19]` does not change.
+
+An app without this change keeps working: these bytes were `0` before and it ignores them. Several faults that start together share a record; `clearEpoch` is then when the last of them cleared.
+Records written by firmware up to `0.6.47` stay on the board: `version 2` with `clearEpoch = 0`, and separate `version 3` records where `epoch` is the **clear** time and `newFaults` the faults that cleared.
 
 | Offset | Size & Type | Field | Exact Meaning & What to Display |
 |---|---|---|---|
@@ -428,9 +437,15 @@ Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..77` match
 | `75` | `uint8` | `periphFaults` | Peripheral fault byte (`0xAA[15]`) at capture. |
 | `76` | `uint8` | `merged` | Count of extra fault bursts merged before flash write settled. |
 | `77` | `uint8` | `format` | High nibble (`>> 4`): **`2` = full snapshot** (`1` = migrated legacy v1). Low nibble (`& 0x0F`): bit `0` = AFE measured, bits `2..1` = REG2 live, bit `3` = NTCs valid. |
-| `78..79` | `uint16` | `crc16` | CRC16-CCITT over bytes `0..77`. |
+| `78..79` | 2 B | - | Reserved (`0`). |
+| `80..83` | `uint32` | `cycleCount` | Whole charge cycles at capture. |
+| **`84..87`** | **`uint32`** | **`clearEpoch`** | **UTC Unix time when every fault in this record had cleared. `0` = not cleared yet / not recorded.** |
+| `88..89` | `uint16` | `clearMaxMv` | Highest cell at that time, mV (`0` = unknown). |
+| `90..91` | `uint16` | `clearMinMv` | Lowest cell at that time, mV (`0` = unknown). |
+| `92..93` | 2 B | - | Reserved (`0`). |
+| `94..95` | `uint16` | `crc16` | CRC16-CCITT over bytes `0..93`. |
 
-*(If `version == 1`: migrated legacy 48-byte snapshot from firmware `<= 0.6.31` sitting in bytes `0..47`, with `bytes[48..76] = 0xFF` and outer CRC at `78..79`. Legacy records carry only `minCellMv`/`maxCellMv` and `minNtcDc`/`maxNtcDc` rather than all 16 VC channels / 6 NTCs.)*
+*(If `version == 1`: migrated legacy 48-byte snapshot from firmware `<= 0.6.31` sitting in bytes `0..47`, with the bytes after it `0xFF` (except `77`) and the outer CRC at `94..95`. Legacy records carry only `minCellMv`/`maxCellMv` and `minNtcDc`/`maxNtcDc` rather than all 16 VC channels / 6 NTCs.)*
 
 ### 5.6 Device & Version Info — `0x17`
 
@@ -506,7 +521,7 @@ Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..77` match
 | `82..87` | `22` | `ntcOffsetC[6]` | `6×int8` | Trim per NTC, °C (index `0..5`) | `-20..20` |
 | `88` | `23` | `ntcEnabledMask` | `uint8` | Active thermistor count (`1`=TS1, `2`=TS1 and TS3, `6`=all six) | `1..6` (default `6`, expands to `0x3F` in `0xAA`) |
 | `89` | `1` | `cellCount` | `uint8` | Series cells | `1..16` (default `14`) |
-| `90..100` | `0` | `chemistry` | `char[11]` | e.g. `"LiPo"` | Up to 10 ASCII chars |
+| `90..100` | `0` | `chemistry` | `char[11]` | `"LiPo"` (4.2 V cells), `"LiHV"` (4.35 V, default) or `"Custom"`; not case-sensitive, anything else counts as LiHV. Selects the SOC curve **and** the voltage-mode state detection (a custom curve full at 4.25 V or less uses the LiPo one) | Up to 10 ASCII chars |
 | `101..121` | `13` | `deviceName` | `char[21]` | BLE name (must start with `"Vouwl"`) | `5..20` ASCII chars |
 | `122..135` | `14` | `batteryId` | `char[14]` | Pack serial / ID | Up to 13 ASCII chars |
 | `136..146` | `15` | `password` | `char[11]` | **Read-only (`0`), cannot write** | Returns error `6` |
@@ -634,7 +649,7 @@ Drains every cell above the storage voltage (field `9`, `storageMv`, default 380
 |---|---|---|
 | **Scanner** | Adv `0xFFFF` Format `2/3/4` (`[0..17]`), Scan Response name | Filter `Vouwl*`; display Name, Product (`IBIS`/`Falcon`/`Merlin`), Build Variant, SOC %, Stack V, Current, Fault badge. |
 | **Dashboard / Live** | `0xA1`, `0xA2`, `0xAF`, `0xA7`, `0xA9`, `0xAA`, `0xAB`, `0xB1`, `0xB3`, `0xB4` | Display 14 Cell Voltages + Min/Max/Delta, Stack V, CC3 Pack Current, SOC %, State, Cycle Count, All 6 NTC Temps, Charge MOSFET (`DIO23`) + Cut Reason, Active Faults (including **POV / PUV**). Buttons: **Charge Allow/Cut (`0x1B`)**, **Display REG2 (`0x15`)**, **Find Battery (`0x1D`)**. |
-| **Faults & Logs** | `0x16 FF` summary, `0x16 <age>` (5 × `0xAC`), `0xAB[18..19]` | Auto-fetch when `0xAB[18..19]` changes. Show timestamp, triggered faults (**including POV/PUV**), active faults, current, stack V, **all 14 active cell voltages**, and **all 6 NTC temperatures** captured at the fault instant. Show banner if `summary.status & 0x04` (waiting for clock sync `0x13`). |
+| **Faults & Logs** | `0x16 FF` summary, `0x16 <age>` (6 × `0xAC`), `0xAB[18..19]` | Auto-fetch when `0xAB[18..19]` changes. Show timestamp, triggered faults (**including POV/PUV**), active faults, current, stack V, **all 14 active cell voltages**, and **all 6 NTC temperatures** captured at the fault instant. Show banner if `summary.status & 0x04` (waiting for clock sync `0x13`). |
 | **Protections** | `0x10` (`0xA4` + `0xA5` + `0xB5`) | Edit cell OV/UV, delays, OT/UT, cellMap, **Pack OV/UV (`18..23`)**, and (with `buildMode = 2`) OCC/OCD1/OCD2 (`12..17`) via `0x11` or Reset via `0x12` (Standby + `SW1` hold in production). |
 | **Configuration** | `0x18`, `0xAE`, `0x19`, `0x1A`, `0x17`/`0xAD`, `0x1C` | Edit pack name/chemistry/balancing/storage/recovery timings (`0x19` + `0x1A 01` + `SW1` hold in production). Show Current Calibration card only if `0x18 ACK[18] == 1`. Reset cycle counter (`0x1C`). View FW/Protocol/CRC/Reset diagnostics (`0x17`/`0xAD`). |
 | **Firmware Update** | `0xFFC0` TI OAD Service | Check `batteryState` (`0`/`11`/`12`), `SOC >= 30%`, and zero active faults before uploading `.bin` in production. |

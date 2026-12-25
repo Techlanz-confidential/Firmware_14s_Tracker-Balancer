@@ -46,6 +46,7 @@ typedef struct {
   real32_T soc;                        /* '<S1>/ocv_based_soc' */
   real32_T Integrator_DSTATE;          /* '<S14>/Integrator' */
   real32_T UD_DSTATE;                  /* '<S7>/UD' */
+  real32_T UD_DSTATE_i;                /* '<S5>/UD' */
   real32_T count;                      /* '<S1>/ocv_based_soc' */
   real32_T del_v_thr;                  /* '<S1>/ocv_based_soc' */
   real32_T Ah;                         /* '<S1>/cycle_count' */
@@ -98,6 +99,7 @@ extern real32_T rtVxx_asw_filtered_voltage_deri;
                               /* '<Root>/Vxx_asw_filtered_voltage_derivative' */
 
 /* Data with Imported storage */
+extern boolean_T rtVbx_asw_chem_lipo;  /* HAND EDIT: 4.2 V cells: the original slope */
 extern uint8_T rtVnx_asw_batt_stt;     /* HAND EDIT: battery state chart output */
 extern real32_T rtVxx_bsw_batt_voltage;/* '<Root>/Vxx_bsw_batt_voltage' */
 extern real32_T rtasw_batt_soc_volt_based_est_e;

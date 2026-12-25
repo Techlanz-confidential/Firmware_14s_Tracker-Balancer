@@ -31,6 +31,9 @@
 /*
  * HAND EDITS TO THE GENERATED CODE. Mirror these in Simulink before regenerating.
  *
+ * With rtVbx_asw_chem_lipo (4.2 V cells) 1 does not apply: the 1 s difference, as generated and
+ * released on VWL_VTG_Prod. 2 and 3 are for every chemistry.
+ *
  * 1. Slope ('<S5>'): the 1 s sample difference is replaced by the difference of a
  *    5 s and a 25 s average. LiHV charges at about 0.3 mV/s per cell and discharges
  *    at 0.3..1.2 mV/s, below the noise of a 1 s difference. A load or charger step
@@ -134,6 +137,7 @@ void asw_batt_soc_vol_based_est_V003_step(void)
         rtDW_l.Integrator_DSTATE = rtVxx_bsw_batt_voltage;
         rtDW_l.slope_fast = rtVxx_bsw_batt_voltage;
         rtDW_l.slope_slow = rtVxx_bsw_batt_voltage;
+        rtDW_l.UD_DSTATE_i = rtVxx_bsw_batt_voltage;
         rtDW_l.UD_DSTATE = rtVxx_bsw_batt_voltage * 10.0F;
       }
 
@@ -384,6 +388,11 @@ void asw_batt_soc_vol_based_est_V003_step(void)
       rtDW_l.slope_slow += SLOPE_SLOW_GAIN * (rtDW_l.Saturation -
         rtDW_l.slope_slow);
       rtDW_l.Diff = (rtDW_l.slope_fast - rtDW_l.slope_slow) * SLOPE_PER_DIFF;
+      if (rtVbx_asw_chem_lipo) {
+        rtDW_l.Diff = rtDW_l.Saturation - rtDW_l.UD_DSTATE_i;
+      }
+
+      rtDW_l.UD_DSTATE_i = rtDW_l.Saturation;
 
       /* Update for DiscreteIntegrator: '<S14>/Integrator' incorporates:
        *  Inport: '<Root>/Vxx_bsw_batt_voltage'
@@ -417,7 +426,8 @@ void asw_batt_soc_vol_based_est_V003_step(void)
     rtVxx_asw_filtered_voltage_deri = rtDW_l.Diff;
 
     /* Outport: '<Root>/Vxx_asw_filtered_voltage' */
-    rtVxx_asw_filtered_voltage = rtDW_l.slope_fast;/* HAND EDIT 1: 5 s average */
+    rtVxx_asw_filtered_voltage = rtVbx_asw_chem_lipo ? rtDW_l.Saturation :
+      rtDW_l.slope_fast;               /* HAND EDIT 1: 5 s average */
   }
 
   rate_scheduler();

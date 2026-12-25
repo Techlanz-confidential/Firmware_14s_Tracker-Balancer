@@ -96,6 +96,18 @@ bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
     if (cycleDone) { cycleDone = false; cellsReady(&reading, tick); return true; }
     return false;
 }
+static uint32_t afeRise, afeClear;
+uint32_t BmsAfe_TakeFaultEdges(void) { uint32_t e = afeRise; afeRise = 0u; return e; }
+uint32_t BmsAfe_TakeFaultClearEdges(void) { uint32_t e = afeClear; afeClear = 0u; return e; }
+/* The edges of all fault events since the last call. */
+static uint32_t evRisen, evCleared;
+static void drainEvents(void)
+{
+    static BmsCore_FaultEvent ev; uint32_t age;
+    while (BmsCore_TakeFaultEvent(&ev, &age)) { evRisen |= ev.u32Risen; evCleared |= ev.u32Cleared; }
+}
+static uint32_t BmsCore_TakePackFaultEdges(void) { uint32_t e; drainEvents(); e = evRisen; evRisen = 0u; return e; }
+static uint32_t BmsCore_TakePackFaultClearEdges(void) { uint32_t e; drainEvents(); e = evCleared; evCleared = 0u; return e; }
 bool BmsChart_InSleep(void) { return chartSleep; }
 static bool chartPasBal; /* the chart's pas_bal_en input */
 void BmsChart_SetPassiveBalancing(bool on) { chartPasBal = on; }
@@ -226,6 +238,35 @@ int main(void)
         cycle(); assert(BmsCore_TakePackFaultClearEdges() == BMS_AFE_EDGE_I2C_REOPEN && BmsCore_TakePackFaultEdges() == 0u);
     }
     afeError = 0u; reading.model.batteryState = 0u; cycle();
+
+    {   /* The log gets the reading of the very cycle that showed the fault, however late its task runs. */
+        static BmsCore_FaultEvent ev;
+        uint32_t age;
+        uint16_t oldPack = (uint16_t)reading.batteryStatus;
+        int16_t  old = reading.channelMv[0];
+        (void)BmsCore_TakePackFaultEdges(); (void)BmsCore_TakePackFaultClearEdges();
+        reading.channelMv[0] = 3811; reading.batteryStatus = 0x1111; cycle();         /* the one before */
+        reading.channelMv[0] = 3822; reading.batteryStatus = 0x2222; afeRise = 1u << 8;
+        reading.activeAfeFaults = 1u << 8; cycle();                                   /* the fault */
+        for (int16_t n = 0; n < 20; n++) { reading.channelMv[0] = (int16_t)(3900 + n); nowUs += 100000; cycle(); }
+        reading.channelMv[0] = 3833; reading.batteryStatus = 0x3333; afeClear = 1u << 8;
+        reading.activeAfeFaults = 0u; cycle();                                        /* the end */
+        reading.channelMv[0] = 3999; nowUs += 1000000; cycle();
+        assert(BmsCore_TakeFaultEvent(&ev, &age) && ev.u32Risen == (1u << 8) && ev.u32Cleared == 0u && ev.bHave);
+        assert(ev.stReading.channelMv[0] == 3822 && ev.stReading.batteryStatus == 0x2222 && age == 3u);
+        assert(ev.stReading.activeAfeFaults & (1u << 8));
+        assert(BmsCore_TakeFaultEvent(&ev, &age) && ev.u32Risen == 0u && ev.u32Cleared == (1u << 8));
+        assert(ev.stReading.channelMv[0] == 3833 && ev.stReading.batteryStatus == 0x3333 && age == 1u);
+        assert(!BmsCore_TakeFaultEvent(&ev, &age));
+        /* A blocked task: nothing is lost, the oldest readings stay. */
+        for (int16_t n = 0; n < 5; n++) { reading.channelMv[0] = (int16_t)(3700 + n); afeRise = 1u << (8 + n); cycle(); }
+        for (uint32_t n = 0; n < 3u; n++) {
+            assert(BmsCore_TakeFaultEvent(&ev, &age) && ev.stReading.channelMv[0] == (int16_t)(3700 + n));
+            assert(ev.u32Risen == ((n < 2u) ? (1u << (8 + n)) : ((1u << 10) | (1u << 11) | (1u << 12))));
+        }
+        assert(!BmsCore_TakeFaultEvent(&ev, &age));
+        reading.channelMv[0] = old; reading.batteryStatus = oldPack; cycle();
+    }
 
     /* Charge temperature on all six thermistors (defaults: OT >= 60.0 C, clears <= 55.0 C;
      * UT <= 0.0 C, clears >= 5.0 C; 10 s delay both ways). */

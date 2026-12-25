@@ -30,7 +30,7 @@
 #define IN_SLEEP                       ((uint8_T)6U)
 #define IN_STANDBY                     ((uint8_T)7U)
 #define IN_STORAGE                     ((uint8_T)2U)
-#define Nnx_asw_tmr_sleep              ((uint16_T)1800U) /* HAND EDIT: Standby to Sleep, 180 s (was 120 s), so the voltage settles first */
+#define Nnx_asw_tmr_sleep              ((uint16_T)(rtVbx_asw_chem_lipo ? 1200U : 1800U)) /* HAND EDIT: Standby to Sleep: LiPo 120 s as generated; LiHV 180 s, so the voltage settles first */
 #define Nnx_asw_tmr_60s                ((uint16_T)600U)
 
 /*
@@ -40,6 +40,9 @@
  * Discharge are left on what the voltage did (net movement), not on one slope
  * sample. No threshold depends on the chemistry's full voltage (4.19 V is gone).
  * Steps are 0.1 s. Tuned on the 12S LiHV logs of 2026-12-24.
+ *
+ * With rtVbx_asw_chem_lipo (4.2 V cells) the chart runs on the conditions MATLAB generated,
+ * unchanged, with the original 1 s slope (released on VWL_VTG_Prod). Everything below is LiHV.
  *
  * With rtVbx_asw_current_based the same states are entered and left on the pack
  * current instead, with the conditions of asw_batt_stt_machine_current_based_V001.
@@ -110,8 +113,10 @@ static void STANDBY(void)
   if ((rtDW_l.Vnx_asw_standby_tmr == 0) && (!rtVbx_asw_ble_conn) &&
       (!rtVbx_bsw_act_bal_en) && (!rtVbx_bsw_pas_bal_en)) {
     rtDW_l.is_c3_asw_batt_stt_machine_V002 = IN_SLEEP;
-    rtDW_l.Vnx__asw_chg_det_cont = 0;
-    rtDW_l.Vnx_asw_discharge_det_cont = 0;
+    if (!rtVbx_asw_chem_lipo) {
+      rtDW_l.Vnx__asw_chg_det_cont = 0;
+      rtDW_l.Vnx_asw_discharge_det_cont = 0;
+    }
 
     /* Outport: '<Root>/Vbx_asw_enable' */
     rtVbx_asw_enable = false;
@@ -164,7 +169,8 @@ static void STANDBY(void)
   } else {
     guard1 = false;
     guard2 = false;
-    if (rtDW_l.Vnx_asw_discharge_det_cont >= STT_DSG_DET_FULL) {
+    if (rtDW_l.Vnx_asw_discharge_det_cont >= (rtVbx_asw_chem_lipo ? 30 :
+         STT_DSG_DET_FULL)) {
       rtDW_l.Vnx_asw_discharge_det_cont = 0;
       guard1 = true;
     } else if (rtDW_l.Vnx__asw_chg_det_cont >= 30) {
@@ -224,7 +230,14 @@ static void STANDBY(void)
 
       /* Outport: '<Root>/Vbx_asw_pas_bal_stt' */
       rtVbx_asw_pas_bal_stt = false;
-    } else if ((!rtVbx_asw_current_based) && (rtVxx_asw_filtered_voltage_deri > STT_CHG_STEP) &&
+    } else if (rtVbx_asw_chem_lipo && (rtVxx_asw_filtered_voltage_deri > 0.01F) &&
+               (rtDW_l.Vnx__asw_chg_det_cont > 0)) {
+      guard2 = true;
+    } else if (rtVbx_asw_chem_lipo && (rtVxx_asw_filtered_voltage_deri < -0.01F) &&
+               (rtDW_l.Vnx_asw_discharge_det_cont > 0)) {
+      guard1 = true;
+    } else if ((!rtVbx_asw_chem_lipo) && (!rtVbx_asw_current_based) &&
+               (rtVxx_asw_filtered_voltage_deri > STT_CHG_STEP) &&
                (rtDW_l.Vnx__asw_chg_det_cont > STT_REBOUND_STEP_OK) &&
                (rtDW_l.Vnx__asw_chg_det_cont != 0)) {
       guard2 = true;
@@ -258,7 +271,31 @@ static void STANDBY(void)
       /* Outport: '<Root>/Vbx_asw_buck_en' */
       rtVbx_asw_buck_en = (((rtDW_l.Vnx_asw_standby_tmr != 0) ||
                             rtVbx_asw_ble_conn) && rtVbx_asw_buck_en);
-      if (rtVbx_asw_current_based) {
+      if (rtVbx_asw_chem_lipo) {
+        if (rtDW_l.Vnx__asw_chg_det_cont < 0) {
+          rtDW_l.Vnx__asw_chg_det_cont++;
+        }
+
+        if (rtDW_l.Vnx_asw_discharge_det_cont < 0) {
+          rtDW_l.Vnx_asw_discharge_det_cont++;
+        }
+
+        if ((rtVxx_asw_filtered_voltage_deri > 0.0005F) &&
+            (rtDW_l.Vnx__asw_chg_det_cont >= 0)) {
+          rtDW_l.Vnx__asw_chg_det_cont++;
+        } else if ((rtVxx_asw_filtered_voltage_deri < 0.0005F) &&
+                   (rtDW_l.Vnx__asw_chg_det_cont >= 0)) {
+          rtDW_l.Vnx__asw_chg_det_cont = 0;
+        }
+
+        if ((rtVxx_asw_filtered_voltage_deri < -0.0005F) &&
+            (rtDW_l.Vnx_asw_discharge_det_cont >= 0)) {
+          rtDW_l.Vnx_asw_discharge_det_cont++;
+        } else if ((rtVxx_asw_filtered_voltage_deri > -0.0005F) &&
+                   (rtDW_l.Vnx_asw_discharge_det_cont >= 0)) {
+          rtDW_l.Vnx_asw_discharge_det_cont = 0;
+        }
+      } else if (rtVbx_asw_current_based) {
         rtDW_l.Vnx__asw_chg_det_cont = (int16_T)((rtVxx_bsw_batt_current >
           STT_CUR_ENTER_A) ? ((rtDW_l.Vnx__asw_chg_det_cont > 0) ?
           (rtDW_l.Vnx__asw_chg_det_cont + 1) : 1) : 0);
@@ -321,12 +358,15 @@ static void STANDBY(void)
     }
 
     if (guard2) {
-      rtDW_l.Vnx__asw_chg_det_cont = 0;
-      rtDW_l.Vnx_asw_discharge_det_cont = 0;
+      if (!rtVbx_asw_chem_lipo) {
+        rtDW_l.Vnx__asw_chg_det_cont = 0;
+        rtDW_l.Vnx_asw_discharge_det_cont = 0;
+        rtDW_l.Vnx_asw_chg_ext_cont = 0U;
+      }
+
       rtDW_l.Vxx_asw_ref_volt = rtVxx_asw_filtered_voltage;
       rtDW_l.Vxx_asw_chg_avg_volt = rtVxx_asw_filtered_voltage;
       rtDW_l.Vxx_asw_chg_mark_volt = rtVxx_asw_filtered_voltage;
-      rtDW_l.Vnx_asw_chg_ext_cont = 0U;
       rtDW_l.Vnx_asw_chg_fall_cont = 0U;
       rtDW_l.is_c3_asw_batt_stt_machine_V002 = IN_CHARGE;
 
@@ -356,11 +396,14 @@ static void STANDBY(void)
     }
 
     if (guard1) {
-      rtDW_l.Vnx__asw_chg_det_cont = 0;
-      rtDW_l.Vnx_asw_discharge_det_cont = 0;
+      if (!rtVbx_asw_chem_lipo) {
+        rtDW_l.Vnx__asw_chg_det_cont = 0;
+        rtDW_l.Vnx_asw_discharge_det_cont = 0;
+        rtDW_l.Vnx_asw_discharge_ext_cont = 0U;
+      }
+
       rtDW_l.Vxx_asw_ref_volt = rtVxx_asw_filtered_voltage;
       rtDW_l.Vxx_asw_dsg_low_volt = rtVxx_asw_filtered_voltage;
-      rtDW_l.Vnx_asw_discharge_ext_cont = 0U;
       rtDW_l.is_c3_asw_batt_stt_machine_V002 = IN_DISCHARGE;
 
       /* Outport: '<Root>/Vnx_asw_batt_stt' */
@@ -395,6 +438,8 @@ static void STANDBY(void)
 /* Model step function */
 void asw_batt_stt_machine_V002_step(void)
 {
+  boolean_T exit_now = false;          /* HAND EDIT: Charge or Discharge ends */
+
   /* Outputs for Enabled SubSystem: '<Root>/asw_batt_stt_machine_100ms' incorporates:
    *  EnablePort: '<S1>/asw_batt_stt_machine_enable'
    */
@@ -442,7 +487,15 @@ void asw_batt_stt_machine_V002_step(void)
     } else {
       switch (rtDW_l.is_c3_asw_batt_stt_machine_V002) {
        case IN_CHARGE:
-        if (rtVbx_asw_current_based) {
+        if (rtVbx_asw_chem_lipo) {
+          exit_now = (((rtDW_l.Vnx_asw_chg_ext_cont >= 100) && (rtVxx_asw_filtered_voltage
+                         <= 4.19F)) || ((rtDW_l.Vnx_asw_chg_ext_cont >= 250) &&
+                       (rtVxx_asw_filtered_voltage > 4.19F)) ||
+                      (rtVxx_asw_filtered_voltage_deri < -0.0005F));
+          rtDW_l.Vnx_asw_chg_ext_cont = (uint16_T)(((!exit_now) &&
+            (rtVxx_asw_filtered_voltage_deri < ((rtVxx_asw_filtered_voltage <= 4.19F) ? 0.0001F :
+             1.0E-5F))) ? (rtDW_l.Vnx_asw_chg_ext_cont + 1) : 0);
+        } else if (rtVbx_asw_current_based) {
           rtDW_l.Vnx_asw_chg_fall_cont = 0U;
           rtDW_l.Vnx_asw_chg_ext_cont = (uint16_T)((rtVxx_bsw_batt_current <
             STT_CUR_EXIT_A) ? (rtDW_l.Vnx_asw_chg_ext_cont + 1) : 0);
@@ -462,17 +515,21 @@ void asw_batt_stt_machine_V002_step(void)
           }
         }
 
-        if ((!rtVbx_asw_current_based) && (rtVxx_asw_filtered_voltage <
-             rtDW_l.Vxx_asw_ref_volt - STT_CHG_DROP_V)) {
+        if ((!rtVbx_asw_chem_lipo) && (!rtVbx_asw_current_based) &&
+            (rtVxx_asw_filtered_voltage < rtDW_l.Vxx_asw_ref_volt - STT_CHG_DROP_V)) {
           rtDW_l.Vnx_asw_chg_fall_cont++;
         } else {
           rtDW_l.Vnx_asw_chg_fall_cont = 0U;
         }
 
-        if ((rtDW_l.Vnx_asw_chg_ext_cont >= (rtVbx_asw_current_based ?
-              STT_CUR_EXIT_STEPS : STT_CHG_FLAT_STEPS)) ||
-            (rtDW_l.Vnx_asw_chg_fall_cont >= STT_CHG_DROP_STEPS)) {
-          rtDW_l.Vnx_asw_discharge_det_cont = -STT_RELAX_STEPS;
+        if (!rtVbx_asw_chem_lipo) {
+          exit_now = ((rtDW_l.Vnx_asw_chg_ext_cont >= (rtVbx_asw_current_based ?
+            STT_CUR_EXIT_STEPS : STT_CHG_FLAT_STEPS)) ||
+                      (rtDW_l.Vnx_asw_chg_fall_cont >= STT_CHG_DROP_STEPS));
+        }
+
+        if (exit_now) {
+          rtDW_l.Vnx_asw_discharge_det_cont = (int16_T)(rtVbx_asw_chem_lipo ? -200 : -STT_RELAX_STEPS);
           rtDW_l.is_c3_asw_batt_stt_machine_V002 = IN_STANDBY;
 
           /* Outport: '<Root>/Vnx_asw_batt_stt' */
@@ -542,7 +599,13 @@ void asw_batt_stt_machine_V002_step(void)
         break;
 
        case IN_DISCHARGE:
-        if (rtVbx_asw_current_based) {
+        if (rtVbx_asw_chem_lipo) {
+          exit_now = ((rtDW_l.Vnx_asw_discharge_ext_cont >= 100) ||
+                      (rtVxx_asw_filtered_voltage_deri > 0.0005F));
+          rtDW_l.Vnx_asw_discharge_ext_cont = (uint16_T)(((!exit_now) &&
+            (rtVxx_asw_filtered_voltage_deri > -0.0001F)) ?
+            (rtDW_l.Vnx_asw_discharge_ext_cont + 1) : 0);
+        } else if (rtVbx_asw_current_based) {
           rtDW_l.Vnx_asw_discharge_ext_cont = (uint16_T)((rtVxx_bsw_batt_current >
             -STT_CUR_EXIT_A) ? (rtDW_l.Vnx_asw_discharge_ext_cont + 1) : 0);
         } else {
@@ -560,12 +623,16 @@ void asw_batt_stt_machine_V002_step(void)
         }
         }
 
-        if ((rtDW_l.Vnx_asw_discharge_ext_cont >= (rtVbx_asw_current_based ?
-              STT_CUR_EXIT_STEPS : STT_DSG_FLAT_STEPS)) ||
+        if (!rtVbx_asw_chem_lipo) {
+          exit_now = ((rtDW_l.Vnx_asw_discharge_ext_cont >= (rtVbx_asw_current_based ?
+            STT_CUR_EXIT_STEPS : STT_DSG_FLAT_STEPS)) ||
             ((!rtVbx_asw_current_based) && (rtDW_l.Vnx_asw_discharge_ext_cont >= STT_DSG_RISE_STEPS) &&
              (rtVxx_asw_filtered_voltage >= rtDW_l.Vxx_asw_dsg_low_volt +
-              STT_DSG_RISE_V))) {
-          rtDW_l.Vnx__asw_chg_det_cont = -STT_REBOUND_STEPS;
+              STT_DSG_RISE_V)));
+        }
+
+        if (exit_now) {
+          rtDW_l.Vnx__asw_chg_det_cont = (int16_T)(rtVbx_asw_chem_lipo ? -200 : -STT_REBOUND_STEPS);
           rtDW_l.Vxx_asw_settle_slope = 0.0F;
           rtDW_l.is_c3_asw_batt_stt_machine_V002 = IN_STANDBY;
 
