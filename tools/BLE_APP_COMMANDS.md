@@ -506,7 +506,7 @@ Records written by firmware up to `0.6.47` stay on the board: `version 2` with `
 | `12..15` | `19` | `currentCalClampMa` | `int32` | Clamp meter mA (`shuntCalWritable==1`) | `>= 1` (default `1`) |
 | `16..19` | `20` | `currentCalAfeMa` | `int32` | BMS mA at calibration (`shuntCalWritable==1`) | `>= 1` (default `1`) |
 | `20..21` | `2` | `capacityMah` | `uint16` | mAh | `500..60000` (default `30000`) |
-| `22..23` | `5` | `balStartMv` | `uint16` | Spread at which passive balancing starts in Standby, after 1 s at or over it, mV. Between its stop limit (`passiveStopMv`) and this nothing changes; the two are used at least 5 mV apart | `10..500` (default `50`) |
+| `22..23` | `5` | `balStartMv` | `uint16` | Spread at which passive balancing starts in Standby, after 1 s at or over it, mV. Between its stop limit (`passiveStopMv`) and this nothing changes | `10..500` (default `50`) |
 | `24..25` | `6` | `balStopMv` | `uint16` | Stop spread without an active balancer, mV (this build uses `passiveStopMv`) | `0..500`, `< balStartMv` (default `20`) |
 | `26..27` | `7` | `balMarginMv` | `uint16` | Balancing margin, mV (stored only: no balancing code uses it) | `0..200` (default `8`) |
 | `28..29` | `8` | `balMinCellMv` | `uint16` | Min cell voltage to balance, mV | `3000..4200` (default `3400`) |

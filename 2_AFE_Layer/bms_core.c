@@ -70,7 +70,6 @@
 #define BMS_CORE_DIE_HOT_DC       (700) /* AFE die >= 70.0 C: pause all balancing               */
 #define BMS_CORE_DIE_COOL_DC      (600) /* ... until it is back <= 60.0 C                         */
 #define BMS_CORE_LEVEL_CONFIRM    (10u) /* cycles (1 s awake) a limit must hold before a start or a stop */
-#define BMS_CORE_LEVEL_MIN_GAP_MV (5u)  /* a stop limit is at least this much under its start limit  */
 #define BMS_CORE_BAL_WARM_DC      (120) /* Standby levelling paused at <= 10.0 C goes on from 12.0 C */
 #define BMS_CORE_BAL_COOL_DC      (550) /* ... paused at >= 60.0 C goes on from 55.0 C               */
 #define BMS_CORE_BAL_PAUSE_TICKS  (180000u) /* 30 min: Standby is held this long for a paused one    */
@@ -944,14 +943,10 @@ static bool BmsCore_Confirmed(uint8_t *pu8Count, bool bLimit)
     return (*pu8Count >= BMS_CORE_LEVEL_CONFIRM);
 }
 
-/** @brief The stop limit in use: as set, but never closer to its start limit than 5 mV. */
-static uint16_t BmsCore_StopLimit(uint16_t u16StartMv, uint16_t u16StopMv)
+/** @brief The stop limit in use: as set, at least 5 mV (measurement noise). */
+static uint16_t BmsCore_StopLimit(uint16_t u16StopMv)
 {
-    uint16_t u16Max = (u16StartMv > (2u * BMS_CORE_LEVEL_MIN_GAP_MV)) ? (uint16_t)(u16StartMv - BMS_CORE_LEVEL_MIN_GAP_MV)
-                                                                     : (uint16_t)BMS_CORE_LEVEL_MIN_GAP_MV;
-    uint16_t u16Stop = (u16StopMv < BMS_CORE_LEVEL_MIN_STOP_MV) ? (uint16_t)BMS_CORE_LEVEL_MIN_STOP_MV : u16StopMv;
-
-    return (u16Stop > u16Max) ? u16Max : u16Stop;
+    return (u16StopMv < BMS_CORE_LEVEL_MIN_STOP_MV) ? (uint16_t)BMS_CORE_LEVEL_MIN_STOP_MV : u16StopMv;
 }
 
 /**
@@ -1103,8 +1098,8 @@ static bool BmsCore_IsBalanceSafe(const BmsAfe_Reading *pstSample, int16_t *ps16
 static void BmsCore_StepStaged(const BmsAfe_Reading *pstSample, int16_t s16MinMv, int16_t s16MaxMv)
 {
     uint16_t u16DeltaMv  = (uint16_t)((int32_t)s16MaxMv - (int32_t)s16MinMv);
-    uint16_t u16PassStop = BmsCore_StopLimit(BmsCore_u16LevelStartMv, BmsCore_u8PassiveStopMv);
-    uint16_t u16ActStop  = BmsCore_StopLimit(BmsCore_u8ActiveStartMv, BmsCore_u8ActiveStopMv);
+    uint16_t u16PassStop = BmsCore_StopLimit(BmsCore_u8PassiveStopMv);
+    uint16_t u16ActStop  = BmsCore_u8ActiveStopMv;
     uint16_t u16ActStart = BmsCore_u8ActiveStartMv;
     uint16_t u16Start    = BmsCore_u16LevelStartMv;
     uint16_t u16Mask     = 0u;
@@ -1116,7 +1111,7 @@ static void BmsCore_StepStaged(const BmsAfe_Reading *pstSample, int16_t s16MinMv
         (BmsCore_u8PassiveStopMv == 0u) ||
         (BmsCore_u8ActiveStartMv <= BmsCore_u8ActiveStopMv) ||
         (BmsCore_u8ActiveStopMv <= BmsCore_u8PassiveStopMv) ||
-        (BmsCore_u16LevelStartMv <= BMS_CORE_LEVEL_MIN_STOP_MV))
+        (BmsCore_u16LevelStartMv <= u16PassStop))
     {
         BmsCore_bBalPaused = false;
         BmsCore_StopBalance();
@@ -1226,12 +1221,12 @@ static void BmsCore_StepStaged(const BmsAfe_Reading *pstSample, int16_t s16MinMv
 static void BmsCore_StepLevelling(const BmsAfe_Reading *pstSample, int16_t s16MinMv, int16_t s16MaxMv)
 {
     uint16_t u16DeltaMv = (uint16_t)((int32_t)s16MaxMv - (int32_t)s16MinMv);
-    uint16_t u16StopMv  = BmsCore_StopLimit(BmsCore_u16LevelStartMv, BmsCore_u16LevelStopMv);
+    uint16_t u16StopMv  = BmsCore_StopLimit(BmsCore_u16LevelStopMv);
     uint16_t u16StartMv = (BmsCore_bBalPaused == true) ? (uint16_t)(u16StopMv + 1u) : BmsCore_u16LevelStartMv;
     uint16_t u16Mask    = 0u;
 
     /* Valid thresholds, and never bleed a pack whose lowest cell is at or under the floor. */
-    if ((BmsCore_u16LevelStartMv <= BMS_CORE_LEVEL_MIN_STOP_MV) || (s16MinMv <= (int16_t)BmsCore_u16BalanceFloorMv))
+    if ((BmsCore_u16LevelStartMv <= u16StopMv) || (s16MinMv <= (int16_t)BmsCore_u16BalanceFloorMv))
     {
         BmsCore_bBalPaused = false;
         BmsCore_StopLevelling();

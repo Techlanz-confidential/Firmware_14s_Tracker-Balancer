@@ -727,12 +727,11 @@ int main(void)
             RUN(100, 95 + (n & 1));  assert(on && !flips);                  /* a noisy touch of 95 does not end it */
             RUN(100, 94 + (n & 1));  assert(!on && flips == 1u && !chartPasBal);
             RUN(100, 94 + (n % 6));  assert(!on && !flips);
-            /* Limits set closer than 5 mV, or the wrong way round, are used 5 mV apart. */
-            BmsCore_SetLevelling(20, 10); BmsCore_SetBalanceThresholds(60u, 40u, 30u); on = 0u;
-            RUN(100, 16 + (n % 4));  assert(!on);
-            RUN(100, 20);            assert(on);
-            RUN(100, 16 + (n % 5));  assert(on && !flips);
-            RUN(100, 15);            assert(!on);
+            /* The limits are used exactly as set, however close: start 20, stop 19. */
+            BmsCore_SetLevelling(20, 10); BmsCore_SetBalanceThresholds(60u, 40u, 19u); on = 0u;
+            RUN(100, 19);            assert(!on);
+            RUN(100, 20);            assert(on && flips == 1u);
+            RUN(100, 19);            assert(!on && flips == 1u);
 
             /* A temperature fault stops it at once. Standby is held meanwhile, and once the fault has cleared it
              * goes on within about a second, also when the spread is only between the limits by then. */
