@@ -157,7 +157,15 @@ static void App_TaskAfeRecovery(uint32_t u32NowMs)
  */
 static void App_TaskUsageAndClock(uint32_t u32NowMs)
 {
+    static bool bLinked;
+    bool        bLinkNow = (linkDB_NumActive() != 0u);
+
     (void)u32NowMs;
+    if ((bLinked == true) && (bLinkNow == false))
+    {
+        BmsUsage_SaveSoon(); /* what the app last showed is what comes back */
+    }
+    bLinked = bLinkNow;
     BmsUsage_Update(RTCGet48BitTime8Us(), BmsModels_TotalCycles(), BmsModels_CycleProgress());
     OAD_ProcessBootConfirmation();
 }

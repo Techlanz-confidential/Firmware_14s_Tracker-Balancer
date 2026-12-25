@@ -8,9 +8,10 @@
  * overvoltage (COV/COVL, default >= 4250 mV, recovers <= 4210 mV), AFE OCC, or charge
  * over/undertemperature on any of the six thermistors (defaults >= 60.0 C recovers
  * <= 55.0 C, <= 0.0 C recovers >= 5.0 C, each held for the OT delay, default 10 s), or
- * the app's 0x1B 0. An open (<= -45 C) or shorted (>= 140 C) thermistor never cuts it.
- * An open cell wire, or no AFE data for 10 s, also cuts it, but never from Discharge: in
- * flight those, and all discharge faults, keep DIO23 High.
+ * the app's 0x1B 0. An open (<= -45 C) or shorted (>= 140 C) enabled thermistor, an open
+ * cell wire, or no AFE data for 10 s also cuts it, but never from Discharge: in flight
+ * those keep DIO23 High. Discharge faults and AFE die overtemperature (fault bit 8: logged,
+ * stops balancing) never cut it.
  * Passive cell balancing follows BQ76952 TRM Section 10.1 and TI SLUAA81: only
  * non-adjacent populated cells bleed (at most 2 in Standby, 4 in Storage), a bleeding
  * cell keeps its slot unless another is 10 mV higher, and all of it stops at once on
@@ -59,6 +60,7 @@
 #define BMS_CORE_BAL_MAX_TEMP_DC  (600)
 #define BMS_CORE_AFE_STALE_TICKS  (500u)  /* 5 s without a completed AFE cycle: the stored state is old */
 #define BMS_CORE_AFE_LOST_TICKS   (1000u) /* 10 s: charging is cut, except from Discharge     */
+#define BMS_CORE_AFE_LOST_LOG_TICKS (6200u) /* logged from 62 s after boot: the fault log drops the first 60 s */
 /* Overcurrent (buildMode 2), checked on every new CC3 reading, one a second awake. */
 #define BMS_CORE_OC_DELAY_TICKS   (50u)   /* a second reading over the limit confirms it      */
 #define BMS_CORE_OCC_HOLD_TICKS   (3000u) /* the cut itself stops the current: retry after 30 s */
@@ -159,6 +161,7 @@ static bool                   BmsCore_bChargeRequested = true;
 static volatile bool          BmsCore_bChargeHigh      = true;
 static bool                   BmsCore_bFaultCharge;   /* any charge-side fault: AFE or thermistor */
 static uint32_t               BmsCore_u32CycleTick;   /* tick of the last completed AFE cycle     */
+static bool                   BmsCore_bAfeLostLogged; /* the lost AFE is in the fault log (any state) */
 static bool                   BmsCore_bAfeLostCut;    /* no AFE cycle for BMS_CORE_AFE_LOST_TICKS */
 static uint8_t                BmsCore_u8CutAfe;       /* BMS_CORE_CUT_CELL_OV / _OCC from the AFE */
 static volatile uint8_t       BmsCore_u8CutReasons;   /* BMS_CORE_CUT_* while DIO23 is Low        */
@@ -2273,6 +2276,11 @@ static void BmsCore_SwiHandler(uintptr_t uArg0, uintptr_t uArg1)
         BmsCore_bHaveReading = true;
         BmsCore_u32CycleTick = BmsCore_u32Tick;
         BmsCore_bAfeLostCut  = false;
+        if (BmsCore_bAfeLostLogged == true)
+        {
+            BmsCore_bAfeLostLogged = false;
+            BmsCore_u32PackFaultClearEdges |= BMS_AFE_EDGE_I2C_REOPEN;
+        }
         BmsCore_CheckCharge(&BmsCore_stSnapshot, BmsCore_u32Tick);
         BmsCore_bActiveFault = BmsCore_HasDisqualifyingFault(&BmsCore_stSnapshot);
         if ((BmsCore_bStorage == true) && (BmsCore_bActiveFault == true))
@@ -2309,6 +2317,14 @@ static void BmsCore_SwiHandler(uintptr_t uArg0, uintptr_t uArg1)
     {
         BmsCore_bAfeLostCut = true;
         BmsCore_ApplyCharge();
+    }
+
+    /* The same loss goes to the fault log, in every state, also if the AFE never answered since boot. */
+    if ((BmsCore_bAfeLostLogged == false) && (BmsCore_u32Tick >= BMS_CORE_AFE_LOST_LOG_TICKS) &&
+        ((BmsCore_u32Tick - BmsCore_u32CycleTick) >= BMS_CORE_AFE_LOST_TICKS))
+    {
+        BmsCore_bAfeLostLogged = true;
+        BmsCore_u32PackFaultEdges |= BMS_AFE_EDGE_I2C_REOPEN;
     }
 
     /* Failsafe: turn off active balancer if AFE readings stop arriving for > 3 cycles. */
@@ -2750,7 +2766,8 @@ bool BmsCore_GetReading(BmsAfe_Reading *pstOut)
             {
                 /* A completed cycle always stores RUN. This one is old, so report what the
                  * engine does now; RUN here is only a retry between failures. */
-                pstOut->state = BmsAfe_EngineState();
+                pstOut->state     = BmsAfe_EngineState();
+                pstOut->lastError = BmsAfe_LastError();
                 if (pstOut->state == (uint8_t)BMS_AFE_ST_RUN)
                 {
                     pstOut->state = (uint8_t)BMS_AFE_ST_BACKOFF;

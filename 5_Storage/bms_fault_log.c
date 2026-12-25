@@ -440,6 +440,8 @@ static void BmsFaultLog_Capture(uint8_t u8Slot, uint32_t u32Edges, const BmsAfe_
     else
     {
         (void)memset(pstRec->cellMv, 0xFF, sizeof(pstRec->cellMv));
+        pstRec->afeState  = BmsAfe_EngineState(); /* why there is no reading */
+        pstRec->lastError = BmsAfe_LastError();
     }
 
     pstRec->format = (uint8_t)((u8Format << 4) | u8Flags);

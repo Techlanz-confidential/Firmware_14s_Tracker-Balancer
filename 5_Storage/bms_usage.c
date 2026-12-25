@@ -21,6 +21,7 @@
 /* A power cut gives no warning, so this is the most usage it can lose. 24 bytes each: about
  * 700 erases a year for each of the 6 NV pages when powered all the time. */
 #define CHECKPOINT_SECONDS 120u
+#define SAVE_SOON_MIN_S    10u /* a link that drops again and again cannot wear the flash */
 
 /* NV record: 8 bytes (4 seconds + 2 version + 2 CRC), no padding (asserted). */
 typedef struct
@@ -110,6 +111,14 @@ uint32_t BmsUsage_SavedCycles(void)
 uint8_t BmsUsage_SavedProgress(void)
 {
     return savedProgress;
+}
+
+void BmsUsage_SaveSoon(void)
+{
+    if ((CHECKPOINT_SECONDS - secondsToCheckpoint) >= SAVE_SOON_MIN_S)
+    {
+        secondsToCheckpoint = 0u;
+    }
 }
 
 /**

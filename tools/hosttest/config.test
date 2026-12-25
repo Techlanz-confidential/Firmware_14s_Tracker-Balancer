@@ -83,7 +83,7 @@ int main(void)
     assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_DEFAULTS && writes == 0);
     assert(strcmp(BmsConfig_Live()->deviceName, "VouwlBatt") == 0 && BmsConfig_Live()->cellCount == 12);
     assert(BmsConfig_Live()->activeStartMv == 120 && BmsConfig_Live()->activeStopMv == 50 &&
-           BmsConfig_Live()->passiveStopMv == 20 && BmsConfig_Live()->protRecoveryMs == 10000 &&
+           BmsConfig_Live()->passiveStopMv == 10 && BmsConfig_Live()->protRecoveryMs == 10000 &&
            BmsConfig_Live()->otDelayMs == 10000 && BmsConfig_Live()->ntcEnabledMask == 6 &&
            BmsConfig_Live()->covWarnMv == 4360 && BmsConfig_Live()->cuvWarnMv == 3000 &&
            BmsConfig_Live()->otWarnDc == 550 && BmsConfig_Live()->utWarnDc == 50 &&

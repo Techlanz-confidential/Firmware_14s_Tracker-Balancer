@@ -9,6 +9,9 @@ void BmsUsage_Start(uint64_t now);
 uint32_t BmsUsage_SavedCycles(void);
 /* Progress towards the next cycle at the last checkpoint, in SOC % steps (0..199). */
 uint8_t BmsUsage_SavedProgress(void);
+
+/** @brief Save at the next BmsUsage_Update (the app disconnected: the power often goes next). */
+void BmsUsage_SaveSoon(void);
 /* BLE task only. Maintenance changes the persisted whole count independent of model state. */
 uint32_t BmsUsage_Cycles(uint32_t modelCount);
 bool BmsUsage_ResetCycles(uint32_t modelCount);

@@ -99,7 +99,7 @@ FAULT_BITS = {0: "Cell overvoltage", 1: "Cell undervoltage", 2: "Charge overcurr
               8: "AFE die overtemperature", 9: "AFE host watchdog", 10: "VREF fault",
               11: "VSS fault", 12: "Thermistor protection", 13: "Open-wire indication",
               14: "AFE sealed", 15: "AFE power-on reset", 28: "Permanent failure",
-              31: "I2C driver reopened"}
+              31: "AFE communication lost / I2C restarted"}
 STATE_BITS = (14, 15)  # states rather than faults
 PERIPHERAL_BITS = {0: "AFE retry", 1: "I2C recovery", 2: "BLE notify error", 3: "Usage storage"}
 

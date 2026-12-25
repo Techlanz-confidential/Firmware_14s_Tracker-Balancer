@@ -84,6 +84,8 @@ bool BmsAfe_Open(uint_least8_t i, const BmsThresholds *t) { (void)i; (void)t; re
 void BmsAfe_SetWakeFn(void (*f)(void)) { (void)f; }
 const BmsAfe_Reading *BmsAfe_Latest(void) { return &reading; }
 uint8_t BmsAfe_EngineState(void) { return afeState; }
+static uint8_t afeError;
+uint8_t BmsAfe_LastError(void) { return afeError; }
 bool BmsAfe_NeedsRecovery(void) { return false; }
 void BmsAfe_Recover(void) {}
 bool BmsAfe_LowPower(void) { return lowPower; }
@@ -213,6 +215,17 @@ int main(void)
         assert(BmsCore_GetReading(&snap) && snap.state == BMS_AFE_ST_RUN);
     }
     reading.model.batteryState = 0u;
+    nowUs += 70000000; cycle(); (void)BmsCore_TakePackFaultEdges(); (void)BmsCore_TakePackFaultClearEdges();
+    for (unsigned st = 0; st <= 2u; st += 2u) { /* a silent AFE is logged once, in flight too, and once when it is back */
+        BmsAfe_Reading snap;
+        reading.model.batteryState = (uint8_t)st; cycle(); afeError = BMS_AFE_ERR_NACK;
+        nowUs += 9800000; swiFn(0, 0); assert(BmsCore_TakePackFaultEdges() == 0u);
+        nowUs += 300000; swiFn(0, 0); assert(BmsCore_TakePackFaultEdges() == BMS_AFE_EDGE_I2C_REOPEN);
+        assert(BmsCore_GetReading(&snap) && snap.lastError == BMS_AFE_ERR_NACK);
+        nowUs += 60000000; swiFn(0, 0); assert(BmsCore_TakePackFaultEdges() == 0u && BmsCore_TakePackFaultClearEdges() == 0u);
+        cycle(); assert(BmsCore_TakePackFaultClearEdges() == BMS_AFE_EDGE_I2C_REOPEN && BmsCore_TakePackFaultEdges() == 0u);
+    }
+    afeError = 0u; reading.model.batteryState = 0u; cycle();
 
     /* Charge temperature on all six thermistors (defaults: OT >= 60.0 C, clears <= 55.0 C;
      * UT <= 0.0 C, clears >= 5.0 C; 10 s delay both ways). */
@@ -584,6 +597,8 @@ int main(void)
     lowPower = false; cycles(10); assert(balanceMask);
     reading.safety[3] = 0x01; cycle(); assert(!balanceMask && !chartPasBal);
     reading.safety[3] = 0; cycles(10); assert(balanceMask);
+    reading.activeAfeFaults = 1u << 8; reading.safety[3] = 0x40; cycle(); assert(!balanceMask && !chartPasBal && mosHigh); /* die OT */
+    reading.activeAfeFaults = 0; reading.safety[3] = 0; cycles(10); assert(balanceMask);
     reading.channelMv[0] = 3400; cycle(); assert(!balanceMask && !chartPasBal); /* min at floor */
 #else
     assert(!balanceMask && !chartPasBal);
@@ -641,6 +656,34 @@ int main(void)
         BmsCore_SetNtcConfig(z, 6, 0x3Fu);
         reading.ntcDc[5] = 250;
         reading.channelMv[9] = 3800; reading.channelMv[11] = 3800; reading.channelMv[13] = 3800;
+    }
+    {   /* Cells of a real 12S pack: passiveStopMv decides which ones bleed; under 5 mV counts as 5. */
+        static const int16_t pack[16] = {4120, 4120, 4121, 4116, 4220, 4117, 4121, 4127, 4122, 4131, 0, 0, 0, 0, 4125, 4122};
+        static const struct { uint8_t stop; uint16_t mask; } want[4] = {
+            {20u, 0x0010u}, {10u, 0x0290u}, {5u, 0x8290u}, {1u, 0x8290u} }; /* cells 5 | +8 10 | +12 */
+        int16_t  oldMv[16];
+        uint16_t oldMap = reading.cellMap;
+        memcpy(oldMv, reading.channelMv, sizeof(oldMv));
+        memcpy(reading.channelMv, pack, sizeof(pack)); reading.cellMap = 0xC3FFu;
+        for (unsigned w = 0; w < 4u; ++w) {
+            BmsCore_SetBalanceThresholds(120u, 50u, want[w].stop); cycles(12);
+            assert(balanceMask == want[w].mask && chartPasBal && !cellEnHigh);
+        }
+        /* Bleeding in Standby, then Charge, Discharge or any other state: off in that same reading, and stays off. */
+        for (unsigned st = 1; st <= 10u; ++st) {
+            BmsCore_SetBalanceThresholds(120u, 50u, 10u); cycles(12); assert(balanceMask == 0x0290u);
+            reading.model.batteryState = (uint8_t)st; cycle();
+            assert(!balanceMask && !chartPasBal && !cellEnHigh);
+            cycles(30); assert(!balanceMask && !chartPasBal && !cellEnHigh);
+            reading.model.batteryState = 0u;
+        }
+        for (unsigned c = 0; c < 16u; ++c) if (reading.cellMap & (1u << c)) reading.channelMv[c] = 4116;
+        BmsCore_SetBalanceThresholds(120u, 50u, 10u);
+        reading.channelMv[4] = 4170; cycles(12); assert(balanceMask == 0x0010u);
+        reading.channelMv[4] = 4127; cycle(); assert(balanceMask == 0x0010u); /* 11 mV: still going */
+        reading.channelMv[4] = 4126; cycle(); assert(!balanceMask && !chartPasBal); /* 10 mV: done */
+        memcpy(reading.channelMv, oldMv, sizeof(oldMv)); reading.cellMap = oldMap;
+        BmsCore_SetBalanceThresholds(120u, 50u, 20u); cycle();
     }
 
     /* Staged Active (DIO10 EN HIGH) >= 120 mV -> Passive handoff <= 50 mV -> Idle <= 20 mV; fault stops EN too. */

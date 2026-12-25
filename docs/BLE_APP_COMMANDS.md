@@ -239,18 +239,18 @@ Once notifications on `0xFFF4` are enabled, the BMS streams frames at `~3` frame
 | `1` | `0x00000002` | **Cell Undervoltage (`CUV`)** | Hardware AFE cell UV. Reported & blocks balancing; **never cuts `DIO23` or wakes Sleep**. |
 | `2` | `0x00000004` | **Charge Overcurrent (`OCC`)** | Hardware AFE OCC *(current build)* / SW check. Cuts `DIO23` & wakes Sleep once. |
 | `3` | `0x00000008` | **Discharge Overcurrent (`OCD1` / `OCD2` / `OCDL`)** | Hardware AFE discharge overcurrent. Reported & blocks balancing; **never cuts `DIO23` or wakes Sleep**. |
-| **`4`** | **`0x00000010`** | **Pack Overvoltage (`POV` / Pack OV)** | **Firmware Stack OV (`stackMv >= packOvTrip10mV * 10`). Cuts `DIO23` (even during open-wire), wakes Sleep once, blocks balancing, logs fault.** |
-| **`5`** | **`0x00000020`** | **Pack Undervoltage (`PUV` / Pack UV)** | **Firmware Stack UV (`stackMv <= packUvTrip10mV * 10`). Reported, blocks balancing, logs fault; never cuts `DIO23` or wakes Sleep.** |
-| `8` | `0x00000100` | AFE Die Overtemperature | `Safety Status B` bit 6 (`OTINT`). |
-| `9` | `0x00000200` | AFE Host Watchdog | `Safety Status C` bit 1 (`HWDF`). |
-| `10` | `0x00000400` | VREF Fault | `PF Status C` bit 4. |
-| `11` | `0x00000800` | VSS Fault | `PF Status C` bit 5. |
+| **`4`** | **`0x00000010`** | **Pack Overvoltage (`POV` / Pack OV)** | **Firmware Pack OV (PACK pin `0x36` `>= packOvTrip10mV * 10`). Cuts `DIO23` (even during open-wire), wakes Sleep once, blocks balancing, logs fault.** |
+| **`5`** | **`0x00000020`** | **Pack Undervoltage (`PUV` / Pack UV)** | **Firmware Pack UV (PACK pin `0x36` `<= packUvTrip10mV * 10`). Reported, blocks balancing, logs fault; never cuts `DIO23` or wakes Sleep.** |
+| `8` | `0x00000100` | AFE Die Overtemperature | `Safety Status B` bit 6 (`OTINT`): AFE die at or above 85 °C for 2 s, clears at 80 °C. Reported, blocks balancing, logged; never cuts `DIO23`. |
+| `9` | `0x00000200` | AFE Host Watchdog | `Safety Status C` bit 1 (`HWDF`). Not enabled in the AFE: never set. |
+| `10` | `0x00000400` | VREF Fault | `PF Status C` bit 4: the AFE's two voltage references disagree. Not enabled in the AFE: never set. |
+| `11` | `0x00000800` | VSS Fault | `PF Status C` bit 5: the AFE does not read 0 V on its own ground. Not enabled in the AFE: never set. |
 | `12` | `0x00001000` | Thermistor Protection (AFE) | `Safety Status B` temperature bits (`0xB3` mask, excl. die OT). |
 | `13` | `0x00002000` | Open-Wire Indication | Cell `COV` and `CUV` active together (loose balance/sense lead). Cuts `DIO23` in any state except Discharge. |
 | `14` | `0x00004000` | AFE Sealed *(State)* | AFE is in `SEALED` security mode (cannot configure thresholds). Not counted as a fault in Adv `[1]` bit 4. |
 | `15` | `0x00008000` | AFE Power-On Reset *(State)* | AFE reset since last config (`POR = 1`). Not counted as a fault in Adv `[1]` bit 4. |
 | `28` | `0x10000000` | Other Permanent Failure | Any other BQ76952 `PF` bit set. |
-| `31` | `0x80000000` | I2C Driver Reopened | Logged as fault edge when MCU recovered a wedged I2C bus. |
+| `31` | `0x80000000` | I2C Driver Reopened | AFE communication fault, only in the fault log. Logged when the MCU recovered a wedged I2C bus, or when the AFE gave no data for 10 s (a second record when it answers again). `afeState` and `lastError` in the record say why; the cells are the last ones read. |
 
 ### 4.10 `0xB1` (`MODEL_CYC`) — Cycle Count & Integrator *(Slow Page)*
 
@@ -474,7 +474,7 @@ Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..77` match
 | `20..21` | `2` | `capacityMah` | `uint16` | mAh | `500..60000` (default `30000`) |
 | `22..23` | `5` | `balStartMv` | `uint16` | Standby levelling start spread, mV | `10..500` (default `50`) |
 | `24..25` | `6` | `balStopMv` | `uint16` | Standby levelling stop spread, mV | `0..500`, `< balStartMv` (default `20`) |
-| `26..27` | `7` | `balMarginMv` | `uint16` | Balancing margin, mV | `0..200` (default `8`) |
+| `26..27` | `7` | `balMarginMv` | `uint16` | Balancing margin, mV (stored only: no balancing code uses it) | `0..200` (default `8`) |
 | `28..29` | `8` | `balMinCellMv` | `uint16` | Min cell voltage to balance, mV | `3000..4200` (default `3400`) |
 | `30..31` | `9` | `storageMv` | `uint16` | Storage bleed target, mV | `3400..4000`, `> cuvTripMv` (default `3800`) |
 | `32..33` | `11` | `lvl1LandingDv` | `uint16` | Landing voltage 1 (`0.1 V`) | `0..1000` (`609` = 60.9 V) |
@@ -493,7 +493,7 @@ Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..77` match
 | `136..146` | `15` | `password` | `char[11]` | **Read-only (`0`), cannot write** | Returns error `6` |
 | `147` | `25` | `activeStartMv` | `uint8` | Active stage start spread, mV | `1..255`, `> activeStopMv` (default `120`) |
 | `148` | `26` | `activeStopMv` | `uint8` | Active -> Passive handoff, mV | `1..255`, `> passiveStopMv` (default `50`) |
-| `149` | `27` | `passiveStopMv` | `uint8` | Passive stage stop spread, mV | `1..255` (default `20`) |
+| `149` | `27` | `passiveStopMv` | `uint8` | Passive stage stop spread, and how far above the lowest cell a cell must be to bleed, mV. Under `5` counts as `5` | `1..255` (default `10`) |
 | `150..151` | `28` | `protRecoveryMs` | `uint16` | AFE fault recovery time, ms (`1 s` steps) | `0..65000` (default `10000`) |
 | `152..153` | `29` | `otDelayMs` | `uint16` | NTC OT delay, ms (`1 s` steps) | `0..65000` (default `10000`) |
 | `154..170` | `30..38` | warning limits and delays, flight log | | Not listed here; see `BmsConfig` in `5_Storage/bms_config.h` | |

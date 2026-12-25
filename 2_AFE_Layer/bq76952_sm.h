@@ -156,8 +156,8 @@ typedef enum
     BMS_AFE_ERR_DRIVER = 10    /**< I2C driver would not open.                    */
 } BmsAfe_Error;
 
-/** Log-only fault bit (never in the AFE fault map): the BLE task reopened
- *  the I2C driver after a stuck or abandoned transfer. */
+/** Log-only fault bit (never in the AFE fault map): the BLE task reopened the I2C driver
+ *  after a stuck or abandoned transfer, or the AFE gave no data for 10 s (bms_core.c). */
 #define BMS_AFE_EDGE_I2C_REOPEN (1u << 31)
 
 /** Config result bits, sent in telemetry. */
@@ -266,6 +266,9 @@ bool BmsAfe_NeedsRecovery(void);
 
 /** @brief Any context: the engine's current state (BmsAfe_State), read only. */
 uint8_t BmsAfe_EngineState(void);
+
+/** @brief Any context: the last error now (BmsAfe_Error), also while no cycle completes. */
+uint8_t BmsAfe_LastError(void);
 
 /**
  * @brief BLE task: the engine's live state, last error, Battery Status, config

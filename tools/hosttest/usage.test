@@ -85,5 +85,17 @@ int main(void)
     /* The progress towards the next cycle comes back too; an old record had 0 there. */
     assert(BmsUsage_SavedCycles() == 4 && BmsUsage_SavedProgress() == 137);
     assert(BmsUsage_ResetCycles(4) && BmsUsage_SavedProgress() == 0);
+
+    /* User report: 14 h 1 min became 13 h 51 min. The app disconnecting saves at once, so nothing is lost... */
+    readStatus = NVINTF_NOTFOUND;
+    BmsUsage_Start(0);
+    writes = 0;
+    for (uint64_t s = 1; s <= 50460u; s++) BmsUsage_Update(s * 125000u, 0, 0);
+    BmsUsage_Update(50519ULL * 125000u, 0, 0); writes = 0;
+    BmsUsage_SaveSoon(); BmsUsage_Update(50519ULL * 125000u, 0, 0); assert(writes == 1);
+    /* ...and a link dropping again and again does not write each time. */
+    BmsUsage_SaveSoon(); BmsUsage_Update(50520ULL * 125000u, 0, 0); assert(writes == 1);
+    BmsUsage_Start(0);
+    assert(BmsUsage_Seconds() == 50519u);
     return 0;
 }

@@ -102,7 +102,7 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_DM_SHUT_STACK     (0x9241u) /* 2 bytes, 0 = off */
 #define AFE_DM_AUTO_SHUT_MIN  (0x9254u) /* 1 byte,  0 = off */
 #define AFE_DM_PROT_A         (0x9261u) /* Enabled Protections A, 1 byte */
-#define AFE_DM_PROT_B         (0x9262u) /* Enabled Protections B, 1 byte (0: none) */
+#define AFE_DM_PROT_B         (0x9262u) /* Enabled Protections B, 1 byte */
 #define AFE_DM_PROT_C         (0x9263u) /* Enabled Protections C, 1 byte (0: none) */
 #define AFE_DM_CUV_THRESHOLD  (0x9275u) /* 1 byte, 50.6 mV units */
 #define AFE_DM_CUV_DELAY      (0x9276u) /* 2 bytes, 3.3 ms units */
@@ -121,6 +121,9 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_DM_OTC_THRESHOLD      (0x929Au) /* Protections:OTC:Threshold, I1 (1 degC/LSB) */
 #define AFE_DM_OTC_DELAY          (0x929Bu) /* Protections:OTC:Delay, U1 (1 s/LSB, 0..255) */
 #define AFE_DM_OTC_RECOVERY       (0x929Cu) /* Protections:OTC:Recovery, I1 (1 degC/LSB)  */
+#define AFE_DM_OTINT_THRESHOLD    (0x92A3u) /* Protections:OTINT:Threshold, I1 (1 degC/LSB) */
+#define AFE_DM_OTINT_DELAY        (0x92A4u) /* Protections:OTINT:Delay, U1 (1 s/LSB)        */
+#define AFE_DM_OTINT_RECOVERY     (0x92A5u) /* Protections:OTINT:Recovery, I1 (1 degC/LSB)  */
 #define AFE_DM_PROT_RECOVERY_TIME (0x92AFu) /* Protections:Recovery:Time, U1 (1 s/LSB)    */
 #define AFE_DM_DA_CONFIG          (0x9303u) /* 1 byte; bit 2 USER_VOLTS_CV: 1 = 10 mV units */
 #define AFE_DM_VCELL_MODE     (0x9304u) /* 2 bytes */
@@ -175,7 +178,11 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
  * Here both end when the current is gone. Negative = discharging; the TRM gives mA. */
 #define AFE_OCC_RECOVERY   (500u)
 #define AFE_OCD_RECOVERY   ((uint16_t)-3000)
-#define AFE_PROT_B_OTC     (0x10u) /* OTC (charge overtemperature on TS1 0x07 only) */
+#define AFE_PROT_B_BITS    (0x50u) /* OTC (charge overtemperature on TS1 0x07 only) | OTINT (AFE die) */
+/* AFE die overtemperature, fixed: the TRM defaults, written so that they are read back too. */
+#define AFE_OTINT_TRIP_C   (85u)
+#define AFE_OTINT_DELAY_S  (2u)
+#define AFE_OTINT_CLEAR_C  (80u)
 
 /* Timing, in 10 ms ticks. */
 #define AFE_TICKS_IO_TIMEOUT   (5u)  /* one transaction: 50 ms */
@@ -321,7 +328,7 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_POWER_CONFIG, 2u, AFE_FIXED, AFE_DM_POWER_CFG_VALUE}, /* CB_LOOP_SLOW=1 (half-speed scan) */
     {AFE_DM_VCELL_MODE, 2u, AFE_CELL_MAP, 0u},                    /* used cells                   */
     {AFE_DM_PROT_A, 1u, AFE_PROT_A_BITS, 0u},                     /* COV, CUV; overcurrent with buildMode 2 */
-    {AFE_DM_PROT_B, 1u, AFE_FIXED, AFE_PROT_B_OTC},               /* OTC on TS1 (0x07): alarm only, DIO23 uses all six NTCs (bms_core.c) */
+    {AFE_DM_PROT_B, 1u, AFE_FIXED, AFE_PROT_B_BITS},              /* OTC on TS1 (0x07) and die OT: alarms only, bms_core.c drives DIO23 */
     {AFE_DM_PROT_C, 1u, AFE_FIXED, 0u},                           /* none                         */
     {AFE_DM_CUV_THRESHOLD, 1u, AFE_CUV_TRIP, 0u},                 /* user                         */
     {AFE_DM_CUV_DELAY, 2u, AFE_CUV_DELAY, 0u},                    /* user                         */
@@ -340,6 +347,9 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_OTC_THRESHOLD, 1u, AFE_OTC_TRIP, 0u},                 /* user OT trip (1 degC/LSB)    */
     {AFE_DM_OTC_DELAY, 1u, AFE_OTC_DELAY, 0u},                    /* user OT delay (1 s/LSB)      */
     {AFE_DM_OTC_RECOVERY, 1u, AFE_OTC_RECOV, 0u},                 /* user OT recovery (1 degC)    */
+    {AFE_DM_OTINT_THRESHOLD, 1u, AFE_FIXED, AFE_OTINT_TRIP_C},    /* AFE die overtemperature      */
+    {AFE_DM_OTINT_DELAY, 1u, AFE_FIXED, AFE_OTINT_DELAY_S},
+    {AFE_DM_OTINT_RECOVERY, 1u, AFE_FIXED, AFE_OTINT_CLEAR_C},
     {AFE_DM_PROT_RECOVERY_TIME, 1u, AFE_PROT_RECOV, 0u},          /* global HW recovery time (s)  */
     {AFE_DM_SHUT_CELL_MV, 2u, AFE_FIXED, 0u},                     /* no cell-voltage shutdown     */
     {AFE_DM_SHUT_STACK, 2u, AFE_FIXED, 0u},                       /* no stack-voltage shutdown    */
@@ -3262,6 +3272,11 @@ const BmsAfe_Reading *BmsAfe_Latest(void)
 uint8_t BmsAfe_EngineState(void)
 {
     return (uint8_t)afe_state;
+}
+
+uint8_t BmsAfe_LastError(void)
+{
+    return afe_work.lastError;
 }
 
 /**

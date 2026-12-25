@@ -40,6 +40,8 @@ static uint8_t appRead(NVINTF_itemID_t id, uint16_t off, uint16_t len, void *out
 static uint8_t appWrite(NVINTF_itemID_t id, uint16_t len, void *data)
 { return osal_snv_write(id.subID, len, data); }
 void NVOCMP_loadApiPtrsMin(NVINTF_nvFuncts_t *f) { f->readItem = appRead; f->writeItem = appWrite; }
+uint8_t BmsAfe_EngineState(void) { return 4; }
+uint8_t BmsAfe_LastError(void) { return 0; }
 static uint8_t flash[BMS_FLASH_LOG_SIZE];
 const uint8_t *BmsFlash_LogPtr(uint32_t o) { return &flash[o]; }
 bool BmsFlash_LogErase(uint32_t o) { memset(&flash[o], 0xFF, BMS_FLASH_PAGE); return true; }
@@ -135,7 +137,7 @@ def test_layouts_match_firmware():
     assert (record.die_dc, record.min_ntc_dc, record.max_ntc_dc) == (-15, -55, 301)
     assert record.safety == bytes((4, 0x40, 2)) and record.afe_state == 4 and record.last_error == 6
     assert record.peripheral == 0x21 and record.measured and record.reg2_live == 2
-    assert p.describe_mask(record.new_faults) == "Cell overvoltage, Cell undervoltage, I2C driver reopened"
+    assert p.describe_mask(record.new_faults) == "Cell overvoltage, Cell undervoltage, AFE communication lost / I2C restarted"
     damaged = bytearray(record_bytes)
     damaged[20] ^= 1
     assert not p.log_record(bytes(damaged)).crc_ok

@@ -46,7 +46,7 @@ static uint8_t otp12, otp0;
 static bool mode(const char *name) { return strcmp(name, scenario) == 0; }
 static unsigned respLen(void) { return selected >= 0x9000u ? 32u : length[selected]; }
 static bool balMode(void) { return mode("storage") || mode("balance"); }
-static uint16_t balAsk; static uint32_t balWriteTick; static bool balDead; static uint8_t balSafetyA;
+static uint8_t balState; static uint16_t balAsk; static uint32_t balWriteTick; static bool balDead; static uint8_t balSafetyA, balSafetyB;
 static bool reg2(void) { return strncmp(scenario, "reg2", 4) == 0; }
 static bool stuckLike(void) { return mode("stuck") || mode("reg2_expire"); }
 uint32_t Test_NowUs(void) { static uint32_t now; return ++now; }
@@ -304,9 +304,9 @@ static void respond(void)
         assert(txn->writeCount == 3 && bits != 0 && (bits & ~alarm) == 0); /* only what was read */
         alarm &= (uint16_t)~bits;
         alarmClears++;
-    } else if (reg == 0x02 && balSafetyA) {
+    } else if (reg == 0x02 && (balSafetyA || balSafetyB)) {
         assert(txn->readCount == 6);
-        rx[1] = balSafetyA; /* Safety Status A */
+        rx[1] = balSafetyA; rx[3] = balSafetyB; /* Safety Status A, B */
     } else if (reg == 0x34) { /* stack 52159, PACK pin 52101, user volts */
         assert(txn->readCount == 4);
         rx[0] = 0xBF; rx[1] = 0xCB; rx[2] = 0x85; rx[3] = 0xCB;
@@ -468,7 +468,7 @@ static void cellsReady(BmsAfe_Reading *sample, uint32_t tick)
     }
     if (mode("balance")) { /* noise: the core swaps cells on every reading */
         sample->model.sampleValid = true;
-        sample->model.batteryState = 0u; /* Standby levelling: same path as Storage */
+        sample->model.batteryState = balState; /* 0: Standby levelling, same path as Storage */
         BmsAfe_RequestBalance(balAsk ? (uint16_t)(balAsk ^ ((cellBursts & 1u) ? 0x0014u : 0u)) : 0u);
     }
     if (mode("storage")) {
@@ -626,6 +626,15 @@ int main(int argc, char **argv)
                         assert(issued == 0u && !BmsAfe_BalanceConfirmed(&seen) && seen == 0u);
                         balSafetyA = 0u; at = tick; step = 4u;
                     } else if (step == 4u && tick > at + 600u) {
+                        assert(issued != 0u && told);
+                        balState = 3u; at = tick; step = 41u;       /* Charge, with the core still asking */
+                    } else if ((step == 41u || step == 43u) && tick > at + 25u) { /* AFE told to stop within 250 ms */
+                        assert(balAsk != 0u && issued == 0u && !told);
+                        if (tick > at + 600u) { balState = 0u; at = tick; step++; }
+                    } else if (step == 42u && tick > at + 600u) {
+                        assert(issued != 0u && told);
+                        balState = 2u; at = tick; step = 43u;       /* Discharge */
+                    } else if (step == 44u && tick > at + 600u) {
                         assert(issued != 0u && told);
                         balAsk = 0u; at = tick; step = 5u;          /* a stop is immediate */
                     } else if (step == 5u && tick > at + 40u) {
@@ -809,6 +818,15 @@ int main(int argc, char **argv)
                         BmsAfe_SetCurrentMode(false);
                         step = 8u;
                     } else if (step == 8u && memory[0x9261] == 0x0Cu && r->configFlags == 3u) {
+                        assert(memory[0x9262] == 0x50u); /* die overtemperature: in voltage mode too */
+                        (void)BmsAfe_TakeFaultEdges(); (void)BmsAfe_TakeFaultClearEdges();
+                        balSafetyB = 0x40u; from = r->cycles; step = 9u;
+                    } else if (step == 9u && r->cycles > from + 24u) {
+                        assert(r->activeAfeFaults & (1u << 8));
+                        assert(BmsAfe_TakeFaultEdges() == (1u << 8)); /* and not bit 12 */
+                        balSafetyB = 0u; from = r->cycles; step = 10u;
+                    } else if (step == 10u && r->cycles > from + 24u) {
+                        assert((r->activeAfeFaults & (1u << 8)) == 0u && BmsAfe_TakeFaultClearEdges() == (1u << 8));
                         return 0;
                     }
                     assert(r->cycles < 1000u);
@@ -887,7 +905,8 @@ int main(int argc, char **argv)
                             assert(memory[0x92FD] == 0x07 && memory[0x92FE] == 0 && memory[0x92FF] == 0x0B);
                             assert(memory[0x92FA] == 0x0B && memory[0x92FB] == 0x0B);
                             assert(memory[0x9301] == 0x0B && memory[0x9302] == 0x0B);
-                            assert(memory[0x9262] == 0x10u); /* HW OTC enabled on TS1 (0x07) */
+                            assert(memory[0x9262] == 0x50u); /* HW OTC on TS1 (0x07), die OT */
+                            assert(memory[0x92A3] == 85u && memory[0x92A4] == 2u && memory[0x92A5] == 80u);
                             assert(memory[0x929A] == 60u && memory[0x929B] == expOt && memory[0x929C] == 55u);
                             assert(memory[0x92AF] == expRecov); /* global HW recovery time */
                             assert(memory[0x9234] == 0x92u && memory[0x9235] == 0x29u);

@@ -351,13 +351,13 @@ static bool Cfg_TextOk(const char *text, uint8_t size)
 /*============================================================================*/
 
 /**
- * @brief Populate default staged Active/Passive delta thresholds (120 / 50 / 20 mV).
+ * @brief Populate default staged Active/Passive delta thresholds (120 / 50 / 10 mV).
  */
 static void Cfg_BalanceDefaults(BmsConfig *c)
 {
     c->activeStartMv = 120u;
     c->activeStopMv = 50u;
-    c->passiveStopMv = 20u;
+    c->passiveStopMv = 10u;
 }
 
 /* Uncalibrated shunt: the build default and a neutral calibration pair (1 mA reads as 1 mA). */

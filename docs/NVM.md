@@ -15,7 +15,7 @@ NVOCMP owns page rotation and compaction. One page is needed for compaction. Eac
 | Main customer item offset | Payload bytes | Purpose |
 | --- | ---: | --- |
 | +0 | 30 | Read compatibility for V1 thresholds if present in the mounted store |
-| +1 | 16 | Usage checkpoint: seconds, cycles, cycle progress; every 2 min |
+| +1 | 16 | Usage checkpoint: seconds, cycles, cycle progress; every 2 min and when the app disconnects |
 | +2 and +3 | 30 each | Alternating CRC-checked thresholds |
 | +4 .. +35 | 48 each | Fault log slots 0..31, one record per slot (`5_Storage/bms_fault_log.h`) |
 | +36 and +37 | 164 each | Device configuration, two alternating slots with sequence and CRC16 (`5_Storage/bms_config.h`) |

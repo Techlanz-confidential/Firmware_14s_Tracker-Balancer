@@ -14,6 +14,8 @@
 #include <ti/common/nv/nvocmp.h>
 
 #define DEPTH BMS_FAULT_LOG_DEPTH
+uint8_t BmsAfe_EngineState(void) { return BMS_AFE_ST_RECOVER; }
+uint8_t BmsAfe_LastError(void) { return BMS_AFE_ERR_NACK; }
 #define E0    1700000000ull
 
 /* ------------------------------------------------------------ flash model */
@@ -219,6 +221,7 @@ int main(void)
     rec = BmsFaultLog_Read(0);
     assert(rec->newFaults == 8 && rec->epoch == E0 + 530 && rec->format == (BMS_FAULT_LOG_FORMAT_FULL << 4));
     assert(rec->cellMv[0] == BMS_FAULT_LOG_NO_CELL && rec->currentCa == BMS_FAULT_LOG_NO_CURRENT && rec->activeFaults == 0);
+    assert(rec->afeState == BMS_AFE_ST_RECOVER && rec->lastError == BMS_AFE_ERR_NACK); /* why there is none */
     BmsFaultLog_Release();
 
     /* Current units: 0.1 mA, 1 mA, 10 mA, 100 mA; unread current is unknown. */
