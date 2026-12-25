@@ -20,22 +20,11 @@
  * Stored in two alternating NV slots with a sequence number and CRC16; each
  * save is read back. A damaged or older-format record is ignored (defaults).
  *
- * Written now: everything including password (field 15, never read back
- * in 0xAE frames, gates threshold reset-to-defaults 0x12); the shunt/current
- * calibration fields only when BMS_CFG_SHUNT_CAL_ENABLE is 1. Used now: the
- * device name (GAP name and scan response), automatic storage delay, storage
- * target, minimum bleed voltage, and the effective shunt (AFE CC Gain and the
- * OCC/OCD1/OCD2 thresholds).
- *
- * Current calibration (one point): with a steady current flowing, the GUI
- * stages currentCalClampMa (clamp meter, mA) and currentCalAfeMa (what the
- * BMS reported at that moment, mA, both as magnitudes) and submits. When the
- * pair differs from the live pair and shuntUohmX10 was not edited in the same
- * submit, BmsConfig_Submit() folds it into the shunt:
- *     shuntUohmX10 = live shuntUohmX10 x currentCalAfeMa / currentCalClampMa
- * (the AFE reads V / R_used; the meter reads V / R_true). The pair stays in
- * the record as the last calibration; the ratio must lie within 0.25..4 and
- * the result within 10 uOhm..1 mOhm, or the submit is refused.
+ * Written now: everything except the shunt/current calibration fields when
+ * BMS_CFG_SHUNT_CAL_ENABLE is 0. Password (field 15) is writable, never read
+ * back in 0xAE frames, and gates threshold reset-to-defaults (0x12). Used now:
+ * the device name (GAP name and scan response), automatic storage delay,
+ * storage target, and minimum bleed voltage.
  */
 #ifndef BMS_CONFIG_H
 #define BMS_CONFIG_H
@@ -45,6 +34,7 @@
 #include <stdint.h>
 
 #include "bms_thresholds.h"
+#include "6_SOC_Indicator/bms_features.h"
 
 #ifdef __cplusplus
 extern "C"
@@ -52,18 +42,16 @@ extern "C"
 #endif
 
 #ifndef BMS_CFG_SHUNT_CAL_ENABLE
-#define BMS_CFG_SHUNT_CAL_ENABLE (1) /* 1: shunt/current calibration writable over BLE; 0: read-only */
+#define BMS_CFG_SHUNT_CAL_ENABLE (1) /* 1: calibration writable; 0: read-only, stored shunt still applied */
 #endif
-
-/** Default effective shunt, 0.1 uOhm: must equal BMS_AFE_SHUNT_UOHM x 10 (asserted in bms_telemetry.c). */
-#define BMS_CFG_SHUNT_DEFAULT_X10 (1100u)
 
 #ifndef BMS_CFG_REQUIRE_SW1_CONFIRM
 #define BMS_CFG_REQUIRE_SW1_CONFIRM (1) /* 0: chart confirms in Standby itself; 1: needs a 3 s SW1 hold */
 #endif
 
-#define BMS_CFG_VERSION        (5u) /* v5: BMS warning thresholds & debounce timers */
-#define BMS_CFG_CELLS          (14u)
+#define BMS_CFG_VERSION        (6u)
+#define BMS_CFG_CELLS          (14u) /* Wire array size kept at 14 for 172 B BmsConfig compatibility. */
+#define BMS_CFG_DEFAULT_CELLS  BMS_BOARD_CELLS /* the cells of this board (bms_board.h) */
 #define BMS_CFG_NTCS           (6u)
 #define BMS_CFG_CHEMISTRY_LEN  (11u) /* buffers include the terminator */
 #define BMS_CFG_NAME_LEN       (21u)
@@ -75,15 +63,22 @@ extern "C"
 #define BMS_CFG_EDIT_IDLE_MS   (60000u)
 #define BMS_CFG_WRITE_MAX      (16u) /* data bytes in one field write */
 
+/* Field 23 stores the number of fitted sensors in connector order. Only telemetry
+ * and the protection engine use a bit mask. A legacy count of zero stays off. */
+static inline uint8_t BmsConfig_NtcMask(uint8_t count)
+{
+    return (uint8_t)((1u << ((count > BMS_CFG_NTCS) ? BMS_CFG_NTCS : count)) - 1u);
+}
+
 /** The record, little endian, natural alignment, no padding (asserted). */
 typedef struct
 {
-    uint32_t maxChargeCurrentMa; /**< Charge current limit (mA).         */
+    uint32_t maxChargeCurrentMa; /**< Informational: no shunt here.      */
     /* Informational discharge current limit in milliamperes on the voltage-only board. */
     uint32_t maxDischargeCurrentMa;
     uint32_t autoStorageMinutes; /**< 0 disables.                        */
     int32_t currentCalClampMa;   /**< Meter reading (shunt calibration). */
-    int32_t currentCalAfeMa;     /**< BMS reading at that point (mA).    */
+    int32_t currentCalAfeMa;     /**< AFE reading at that point.         */
     /* Configured pack capacity in milliampere-hours. */
     uint16_t capacityMah;
     uint16_t balStartMv; /**< Spread threshold for ordinary levelling (inactive).  */
@@ -100,13 +95,13 @@ typedef struct
     uint16_t lvl2LandingDv;
     int16_t cellOffsetMv[BMS_CFG_CELLS]; /**< Trim, +-10 mV.                     */
     int16_t packOffsetMv;                /**< Trim, +-10 mV.                     */
-    uint16_t shuntUohmX10;               /**< Effective shunt, 0.1 uOhm.         */
+    uint16_t shuntUohmX10;               /**< 0.1 uOhm.                          */
     uint16_t ntcNominalR[BMS_CFG_NTCS];  /**< R25, ohm.                          */
     /* Configured cell internal resistance in milliohms. */
     uint16_t cellIrMilliOhm;
     /* One signed temperature trim in whole degrees Celsius per NTC input. */
     int8_t ntcOffsetC[BMS_CFG_NTCS];
-    uint8_t ntcEnabledMask; /**< Bit n: NTC n fitted.               */
+    uint8_t ntcEnabledMask; /**< Field 23 stores a count, despite the legacy name. */
     /* Configured number of series cells. */
     uint8_t cellCount;
     /* Fixed-width, NUL-terminated pack chemistry label. */
@@ -121,15 +116,16 @@ typedef struct
     uint8_t passiveStopMv;
     uint16_t protRecoveryMs; /* v3: BQ76952 0x92AF Protections:Recovery:Time (ms). */
     uint16_t otDelayMs;      /* v3: BQ76952 0x929B Protections:OTC:Delay (ms).      */
-    uint16_t covWarnMv;      /* v5: Cell overvoltage warning threshold (mV).          */
-    uint16_t cuvWarnMv;      /* v5: Cell undervoltage warning threshold (mV).         */
-    int16_t  otWarnDc;       /* v5: Overtemperature warning threshold (0.1 degC).     */
-    int16_t  utWarnDc;       /* v5: Undertemperature warning threshold (0.1 degC).    */
-    uint16_t povWarn10mV;    /* v5: Pack overvoltage warning threshold (10 mV).       */
-    uint16_t puvWarn10mV;    /* v5: Pack undervoltage warning threshold (10 mV).      */
+    uint16_t covWarnMv;      /* v4: Cell overvoltage warning threshold (mV).          */
+    uint16_t cuvWarnMv;      /* v4: Cell undervoltage warning threshold (mV).         */
+    int16_t  otWarnDc;       /* v4: Overtemperature warning threshold (0.1 degC).     */
+    int16_t  utWarnDc;       /* v4: Undertemperature warning threshold (0.1 degC).    */
+    uint16_t povWarn10mV;    /* v4: Pack overvoltage warning threshold (10 mV).       */
+    uint16_t puvWarn10mV;    /* v4: Pack undervoltage warning threshold (10 mV).      */
     uint16_t warnDetectMs;   /* v5: BMS warning detection debounce time (ms).         */
     uint16_t warnRecoveryMs; /* v5: BMS warning recovery debounce time (ms).          */
-    uint8_t reserved[2];     /**< Zero.                                           */
+    uint8_t flightLogEnabled;/* v6 (field 38, offset 170): 0 = off (default), 1 = on. */
+    uint8_t buildMode;       /* v6 (field 39, offset 171): 1 = voltage, 2 = current.  */
 } BmsConfig;
 
 /** Field ids for BLE writes (command 0x19) and the GUI. */
@@ -173,6 +169,8 @@ typedef enum
     BMS_CFG_F_PUV_WARN,
     BMS_CFG_F_WARN_DETECT,
     BMS_CFG_F_WARN_RECOVERY,
+    BMS_CFG_F_FLIGHT_LOG_ENABLED, /* 38 (0x26): 0 = off, 1 = on            */
+    BMS_CFG_F_BUILD_MODE,         /* 39 (0x27): 1 = voltage, 2 = current   */
     BMS_CFG_FIELD_COUNT
 } BmsConfig_Field;
 
@@ -200,6 +198,7 @@ typedef enum
     BMS_CFG_ERR_LENGTH = 1,
     BMS_CFG_ERR_ID = 2,
     BMS_CFG_ERR_RANGE = 3,
+    BMS_CFG_ERR_NVM = 4,      /**< Custom curve persistence failed.              */
     BMS_CFG_ERR_DISABLED = 6, /**< Field cannot be written in this build.        */
     BMS_CFG_ERR_STATE = 7     /**< Not now (waiting for confirmation, or idle).  */
 } BmsConfig_Answer;
@@ -231,6 +230,16 @@ const BmsConfig *BmsConfig_View(bool staged);
 
 /** @brief Field write into the staged copy (starts editing). */
 BmsConfig_Answer BmsConfig_Write(uint8_t field, uint8_t index, const uint8_t *data, uint8_t len, uint32_t nowMs);
+
+/**
+ * @brief Stage the AFE Pack Gain (0 = factory trim); saved by the same submit and confirmation.
+ *
+ * Stored beside the record, not in it: the 172 bytes of 0x18 do not change.
+ */
+BmsConfig_Answer BmsConfig_StagePackGain(uint16_t gain, uint32_t nowMs);
+
+/** @brief Pack Gain in use, or the staged one while editing/awaiting. */
+uint16_t BmsConfig_PackGain(bool staged);
 
 /** @brief Submit (validate, then wait for Configuration confirmation) the staged copy. */
 BmsConfig_Answer BmsConfig_Submit(const BmsThresholds *t, uint32_t nowMs);

@@ -236,7 +236,7 @@ class BmsLink:
             status = None
             if cmd[0] == p.CMD_CFG_READ:
                 status = p.config_status(ack)
-                if (status.version, status.size) not in ((1, 152), (2, 152), (3, 156), (4, 156), (5, 172)) or status.parts < 10:
+                if (status.version, status.size) not in ((1, 152), (2, 152), (3, 156), (4, 156), (5, 172), (6, 172)) or status.parts < 10:
                     raise CommandError("Unsupported configuration record format")
             parts = {}
             seq = None
@@ -293,6 +293,79 @@ class BmsLink:
             self._check_client(client)
             return self._accepted(await self._send_locked(p.config_submit()))
 
+    def apply_calibration(self, shunt_uohm_x10: int, meter_ma: int = 0, bms_ma: int = 0):
+        """Stage calibrated shunt (field 18) and optional current pair (fields 19, 20), then submit."""
+        return self._submit(self._apply_calibration(self._client, shunt_uohm_x10, meter_ma, bms_ma))
+
+    async def _apply_calibration(self, client, shunt_uohm_x10: int, meter_ma: int, bms_ma: int):
+        async with self._command_lock:
+            pairs = [(18, shunt_uohm_x10)]
+            if meter_ma > 0 and bms_ma > 0:
+                pairs.extend(((19, meter_ma), (20, bms_ma)))
+            for field, value in pairs:
+                for chunk in p.config_write(field, value):
+                    self._check_client(client)
+                    self._accepted(await self._send_locked(chunk))
+            self._check_client(client)
+            return self._accepted(await self._send_locked(p.config_submit()))
+
+    def calibrate_points(self, points):
+        """Send [(BMS A, meter A)], + charging; the board fits and stages them, then submit. [] clears its table."""
+        return self._submit(self._calibrate_points(self._client, points))
+
+    async def _calibrate_points(self, client, points):
+        async with self._command_lock:
+            for index, (bms_a, meter_a) in enumerate(points):
+                self._check_client(client)
+                self._accepted(await self._send_locked(p.current_cal_point(index, bms_a, meter_a)))
+            self._check_client(client)
+            ack = await self._send_locked(p.current_cal_fit(len(points)) if points else p.current_cal_clear())
+            if not ack.ok and ack.result == 3:
+                bad = p.current_cal_status(ack).bad_point
+                if bad < len(points):
+                    raise CommandError(f"The point at {abs(points[bad][1]):g} A does not fit the others. Take it again.")
+                raise CommandError("The points do not give a usable shunt value.")
+            cal = p.current_cal_status(self._accepted(ack))
+            self._accepted(await self._send_locked(p.config_submit()))
+            return cal
+
+    def current_cal_info(self):
+        return self._submit(self._current_cal_info(self._client))
+
+    async def _current_cal_info(self, client):
+        async with self._command_lock:
+            self._check_client(client)
+            return p.current_cal_status(self._accepted(await self._send_locked(p.command(p.CMD_CUR_CAL))))
+
+    def calibrate_pack(self, meter_mv: Optional[int]):
+        """Stage the AFE Pack Gain for a meter reading (None: the factory trim), then submit."""
+        return self._submit(self._calibrate_pack(self._client, meter_mv))
+
+    async def _calibrate_pack(self, client, meter_mv: Optional[int]):
+        async with self._command_lock:
+            self._check_client(client)
+            start = p.pack_cal_factory() if meter_mv is None else p.pack_cal_start(meter_mv)
+            cal = p.pack_cal_status(self._accepted(await self._send_locked(start)))
+            deadline = self._loop.time() + 12
+            while cal.state == p.PACK_CAL_MEASURING:
+                if self._loop.time() > deadline:
+                    raise CommandError("The board did not finish the PACK measurement")
+                await asyncio.sleep(0.4)
+                self._check_client(client)
+                cal = p.pack_cal_status(self._accepted(await self._send_locked(p.command(p.CMD_PACK_CAL))))
+            if cal.state != p.PACK_CAL_STAGED:
+                raise CommandError("The board could not measure PACK, or the gain would change by more than 10 %")
+            self._accepted(await self._send_locked(p.config_submit()))
+            return cal
+
+    def pack_cal_info(self):
+        return self._submit(self._pack_cal_info(self._client))
+
+    async def _pack_cal_info(self, client):
+        async with self._command_lock:
+            self._check_client(client)
+            return p.pack_cal_status(self._accepted(await self._send_locked(p.command(p.CMD_PACK_CAL))))
+
     def config_status(self):
         return self._submit(self._config_status(self._client))
 
@@ -309,25 +382,26 @@ class BmsLink:
         return self._submit(self._thresholds(self._client, field, value))
 
     async def _thresholds(self, client, field=None, value=None):
-        async with self._command_lock:
-            self._check_client(client)
-            if field is not None:
-                if not 0 <= field < len(p.ALL_THRESHOLD_FIELDS):
-                    raise ValueError("Unknown threshold")
-                fmt = "<h" if 7 <= field <= 10 else "<H"
-                payload = bytes((0x11, field)) + struct.pack(fmt, value)
+        if field is not None:
+            if not 0 <= field < len(p.ALL_THRESHOLD_FIELDS):
+                raise ValueError("Unknown threshold")
+            fmt = "<h" if 7 <= field <= 10 else "<H"
+            payload = bytes((0x11, field)) + struct.pack(fmt, value)
+            async with self._command_lock:
+                self._check_client(client)
                 self._accepted(await self._send_locked(payload))
-            # The board stages the value and applies it only in Configuration confirmation: after a
-            # 3 s SW1 hold on production firmware, else by itself about 1 s later (Standby only, 12 s
-            # window). Poll the readback until it lands.
-            deadline = self._loop.time() + THRESHOLD_CONFIRM_TIMEOUT_S
-            while True:
+        # The board stages the value and applies it only in Configuration confirmation: after a
+        # 3 s SW1 hold (physical or simulated via SW1 button), or automatically when SW1 check is off.
+        # Release the command lock between polls so software SW1 confirm can run while waiting.
+        deadline = self._loop.time() + THRESHOLD_CONFIRM_TIMEOUT_S
+        while True:
+            async with self._command_lock:
                 _, data = await self._read_pages(client, p.command(p.CMD_READ_THRESHOLDS), 2)
-                values = p.decode_thresholds(data)
-                if field is None or values.get(p.ALL_THRESHOLD_FIELDS[field]) == value:
-                    return values
-                if self._loop.time() >= deadline:
-                    raise CommandError("The board did not apply the threshold (hold SW1 for 3 s within 12 s; "
-                                       "Configuration confirmation runs only in Standby); the table shows the "
-                                       "board values")
-                await asyncio.sleep(0.5)
+            values = p.decode_thresholds(data)
+            if field is None or values.get(p.ALL_THRESHOLD_FIELDS[field]) == value:
+                return values
+            if self._loop.time() >= deadline:
+                raise CommandError("The board did not apply the threshold (hold SW1 for 3 s within 12 s; "
+                                   "Configuration confirmation runs only in Standby); the table shows the "
+                                   "board values")
+            await asyncio.sleep(0.5)

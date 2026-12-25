@@ -34,15 +34,21 @@
 #define BMS_STANDBY_LEVELLING_ENABLED (1)
 #endif
 
-/* Telemetry-only 3-sample per-cell median filter (0xA1/0xA2/0xAF). Leaves AFE protections,
- * fault logging, SOC estimation, and state chart inputs completely raw and untouched. */
+/* Telemetry-only 3-sample median cell filter (0xA1/0xA2/0xAF, 3_BLE/bms_tlm_filter.h).
+ * Rejects isolated 1-scan COV/CUV check transients during passive balancing per TI SLUAA81A. */
 #ifndef BMS_TLM_MEDIAN_FILTER_ENABLED
 #define BMS_TLM_MEDIAN_FILTER_ENABLED (1)
 #endif
 
-/* Optional BLE bench test commands (0x1E 0x01 software SW1 3 s confirm, 0x1E 0x02 SOC indicator). */
+/* 1: Keep software SW1 3 s confirm (0x1E 0x01) and SOC indicator test (0x1E 0x02) commands. */
 #ifndef BMS_SW1_TEST_CMD_ENABLED
 #define BMS_SW1_TEST_CMD_ENABLED (1)
+#endif
+
+/* PACK pin gain calibration (command 0x22, AFE Pack Gain 0x91A0). 0: compiled out, the AFE keeps
+ * its factory trim and 0x22 is an unknown command. Set the same value in tools/bms_dashboard/features.py. */
+#ifndef BMS_PACK_GAIN_CAL_ENABLED
+#define BMS_PACK_GAIN_CAL_ENABLED (0)
 #endif
 
 #endif /* BMS_FEATURES_H */

@@ -51,6 +51,11 @@ typedef struct {
   real32_T del_v_thr;                  /* '<S1>/ocv_based_soc' */
   real32_T Ah;                         /* '<S1>/cycle_count' */
   real32_T Vxx_asw_capacity_sum;       /* '<S1>/cycle_count' */
+  real32_T slope_fast;                 /* HAND EDIT: 5 s average for the slope */
+  real32_T slope_slow;                 /* HAND EDIT: 25 s average for the slope */
+  real32_T soc_out;                    /* HAND EDIT: rate-limited SOC, percent */
+  uint16_T soc_hold_cont;              /* HAND EDIT: steps left of the SOC hold */
+  uint8_T batt_stt_last;               /* HAND EDIT: battery state last step */
   int8_T Integrator_PrevResetState;    /* '<S14>/Integrator' */
   uint8_T UnitDelay_DSTATE;            /* '<S3>/Unit Delay' */
   uint8_T Integrator_IC_LOADING;       /* '<S14>/Integrator' */
@@ -59,13 +64,6 @@ typedef struct {
   uint8_T is_active_c1_asw_batt_soc_vol_b;/* '<S1>/cycle_count' */
   uint8_T is_c1_asw_batt_soc_vol_based_es;/* '<S1>/cycle_count' */
 } DW_l5;
-
-/* Constant parameters (default storage) */
-typedef struct {
-  /* 21-point SOC (%) and OCV (V) breakpoints */
-  real32_T pooled4[21];
-  real32_T pooled5[21];
-} ConstP_df;
 
 /* Real-time Model Data Structure */
 struct tag_RTM_j {
@@ -86,9 +84,6 @@ struct tag_RTM_j {
 /* Block signals and states (default storage) */
 extern DW_l5 rtDW_l;
 
-/* Constant parameters (default storage) */
-extern const ConstP_df rtConstP;
-
 /* Model entry point functions */
 extern void asw_batt_soc_vol_based_est_V003_initialize(void);
 extern void asw_batt_soc_vol_based_est_V003_step(void);
@@ -98,12 +93,18 @@ extern void asw_batt_soc_vol_based_est_V003_step(void);
 /* Data with Exported storage */
 extern uint8_T rtVnx_asw_soc_est_state;/* '<Root>/Vnx_asw_soc_est_state' */
 extern uint8_T rtVnx_asw_soc_percent;  /* '<Root>/Vnx_asw_soc_percent' */
+extern real32_T rtVxx_asw_load_sag;    /* HAND EDIT: voltage drop of the present load, V */
 extern real32_T rtVxx_asw_cycle_count; /* '<Root>/Vxx_asw_cycle_count' */
 extern real32_T rtVxx_asw_filtered_voltage;/* '<Root>/Vxx_asw_filtered_voltage' */
 extern real32_T rtVxx_asw_filtered_voltage_deri;
                               /* '<Root>/Vxx_asw_filtered_voltage_derivative' */
 
 /* Data with Imported storage */
+extern boolean_T rtVbx_asw_chem_lipo;  /* HAND EDIT: 4.2 V cells: the original slope */
+extern uint8_T rtVnx_asw_batt_stt;     /* HAND EDIT: battery state chart output */
+/* HAND EDIT: 10 min hold of the SOC after a load or a charge, in 0.1 s: a cell recovers that long. */
+#define BMS_SOC_HOLD_STEPS (6000U)
+extern real32_T rtVxx_bsw_soc_steps;   /* HAND EDIT: length of this step, 1.0 = 0.1 s */
 extern real32_T rtVxx_bsw_batt_voltage;/* '<Root>/Vxx_bsw_batt_voltage' */
 extern real32_T rtasw_batt_soc_volt_based_est_e;
                                /* '<Root>/asw_batt_soc_volt_based_est_enable' */

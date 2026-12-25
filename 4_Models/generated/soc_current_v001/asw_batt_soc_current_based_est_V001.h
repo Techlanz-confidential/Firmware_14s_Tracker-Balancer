@@ -46,13 +46,14 @@ typedef struct {
   real32_T Diff;                       /* '<S11>/Diff' */
   real32_T soc;                        /* '<S1>/ocv_based_soc' */
   real32_T Integrator_DSTATE;          /* '<S20>/Integrator' */
-  real32_T UD_DSTATE;                  /* '<S13>/UD' */
   real32_T Coulomb_Counter_DSTATE;     /* '<S1>/Coulomb_Counter' */
   real32_T Integrator_DSTATE_k;        /* '<S6>/Integrator' */
   real32_T UD_DSTATE_i;                /* '<S11>/UD' */
   real32_T count;                      /* '<S1>/ocv_based_soc' */
   real32_T del_v_thr;                  /* '<S1>/ocv_based_soc' */
   real32_T Vxx_asw_capacity_sum;       /* '<S1>/cycle_count' */
+  real32_T Coulomb_Counter_Rem;        /* HAND EDIT 8: what rounding left out, % */
+  real32_T Vxx_asw_capacity_rem;       /* HAND EDIT 9: the same for the cycled charge, Ah */
   int8_T Integrator_PrevResetState;    /* '<S20>/Integrator' */
   int8_T Coulomb_Counter_PrevResetState;/* '<S1>/Coulomb_Counter' */
   uint8_T UnitDelay_DSTATE;            /* '<S5>/Unit Delay' */
@@ -67,13 +68,6 @@ typedef struct {
   boolean_T asw_batt_soc_current_based_est_;
                              /* '<Root>/asw_batt_soc_current_based_est_100ms' */
 } DW_l5;
-
-/* Constant parameters (default storage) */
-typedef struct {
-  /* 21-point SOC (%) and OCV (V) breakpoints */
-  real32_T pooled4[21];
-  real32_T pooled5[21];
-} ConstP_df;
 
 /* Real-time Model Data Structure */
 struct tag_RTM_j {
@@ -93,9 +87,6 @@ struct tag_RTM_j {
 
 /* Block signals and states (default storage) */
 extern DW_l5 rtDW_l;
-
-/* Constant parameters (default storage) */
-extern const ConstP_df rtConstP;
 
 /* Model entry point functions */
 extern void asw_batt_soc_current_based_est_V001_initialize(void);
@@ -117,6 +108,7 @@ extern real32_T rtVxx_bsw_batt_capacity_cycleco;
                                  /* '<Root>/Vxx_bsw_batt_capacity_cyclecount' */
 extern real32_T rtVxx_bsw_batt_capacity_soc_est;
                                     /* '<Root>/Vxx_bsw_batt_capacity_soc_est' */
+extern real32_T rtVxx_bsw_step_scale;  /* HAND EDIT: step length, 1.0 = 0.1 s */
 extern real32_T rtVxx_bsw_batt_current;/* '<Root>/Vxx_bsw_batt_current' */
 extern real32_T rtVxx_bsw_batt_voltage;/* '<Root>/Vxx_bsw_batt_voltage' */
 extern real32_T rtasw_batt_soc_current_based_es;

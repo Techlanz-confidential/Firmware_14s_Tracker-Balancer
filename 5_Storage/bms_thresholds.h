@@ -15,43 +15,46 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "1_Init/bms_board.h"
+
 #ifdef __cplusplus
 extern "C"
 {
 #endif
 
-/** Bumped when BmsThresholds changes shape; an older record loads RAM defaults. */
-#define BMS_THRESHOLDS_VERSION (1u)
+/** Bumped when BmsThresholds changes shape; older NVM records migrate, new fields at their defaults. */
+#define BMS_THRESHOLDS_VERSION (3u)
 
-/** BQ76952 cell inputs used, 14S board: cells 1..12 on VC1..VC12, 13..14 on VC15..VC16. */
-#define BMS_THRESHOLDS_CELL_MAP_14S (0xCFFFu)
+/** BQ76952 cell inputs used on this board. */
+#define BMS_THRESHOLDS_CELL_MAP BMS_BOARD_CELL_MAP
 
 typedef struct
 {
-    uint16_t covTripMv;    /**< Cell overvoltage trip (BQ76952 COV).                 */
-    uint16_t covClearMv;   /**< Cell overvoltage recovery.                           */
-    uint16_t cuvTripMv;    /**< Cell undervoltage trip (BQ76952 CUV).                */
-    uint16_t cuvClearMv;   /**< Cell undervoltage recovery.                          */
-    uint16_t covDelayMs;   /**< COV must hold this long (AFE: 3.3 ms steps, 10 ms min). */
-    uint16_t cuvDelayMs;   /**< CUV must hold this long.                             */
-    uint16_t fullChargeMv; /**< A cell at this voltage counts as full.               */
-    int16_t otTripDc;      /**< Overtemperature trip, 0.1 degC.                      */
-    int16_t otClearDc;     /**< Overtemperature recovery, 0.1 degC.                  */
-    int16_t utTripDc;      /**< Undertemperature trip, 0.1 degC.                     */
-    int16_t utClearDc;     /**< Undertemperature recovery, 0.1 degC.                 */
-    uint16_t cellMap;      /**< BQ76952 Vcell Mode: one bit per used cell input.     */
-    uint16_t occTrip10mA;  /**< HW OCC trip target, 10 mA/LSB (500..32700 = 5..327 A). */
-    uint16_t occDelayMs;   /**< HW OCC delay, ms (3..419 ms, 3.3 ms hardware steps).   */
-    uint16_t ocd1Trip10mA; /**< HW OCD1 trip target, 10 mA/LSB (500..32700 = 5..327 A).*/
-    uint16_t ocd1DelayMs;  /**< HW OCD1 delay, ms (3..419 ms, 3.3 ms hardware steps).  */
-    uint16_t ocd2Trip10mA;    /**< HW OCD2 fast trip target, 10 mA/LSB (>= ocd1Trip10mA).     */
-    uint16_t ocd2DelayMs;     /**< HW OCD2 fast delay, ms (3..419 ms, <= ocd1DelayMs).       */
-    uint16_t packOvTrip10mV;  /**< Firmware Pack OV trip, 10 mV units (5950 = 59.50 V).       */
-    uint16_t packOvClear10mV; /**< Firmware Pack OV recovery, 10 mV units (5894 = 58.94 V).   */
-    uint16_t packUvTrip10mV;  /**< Firmware Pack UV trip, 10 mV units (3920 = 39.20 V).       */
-    uint16_t packUvClear10mV; /**< Firmware Pack UV recovery, 10 mV units (4200 = 42.00 V).   */
-    uint16_t packOvDelayMs;   /**< Firmware Pack OV detection/recovery hold, ms (6700).       */
-    uint16_t packUvDelayMs;   /**< Firmware Pack UV detection/recovery hold, ms (6700).       */
+    uint16_t covTripMv;        /**< Cell overvoltage trip (BQ76952 COV).                        */
+    uint16_t covClearMv;       /**< Cell overvoltage recovery.                                  */
+    uint16_t cuvTripMv;        /**< Cell undervoltage trip (BQ76952 CUV).                       */
+    uint16_t cuvClearMv;       /**< Cell undervoltage recovery.                                 */
+    uint16_t covDelayMs;       /**< COV must hold this long (AFE: 3.3 ms steps, 10 ms min).     */
+    uint16_t cuvDelayMs;       /**< CUV must hold this long.                                    */
+    uint16_t fullChargeMv;     /**< A cell at this voltage counts as full.                      */
+    int16_t otTripDc;          /**< Overtemperature trip, 0.1 degC.                             */
+    int16_t otClearDc;         /**< Overtemperature recovery, 0.1 degC.                         */
+    int16_t utTripDc;          /**< Undertemperature trip, 0.1 degC.                            */
+    int16_t utClearDc;         /**< Undertemperature recovery, 0.1 degC.                        */
+    uint16_t cellMap;          /**< BQ76952 Vcell Mode: one bit per used cell input.            */
+    /* Overcurrent, used only with buildMode 2 (fields 12..17). Trips in 10 mA, 500..32700 = 5..327 A. */
+    uint16_t occTrip10mA;      /**< Charge overcurrent.                                         */
+    uint16_t occDelayMs;       /**< Its AFE delay, 3..419 ms.                                   */
+    uint16_t ocd1Trip10mA;     /**< Discharge overcurrent.                                      */
+    uint16_t ocd1DelayMs;      /**< Its AFE delay, 3..419 ms.                                   */
+    uint16_t ocd2Trip10mA;     /**< Discharge overcurrent, fast (>= ocd1Trip10mA).              */
+    uint16_t ocd2DelayMs;      /**< Its AFE delay (<= ocd1DelayMs).                             */
+    uint16_t packOvTrip10mV;   /**< Firmware Pack OV trip, 10 mV units (5280 = 52.80 V).        */
+    uint16_t packOvClear10mV;  /**< Firmware Pack OV recovery, 10 mV units (5220 = 52.20 V).    */
+    uint16_t packUvTrip10mV;   /**< Firmware Pack UV trip, 10 mV units (3360 = 33.60 V).        */
+    uint16_t packUvClear10mV;  /**< Firmware Pack UV recovery, 10 mV units (3600 = 36.00 V).    */
+    uint16_t packOvDelayMs;    /**< Firmware Pack OV detection/recovery hold, ms (default 6700). */
+    uint16_t packUvDelayMs;    /**< Firmware Pack UV detection/recovery hold, ms (default 6700). */
 } BmsThresholds;
 
 /** Where the thresholds in use came from. */

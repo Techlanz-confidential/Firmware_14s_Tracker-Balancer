@@ -1,6 +1,6 @@
 /**
  * @file  bms_usage.c
- * @brief Usage counter (seconds powered) with an hourly NV checkpoint, and the
+ * @brief Usage counter (seconds powered) and cycle count with a 2 min NV checkpoint, and the
  *        RAM Unix clock set by the phone (command 0x13). BLE task only.
  *
  * Time base: the RTC's 48-bit counter in 8 us units (RTCGet48BitTime8Us),
@@ -16,8 +16,13 @@
 
 #define USAGE_ID           BMS_NV_USAGE      /* customer NV item for the checkpoint            */
 #define RTC_MASK           0xFFFFFFFFFFFFULL /* the RTC counter is 48 bits: wrap-safe deltas  */
+#define CYCLE_STEPS        200u              /* SOC % steps in one cycle (100 out + 100 in)   */
+#define STEP_PARTS         100u              /* the progress is kept in 1/100 of a step       */
 #define TICKS_PER_SECOND   125000u           /* 8 us RTC units per second                     */
-#define CHECKPOINT_SECONDS 21600u            /* NV write every 6 hours (gentle flash wear)    */
+/* A power cut gives no warning, so this is the most usage it can lose. 24 bytes each: about
+ * 700 erases a year for each of the 6 NV pages when powered all the time. */
+#define CHECKPOINT_SECONDS 120u
+#define SAVE_SOON_MIN_S    10u /* a link that drops again and again cannot wear the flash */
 
 /* NV record: 8 bytes (4 seconds + 2 version + 2 CRC), no padding (asserted). */
 typedef struct
@@ -33,14 +38,18 @@ _Static_assert(USAGE_ID <= BLE_NVID_CUST_END, "usage NV ID outside customer rang
 /* V2 shares the V1 prefix and NV item, preserving the existing fault-log slots. */
 typedef struct
 {
-    UsageRecord usage;
+    UsageRecord usage; /* its crc field holds the 1/100 steps of the progress; 0 in older records */
     uint32_t cycles;
-    uint16_t reserved;
+    uint8_t progress; /* towards the next cycle, SOC % steps; 0 in older records */
+    uint8_t soc;      /* displayed SOC + 1; 0: none (older records)              */
     uint16_t crc;
 } UsageRecordV2;
 _Static_assert(sizeof(UsageRecordV2) == 16u && offsetof(UsageRecordV2, crc) == 14u, "usage record v2");
 
 static uint32_t savedCycles;
+static uint16_t savedProgress;
+static uint8_t  savedSoc = BMS_USAGE_NO_SOC;
+static uint8_t  liveSoc = BMS_USAGE_NO_SOC;
 static uint32_t resetModelCount; /* subtract the pre-reset whole cycles for the rest of this boot */
 static uint64_t anchor;              /* RTC value of the last whole second counted                    */
 static uint64_t unixSeconds;         /* zero until host sync; independent of saved usage */
@@ -63,6 +72,9 @@ void BmsUsage_Start(uint64_t now)
     seconds = 0;
     resetModelCount = 0u;
     savedCycles = 1u; /* V003 starts its counter at one. */
+    savedProgress = 0u;
+    savedSoc = BMS_USAGE_NO_SOC;
+    liveSoc = BMS_USAGE_NO_SOC;
     /* Allow overwriting only if NV item is empty (fresh board) or validates cleanly below. */
     bool writable = rc == NVINTF_NOTFOUND; /* a blank store may be written */
 
@@ -83,6 +95,11 @@ void BmsUsage_Start(uint64_t now)
         {
             seconds = full.usage.seconds;
             savedCycles = full.cycles;
+            savedProgress = ((full.progress < CYCLE_STEPS) && (full.usage.crc < STEP_PARTS))
+                                ? (uint16_t)((full.progress * STEP_PARTS) + full.usage.crc)
+                                : 0u;
+            savedSoc = ((full.soc >= 1u) && (full.soc <= 101u)) ? (uint8_t)(full.soc - 1u) : BMS_USAGE_NO_SOC;
+            liveSoc = savedSoc;
             writable = true;
         }
     }
@@ -101,20 +118,56 @@ uint32_t BmsUsage_SavedCycles(void)
     return savedCycles;
 }
 
+uint16_t BmsUsage_SavedProgress(void)
+{
+    return savedProgress;
+}
+
+uint8_t BmsUsage_SavedSoc(void)
+{
+    return savedSoc;
+}
+
+void BmsUsage_NoteSoc(uint8_t soc)
+{
+    if (soc > 100u)
+    {
+        return; /* not known now: keep the last one */
+    }
+
+    liveSoc = soc;
+    if ((savedSoc > 100u) || (soc != savedSoc))
+    {
+        BmsUsage_SaveSoon();
+    }
+}
+
+void BmsUsage_SaveSoon(void)
+{
+    if ((CHECKPOINT_SECONDS - secondsToCheckpoint) >= SAVE_SOON_MIN_S)
+    {
+        secondsToCheckpoint = 0u;
+    }
+}
+
 /**
  * @brief Serialize UsageRecordV2 with CRC16 into BMS_NV_USAGE and verify by immediate read-back.
  *
- * @param[in] cycles  Total whole cycle count to persist alongside seconds.
+ * @param[in] cycles    Total whole cycle count to persist alongside seconds.
+ * @param[in] progress  Progress towards the next one, 0..19999.
  */
-static void BmsUsage_Checkpoint(uint32_t cycles)
+static void BmsUsage_Checkpoint(uint32_t cycles, uint16_t progress)
 {
     UsageRecordV2 record = {0}, check;
     record.usage.seconds = seconds;
     /* Use V3 tag when resetting cycles to 0 explicitly; otherwise V2. */
     record.usage.version = cycles == 0u ? 3u : 2u; /* V3 permits an explicit zero. */
     record.cycles = cycles;
+    record.progress = (uint8_t)(progress / STEP_PARTS);
+    record.usage.crc = progress % STEP_PARTS;
+    record.soc = (liveSoc <= 100u) ? (uint8_t)(liveSoc + 1u) : 0u;
     record.crc = BmsCrc16(&record, offsetof(UsageRecordV2, crc));
-    /* Reset 1-hour countdown before attempting flash write; mark status = 2 until verified. */
+    /* Restart the countdown before attempting flash write; mark status = 2 until verified. */
     secondsToCheckpoint = CHECKPOINT_SECONDS;
     status = 2u;
     if (osal_snv_write(USAGE_ID, sizeof(record), &record) == SUCCESS &&
@@ -122,6 +175,8 @@ static void BmsUsage_Checkpoint(uint32_t cycles)
         memcmp(&record, &check, sizeof(record)) == 0)
     {
         savedCycles = cycles;
+        savedProgress = progress;
+        savedSoc = liveSoc;
         status = 0u;
     }
 }
@@ -149,19 +204,20 @@ bool BmsUsage_ResetCycles(uint32_t modelCount)
 {
     /* Refuse reset if boot detected an unreadable NV record (status == 1). */
     if (status == 1u) return false;
-    BmsUsage_Checkpoint(0u);
+    BmsUsage_Checkpoint(0u, 0u);
     if (status != 0u) return false;
     resetModelCount = modelCount;
     return true;
 }
 
 /**
- * @brief Accumulate whole powered seconds from 48-bit RTC and checkpoint hourly or on new cycles.
+ * @brief Accumulate whole powered seconds from 48-bit RTC and checkpoint every 2 min or on a new cycle.
  *
  * @param[in] now         Current 48-bit RTC hardware value in 8-us ticks (from app_main.c).
  * @param[in] modelCount  Current cumulative cycles from BmsModels_TotalCycles().
+ * @param[in] progress    BmsModels_CycleProgress().
  */
-void BmsUsage_Update(uint64_t now, uint32_t modelCount)
+void BmsUsage_Update(uint64_t now, uint32_t modelCount, uint16_t progress)
 {
     /* Compute elapsed whole seconds using 48-bit modular subtraction; preserve sub-second remainder. */
     uint64_t elapsed = ((now - anchor) & RTC_MASK) / TICKS_PER_SECOND; /* whole seconds, 48-bit wrap-safe */
@@ -185,7 +241,7 @@ void BmsUsage_Update(uint64_t now, uint32_t modelCount)
         return;
     }
 
-    /* Checkpoint whenever a whole cycle completes OR the 3600 s hourly timer expires. */
+    /* Checkpoint whenever a whole cycle completes or the checkpoint timer expires. */
     bool cycleDue = cycles > savedCycles && (status != 2u || elapsed > 0u);
     if (!cycleDue && elapsed < secondsToCheckpoint) /* checkpoint not due yet */
     {
@@ -194,7 +250,7 @@ void BmsUsage_Update(uint64_t now, uint32_t modelCount)
         return;
     }
 
-    BmsUsage_Checkpoint(cycles);
+    BmsUsage_Checkpoint(cycles, progress);
 }
 
 /**

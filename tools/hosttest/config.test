@@ -1,11 +1,13 @@
 /* Device configuration: defaults, ranges, staged writes, SW1 confirmation, NV slots. */
 #include <assert.h>
 #include <string.h>
+#include "1_Init/bms_version.h"
 #include "5_Storage/bms_config.h"
 #include "5_Storage/bms_nv_layout.h"
 #include "5_Storage/bms_crc.h"
-#include <stddef.h>
 #include "ti/common/nv/nvintf.h"
+#include <ti/common/nv/nvocmp.h>
+#include "5_Storage/bms_current_cal.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 
 static uint8_t slot[2][228];
@@ -43,12 +45,6 @@ static BmsConfig_Answer put16(uint8_t field, uint8_t index, uint16_t v, uint32_t
     return BmsConfig_Write(field, index, b, 2, t);
 }
 
-static BmsConfig_Answer put32(uint8_t field, int32_t v, uint32_t t)
-{
-    uint8_t b[4] = { (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24) };
-    return BmsConfig_Write(field, 0, b, 4, t);
-}
-
 static BmsConfig_Answer text(uint8_t field, uint8_t offset, const char *s, uint32_t t)
 {
     return BmsConfig_Write(field, offset, (const uint8_t *)s, (uint8_t)strlen(s), t);
@@ -64,6 +60,13 @@ static bool confirm(uint32_t *t)
     return applied;
 }
 
+/* A multi-point table in use (bms_current_cal.c, its own NV item). */
+static uint8_t calItem[64]; static uint16_t calLen;
+static uint8_t calRead(NVINTF_itemID_t id, uint16_t off, uint16_t len, void *out)
+{ (void)id; (void)off; if (calLen != len) return NVINTF_NOTFOUND; memcpy(out, calItem, len); return SUCCESS; }
+static uint8_t calWrite(NVINTF_itemID_t id, uint16_t len, void *in) { (void)id; memcpy(calItem, in, len); calLen = len; return SUCCESS; }
+void NVOCMP_loadApiPtrsMin(NVINTF_nvFuncts_t *p) { p->readItem = calRead; p->writeItem = calWrite; }
+
 int main(void)
 {
     BmsThresholds thr;
@@ -71,6 +74,7 @@ int main(void)
     BmsConfig_Status st;
     uint32_t t = 0;
     uint8_t four[4] = { 0, 0, 0, 0 };
+    uint32_t calClamp = 12000u, calAfe = 10000u;
 
     BmsThresholds_Defaults(&thr);
     BmsConfig_Defaults(&d);
@@ -78,20 +82,31 @@ int main(void)
 
     /* Blank NV: defaults, nothing written. */
     assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_DEFAULTS && writes == 0);
-    assert(strcmp(BmsConfig_Live()->deviceName, "VouwlBatt") == 0 && BmsConfig_Live()->cellCount == 14);
+    assert(strcmp(BmsConfig_Live()->deviceName, "VouwlBatt") == 0 && BmsConfig_Live()->cellCount == BMS_BOARD_CELLS);
     assert(BmsConfig_Live()->activeStartMv == 120 && BmsConfig_Live()->activeStopMv == 50 &&
-           BmsConfig_Live()->passiveStopMv == 20 && BmsConfig_Live()->protRecoveryMs == 10000 &&
+           BmsConfig_Live()->passiveStopMv == 10 && BmsConfig_Live()->protRecoveryMs == 10000 &&
            BmsConfig_Live()->otDelayMs == 10000 && BmsConfig_Live()->ntcEnabledMask == 6 &&
            BmsConfig_Live()->covWarnMv == 4360 && BmsConfig_Live()->cuvWarnMv == 3000 &&
            BmsConfig_Live()->otWarnDc == 550 && BmsConfig_Live()->utWarnDc == 50 &&
-           BmsConfig_Live()->povWarn10mV == 6104 && BmsConfig_Live()->puvWarn10mV == 4200 &&
-           BmsConfig_Live()->warnDetectMs == 2000 && BmsConfig_Live()->warnRecoveryMs == 2000);
+           BmsConfig_Live()->povWarn10mV == 436u * BMS_BOARD_CELLS && BmsConfig_Live()->puvWarn10mV == 300u * BMS_BOARD_CELLS &&
+           BmsConfig_Live()->warnDetectMs == 2000 && BmsConfig_Live()->warnRecoveryMs == 2000 &&
+           BmsConfig_Live()->flightLogEnabled == 0u && BmsConfig_Live()->buildMode == BMS_BUILD_VARIANT);
+    assert(BmsConfig_Live()->lvl1LandingDv == (BMS_BOARD_CELLS * 87u + 1u) / 2u && BmsConfig_Live()->lvl2LandingDv == (BMS_BOARD_CELLS * 67u + 1u) / 2u);
 
     /* Field checks: id, range, length, disabled fields, string bounds. */
     {
-        uint8_t ntc7 = 7u, ntc2 = 2u;
+        uint8_t ntc7 = 7u, ntc2 = 2u, wrongCount = BMS_BOARD_CELLS_MAX + 1u;
+        uint8_t fl2 = 2u, fl1 = 1u, bm0 = 0u, bm3 = 3u, bm2 = 2u;
+        assert(sizeof(BmsConfig) == 172u && BMS_CFG_CELLS == 14u && BMS_CFG_VERSION == 6u);
+        assert(BMS_CFG_F_FLIGHT_LOG_ENABLED == 38u && BMS_CFG_F_BUILD_MODE == 39u);
+        assert(BmsConfig_Write(BMS_CFG_F_CELL_COUNT, 0, &wrongCount, 1, t) == BMS_CFG_ERR_RANGE);
         assert(BmsConfig_Write(BMS_CFG_F_NTC_MASK, 0, &ntc7, 1, t) == BMS_CFG_ERR_RANGE);
         assert(BmsConfig_Write(BMS_CFG_F_NTC_MASK, 0, &ntc2, 1, t) == BMS_CFG_OK);
+        assert(BmsConfig_Write(BMS_CFG_F_FLIGHT_LOG_ENABLED, 0, &fl2, 1, t) == BMS_CFG_ERR_RANGE);
+        assert(BmsConfig_Write(BMS_CFG_F_BUILD_MODE, 0, &bm0, 1, t) == BMS_CFG_ERR_RANGE);
+        assert(BmsConfig_Write(BMS_CFG_F_BUILD_MODE, 0, &bm3, 1, t) == BMS_CFG_ERR_RANGE);
+        assert(BmsConfig_Write(BMS_CFG_F_FLIGHT_LOG_ENABLED, 0, &fl1, 1, t) == BMS_CFG_OK);
+        assert(BmsConfig_Write(BMS_CFG_F_BUILD_MODE, 0, &bm2, 1, t) == BMS_CFG_OK);
         BmsConfig_Discard();
     }
     assert(BmsConfig_Write(BMS_CFG_FIELD_COUNT, 0, four, 1, t) == BMS_CFG_ERR_ID);
@@ -99,12 +114,17 @@ int main(void)
     assert(BmsConfig_Write(BMS_CFG_F_CAPACITY, 0, four, 1, t) == BMS_CFG_ERR_LENGTH);
     assert(put16(BMS_CFG_F_CELL_OFFSET, 14, 1, t) == BMS_CFG_ERR_ID);
     assert(put16(BMS_CFG_F_CELL_OFFSET, 13, (uint16_t)-11, t) == BMS_CFG_ERR_RANGE);
-#if !BMS_CFG_SHUNT_CAL_ENABLE
+#if (BMS_CFG_SHUNT_CAL_ENABLE == 1)
+    assert(put16(BMS_CFG_F_SHUNT, 0, 1300, t) == BMS_CFG_OK);
+    assert(BmsConfig_Write(BMS_CFG_F_CAL_CLAMP, 0, (const uint8_t *)&calClamp, 4, t) == BMS_CFG_OK);
+    assert(BmsConfig_Write(BMS_CFG_F_CAL_AFE, 0, (const uint8_t *)&calAfe, 4, t) == BMS_CFG_OK);
+    BmsConfig_Discard();
+#else
+    (void)calClamp;
+    (void)calAfe;
     assert(put16(BMS_CFG_F_SHUNT, 0, 1300, t) == BMS_CFG_ERR_DISABLED);
-    assert(put32(BMS_CFG_F_CAL_CLAMP, 5, t) == BMS_CFG_ERR_DISABLED);
+    assert(BmsConfig_Write(BMS_CFG_F_CAL_CLAMP, 0, four, 4, t) == BMS_CFG_ERR_DISABLED);
 #endif
-    assert(BmsConfig_Live()->shuntUohmX10 == BMS_CFG_SHUNT_DEFAULT_X10 && BmsConfig_Live()->currentCalClampMa == 1 &&
-           BmsConfig_Live()->currentCalAfeMa == 1);
     assert(text(BMS_CFG_F_PASSWORD, 0, "12345678901", t) == BMS_CFG_ERR_LENGTH); /* 11 > max 10 */
     assert(BmsConfig_Write(BMS_CFG_F_PASSWORD, 1, four, 0, t) == BMS_CFG_ERR_LENGTH); /* clear only at index 0 */
     assert(BmsConfig_Write(BMS_CFG_F_NAME, 0, four, 0, t) == BMS_CFG_ERR_LENGTH);
@@ -126,11 +146,11 @@ int main(void)
     assert(put16(BMS_CFG_F_CAPACITY, 0, 42000, t) == BMS_CFG_OK);
     assert(put16(BMS_CFG_F_PROT_RECOVERY, 0, 12000, t) == BMS_CFG_OK);
     assert(put16(BMS_CFG_F_OT_DELAY, 0, 15000, t) == BMS_CFG_OK);
-    assert(put16(BMS_CFG_F_COV_WARN, 0, 4370, t) == BMS_CFG_OK);
+    assert(put16(BMS_CFG_F_COV_WARN, 0, 4230, t) == BMS_CFG_OK);
     assert(put16(BMS_CFG_F_CUV_WARN, 0, 3100, t) == BMS_CFG_OK);
     assert(put16(BMS_CFG_F_OT_WARN, 0, 520, t) == BMS_CFG_OK);
     assert(put16(BMS_CFG_F_UT_WARN, 0, (uint16_t)(int16_t)-20, t) == BMS_CFG_OK);
-    assert(put16(BMS_CFG_F_POV_WARN, 0, 6118, t) == BMS_CFG_OK);
+    assert(put16(BMS_CFG_F_POV_WARN, 0, 6020, t) == BMS_CFG_OK);
     assert(put16(BMS_CFG_F_PUV_WARN, 0, 4340, t) == BMS_CFG_OK);
     assert(put16(BMS_CFG_F_WARN_DETECT, 0, 1500, t) == BMS_CFG_OK);
     assert(put16(BMS_CFG_F_WARN_RECOVERY, 0, 3000, t) == BMS_CFG_OK);
@@ -150,9 +170,9 @@ int main(void)
     assert(st.state == BMS_CFG_IDLE && st.result == BMS_CFG_R_CONFIRMED && st.sequence == 1);
     assert(BmsConfig_Live()->capacityMah == 42000 && BmsConfig_Live()->cellOffsetMv[3] == -7 &&
            BmsConfig_Live()->protRecoveryMs == 12000 && BmsConfig_Live()->otDelayMs == 15000 &&
-           BmsConfig_Live()->covWarnMv == 4370 && BmsConfig_Live()->cuvWarnMv == 3100 &&
+           BmsConfig_Live()->covWarnMv == 4230 && BmsConfig_Live()->cuvWarnMv == 3100 &&
            BmsConfig_Live()->otWarnDc == 520 && BmsConfig_Live()->utWarnDc == -20 &&
-           BmsConfig_Live()->povWarn10mV == 6118 && BmsConfig_Live()->puvWarn10mV == 4340 &&
+           BmsConfig_Live()->povWarn10mV == 6020 && BmsConfig_Live()->puvWarn10mV == 4340 &&
            BmsConfig_Live()->warnDetectMs == 1500 && BmsConfig_Live()->warnRecoveryMs == 3000);
 
     /* Survives a restart. */
@@ -185,6 +205,14 @@ int main(void)
     BmsConfig_Discard();
     assert(put16(BMS_CFG_F_STORAGE, 0, 3400, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_ERR_RANGE);
     BmsThresholds_Defaults(&thr);
+    BmsConfig_Discard();
+
+    /* Warning pairwise ordering rules. */
+    assert(put16(BMS_CFG_F_CUV_WARN, 0, 4250, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_ERR_RANGE);
+    assert(put16(BMS_CFG_F_CUV_WARN, 0, 3100, t) == BMS_CFG_OK);
+    assert(put16(BMS_CFG_F_UT_WARN, 0, 600, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_ERR_RANGE);
+    assert(put16(BMS_CFG_F_UT_WARN, 0, (uint16_t)(int16_t)-20, t) == BMS_CFG_OK);
+    assert(put16(BMS_CFG_F_PUV_WARN, 0, 6100, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_ERR_RANGE);
     BmsConfig_Discard();
 
     /* Idle edit is dropped after 60 s. */
@@ -225,56 +253,41 @@ int main(void)
     slot[0][40] ^= 1;
     assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->capacityMah == 43000);
     slot[1][40] ^= 1;
-    assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_DEFAULTS && BmsConfig_Live()->capacityMah == 30000);
+    assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_DEFAULTS && BmsConfig_Live()->capacityMah == BMS_BOARD_CAPACITY_MAH);
 
-    /* Fresh NV for the calibration and migration checks. */
+    /* Shunt calibration NVM persistence across enabled and disabled builds. */
     present[0] = present[1] = 0;
-    assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_DEFAULTS);
-#if BMS_CFG_SHUNT_CAL_ENABLE
-    /* One-point calibration: 40.6 A on the meter, 22.74 A from the BMS: 1100 x 22740 / 40600 = 616.1. */
-    assert(put32(BMS_CFG_F_CAL_CLAMP, 40600, t) == BMS_CFG_OK && put32(BMS_CFG_F_CAL_AFE, 22740, t) == BMS_CFG_OK);
+#if (BMS_CFG_SHUNT_CAL_ENABLE == 1)
+    assert(BmsConfig_Write(BMS_CFG_F_CAL_CLAMP, 0, (const uint8_t *)&calClamp, 4, t) == BMS_CFG_OK);
+    assert(BmsConfig_Write(BMS_CFG_F_CAL_AFE, 0, (const uint8_t *)&calAfe, 4, t) == BMS_CFG_OK);
     assert(BmsConfig_Submit(&thr, t) == BMS_CFG_OK && confirm(&t));
-    assert(BmsConfig_Live()->shuntUohmX10 == 616 && BmsConfig_Live()->currentCalClampMa == 40600 &&
-           BmsConfig_Live()->currentCalAfeMa == 22740);
-    /* An unrelated save does not fold the stored pair again. */
-    assert(put16(BMS_CFG_F_CAPACITY, 0, 31000, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
-    assert(confirm(&t) && BmsConfig_Live()->shuntUohmX10 == 616);
-    /* A second calibration compounds on the live shunt: 616 x 20000 / 20500 = 601.0. */
-    assert(put32(BMS_CFG_F_CAL_CLAMP, 20500, t) == BMS_CFG_OK && put32(BMS_CFG_F_CAL_AFE, 20000, t) == BMS_CFG_OK);
-    assert(BmsConfig_Submit(&thr, t) == BMS_CFG_OK && confirm(&t) && BmsConfig_Live()->shuntUohmX10 == 601);
-    /* An explicit shunt in the same submit wins over the pair. */
-    assert(put16(BMS_CFG_F_SHUNT, 0, 9000, t) == BMS_CFG_OK && put32(BMS_CFG_F_CAL_CLAMP, 10000, t) == BMS_CFG_OK);
-    assert(BmsConfig_Submit(&thr, t) == BMS_CFG_OK && confirm(&t) && BmsConfig_Live()->shuntUohmX10 == 9000);
-    /* Result above 1 mOhm (9000 x 2) or ratio beyond 4: refused, staged shunt kept as written. */
-    assert(put32(BMS_CFG_F_CAL_CLAMP, 10001, t) == BMS_CFG_OK && put32(BMS_CFG_F_CAL_AFE, 20002, t) == BMS_CFG_OK);
-    assert(BmsConfig_Submit(&thr, t) == BMS_CFG_ERR_RANGE && BmsConfig_View(true)->shuntUohmX10 == 9000);
-    assert(put32(BMS_CFG_F_CAL_AFE, 50000, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_ERR_RANGE);
-    BmsConfig_Discard();
-    assert(BmsConfig_Live()->shuntUohmX10 == 9000);
-#endif
-    /* A V3 record (shunt read-only and unused then) loads with the shunt reset to uncalibrated. */
-    assert(put16(BMS_CFG_F_CAPACITY, 0, 32000, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
-    assert(confirm(&t));
+    assert(BmsConfig_Live()->shuntUohmX10 == (uint16_t)((1100u * 10000u + 6000u) / 12000u));
+    assert(put16(BMS_CFG_F_SHUNT, 0, 850u, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK && confirm(&t));
+    assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->shuntUohmX10 == 850u);
+    /* The one-point flow with a point table in use: the board shows corrected values, but the new shunt
+     * replaces the table, so it must be worked out from the uncorrected reading. */
     {
-        unsigned s = present[0] ? 0u : 1u;
-        unsigned shunt = 8u + (unsigned)offsetof(BmsConfig, shuntUohmX10);
-        unsigned clampAt = 8u + (unsigned)offsetof(BmsConfig, currentCalClampMa);
-        uint16_t crc;
-        present[1u - s] = 0;
-        storedLen[s] = 168u;
-        slot[s][0] = 3; slot[s][1] = 0;                       /* version 3 */
-        slot[s][2] = 156; slot[s][3] = 0;                     /* v3 length 156 */
-        slot[s][shunt] = (uint8_t)670u; slot[s][shunt + 1] = (uint8_t)(670u >> 8);
-        slot[s][clampAt] = 7;                                 /* stray pair from an old GUI */
-        memset(slot[s] + 8 + 154u, 0, 4u);                    /* v3 reserved[2] + slot reserved[2] */
-        crc = BmsCrc16(slot[s], 166u);
-        slot[s][166] = (uint8_t)crc; slot[s][167] = (uint8_t)(crc >> 8);
+        uint16_t fitted = 0; uint8_t bad; int16_t raw = 2000, seen;
+        int32_t afeMa, meterMa = 21500;
+        assert(BmsCurrentCal_SetPoint(0, 1000, 1070) && BmsCurrentCal_SetPoint(1, 2000, 2090) && BmsCurrentCal_SetPoint(2, 5000, 5000));
+        assert(BmsCurrentCal_SetPoint(3, -1000, -1070) && BmsCurrentCal_SetPoint(4, -2000, -2090) && BmsCurrentCal_SetPoint(5, -5000, -5000));
+        assert(BmsCurrentCal_Fit(6, 850u, &fitted, &bad));
+        assert(put16(BMS_CFG_F_SHUNT, 0, fitted, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK && confirm(&t));
+        BmsCurrentCal_Commit(BmsConfig_Live()->shuntUohmX10);
+        assert(BmsCurrentCal_Count(fitted) == 6u);
+        seen  = BmsCurrentCal_Apply(raw, fitted);
+        afeMa = seen * 10;
+        assert(seen > raw + 30);
+        assert(BmsConfig_Write(BMS_CFG_F_CAL_CLAMP, 0, (const uint8_t *)&meterMa, 4, t) == BMS_CFG_OK);
+        assert(BmsConfig_Write(BMS_CFG_F_CAL_AFE, 0, (const uint8_t *)&afeMa, 4, t) == BMS_CFG_OK);
+        assert(BmsConfig_Submit(&thr, t) == BMS_CFG_OK && confirm(&t));
+        {
+            uint16_t now = BmsConfig_Live()->shuntUohmX10;
+            int32_t shows = (int32_t)raw * 10 * fitted / now; /* same shunt voltage, new gain */
+            assert(BmsCurrentCal_Count(now) == 0u && shows > 21500 - 40 && shows < 21500 + 40);
+        }
     }
-    assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->capacityMah == 32000);
-    assert(BmsConfig_Live()->shuntUohmX10 == BMS_CFG_SHUNT_DEFAULT_X10 && BmsConfig_Live()->currentCalClampMa == 1 &&
-           BmsConfig_Live()->currentCalAfeMa == 1 && BmsConfig_Live()->covWarnMv == 4360u &&
-           BmsConfig_Live()->warnDetectMs == 2000u && BmsConfig_Live()->warnRecoveryMs == 2000u);
-
+#endif
     /* Custom 21-point OCV persistence, ascending validation, V5->V6 migration, and reload preservation. */
     {
         uint16_t badOrder[BMS_CFG_CUSTOM_OCV_POINTS];
@@ -288,6 +301,9 @@ int main(void)
         assert(!BmsConfig_GetCustomOcv(readBack));
         badOrder[10] = badOrder[9];
         assert(BmsConfig_SaveCustomOcv(badOrder) == BMS_CFG_ERR_RANGE);
+        failWrite = 1;
+        assert(BmsConfig_SaveCustomOcv(good) == BMS_CFG_ERR_NVM);
+        failWrite = 0;
         assert(BmsConfig_SaveCustomOcv(good) == BMS_CFG_OK);
         assert(BmsConfig_GetCustomOcv(readBack) && memcmp(readBack, good, sizeof(good)) == 0);
         assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM);
@@ -300,7 +316,7 @@ int main(void)
         assert(BmsConfig_GetCustomOcv(readBack) && memcmp(readBack, good, sizeof(good)) == 0);
 
         /* Legacy V5 (184 B) slot migrates cleanly with customOcvValid == 0. */
-        unsigned s = present[0] ? 0u : 1u;
+        unsigned s = (present[1] && (!present[0] || (slot[1][4] > slot[0][4]))) ? 1u : 0u;
         present[1u - s] = 0;
         storedLen[s] = 184u;
         slot[s][0] = 5u; slot[s][1] = 0u;
@@ -314,9 +330,87 @@ int main(void)
         assert(text(BMS_CFG_F_PASSWORD, 0, "1234", t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
         assert(confirm(&t) && strcmp(BmsConfig_Live()->password, "1234") == 0);
         assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && strcmp(BmsConfig_Live()->password, "1234") == 0);
+        /* A 14S record keeps the installed password; on the 12S board its pack defaults are translated. */
+        unsigned newest = (present[1] && (!present[0] || (slot[1][4] > slot[0][4]))) ? 1u : 0u;
+        BmsConfig legacy;
+        memcpy(&legacy, &slot[newest][8], sizeof(legacy));
+        legacy.cellCount = 14u;
+        legacy.povWarn10mV = 6104u;
+        legacy.puvWarn10mV = 4200u;
+        legacy.lvl1LandingDv = 609u;
+        legacy.lvl2LandingDv = 469u;
+        legacy.ntcEnabledMask = 0x15u;
+        memcpy(&slot[newest][8], &legacy, sizeof(legacy));
+        crc = BmsCrc16(slot[newest], 226u);
+        memcpy(&slot[newest][226], &crc, sizeof(crc));
+        assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM);
+        assert(strcmp(BmsConfig_Live()->password, "1234") == 0 && BmsConfig_Live()->cellCount == BMS_BOARD_CELLS);
+        assert(BmsConfig_Live()->povWarn10mV == 436u * BMS_BOARD_CELLS && BmsConfig_Live()->puvWarn10mV == 300u * BMS_BOARD_CELLS);
+        assert(BmsConfig_Live()->lvl1LandingDv == (BMS_BOARD_CELLS == 12u ? 522u : 609u) && BmsConfig_Live()->lvl2LandingDv == (BMS_BOARD_CELLS == 12u ? 402u : 469u));
+        assert(BmsConfig_Live()->ntcEnabledMask == 5u); /* TS5 stays monitored. */
         assert(BmsConfig_Write(BMS_CFG_F_PASSWORD, 0, NULL, 0, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
         assert(confirm(&t) && BmsConfig_Live()->password[0] == '\0');
         assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->password[0] == '\0');
+
+        /* Config v6 fields 38 (flightLogEnabled) and 39 (buildMode) persist across reload. */
+        uint8_t fl1 = 1u, bm2 = 2u;
+        assert(BmsConfig_Write(BMS_CFG_F_FLIGHT_LOG_ENABLED, 0, &fl1, 1, t) == BMS_CFG_OK);
+        assert(BmsConfig_Write(BMS_CFG_F_BUILD_MODE, 0, &bm2, 1, t) == BMS_CFG_OK);
+        assert(BmsConfig_Submit(&thr, t) == BMS_CFG_OK && confirm(&t));
+        assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM);
+        assert(BmsConfig_Live()->flightLogEnabled == 1u && BmsConfig_Live()->buildMode == 2u);
+
+        /* Early V6 slot with spare bytes [170..171] = {0, 0} migrates cleanly to off / voltage build. */
+        newest = (present[1] && (!present[0] || (slot[1][4] > slot[0][4]))) ? 1u : 0u;
+        memcpy(&legacy, &slot[newest][8], sizeof(legacy));
+        legacy.flightLogEnabled = 0u;
+        legacy.buildMode = 0u;
+        memcpy(&slot[newest][8], &legacy, sizeof(legacy));
+        crc = BmsCrc16(slot[newest], 226u);
+        memcpy(&slot[newest][226], &crc, sizeof(crc));
+        assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM);
+        assert(BmsConfig_Live()->flightLogEnabled == 0u && BmsConfig_Live()->buildMode == BMS_BUILD_VARIANT);
+    }
+    /* PACK gain: staged and saved with the record, beside its 172 bytes. */
+    {
+        BmsConfig before = *BmsConfig_Live();
+        uint16_t curve[BMS_CFG_CUSTOM_OCV_POINTS];
+        assert(BmsConfig_PackGain(false) == 0u && BmsConfig_PackGain(true) == 0u);
+        assert(put16(BMS_CFG_F_PACK_OFFSET, 0, 7, t) == BMS_CFG_OK);
+        assert(BmsConfig_StagePackGain(33950u, t) == BMS_CFG_OK);
+        assert(BmsConfig_PackGain(false) == 0u && BmsConfig_PackGain(true) == 33950u);
+        assert(BmsConfig_View(true)->packOffsetMv == 0); /* folded into the gain */
+        BmsConfig_Discard();
+        assert(BmsConfig_PackGain(true) == 0u);
+        assert(BmsConfig_StagePackGain(33950u, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+        assert(BmsConfig_StagePackGain(1u, t) == BMS_CFG_ERR_STATE);
+        assert(confirm(&t) && BmsConfig_PackGain(false) == 33950u);
+        assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_PackGain(false) == 33950u);
+        assert(memcmp(&before, BmsConfig_Live(), sizeof(before)) == 0);
+        /* Kept by other saves: a normal field and the custom OCV curve. */
+        assert(put16(BMS_CFG_F_CAPACITY, 0, 21000, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+        assert(confirm(&t));
+        for (unsigned i = 0; i < BMS_CFG_CUSTOM_OCV_POINTS; ++i) curve[i] = (uint16_t)(3000u + 60u * i);
+        assert(BmsConfig_SaveCustomOcv(curve) == BMS_CFG_OK);
+        assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_PackGain(false) == 33950u);
+        /* Back to the factory trim. */
+        assert(BmsConfig_StagePackGain(0u, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+        assert(confirm(&t) && BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_PackGain(false) == 0u);
+    }
+    /* Exercise BLE field 23 through staging, confirmation, NV reload and mask expansion. */
+    const uint8_t masks[] = {0, 1, 3, 7, 15, 31, 63};
+    uint8_t zero = 0;
+    assert(BmsConfig_NtcMask(0) == 0 && BmsConfig_NtcMask(7) == 63);
+    assert(BmsConfig_Write(23, 0, &zero, 1, t) == BMS_CFG_ERR_RANGE);
+    for (uint8_t n = 1; n <= 6; ++n) {
+        uint8_t before = BmsConfig_Live()->ntcEnabledMask;
+        assert(BmsConfig_Write(23, 0, &n, 1, t) == BMS_CFG_OK);
+        assert(BmsConfig_Live()->ntcEnabledMask == before);
+        assert(BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
+        assert(confirm(&t));
+        assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM);
+        assert(BmsConfig_Live()->ntcEnabledMask == n);
+        assert(BmsConfig_NtcMask(BmsConfig_Live()->ntcEnabledMask) == masks[n]);
     }
     return 0;
 }

@@ -33,6 +33,7 @@
 
 /*
  *  basic_ble.syscfg
+ *  CC2340R53 (64 KiB SRAM, 512 KiB flash).
  */
 
 /* ======== Example Configuration ======== */
@@ -155,7 +156,7 @@ for(var setting in ccfgSettings)
  * Were the TI LaunchPad defaults until now (DCDC, LF XOSC); written out so
  * the choice is deliberate.
  */
-var bmsBoard = "DEVBOARD";
+var bmsBoard = "TRACKER_PCB";
 device.voltageRegulator = (bmsBoard == "TRACKER_PCB") ? "GLDO" : "DCDC";
 device.srcClkLF = "LF XOSC";
 
@@ -265,10 +266,22 @@ if(needsOad && !(lpName.match(/CC27\d\d/)))
             ble.dualImageAppHdrAddr  = 0x6000;
             ble.dualImageAppSlotBase = 0x3E000;
             ble.dualImageAppSlotSize = 0x38000;
-            ble.mcubootSignVersion1  = "0.6.32";
-            ble.mcubootSignVersion2  = "0.6.33";
+            ble.mcubootSignVersion1  = "0.6.53";
+            ble.mcubootSignVersion2  = "0.6.54";
         }
     }
+}
+
+/* ======== Image signatures and key rotation (3_BLE/Security) ======== */
+if (needsOad)
+{
+    const ECDSA  = scripting.addModule("/ti/drivers/ECDSA", {}, false);
+    const ECDSA1 = ECDSA.addInstance();
+    ECDSA1.$name = "CONFIG_ECDSA_0";
+
+    const SHA2  = scripting.addModule("/ti/drivers/SHA2", {}, false);
+    const SHA21 = SHA2.addInstance();
+    SHA21.$name = "CONFIG_SHA2_0";
 }
 
 /* ======== BMS ======== */

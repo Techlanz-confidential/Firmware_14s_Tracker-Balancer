@@ -135,15 +135,6 @@ void BmsCore_SetLevelling(uint16_t u16StartMv, uint16_t u16StopMv);
 void BmsCore_SetStorage(uint32_t u32Minutes, uint16_t u16TargetMv, uint16_t u16FloorMv);
 
 /**
- * @brief Apply runtime current protection limits and nominal pack capacity from BmsConfig.
- *
- * @param[in] u32MaxChargeMa     Maximum allowed charge current (mA); trip blocks DIO23.
- * @param[in] u32MaxDischargeMa  Maximum allowed discharge current (mA); fault only (never cuts DIO23).
- * @param[in] u16CapacityMah     Nominal pack capacity (mAh) forwarded to Adaptive SOC estimator.
- */
-void BmsCore_SetCurrentLimits(uint32_t u32MaxChargeMa, uint32_t u32MaxDischargeMa, uint16_t u16CapacityMah);
-
-/**
  * @brief Set manual BLE charge-enable request (DIO23 remains gated by active faults).
  *
  * @param[in] bAllow  True to allow charging when safe; false for manual cutoff.
@@ -164,9 +155,12 @@ bool BmsCore_ChargeHigh(void);
 #define BMS_CORE_CUT_UNDER_T  (0x08u) /**< A thermistor under the UT trip.         */
 #define BMS_CORE_CUT_APP      (0x10u) /**< App command 0x1B 0.                     */
 #define BMS_CORE_CUT_PACK_OV   (0x20u) /**< Firmware Pack overvoltage (stack V).    */
-#define BMS_CORE_CUT_OPEN_WIRE (0x40u) /**< Open-wire fault occurred while charging.*/
+#define BMS_CORE_CUT_STARTUP   (0x80u) /**< No protection: clock or SWI failed, or no AFE data for 10 s. */
+#define BMS_CORE_CUT_OPEN_WIRE (0x40u) /**< Open wire, except in Discharge.         */
 
 /** Unified fault-map bits (0xAB / fault log / advertising [13..14]) owned by bms_core. */
+#define BMS_CORE_FAULT_OCC     (1u << 2)  /**< Charge overcurrent, AFE or CC3 (buildMode 2).   */
+#define BMS_CORE_FAULT_OCD     (1u << 3)  /**< Discharge overcurrent, AFE or CC3 (buildMode 2).*/
 #define BMS_CORE_FAULT_PACK_OV (1u << 4)  /**< Pack overvoltage active / edge.                 */
 #define BMS_CORE_FAULT_PACK_UV (1u << 5)  /**< Pack undervoltage active / edge.                */
 #define BMS_CORE_FAULT_THERM   (1u << 12) /**< Shared thermistor protection (OT/UT + AFE pin). */
@@ -179,7 +173,7 @@ bool BmsCore_ChargeHigh(void);
 #define BMS_CORE_WARN_POV (1u << 4) /**< Pack overvoltage warning active.  */
 #define BMS_CORE_WARN_PUV (1u << 5) /**< Pack undervoltage warning active. */
 
-/** DIO23 state and the six thermistors, bit n = ntcDc[n] (TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG). */
+/** DIO23 state and the six thermistors, bit n = ntcDc[n] (NTC1..NTC6). */
 typedef struct
 {
     uint8_t cutReasons; /**< BMS_CORE_CUT_* bits.                                       */
@@ -230,7 +224,7 @@ void BmsCore_SetRecoveryDelay(uint16_t u16DelayMs);
 void BmsCore_SetPackLimits(const BmsThresholds *pstThresholds);
 
 /**
- * @brief Configure early-warning limits and debounce timers (config v5).
+ * @brief Configure early-warning limits (config covWarn/cuvWarn/otWarn/utWarn/povWarn/puvWarn).
  */
 void BmsCore_SetWarnLimits(uint16_t u16CovWarnMv, uint16_t u16CuvWarnMv, int16_t s16OtWarnDc, int16_t s16UtWarnDc,
                            uint16_t u16PovWarn10mV, uint16_t u16PuvWarn10mV, uint16_t u16DetectMs,
@@ -247,22 +241,35 @@ bool BmsCore_HasActiveFault(void);
  */
 uint8_t BmsCore_WarningMask(void);
 
-/**
- * @brief Consume and clear rising Pack OV/UV and NTC OT/UT fault bits for flash fault logging (bit 4/5/12).
- */
-uint32_t BmsCore_TakePackFaultEdges(void);
+/** @brief Fault events kept for the log task (it runs far more often than faults come). */
+#define BMS_CORE_FAULT_EVENTS (3u)
+
+/** @brief Faults that rose or cleared in one AFE cycle, with that cycle's own reading. */
+typedef struct
+{
+    uint32_t       u32Risen;
+    uint32_t       u32Cleared;
+    uint32_t       u32Tick;   /**< 10 ms core tick of that cycle                     */
+    bool           bHave;     /**< stReading is valid (a cycle completed since boot) */
+    BmsAfe_Reading stReading;
+} BmsCore_FaultEvent;
 
 /**
- * @brief Consume and clear falling Pack OV/UV and NTC OT/UT fault bits for flash fault logging (bit 4/5/12).
+ * @brief BLE task: take the oldest fault event.
+ *
+ * @param[out] pstOut    The event.
+ * @param[out] pu32AgeS  Whole seconds since it happened.
+ *
+ * @return false if there is none.
  */
-uint32_t BmsCore_TakePackFaultClearEdges(void);
+bool BmsCore_TakeFaultEvent(BmsCore_FaultEvent *pstOut, uint32_t *pu32AgeS);
 
 /**
  * @brief Configure logical per-cell and pack voltage calibration offsets (mV).
  *
  * @param[in] ps16CellOffsetsMv  Logical cell offset array (indexed 0..u8Count-1, mV).
  * @param[in] u8Count            Number of supplied cell offset entries (clamped to 16).
- * @param[in] s16PackOffsetMv    Pack/stack voltage offset in mV.
+ * @param[in] s16PackOffsetMv    Pack (stack) voltage offset in mV.
  */
 void BmsCore_SetVoltageOffsets(const int16_t *ps16CellOffsetsMv, uint8_t u8Count, int16_t s16PackOffsetMv);
 
@@ -298,6 +305,23 @@ uint16_t BmsCore_BalanceMask(void);
  * @brief Return the active 6-bit bitmask of configured temperature sensors (bits 0..5).
  */
 uint8_t BmsCore_NtcEnabledMask(void);
+
+/** @brief Answer to a Storage start/stop command (ACK byte 4 of 0x1E 03). */
+typedef enum
+{
+    BMS_CORE_STORAGE_OK = 0,        /**< Accepted: takes effect with the next reading.            */
+    BMS_CORE_STORAGE_NOT_IDLE = 1,  /**< Not in Standby or Sleep, or no valid reading yet.        */
+    BMS_CORE_STORAGE_FAULT = 2,     /**< An active fault forbids balancing.                       */
+    BMS_CORE_STORAGE_AT_TARGET = 3, /**< No cell is more than 10 mV above the target.             */
+    BMS_CORE_STORAGE_BLOCKED = 4    /**< Bleeding not allowed now: a thermistor outside 10..60 C or
+                                         not fitted, AFE hot or not set up, charging cut, or a cell at OV. */
+} BmsCore_StorageAnswer;
+
+/** @brief BLE task: enter Storage now (Standby or Sleep only), or leave it for Standby. */
+BmsCore_StorageAnswer BmsCore_RequestStorage(bool bEnter);
+
+/** @brief Per-cell voltage Storage drains to, mV (storageMv, never below the balancing floor). */
+uint16_t BmsCore_StorageTarget(void);
 
 /**
  * @brief Return 0 (unavailable), 1 (Standby), or 2 (Configuration confirmation) without copying BmsAfe_Reading.

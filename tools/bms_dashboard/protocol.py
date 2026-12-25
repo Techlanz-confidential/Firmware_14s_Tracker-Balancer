@@ -8,6 +8,8 @@ import struct
 from dataclasses import dataclass, field
 from typing import Optional
 
+from . import features
+
 SERVICE_UUID = "0000fff0-0000-1000-8000-00805f9b34fb"
 CMD_UUID = "0000fff3-0000-1000-8000-00805f9b34fb"
 DATA_UUID = "0000fff4-0000-1000-8000-00805f9b34fb"
@@ -33,9 +35,18 @@ CMD_CFG_WRITE = 0x19
 CMD_CFG_COMMIT = 0x1A
 CMD_CUSTOM_OCV = 0x20
 FRAME_CUSTOM_OCV = 0xB6
+CMD_PACK_CAL = 0x22
+CMD_CUR_CAL = 0x23  # multi-point current calibration, buildMode 2
+CUR_CAL_POINTS = 10
+PACK_CAL_IDLE, PACK_CAL_MEASURING, PACK_CAL_STAGED, PACK_CAL_FAILED = range(4)
+CMD_TEST = 0x1E
+CELL_MAP = {12: 0xC3FF, 14: 0xCFFF}[features.BOARD_CELLS]  # AFE inputs with a cell: VC15 and VC16 are the last two
+TEST_SW1_CONFIRM = 0x01
+TEST_SOC_DISPLAY = 0x02
+TEST_STORAGE = 0x03  # in every firmware build
 CFG_SUMMARY_ONLY = 0xFF
 LOG_SUMMARY_ONLY = 0xFF
-LOG_DEPTH = 105  # bms_fault_log.h (96-byte record: 5 x 21; 125 for 80-byte, 100 before, 32 up to 0.6.1)
+LOG_DEPTH = 210  # bms_fault_log.h (96-byte record: 10 x 21; 105 before, 125 for 80-byte, 100 before, 32 up to 0.6.1)
 LOG_AGE_MAX = 0xFE  # any age the command can carry; the board answers "none" past its oldest
 
 ACK_RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range",
@@ -90,7 +101,7 @@ FAULT_BITS = {0: "Cell overvoltage", 1: "Cell undervoltage", 2: "Charge overcurr
               8: "AFE die overtemperature", 9: "AFE host watchdog", 10: "VREF fault",
               11: "VSS fault", 12: "Thermistor protection", 13: "Open-wire indication",
               14: "AFE sealed", 15: "AFE power-on reset", 28: "Permanent failure",
-              31: "I2C driver reopened"}
+              31: "AFE communication lost / I2C restarted"}
 STATE_BITS = (14, 15)  # states rather than faults
 PERIPHERAL_BITS = {0: "AFE retry", 1: "I2C recovery", 2: "BLE notify error", 3: "Usage storage"}
 
@@ -189,6 +200,49 @@ def reg2_command(on: bool) -> bytes:
 
 def find_command(start: bool = True) -> bytes:
     return command(CMD_FIND, 1 if start else 0)
+
+
+def sw1_confirm_command() -> bytes:
+    return command(CMD_TEST, TEST_SW1_CONFIRM)
+
+
+def soc_test_command() -> bytes:
+    return command(CMD_TEST, TEST_SOC_DISPLAY)
+
+
+CHART_STORAGE = 12
+STORAGE_REFUSALS = {
+    1: "the board must be in Standby or Sleep, with no configuration change waiting for SW1",
+    2: "a fault is active",
+    3: "every cell is already at the storage voltage",
+    4: "cells cannot be bled now: check that all enabled thermistors read 10 to 60 °C, that charging "
+       "is not cut by a protection, and that no cell is at its overvoltage limit",
+}
+
+
+def storage_command(start: bool) -> bytes:
+    return command(CMD_TEST, TEST_STORAGE, 1 if start else 0)
+
+
+def storage_answer(ack: Ack) -> tuple[Optional[str], int]:
+    """(why it was refused or None, target in mV) from the ACK of storage_command."""
+    if ack.result == 5:
+        return "this firmware has no storage command", 0
+    reason, target = struct.unpack_from("<BH", ack.extra, 0)
+    if ack.ok:
+        return None, target
+    return STORAGE_REFUSALS.get(reason, ACK_RESULTS.get(ack.result, str(ack.result))), target
+
+
+def pack_cells(mask: int) -> list[int]:
+    """Cell numbers of the pack for an AFE mask (12S: VC1..VC10 are 1..10, VC15 and VC16 are 11 and 12)."""
+    fitted = [bit for bit in range(16) if CELL_MAP & (1 << bit)]
+    return [number for number, bit in enumerate(fitted, start=1) if mask & (1 << bit)]
+
+
+def format_balance_mask(mask: int) -> str:
+    cells = [f"VC{bit + 1}" for bit in range(16) if mask & (1 << bit)]
+    return ", ".join(cells) if cells else "none"
 
 
 def log_command(age: int) -> bytes:
@@ -320,6 +374,9 @@ class AdvertisingStats:  # 0xAD
     last_drop_status: int = 0xFF  # [14] status of the last one, 0xFF = none
     self_reset: Optional[tuple] = None  # [15..18] source, code, sub, minutes (None: older firmware)
     watchdog: Optional[bool] = None     # [19] bit 0, when [19] bit 7 says the fields are present
+    dummy_fault_enabled: Optional[bool] = None
+    current_cal_enabled: Optional[bool] = None
+    gui_test_enabled: Optional[bool] = None
 
 
 @dataclass
@@ -366,7 +423,10 @@ def decode(frame: bytes) -> Optional[Frame]:
         present = bool(frame[19] & 0x80)
         body = AdvertisingStats(published, refused, reenabled, status, bool(attached), drops, frame[14],
                                 tuple(frame[15:19]) if present else None,
-                                bool(frame[19] & 1) if present else None)
+                                bool(frame[19] & 1) if present else None,
+                                bool(frame[19] & 2) if present else None,
+                                bool(frame[19] & 4) if present else None,
+                                bool(frame[19] & 8) if present else None)
     else:
         return Frame(kind, seq, raw=frame)
     return Frame(kind, seq, body, frame)
@@ -462,9 +522,21 @@ class LogRecord:
     # Full snapshot records (firmware 0.6.32+); empty / None in 48-byte records.
     full: bool = False
     cells_mv: tuple = ()        # VC1..VC16 mV, None where the channel is not a cell
-    ntc_dc: tuple = ()          # TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG, 0.1 degC (empty: not measured)
+    ntc_dc: tuple = ()          # NTC1..NTC6, 0.1 degC (empty: not measured)
     current_ca: Optional[int] = None  # pack current, 10 mA (+ charging)
     cycle_count: int = 0              # MATLAB whole charge cycle count (96-byte records)
+    clear_epoch: int = 0              # when every fault in it had cleared (0: not recorded)
+    clear_max_mv: int = 0             # highest / lowest cell then (0: unknown)
+    clear_min_mv: int = 0
+
+    @property
+    def clear_only(self) -> bool:
+        """A cleared fault as a record of its own: firmware up to 0.6.47."""
+        return self.full and self.version == 3
+
+    @property
+    def lasted_s(self) -> Optional[int]:
+        return max(self.clear_epoch - self.epoch, 0) if self.clear_epoch and self.epoch else None
 
     @property
     def measured(self) -> bool:
@@ -490,10 +562,11 @@ def crc16_ccitt(data: bytes) -> int:
 
 
 FULL_FMT_80 = "<IIII16H6hhHHHh3sBBBBBH"
-FULL_FMT = "<IIII16H6hhHHHh3sBBBBB2xI10xH"
+FULL_FMT = "<IIII16H6hhHHHh3sBBBBB2xIIHH2xH"
 assert struct.calcsize(FULL_FMT_80) == 80
 assert struct.calcsize(FULL_FMT) == 96
-NTC_NAMES = ("TS1", "TS2", "TS3", "CFETOFF", "DFETOFF", "DCHG")
+CELLS = features.BOARD_CELLS  # populated cells of this pack
+NTC_NAMES = ("NTC1", "NTC2", "NTC3", "NTC4", "NTC5", "NTC6")  # as on the board connector
 NTC_OPEN_DC, NTC_SHORT_DC = -450, 1400  # bq76952_sm.h: at or past these a thermistor is open / shorted
 NO_CELL, NO_CURRENT = 0xFFFF, -32768
 
@@ -504,10 +577,10 @@ def _full_record(raw: bytes, fmt_str: str = FULL_FMT) -> LogRecord:
     cells = tuple(None if mv == NO_CELL else mv for mv in v[4:20])
     ntcs = v[20:26]
     current, stack, battery, alarm, die, safety, afe, error, periph, merged, fmt = v[26:37]
-    if len(v) == 39:
-        cycle_count, crc = v[37], v[38]
+    if len(v) == 42:
+        cycle_count, clear_epoch, clear_max, clear_min, crc = v[37:42]
     else:
-        cycle_count, crc = 0, v[37]
+        cycle_count, clear_epoch, clear_max, clear_min, crc = 0, 0, 0, 0, v[37]
     flags = fmt & 0x0F
     measured_ntc = bool(flags & 8)
     present = [mv for mv in cells if mv is not None]
@@ -518,7 +591,7 @@ def _full_record(raw: bytes, fmt_str: str = FULL_FMT) -> LogRecord:
                      safety, afe, error, periph, 0, merged, fmt >> 4, flags & 7, crc,
                      full=True, cells_mv=cells, ntc_dc=tuple(ntcs) if measured_ntc else (),
                      current_ca=None if current == NO_CURRENT else current,
-                     cycle_count=cycle_count)
+                     cycle_count=cycle_count, clear_epoch=clear_epoch, clear_max_mv=clear_max, clear_min_mv=clear_min)
 
 
 def log_record(raw: bytes) -> LogRecord:
@@ -587,6 +660,9 @@ class AdvertSummary:
     build: Optional[int] = None        # format 3+: 1 voltage build, 2 current build; None on format 2
     product_id: Optional[int] = None   # format 4+: 1 IBIS, 2 Falcon, 3 Merlin
     capacity_mah: Optional[int] = None # format 5+: pack capacity in mAh ((bytes 18..19 LE) * 10)
+    current_ma: Optional[int] = None   # bytes 5..6 x 10 mA; None = not measured (0x8000)
+    cold_c: Optional[int] = None       # byte 7 coldest NTC, whole degC; None = unknown (0x80)
+    hot_c: Optional[int] = None        # byte 8 hottest NTC
 
 
 BUILD_VARIANTS = {1: "voltage build", 2: "current build"}
@@ -599,14 +675,17 @@ def advert(manufacturer_data: dict[int, bytes]) -> Optional[AdvertSummary]:
     if data is None or (len(data), data[0]) not in ((16, 2), (17, 3), (18, 4), (20, 5)):
         return None
     flags = data[1]
-    stack, _current, _cold, _hot, low, high, faults, peripheral = struct.unpack_from("<HhbbHHHB", data, 3)
+    stack, current, cold, hot, low, high, faults, peripheral = struct.unpack_from("<HhbbHHHB", data, 3)
     capacity_mah = (struct.unpack_from("<H", data, 18)[0] * 10) if data[0] >= 5 else None
     return AdvertSummary(flags & 0x0F, bool(flags & 0x10), bool(flags & 0x20), bool(flags & 0x40),
                          bool(flags & 0x80), None if data[2] == 0xFF else data[2], stack / 100,
                          low, high, faults, peripheral,
                          data[16] if data[0] >= 3 else None,
                          data[17] if data[0] >= 4 else None,
-                         capacity_mah)
+                         capacity_mah,
+                         None if current == -0x8000 else current * 10,
+                         None if cold == -0x80 else cold,
+                         None if hot == -0x80 else hot)
 
 
 # ----------------------------------------------------------------------------- configuration record (bms_config.h)
@@ -632,10 +711,11 @@ CFG_FIELDS = [
     (32, "otWarnDc", "h", 1), (33, "utWarnDc", "h", 1),
     (34, "povWarn10mV", "H", 1), (35, "puvWarn10mV", "H", 1),
     (36, "warnDetectMs", "H", 1), (37, "warnRecoveryMs", "H", 1),
+    (38, "flightLogEnabled", "B", 1), (39, "buildMode", "B", 1),
 ]
 CFG_FMT_V2 = "<IIIii8H14hhH6HH6bBB11s21s14s11s5s"
 CFG_FMT_V3 = "<IIIii8H14hhH6HH6bBB11s21s14s11s3B2H2x"
-CFG_FMT = "<IIIii8H14hhH6HH6bBB11s21s14s11s3B4H2h4H2x"
+CFG_FMT = "<IIIii8H14hhH6HH6bBB11s21s14s11s3B4H2h4H2B"
 CFG_NAMES = ["maxChargeCurrentMa", "maxDischargeCurrentMa", "autoStorageMinutes", "currentCalClampMa",
              "currentCalAfeMa", "capacityMah", "balStartMv", "balStopMv", "balMarginMv", "balMinCellMv",
              "storageMv", "lvl1LandingDv", "lvl2LandingDv"]
@@ -660,7 +740,8 @@ def config_record(raw: bytes) -> dict:
     if len(raw) == 172:
         (out["activeStartMv"], out["activeStopMv"], out["passiveStopMv"], out["protRecoveryMs"], out["otDelayMs"],
          out["covWarnMv"], out["cuvWarnMv"], out["otWarnDc"], out["utWarnDc"], out["povWarn10mV"],
-         out["puvWarn10mV"], out["warnDetectMs"], out["warnRecoveryMs"]) = v[48:]
+         out["puvWarn10mV"], out["warnDetectMs"], out["warnRecoveryMs"],
+         out["flightLogEnabled"], out["buildMode"]) = v[48:]
     elif len(raw) == 156:
         out["activeStartMv"], out["activeStopMv"], out["passiveStopMv"], out["protRecoveryMs"], out["otDelayMs"] = v[48:]
     else:
@@ -673,6 +754,8 @@ def config_write(field: int, value, index: int = 0) -> list[bytes]:
     entry = next((f for f in CFG_FIELDS if f[0] == field), None)
     if entry is None:
         raise ValueError("unknown configuration field")
+    if field == 23 and not 1 <= value <= len(NTC_NAMES):
+        raise ValueError("Enter the number of active NTCs from 1 to 6.")
     _, _, fmt, count = entry
     if fmt == "s":
         data = value.encode("ascii")
@@ -712,6 +795,58 @@ class ConfigStatus:
 def config_status(ack: Ack) -> ConfigStatus:
     state, result, source, left, seq, crc, size, parts, pw, shunt, version = struct.unpack_from("<BBBBIHHBBBB", ack.extra, 0)
     return ConfigStatus(state, result, source, left, seq, crc, size, parts, bool(pw), bool(shunt), version)
+
+
+@dataclass
+class PackCal:            # 0xA6 answer to 0x22
+    state: int
+    gain: int             # saved AFE Pack Gain, 0 = factory trim
+    staged_gain: int
+    used_gain: int        # what the AFE answers with, 0 = it does not tell
+    counts: int           # mean raw PACK counts of the last measurement
+    pack_mv: int
+
+
+def pack_cal_start(meter_mv: int) -> bytes:
+    """Measure PACK and stage the AFE gain that makes it read the meter value."""
+    if not 1 <= meter_mv <= 0xFFFF:
+        raise ValueError("Pack voltage must be between 0.001 and 65.535 V.")
+    return command(CMD_PACK_CAL, 1, meter_mv & 0xFF, meter_mv >> 8)
+
+
+def pack_cal_factory() -> bytes:
+    return command(CMD_PACK_CAL, 2)
+
+
+def pack_cal_status(ack: Ack) -> PackCal:
+    return PackCal(*struct.unpack_from("<BHHHHI", ack.extra, 0))
+
+
+@dataclass
+class CurrentCal:         # 0xA6 answer to 0x23
+    state: int            # 0 idle, 1 staged, 2 saved, 3 NVM write failed
+    count: int            # points in use
+    capacity: int
+    bad_point: int        # point the last fit refused, 0xFF none
+    shunt_x10: int
+    staged_shunt_x10: int
+
+
+def current_cal_point(index: int, bms_a: float, meter_a: float) -> bytes:
+    """One point in A, + charging and - discharging."""
+    return command(CMD_CUR_CAL, 1, index) + struct.pack("<hh", round(bms_a * 100), round(meter_a * 100))
+
+
+def current_cal_fit(count: int) -> bytes:
+    return command(CMD_CUR_CAL, 2, count)
+
+
+def current_cal_clear() -> bytes:
+    return command(CMD_CUR_CAL, 3)
+
+
+def current_cal_status(ack: Ack) -> CurrentCal:
+    return CurrentCal(*struct.unpack_from("<4BHH", ack.extra, 0))
 
 
 def custom_ocv_write_commands(points_mv: list[int] | tuple[int, ...]) -> list[bytes]:

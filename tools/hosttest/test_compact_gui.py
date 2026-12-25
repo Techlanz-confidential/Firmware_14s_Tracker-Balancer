@@ -35,7 +35,7 @@ try:
     assert monitor.rows["Current (CC3)"].get() == "-28.01 A"
     assert monitor.rows["CC3 raw"].get().startswith("-104900 counts = -3101.3 µV")
     monitor.receive(None, struct.pack("<BBff4xIBB", 0xB1, 3, 1, 12.5, 100, 1, 1))
-    assert monitor.rows["Partial cycles"].get() == "0.250"
+    assert monitor.rows["Partial cycles"].get() == "sum 12.50"  # no configuration read: no capacity
     assert monitor.rows["Cycles"].get() == "1"
     monitor.last_cycle = time.monotonic() - 9
     monitor.receive(None, health)
@@ -53,10 +53,10 @@ try:
     assert "since boot: AFE retry, BLE notify error" in monitor.rows["Peripheral faults"].get()
     monitor.receive(None, struct.pack("<4BQ8x", 0xA6, 0, 0x13, 0, 0x100000001))
     assert "2106" in monitor.rows["Board UTC"].get()
-    assert "TS2 disabled" in monitor.rows["Thermistors"].get()
-    assert "TS3 24.7" in monitor.rows["Thermistors"].get()
-    assert "TS1 open" in monitor.rows["Thermistors"].get()
-    assert "CFETOFF short" in monitor.rows["Thermistors"].get()
+    assert "NTC2 disabled" in monitor.rows["Thermistors"].get()
+    assert "NTC3 24.7" in monitor.rows["Thermistors"].get()
+    assert "NTC1 open" in monitor.rows["Thermistors"].get()
+    assert "NTC4 short" in monitor.rows["Thermistors"].get()
     model = struct.pack("<BBBxBBI6xI", 0xA9, 2, 60, 0, 1, 120, 0)
     monitor.receive(None, model)
     assert monitor.rows["SOC"].get() == "60%"

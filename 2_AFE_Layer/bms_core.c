@@ -8,14 +8,16 @@
  * overvoltage (COV/COVL, default >= 4250 mV, recovers <= 4210 mV), AFE OCC, or charge
  * over/undertemperature on any of the six thermistors (defaults >= 60.0 C recovers
  * <= 55.0 C, <= 0.0 C recovers >= 5.0 C, each held for the OT delay, default 10 s), or
- * the app's 0x1B 0. An open (<= -45 C) or shorted (>= 140 C) thermistor never cuts it.
- * Discharge, open-wire, AFE peripheral, and I2C lost faults keep DIO23 High for drone
- * flight safety.
+ * the app's 0x1B 0. An open (<= -45 C) or shorted (>= 140 C) enabled thermistor, an open
+ * cell wire, or no AFE data for 10 s also cuts it, but never from Discharge: in flight
+ * those keep DIO23 High. Discharge faults and AFE die overtemperature (fault bit 8: logged,
+ * stops balancing) never cut it.
  * Passive cell balancing follows BQ76952 TRM Section 10.1 and TI SLUAA81: only
  * non-adjacent populated cells bleed (at most 2 in Standby, 4 in Storage), a bleeding
  * cell keeps its slot unless another is 10 mV higher, and all of it stops at once on
  * faults, temperature violations, overvoltage, or an AFE die >= 70 C (resumes <= 60 C).
- * Balancing runs only while awake (AFE in NORMAL mode), in two places:
+ * A new charge-side fault in Sleep wakes the chart to Standby once (it never holds the
+ * board awake). Balancing runs only while awake (AFE in NORMAL mode), in two places:
  *   - Standby levelling: chart Standby, spread >= balStartMv for 1 s, until the
  *     spread is <= balStopMv; the chart's pas_bal_en input holds it in Standby.
  *   - Storage: a latched state entered from Sleep by the auto-storage timer; it
@@ -33,6 +35,7 @@
 #include <ti/drivers/dpl/HwiP.h>
 #include <ti/drivers/dpl/SwiP.h>
 #include "ti_drivers_config.h"
+#include "1_Init/bms_board.h"
 #include "6_SOC_Indicator/bms_features.h"
 
 /*============================================================================*/
@@ -56,13 +59,21 @@
 
 #define BMS_CORE_BAL_MIN_TEMP_DC  (100)
 #define BMS_CORE_BAL_MAX_TEMP_DC  (600)
-#define BMS_CORE_BAL_MAX_CELL_MV  (4250)
-#define BMS_CORE_LEVEL_MAX_CELLS  (7u)  /* Standby levelling: up to 7 non-adj cells (14S max; die/NTC protected) */
-#define BMS_CORE_STORAGE_MAX_CELLS (7u) /* Storage: up to 7 non-adjacent cells (guarded by 70 C die & NTC OT)    */
+#define BMS_CORE_AFE_STALE_TICKS  (500u)  /* 5 s without a completed AFE cycle: the stored state is old */
+#define BMS_CORE_AFE_LOST_TICKS   (1000u) /* 10 s: charging is cut, except from Discharge     */
+/* Overcurrent (buildMode 2), checked on every new CC3 reading, one a second awake. */
+#define BMS_CORE_OC_DELAY_TICKS   (50u)   /* a second reading over the limit confirms it      */
+#define BMS_CORE_OCC_HOLD_TICKS   (3000u) /* the cut itself stops the current: retry after 30 s */
+#define BMS_CORE_PACK_MIN_MV      (5000u) /* under 5 V: no reading, not a pack voltage */
+#define BMS_CORE_LEVEL_MAX_CELLS   BMS_BOARD_BALANCE_MAX /* Standby levelling: never two neighbours (die/NTC protected) */
+#define BMS_CORE_STORAGE_MAX_CELLS BMS_BOARD_BALANCE_MAX /* Storage: the same (guarded by 70 C die & NTC OT)           */
 #define BMS_CORE_BAL_HOLD_MV      (10)  /* a bleeding cell keeps its slot unless beaten by 10 mV  */
 #define BMS_CORE_DIE_HOT_DC       (700) /* AFE die >= 70.0 C: pause all balancing               */
 #define BMS_CORE_DIE_COOL_DC      (600) /* ... until it is back <= 60.0 C                         */
-#define BMS_CORE_LEVEL_CONFIRM    (10u) /* cycles with spread >= start before levelling (1 s awake) */
+#define BMS_CORE_LEVEL_CONFIRM    (10u) /* cycles (1 s awake) a limit must hold before a start or a stop */
+#define BMS_CORE_BAL_WARM_DC      (120) /* Standby levelling paused at <= 10.0 C goes on from 12.0 C */
+#define BMS_CORE_BAL_COOL_DC      (550) /* ... paused at >= 60.0 C goes on from 55.0 C               */
+#define BMS_CORE_BAL_PAUSE_TICKS  (180000u) /* 30 min: Standby is held this long for a paused one    */
 #define BMS_CORE_LEVEL_MIN_STOP_MV (5u) /* levelling always ends at a 5 mV spread or more           */
 #define BMS_CORE_STORAGE_HYST_MV  (10)  /* Storage starts only with a cell 10 mV above its target   */
 #define BMS_CORE_STORAGE_EXIT_S   (10u) /* SW1 held this long leaves Storage for Standby            */
@@ -75,7 +86,7 @@
 
 /* Charger balance-lead skew (BmsCore_CorrectSkew): a cell this far from the pack median joins
  * a run; a run is skew only with two adjacent cells this far from it in opposite directions,
- * and only while CC3 shows at least this charge current (a charger is attached). */
+ * and only while the chart is in Charge or CC3 shows at least this charge current. */
 #define BMS_CORE_SKEW_MEMBER_MV   (25)
 #define BMS_CORE_SKEW_STRONG_MV   (150)
 #define BMS_CORE_SKEW_CHARGE_MA   (50)
@@ -141,9 +152,6 @@ static uint32_t               BmsCore_u32WakeTick;
 static volatile uint16_t      BmsCore_u16HoldSeconds; /* SW1 held, s, for any press (wake ones too) */
 static bool                   BmsCore_bRawPressed;
 static bool                   BmsCore_bWakePending;
-static volatile bool          BmsCore_bAlertWakeIrq;
-/* Charge-side fault wake (SWI only): a new fault wakes the chart from Sleep once. */
-static bool                   BmsCore_bFaultSeen;
 
 /* Seqlock snapshot protection. */
 static volatile uint32_t      BmsCore_u32Seq;
@@ -155,7 +163,9 @@ static bool                   BmsCore_bChargeBlocked;
 static bool                   BmsCore_bChargeRequested = true;
 static volatile bool          BmsCore_bChargeHigh      = true;
 static bool                   BmsCore_bFaultCharge;   /* any charge-side fault: AFE or thermistor */
-static bool                   BmsCore_bOpenWireCut;   /* open-wire cutoff latched while charging  */
+static uint32_t               BmsCore_u32CycleTick;   /* tick of the last completed AFE cycle     */
+static bool                   BmsCore_bAfeLostLogged; /* the lost AFE is in the fault log (any state) */
+static bool                   BmsCore_bAfeLostCut;    /* no AFE cycle for BMS_CORE_AFE_LOST_TICKS */
 static uint8_t                BmsCore_u8CutAfe;       /* BMS_CORE_CUT_CELL_OV / _OCC from the AFE */
 static volatile uint8_t       BmsCore_u8CutReasons;   /* BMS_CORE_CUT_* while DIO23 is Low        */
 
@@ -183,8 +193,8 @@ typedef struct
     uint32_t u32SinceTick;
 } BmsCore_HwRecover_t;
 
-static uint16_t               BmsCore_u16CovTripMv         = 4250u;
-static uint16_t               BmsCore_u16CovClearMv        = 4210u;
+static uint16_t               BmsCore_u16CovTripMv         = 4400u;
+static uint16_t               BmsCore_u16CovClearMv        = 4350u;
 static uint16_t               BmsCore_u16CuvTripMv         = 2800u;
 static uint16_t               BmsCore_u16CuvClearMv        = 3000u;
 static uint32_t               BmsCore_u32ProtRecoveryTicks = 10000u / BMS_CORE_TICK_MS;
@@ -199,14 +209,21 @@ typedef struct
     uint32_t u32SinceTick;
 } BmsCore_PackDebounce_t;
 
-static uint32_t               BmsCore_u32PackOvTripMv  = 59500u;
-static uint32_t               BmsCore_u32PackOvClearMv = 58940u;
-static uint32_t               BmsCore_u32PackUvTripMv  = 39200u;
-static uint32_t               BmsCore_u32PackUvClearMv = 42000u;
+static uint32_t               BmsCore_u32PackOvTripMv  = 52800u;
+static uint32_t               BmsCore_u32PackOvClearMv = 52200u;
+static uint32_t               BmsCore_u32PackUvTripMv  = 33600u;
+static uint32_t               BmsCore_u32PackUvClearMv = 36000u;
 static uint32_t               BmsCore_u32PackOvTicks   = 6700u / BMS_CORE_TICK_MS;
 static uint32_t               BmsCore_u32PackUvTicks   = 6700u / BMS_CORE_TICK_MS;
 static uint32_t               BmsCore_u32CovDelayTicks = 6700u / BMS_CORE_TICK_MS;
 static uint32_t               BmsCore_u32CuvDelayTicks = 6700u / BMS_CORE_TICK_MS;
+static int32_t                BmsCore_s32OccTripMa     = 35000;
+static int32_t                BmsCore_s32OcdTripMa     = 110000;
+static uint32_t               BmsCore_u32CurrentCycle; /* CC3 reading already checked            */
+static volatile uint32_t      BmsCore_u32CurrentActiveMask;
+static BmsCore_PackDebounce_t BmsCore_stOcc;
+static BmsCore_PackDebounce_t BmsCore_stOcd;
+static BmsCore_PackDebounce_t BmsCore_stNtcLost;       /* an enabled thermistor is open or short  */
 static BmsCore_PackDebounce_t BmsCore_stCovSw;
 static BmsCore_PackDebounce_t BmsCore_stCuvSw;
 static volatile uint32_t      BmsCore_u32SwVoltActiveMask;
@@ -217,6 +234,10 @@ static volatile uint32_t      BmsCore_u32NtcActiveMask;
 static volatile uint32_t      BmsCore_u32PackLatchedMask;
 static volatile uint32_t      BmsCore_u32PackFaultEdges;
 static volatile uint32_t      BmsCore_u32PackFaultClearEdges;
+/* Faults that rose or cleared, each with the reading that showed it (oldest first, a ring). */
+static BmsCore_FaultEvent     BmsCore_astFaultEv[BMS_CORE_FAULT_EVENTS];
+static uint8_t                BmsCore_u8FaultEvHead;
+static uint8_t                BmsCore_u8FaultEvCount;
 
 /* Early warning thresholds (from BmsConfig, SWI reads, BLE task writes under IRQ lock). */
 #define BMS_CORE_WARN_CELL_HYST_MV (10)
@@ -227,8 +248,8 @@ static uint16_t               BmsCore_u16CovWarnMv       = 4360u;
 static uint16_t               BmsCore_u16CuvWarnMv       = 3000u;
 static int16_t                BmsCore_s16OtWarnDc        = 550;
 static int16_t                BmsCore_s16UtWarnDc        = 50;
-static uint32_t               BmsCore_u32PovWarnMv       = 61040u;
-static uint32_t               BmsCore_u32PuvWarnMv       = 42000u;
+static uint32_t               BmsCore_u32PovWarnMv       = 52320u;
+static uint32_t               BmsCore_u32PuvWarnMv       = 36000u;
 static uint32_t               BmsCore_u32WarnDetectTicks   = 2000u / BMS_CORE_TICK_MS;
 static uint32_t               BmsCore_u32WarnRecoveryTicks = 2000u / BMS_CORE_TICK_MS;
 static BmsCore_PackDebounce_t BmsCore_astWarnDebounce[BMS_CORE_WARN_COUNT];
@@ -249,6 +270,9 @@ static uint16_t               BmsCore_u16BalanceFloorMv;
 static bool                   BmsCore_bTimingStorage;
 static bool                   BmsCore_bStorageDue;
 static bool                   BmsCore_bStorage;      /* latched Storage state (SWI only)          */
+static bool                   BmsCore_bManualStorage; /* started by command: independent of autoStorageMinutes */
+static volatile bool          BmsCore_bStorageStart;  /* command waiting for the next reading     */
+static volatile bool          BmsCore_bStorageStop;
 static bool                   BmsCore_bStorageBleed; /* Storage is draining a cell: stay awake    */
 #if (BMS_SW1_TEST_CMD_ENABLED == 1)
 static volatile bool          BmsCore_bSw1ConfirmPending;
@@ -260,9 +284,17 @@ static uint16_t               BmsCore_u16LevelStartMv;
 static uint16_t               BmsCore_u16LevelStopMv;
 static bool                   BmsCore_bLevelling;
 static uint8_t                BmsCore_u8LevelConfirm;
+static uint8_t                BmsCore_u8StopConfirm;
+static bool                   BmsCore_bBalPaused;     /* a fault or a temperature interrupted it: go on after it */
+static bool                   BmsCore_bPausedActive;  /* ... it was the active balancer                          */
+static bool                   BmsCore_bBalTempHold;   /* out of the balancing temperatures (hysteresis)          */
+static uint32_t               BmsCore_u32BalPauseTick;
 
 static uint16_t               BmsCore_u16BalMask;    /* last mask requested from the AFE          */
 static bool                   BmsCore_bDieHot;       /* AFE die too hot to balance (hysteresis)   */
+
+/* Charge-side fault wake (SWI only): a new fault wakes the chart from Sleep once. */
+static bool                   BmsCore_bFaultSeen;
 
 static BmsCore_BalStage_t     BmsCore_eBalStage = BMSCORE_BAL_IDLE;
 static uint8_t                BmsCore_u8ActiveStartMv;
@@ -287,15 +319,6 @@ static void BmsCore_AlertEdgeIsr(uint_least8_t uIndex)
     if (BmsCore_u32AlertEdges < UINT32_MAX)
     {
         BmsCore_u32AlertEdges++;
-    }
-
-    /* Wake immediately from 2 s low-power standby on BQ76952 SRP/SRN Wake Comparator or fault ALERT. */
-    if (BmsAfe_LowPower() == true)
-    {
-        GPIO_disableInt(CONFIG_GPIO_ALERT_IN);
-        BmsCore_bAlertWakeIrq = true;
-        BmsAfe_WakeNow();
-        SwiP_post(&BmsCore_stSwi);
     }
 }
 
@@ -522,28 +545,32 @@ static void BmsCore_WaitTicks(uint32_t u32Ticks)
 }
 
 /**
- * @brief Ensure ALERT input remains armed on falling edge (avoiding storms if held Low by a fault).
+ * @brief Park or restore the ALERT input pin for low-power standby operation.
  *
- * During low-power Sleep, BQ76952 Wake Comparator / Safety faults assert ALERT Low to wake CC2340
- * immediately instead of parking ALERT high-Z. Re-enables the edge interrupt only while ALERT reads High.
- *
- * @param[in] bLowPower  True when operating in low-power Sleep polling; false when awake.
+ * @param[in] bPark  True to disable buffer/pull during Sleep; false to restore interrupt.
  */
-static void BmsCore_ParkAlert(bool bLowPower)
+static void BmsCore_ParkAlert(bool bPark)
 {
-    (void)bLowPower;
-
-    if (BmsCore_bAlertParked == true)
+    /* Skip reconfiguration when pin state already matches target mode. */
+    if (bPark == BmsCore_bAlertParked)
     {
-        GPIO_setConfig(CONFIG_GPIO_ALERT_IN, BmsCore_u32AlertConfig);
-        BmsCore_bAlertParked = false;
+        return;
     }
 
-    if (GPIO_read(CONFIG_GPIO_ALERT_IN) != 0u)
+    /* Park high-Z in low power so ALERT edges cannot wake standby; restore SysConfig pull/IRQ when awake. */
+    if (bPark == true)
     {
+        GPIO_disableInt(CONFIG_GPIO_ALERT_IN);
+        GPIO_setConfig(CONFIG_GPIO_ALERT_IN, GPIO_CFG_NO_DIR);
+    }
+    else
+    {
+        GPIO_setConfig(CONFIG_GPIO_ALERT_IN, BmsCore_u32AlertConfig);
         GPIO_clearInt(CONFIG_GPIO_ALERT_IN);
         GPIO_enableInt(CONFIG_GPIO_ALERT_IN);
     }
+
+    BmsCore_bAlertParked = bPark;
 }
 
 /**
@@ -555,10 +582,10 @@ static void BmsCore_PlanClock(void)
     bool     bButtonUp    = (BmsCore_bRawPressed == false) && (BmsCore_eBtnState == BMSCORE_BTN_IDLE);
     bool     bLowPower    = BmsAfe_LowPower();
 
-    /* Keep ALERT armed when High so SRP/SRN current wake or safety faults wake standby immediately. */
+    /* Park/restore ALERT pin so autonomous interrupts cannot drain current or wake standby. */
     BmsCore_ParkAlert(bLowPower);
 
-    /* Only switch to a long one-shot standby wait when idle, in 2 s low power, and SW1 is idle. */
+    /* Only switch to a long one-shot standby wait when idle, in 5 s low power, and SW1 is idle. */
     if ((bLowPower == true) && (u32IdleTicks >= BMS_CORE_MIN_WAIT) && (bButtonUp == true))
     {
         BmsCore_WaitTicks(u32IdleTicks);
@@ -608,6 +635,7 @@ static bool BmsCore_AnyCellAbove(const BmsAfe_Reading *pstSample, int32_t s32Lim
 static void BmsCore_LeaveStorage(bool bToStandby, uint32_t u32Tick)
 {
     BmsCore_bStorage       = false;
+    BmsCore_bManualStorage = false;
     BmsCore_bStorageBleed  = false;
     BmsCore_bTimingStorage = false;
     BmsCore_bStorageDue    = false;
@@ -620,7 +648,7 @@ static void BmsCore_LeaveStorage(bool bToStandby, uint32_t u32Tick)
 }
 
 /**
- * @brief Return true when any active AFE fault, thermistor fault, pack fault, or non-app cut-off
+ * @brief Return true when any active AFE fault, thermistor fault, or pack fault
  *        prohibits both balancing and Storage mode (exiting Storage to Standby cleanly).
  */
 static bool BmsCore_HasDisqualifyingFault(const BmsAfe_Reading *pstSample)
@@ -644,6 +672,7 @@ static bool BmsCore_HasDisqualifyingFault(const BmsAfe_Reading *pstSample)
            ((u8Ssa | pstSample->safety[3] | pstSample->safety[5]) != 0u) ||
            (BmsCore_u32PackActiveMask != 0u) ||
            (BmsCore_u32SwVoltActiveMask != 0u) ||
+           (BmsCore_u32CurrentActiveMask != 0u) ||
            (((BmsCore_u8NtcOver | BmsCore_u8NtcUnder) & BmsCore_u8NtcEnabledMask) != 0u);
 }
 
@@ -651,8 +680,10 @@ static bool BmsCore_HasDisqualifyingFault(const BmsAfe_Reading *pstSample)
  * @brief Step the Storage state and set @p pstSample->storageActive (reported as state 12).
  *
  * Entry: chart in Sleep, disconnected, no SW1 wake pending, for autoStorageMinutes, with a
- * cell more than BMS_CORE_STORAGE_HYST_MV above the target. Exits: SW1 held 10 s, or every
- * cell at or below the target, or Storage disabled (all three to Standby); the chart in any
+ * cell more than BMS_CORE_STORAGE_HYST_MV above the target; or at once by command from Standby
+ * or Sleep (BmsCore_RequestStorage), connected or not and with autoStorageMinutes 0 too.
+ * Exits: the stop command, SW1 held 10 s, every cell at or below the target, or automatic
+ * Storage disabled while it runs (all to Standby); the chart in any
  * state but Sleep/Standby, e.g. Charge or Discharge (that state then shows). A connection
  * does not end Storage.
  *
@@ -664,10 +695,21 @@ static void BmsCore_EvalStorage(BmsAfe_Reading *pstSample, uint32_t u32Tick)
     int16_t s16TargetMv = BmsCore_StorageTargetMv();
     uint8_t u8State     = pstSample->model.batteryState;
     bool    bEligible;
+    bool    bStart      = BmsCore_bStorageStart;
+    bool    bStop       = BmsCore_bStorageStop;
+
+    BmsCore_bStorageStart = false; /* a command counts for this reading only */
+    BmsCore_bStorageStop  = false;
 
     if (BmsCore_bStorage == true)
     {
-        if (pstSample->model.sampleValid == false)
+        BmsCore_bManualStorage = (BmsCore_bManualStorage == true) || (bStart == true);
+
+        if (bStop == true)
+        {
+            BmsCore_LeaveStorage(true, u32Tick);
+        }
+        else if (pstSample->model.sampleValid == false)
         {
             /* no trustworthy state or cells this cycle: hold Storage, balancing is gated off */
         }
@@ -679,7 +721,8 @@ static void BmsCore_EvalStorage(BmsAfe_Reading *pstSample, uint32_t u32Tick)
         {
             BmsCore_LeaveStorage(false, u32Tick); /* charger or load: the chart's state shows */
         }
-        else if ((BmsCore_u16HoldSeconds >= BMS_CORE_STORAGE_EXIT_S) || (BmsCore_u32StorageDelayTicks == 0u) ||
+        else if ((BmsCore_u16HoldSeconds >= BMS_CORE_STORAGE_EXIT_S) ||
+                 ((BmsCore_u32StorageDelayTicks == 0u) && (BmsCore_bManualStorage == false)) ||
                  (BmsCore_AnyCellAbove(pstSample, s16TargetMv) == false))
         {
             BmsCore_LeaveStorage(true, u32Tick);
@@ -690,6 +733,17 @@ static void BmsCore_EvalStorage(BmsAfe_Reading *pstSample, uint32_t u32Tick)
         }
 
         pstSample->storageActive = BmsCore_bStorage;
+        return;
+    }
+
+    if ((bStart == true) && (pstSample->model.sampleValid == true) &&
+        ((u8State == BMS_CORE_CHART_STANDBY) || (u8State == BMS_CORE_CHART_SLEEP)) &&
+        (BmsCore_HasDisqualifyingFault(pstSample) == false) &&
+        (BmsCore_AnyCellAbove(pstSample, (int32_t)s16TargetMv + BMS_CORE_STORAGE_HYST_MV) == true))
+    {
+        BmsCore_bStorage         = true;
+        BmsCore_bManualStorage   = true;
+        pstSample->storageActive = true;
         return;
     }
 
@@ -859,6 +913,7 @@ static void BmsCore_StopLevelling(void)
 {
     BmsCore_bLevelling     = false;
     BmsCore_u8LevelConfirm = 0u;
+    BmsCore_u8StopConfirm  = 0u;
     BmsChart_SetPassiveBalancing(false);
 }
 
@@ -874,20 +929,84 @@ static void BmsCore_StopBalance(void)
     BmsCore_RequestMask(0u);
 }
 
+/** @brief Count the cycles @p bLimit holds in a row; true once it held for 1 s. */
+static bool BmsCore_Confirmed(uint8_t *pu8Count, bool bLimit)
+{
+    if (bLimit == false)
+    {
+        *pu8Count = 0u;
+        return false;
+    }
+    if (*pu8Count < BMS_CORE_LEVEL_CONFIRM)
+    {
+        (*pu8Count)++;
+    }
+    return (*pu8Count >= BMS_CORE_LEVEL_CONFIRM);
+}
+
+/** @brief The stop limit in use: as set, at least 5 mV (measurement noise). */
+static uint16_t BmsCore_StopLimit(uint16_t u16StopMv)
+{
+    return (u16StopMv < BMS_CORE_LEVEL_MIN_STOP_MV) ? (uint16_t)BMS_CORE_LEVEL_MIN_STOP_MV : u16StopMv;
+}
+
 /**
- * @brief Validate pack safety and cell extrema prior to cell balancing.
- *
- * @param[in]  pstSample  Current AFE reading snapshot.
- * @param[out] ps16MinMv  Minimum populated cell voltage (mV).
- * @param[out] ps16MaxMv  Maximum populated cell voltage (mV).
- *
- * @return true if balancing conditions are safe and cell bounds are valid.
+ * @brief Standby levelling only: stop at <= 10.0 or >= 60.0 degC, go on from 12.0 .. 55.0 degC,
+ *        so that a sensor at a limit does not switch the balancing on and off.
+ */
+static bool BmsCore_BalTempOk(const BmsAfe_Reading *pstSample)
+{
+    bool    bOut  = false;
+    bool    bBack = true;
+    uint8_t u8Ch;
+
+    for (u8Ch = 0u; u8Ch < BMS_AFE_NTC_COUNT; u8Ch++)
+    {
+        int16_t s16Dc = pstSample->ntcDc[u8Ch];
+
+        if ((BmsCore_u8NtcEnabledMask & (uint8_t)(1u << u8Ch)) != 0u)
+        {
+            bOut  = bOut || (s16Dc <= BMS_CORE_BAL_MIN_TEMP_DC) || (s16Dc >= BMS_CORE_BAL_MAX_TEMP_DC);
+            bBack = bBack && (s16Dc >= BMS_CORE_BAL_WARM_DC) && (s16Dc <= BMS_CORE_BAL_COOL_DC);
+        }
+    }
+
+    BmsCore_bBalTempHold = bOut || ((BmsCore_bBalTempHold == true) && (bBack == false));
+    return (BmsCore_bBalTempHold == false);
+}
+
+/**
+ * @brief Not safe to balance now: stop at once. One that was running is remembered, and Standby is
+ *        held for up to 30 min, so that it goes on by itself once the fault or temperature is gone.
+ *        Not with an undervoltage: that pack must go to Sleep.
+ */
+static void BmsCore_PauseBalance(uint32_t u32Tick)
+{
+    if ((BmsCore_eBalStage != BMSCORE_BAL_IDLE) || (BmsCore_bLevelling == true))
+    {
+        BmsCore_bBalPaused      = true;
+        BmsCore_bPausedActive   = (BmsCore_eBalStage == BMSCORE_BAL_ACTIVE);
+        BmsCore_u32BalPauseTick = u32Tick;
+    }
+    if (((u32Tick - BmsCore_u32BalPauseTick) >= BMS_CORE_BAL_PAUSE_TICKS) || (BmsCore_stCuvSw.bActive == true) ||
+        (BmsCore_stPackUv.bActive == true))
+    {
+        BmsCore_bBalPaused = false;
+    }
+
+    BmsCore_StopBalance();
+    BmsChart_SetPassiveBalancing(BmsCore_bBalPaused);
+}
+
+/**
+ * @brief Verify every configured temperature sensor (1..6) is connected, valid, fault-free,
+ *        and within safe balancing thermal bounds (10.0 .. 60.0 degC).
  */
 static bool BmsCore_AreNtcsSafeForBalance(const BmsAfe_Reading *pstSample)
 {
-    uint8_t u8Mask      = BmsCore_u8NtcEnabledMask;
-    uint8_t u8FaultMask = (uint8_t)(BmsCore_u8NtcOver | BmsCore_u8NtcUnder |
-                                    BmsCore_u8NtcOpen | BmsCore_u8NtcShort);
+    uint8_t u8Mask       = BmsCore_u8NtcEnabledMask;
+    uint8_t u8FaultMask  = (uint8_t)(BmsCore_u8NtcOver | BmsCore_u8NtcUnder |
+                                     BmsCore_u8NtcOpen | BmsCore_u8NtcShort);
     uint8_t u8Ch;
 
     if ((u8Mask == 0u) || ((u8FaultMask & u8Mask) != 0u))
@@ -910,6 +1029,15 @@ static bool BmsCore_AreNtcsSafeForBalance(const BmsAfe_Reading *pstSample)
     return true;
 }
 
+/**
+ * @brief Validate pack safety and cell extrema prior to cell balancing.
+ *
+ * @param[in]  pstSample  Current AFE reading snapshot.
+ * @param[out] ps16MinMv  Minimum populated cell voltage (mV).
+ * @param[out] ps16MaxMv  Maximum populated cell voltage (mV).
+ *
+ * @return true if balancing conditions are safe and cell bounds are valid.
+ */
 static bool BmsCore_IsBalanceSafe(const BmsAfe_Reading *pstSample, int16_t *ps16MinMv, int16_t *ps16MaxMv)
 {
     int16_t s16Min = INT16_MAX;
@@ -929,7 +1057,7 @@ static bool BmsCore_IsBalanceSafe(const BmsAfe_Reading *pstSample, int16_t *ps16
         return false;
     }
 
-    /* Compute min/max across populated channels and abort on open wire or >= 4250 mV OV. */
+    /* Compute min/max across populated channels and abort on open wire or a cell at the COV trip. */
     for (u8Ch = 0u; u8Ch < BMS_AFE_CHANNELS; u8Ch++)
     {
         int16_t s16Mv;
@@ -940,7 +1068,7 @@ static bool BmsCore_IsBalanceSafe(const BmsAfe_Reading *pstSample, int16_t *ps16
         }
 
         s16Mv = pstSample->channelMv[u8Ch];
-        if ((s16Mv <= 0) || (s16Mv >= BMS_CORE_BAL_MAX_CELL_MV))
+        if ((s16Mv <= 0) || (s16Mv >= (int16_t)BmsCore_u16CovTripMv))
         {
             return false;
         }
@@ -971,10 +1099,13 @@ static bool BmsCore_IsBalanceSafe(const BmsAfe_Reading *pstSample, int16_t *ps16
 static void BmsCore_StepStaged(const BmsAfe_Reading *pstSample, int16_t s16MinMv, int16_t s16MaxMv)
 {
     uint16_t u16DeltaMv  = (uint16_t)((int32_t)s16MaxMv - (int32_t)s16MinMv);
-    uint16_t u16PassStop = (BmsCore_u8PassiveStopMv >= BMS_CORE_LEVEL_MIN_STOP_MV)
-                               ? (uint16_t)BmsCore_u8PassiveStopMv
-                               : (uint16_t)BMS_CORE_LEVEL_MIN_STOP_MV;
-    uint16_t u16Mask = 0u;
+    uint16_t u16PassStop = BmsCore_StopLimit(BmsCore_u8PassiveStopMv);
+    uint16_t u16ActStop  = BmsCore_u8ActiveStopMv;
+    uint16_t u16ActStart = BmsCore_u8ActiveStartMv;
+    uint16_t u16Start    = BmsCore_u16LevelStartMv;
+    uint16_t u16Mask     = 0u;
+    bool     bUp;
+    bool     bDown;
 
     /* Require valid monotonic thresholds and floor voltage above minimum threshold. */
     if ((s16MinMv <= (int16_t)BmsCore_u16BalanceFloorMv) ||
@@ -983,61 +1114,78 @@ static void BmsCore_StepStaged(const BmsAfe_Reading *pstSample, int16_t s16MinMv
         (BmsCore_u8ActiveStopMv <= BmsCore_u8PassiveStopMv) ||
         (BmsCore_u16LevelStartMv <= u16PassStop))
     {
+        BmsCore_bBalPaused = false;
         BmsCore_StopBalance();
         return;
     }
 
-    /* Step Active (high delta, EN HIGH) -> Passive (medium delta) -> Idle (converged) state machine. */
+    /* One that a fault interrupted goes on where it was: down to its stop limit, not only from the start limit. */
+    if (BmsCore_bBalPaused == true)
+    {
+        u16Start = (uint16_t)(u16PassStop + 1u);
+        if (BmsCore_bPausedActive == true)
+        {
+            u16ActStart = (uint16_t)(u16ActStop + 1u);
+        }
+    }
+
+    /* Step Active (high delta, EN HIGH) -> Passive (medium delta) -> Idle (converged). Every limit must
+     * hold for 1 s; between a stop and its start limit nothing changes. */
     switch (BmsCore_eBalStage)
     {
         case BMSCORE_BAL_ACTIVE:
-            /* Drop from Active to Passive trickle (or Idle if already converged) at <= activeStopMv. */
-            if (u16DeltaMv <= BmsCore_u8ActiveStopMv)
+            if (BmsCore_Confirmed(&BmsCore_u8StopConfirm, u16DeltaMv <= u16ActStop) == true)
             {
-                BmsCore_SetActiveEnable(false);
-                BmsCore_eBalStage = (u16DeltaMv <= u16PassStop) ? BMSCORE_BAL_IDLE : BMSCORE_BAL_PASSIVE;
+                BmsCore_u8StopConfirm = 0u;
+                BmsCore_eBalStage     = (u16DeltaMv <= u16PassStop) ? BMSCORE_BAL_IDLE : BMSCORE_BAL_PASSIVE;
             }
-            BmsCore_u8LevelConfirm = 0u;
             break;
 
         case BMSCORE_BAL_PASSIVE:
-            /* Return to Active only after confirming the passive FETs are completely off. */
-            if (u16DeltaMv >= BmsCore_u8ActiveStartMv)
+            bUp   = BmsCore_Confirmed(&BmsCore_u8LevelConfirm, u16DeltaMv >= u16ActStart);
+            bDown = BmsCore_Confirmed(&BmsCore_u8StopConfirm, u16DeltaMv <= u16PassStop);
+            if (bUp == true)
             {
+                /* To Active only after confirming that the passive FETs are completely off. */
                 BmsCore_RequestMask(0u);
                 BmsCore_eBalStage = (BmsAfe_PassiveOff() == true) ? BMSCORE_BAL_ACTIVE : BMSCORE_BAL_IDLE;
             }
-            else if (u16DeltaMv <= u16PassStop)
+            else if (bDown == true)
             {
-                BmsCore_eBalStage = BMSCORE_BAL_IDLE;
+                BmsCore_u8StopConfirm = 0u;
+                BmsCore_eBalStage     = BMSCORE_BAL_IDLE;
             }
-            BmsCore_u8LevelConfirm = 0u;
+            else
+            {
+                /* goes on */
+            }
             break;
 
         case BMSCORE_BAL_IDLE:
         default:
-            /* Enter Active stage immediately at >= activeStartMv; else Passive at >= balStartMv after 1 s confirm. */
-            if (u16DeltaMv >= BmsCore_u8ActiveStartMv)
+            if (u16DeltaMv < u16Start)
             {
-                BmsCore_u8LevelConfirm = 0u;
-                BmsCore_RequestMask(0u);
-                if (BmsAfe_PassiveOff() == true)
-                {
-                    BmsCore_eBalStage = BMSCORE_BAL_ACTIVE;
-                }
+                BmsCore_bBalPaused = false; /* converged meanwhile */
             }
-            else if (u16DeltaMv >= BmsCore_u16LevelStartMv)
+            if (BmsCore_Confirmed(&BmsCore_u8LevelConfirm, (u16DeltaMv >= u16Start) || (u16DeltaMv >= u16ActStart)) == true)
             {
-                BmsCore_u8LevelConfirm++;
-                if (BmsCore_u8LevelConfirm >= BMS_CORE_LEVEL_CONFIRM)
+                if (u16DeltaMv < u16ActStart)
                 {
-                    BmsCore_eBalStage      = BMSCORE_BAL_PASSIVE;
+                    BmsCore_eBalStage = BMSCORE_BAL_PASSIVE;
+                }
+                else
+                {
+                    BmsCore_RequestMask(0u);
+                    if (BmsAfe_PassiveOff() == true)
+                    {
+                        BmsCore_eBalStage = BMSCORE_BAL_ACTIVE;
+                    }
+                }
+                if (BmsCore_eBalStage != BMSCORE_BAL_IDLE)
+                {
                     BmsCore_u8LevelConfirm = 0u;
+                    BmsCore_bBalPaused     = false;
                 }
-            }
-            else
-            {
-                BmsCore_u8LevelConfirm = 0u;
             }
             break;
     }
@@ -1047,15 +1195,16 @@ static void BmsCore_StepStaged(const BmsAfe_Reading *pstSample, int16_t s16MinMv
 #if BMS_PASSIVE_BALANCER_ENABLED
     if (BmsCore_eBalStage == BMSCORE_BAL_PASSIVE)
     {
-        u16Mask = BmsCore_SelectPassiveMask(pstSample, (int16_t)(s16MinMv + (int16_t)u16PassStop),
-                                            BMS_CORE_LEVEL_MAX_CELLS);
-        if (u16Mask == 0u)
-        {
-            BmsCore_eBalStage = BMSCORE_BAL_IDLE;
-        }
+        /* At the stop limit the last cells go on for the 1 s that confirms it. */
+        u16Mask = (u16DeltaMv <= u16PassStop)
+                      ? BmsCore_u16BalMask
+                      : BmsCore_SelectPassiveMask(pstSample, (int16_t)(s16MinMv + (int16_t)u16PassStop),
+                                                  BMS_CORE_LEVEL_MAX_CELLS);
     }
+#else
+    (void)pstSample;
 #endif
-    BmsChart_SetPassiveBalancing(BmsCore_eBalStage != BMSCORE_BAL_IDLE);
+    BmsChart_SetPassiveBalancing((BmsCore_eBalStage != BMSCORE_BAL_IDLE) || (BmsCore_bBalPaused == true));
     BmsCore_RequestMask(u16Mask);
 }
 #endif
@@ -1073,13 +1222,14 @@ static void BmsCore_StepStaged(const BmsAfe_Reading *pstSample, int16_t s16MinMv
 static void BmsCore_StepLevelling(const BmsAfe_Reading *pstSample, int16_t s16MinMv, int16_t s16MaxMv)
 {
     uint16_t u16DeltaMv = (uint16_t)((int32_t)s16MaxMv - (int32_t)s16MinMv);
-    uint16_t u16StopMv  = (BmsCore_u16LevelStopMv < BMS_CORE_LEVEL_MIN_STOP_MV) ? BMS_CORE_LEVEL_MIN_STOP_MV
-                                                                                : BmsCore_u16LevelStopMv;
+    uint16_t u16StopMv  = BmsCore_StopLimit(BmsCore_u16LevelStopMv);
+    uint16_t u16StartMv = (BmsCore_bBalPaused == true) ? (uint16_t)(u16StopMv + 1u) : BmsCore_u16LevelStartMv;
     uint16_t u16Mask    = 0u;
 
     /* Valid thresholds, and never bleed a pack whose lowest cell is at or under the floor. */
     if ((BmsCore_u16LevelStartMv <= u16StopMv) || (s16MinMv <= (int16_t)BmsCore_u16BalanceFloorMv))
     {
+        BmsCore_bBalPaused = false;
         BmsCore_StopLevelling();
         BmsCore_RequestMask(0u);
         return;
@@ -1087,35 +1237,32 @@ static void BmsCore_StepLevelling(const BmsAfe_Reading *pstSample, int16_t s16Mi
 
     if (BmsCore_bLevelling == true)
     {
-        if (u16DeltaMv <= u16StopMv)
+        if (BmsCore_Confirmed(&BmsCore_u8StopConfirm, u16DeltaMv <= u16StopMv) == true)
         {
             BmsCore_StopLevelling(); /* converged */
         }
     }
-    else if (u16DeltaMv >= BmsCore_u16LevelStartMv)
+    else
     {
-        /* A single noisy reading never starts a bleed: the spread must hold for 1 s. */
-        BmsCore_u8LevelConfirm++;
-        if (BmsCore_u8LevelConfirm >= BMS_CORE_LEVEL_CONFIRM)
+        if (u16DeltaMv < u16StartMv)
+        {
+            BmsCore_bBalPaused = false; /* converged meanwhile */
+        }
+        if (BmsCore_Confirmed(&BmsCore_u8LevelConfirm, u16DeltaMv >= u16StartMv) == true)
         {
             BmsCore_bLevelling     = true;
             BmsCore_u8LevelConfirm = 0u;
+            BmsCore_bBalPaused     = false;
         }
-    }
-    else
-    {
-        BmsCore_u8LevelConfirm = 0u;
     }
 
 #if BMS_PASSIVE_BALANCER_ENABLED
     if (BmsCore_bLevelling == true)
     {
-        u16Mask = BmsCore_SelectPassiveMask(pstSample, (int16_t)(s16MinMv + (int16_t)u16StopMv),
-                                            BMS_CORE_LEVEL_MAX_CELLS);
-        if (u16Mask == 0u)
-        {
-            BmsCore_StopLevelling(); /* nothing above the stop band */
-        }
+        u16Mask = (u16DeltaMv <= u16StopMv)
+                      ? BmsCore_u16BalMask
+                      : BmsCore_SelectPassiveMask(pstSample, (int16_t)(s16MinMv + (int16_t)u16StopMv),
+                                                  BMS_CORE_LEVEL_MAX_CELLS);
     }
 #else
     (void)pstSample;
@@ -1123,7 +1270,7 @@ static void BmsCore_StepLevelling(const BmsAfe_Reading *pstSample, int16_t s16Mi
 #endif
 
     /* While levelling, the chart's pas_bal_en input keeps it in Standby (no Sleep). */
-    BmsChart_SetPassiveBalancing(BmsCore_bLevelling);
+    BmsChart_SetPassiveBalancing((BmsCore_bLevelling == true) || (BmsCore_bBalPaused == true));
     BmsCore_RequestMask(u16Mask);
 }
 #endif
@@ -1169,7 +1316,8 @@ static BMS_CORE_NOINLINE void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstS
         uint16_t u16Mask = 0u;
 
         BmsCore_SetActiveEnable(false);
-        BmsCore_eBalStage = BMSCORE_BAL_IDLE;
+        BmsCore_eBalStage  = BMSCORE_BAL_IDLE;
+        BmsCore_bBalPaused = false;
         BmsCore_StopLevelling();
 #if BMS_PASSIVE_BALANCER_ENABLED
         if (bSafe == true)
@@ -1184,12 +1332,19 @@ static BMS_CORE_NOINLINE void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstS
 
     BmsCore_bStorageBleed = false;
 
-    /* Outside Storage: only awake in chart Standby, only when Standby levelling is built in,
-     * and only when every safety gate passes. */
-    if ((BMS_STANDBY_LEVELLING_ENABLED == 0) || (bSafe == false) || (BmsAfe_LowPower() == true) ||
+    /* Outside Storage: only awake in chart Standby, only when Standby levelling is built in. */
+    if ((BMS_STANDBY_LEVELLING_ENABLED == 0) || (BmsAfe_LowPower() == true) ||
         (pstSample->model.batteryState != BMS_CORE_CHART_STANDBY))
     {
+        BmsCore_bBalPaused = false; /* a charge or a load: start afresh afterwards */
         BmsCore_StopBalance();
+        return;
+    }
+
+    /* ... and only when every safety gate passes. */
+    if ((BmsCore_BalTempOk(pstSample) == false) || (bSafe == false))
+    {
+        BmsCore_PauseBalance(u32Tick);
         return;
     }
 
@@ -1205,13 +1360,21 @@ static BMS_CORE_NOINLINE void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstS
 /*============================================================================*/
 
 /**
- * @brief Refresh DIO23 charge blocking mask from active charge-safety faults (COV, OCC, Pack OV, OT/UT, charge open-wire).
+ * @brief Refresh DIO23 charge blocking mask from active charge-safety faults (COV, OCC, Pack OV, OT/UT,
+ *        lost thermistor, open wire, AFE lost).
  *
- * Discharge, cold ambient, standby/discharge open-wire, AFE peripheral, and I2C lost faults never drop DIO23.
+ * Discharge faults never drop DIO23, and in Discharge neither does an open wire, a lost thermistor
+ * or a lost AFE.
  */
 static void BmsCore_ApplyCharge(void)
 {
     uint8_t u8Cut = BmsCore_u8CutAfe;
+
+    /* A later enable request must never undo the failed-start inhibit. */
+    if ((BmsCore_bRunning == false) || (BmsCore_bAfeLostCut == true))
+    {
+        u8Cut |= BMS_CORE_CUT_STARTUP;
+    }
 
     if (BmsCore_u8NtcOver != 0u)
     {
@@ -1236,29 +1399,13 @@ static void BmsCore_ApplyCharge(void)
     GPIO_write(CONFIG_GPIO_MOS_SW, BmsCore_bChargeHigh ? 1u : 0u);
 }
 
+static void BmsCore_StepPackDebounce(BmsCore_PackDebounce_t *pstState, bool bWantActive, uint32_t u32DelayTicks,
+                                     uint32_t u32Tick);
+
 /* Per-thermistor charge temperature state (BmsCore_au8NtcPending). */
 #define BMS_CORE_NTC_OK    (0u)
 #define BMS_CORE_NTC_OVER  (1u)
 #define BMS_CORE_NTC_UNDER (2u)
-
-/**
- * @brief Convert BQ76952 CC3 reading and DA Configuration userA scale into signed milliamps.
- *
- * @param[in] pstReading  Latest AFE reading snapshot.
- *
- * @return Signed pack current in mA (+ charging, - discharging), or 0 if scale is invalid.
- */
-static int32_t BmsCore_ReadingCurrentMa(const BmsAfe_Reading *pstReading)
-{
-    static const int32_t s_i32UnitTenthMa[4] = { 1, 10, 100, 1000 };
-
-    if ((pstReading == NULL) || (pstReading->currentUnit == 0u) || (pstReading->currentUnit > 4u))
-    {
-        return 0;
-    }
-
-    return ((int32_t)pstReading->cc3Current * s_i32UnitTenthMa[pstReading->currentUnit - 1u]) / 10;
-}
 
 /**
  * @brief Where one thermistor's state is heading from @p u8Now at @p s16Dc (a real reading).
@@ -1363,9 +1510,12 @@ static BMS_CORE_NOINLINE void BmsCore_StepNtc(const BmsAfe_Reading *pstReading, 
     BmsCore_u8NtcShort = u8Short;
     BmsCore_u8NtcOver  = u8Over;
     BmsCore_u8NtcUnder = u8Under;
+    /* An enabled sensor without a reading cannot protect the charge. */
+    BmsCore_StepPackDebounce(&BmsCore_stNtcLost, (u8Open | u8Short) != 0u, BmsCore_u32TempDelayTicks, u32Tick);
 
     {
-        uint32_t u32NextNtc    = (((u8Over | u8Under) & u8Mask) != 0u) ? BMS_CORE_FAULT_THERM : 0u;
+        uint32_t u32NextNtc    = ((((u8Over | u8Under) & u8Mask) != 0u) || (BmsCore_stNtcLost.bActive == true))
+                                     ? BMS_CORE_FAULT_THERM : 0u;
         uint32_t u32NtcRisen   = u32NextNtc & ~BmsCore_u32NtcActiveMask;
         uint32_t u32NtcCleared = BmsCore_u32NtcActiveMask & ~u32NextNtc;
 
@@ -1380,6 +1530,12 @@ static BMS_CORE_NOINLINE void BmsCore_StepNtc(const BmsAfe_Reading *pstReading, 
             BmsCore_u32PackFaultClearEdges |= u32NtcCleared;
         }
     }
+}
+
+/* Keep a confirmed fault, but never count a missing observation as time at a limit. */
+static void BmsCore_CancelPending(BmsCore_PackDebounce_t *state)
+{
+    state->u8Pending = state->bActive ? 1u : 0u;
 }
 
 static void BmsCore_StepPackDebounce(BmsCore_PackDebounce_t *pstState, bool bWantActive, uint32_t u32DelayTicks,
@@ -1405,7 +1561,10 @@ static void BmsCore_StepPackDebounce(BmsCore_PackDebounce_t *pstState, bool bWan
 }
 
 /**
- * @brief Evaluate firmware Pack OV / Pack UV from measured stack voltage with hysteresis and delays.
+ * @brief Evaluate firmware Pack OV / Pack UV from the stack voltage (0x34) with hysteresis and delays.
+ *
+ * Both the trips and the recoveries use it. Under BMS_CORE_PACK_MIN_MV there is no reading and
+ * nothing is decided from it.
  *
  * Pack OV trips >= packOvTrip10mV * 10 mV and clears <= packOvClear10mV * 10 mV (cutting DIO23).
  * Pack UV trips <= packUvTrip10mV * 10 mV and clears >= packUvClear10mV * 10 mV (reported & blocks balancing,
@@ -1413,22 +1572,24 @@ static void BmsCore_StepPackDebounce(BmsCore_PackDebounce_t *pstState, bool bWan
  */
 static BMS_CORE_NOINLINE void BmsCore_StepPackVolt(const BmsAfe_Reading *pstReading, uint32_t u32Tick)
 {
-    uint32_t u32SumMv = pstReading->afeCellSumMv;
+    uint32_t u32PackMv = pstReading->packMv;
     bool     bWantOv;
     bool     bWantUv;
     uint32_t u32NextMask;
     uint32_t u32Risen;
     uint32_t u32Cleared;
 
-    if (u32SumMv == 0u)
+    if (u32PackMv < BMS_CORE_PACK_MIN_MV)
     {
+        BmsCore_CancelPending(&BmsCore_stPackOv);
+        BmsCore_CancelPending(&BmsCore_stPackUv);
         return;
     }
 
-    bWantOv = (BmsCore_stPackOv.bActive == true) ? (u32SumMv > BmsCore_u32PackOvClearMv)
-                                                 : (u32SumMv >= BmsCore_u32PackOvTripMv);
-    bWantUv = (BmsCore_stPackUv.bActive == true) ? (u32SumMv < BmsCore_u32PackUvClearMv)
-                                                 : (u32SumMv <= BmsCore_u32PackUvTripMv);
+    bWantOv = (BmsCore_stPackOv.bActive == true) ? (u32PackMv > BmsCore_u32PackOvClearMv)
+                                                 : (u32PackMv >= BmsCore_u32PackOvTripMv);
+    bWantUv = (BmsCore_stPackUv.bActive == true) ? (u32PackMv < BmsCore_u32PackUvClearMv)
+                                                 : (u32PackMv <= BmsCore_u32PackUvTripMv);
 
     BmsCore_StepPackDebounce(&BmsCore_stPackOv, bWantOv, BmsCore_u32PackOvTicks, u32Tick);
     BmsCore_StepPackDebounce(&BmsCore_stPackUv, bWantUv, BmsCore_u32PackUvTicks, u32Tick);
@@ -1461,12 +1622,22 @@ static void BmsCore_StepWarnBit(uint8_t u8Idx, bool bWant, uint32_t u32Tick)
 /**
  * @brief Evaluate early-warning thresholds (COV, CUV, OT, UT, POV, PUV) with detection & recovery debounce.
  */
-static BMS_CORE_NOINLINE void BmsCore_StepWarnings(const BmsAfe_Reading *pstReading, uint32_t u32Tick, bool bOpenWire)
+static BMS_CORE_NOINLINE void BmsCore_StepWarnings(const BmsAfe_Reading *pstReading, uint32_t u32Tick, bool bInvalidCells)
 {
     uint8_t u8Warn = 0u;
     uint8_t u8Idx;
 
-    if ((bOpenWire == false) && (pstReading->cellMap != 0u))
+    if (bInvalidCells)
+    {
+        BmsCore_CancelPending(&BmsCore_astWarnDebounce[0u]);
+        BmsCore_CancelPending(&BmsCore_astWarnDebounce[1u]);
+    }
+    if (pstReading->packMv < BMS_CORE_PACK_MIN_MV)
+    {
+        BmsCore_CancelPending(&BmsCore_astWarnDebounce[4u]);
+        BmsCore_CancelPending(&BmsCore_astWarnDebounce[5u]);
+    }
+    if (bInvalidCells == false)
     {
         int16_t s16MinMv = INT16_MAX;
         int16_t s16MaxMv = INT16_MIN;
@@ -1547,17 +1718,17 @@ static BMS_CORE_NOINLINE void BmsCore_StepWarnings(const BmsAfe_Reading *pstRead
         }
     }
 
-    if (pstReading->afeCellSumMv > 0u)
+    if (pstReading->packMv >= BMS_CORE_PACK_MIN_MV)
     {
-        uint32_t u32SumMv    = pstReading->afeCellSumMv;
+        uint32_t u32PackMv   = pstReading->packMv;
         uint32_t u32PovClear = (BmsCore_u32PovWarnMv > BMS_CORE_WARN_PACK_HYST_MV)
                                    ? (BmsCore_u32PovWarnMv - BMS_CORE_WARN_PACK_HYST_MV)
                                    : 0u;
         uint32_t u32PuvClear = BmsCore_u32PuvWarnMv + BMS_CORE_WARN_PACK_HYST_MV;
-        bool     bWantPov    = BmsCore_astWarnDebounce[4u].bActive ? (u32SumMv > u32PovClear)
-                                                                   : (u32SumMv >= BmsCore_u32PovWarnMv);
-        bool     bWantPuv    = BmsCore_astWarnDebounce[5u].bActive ? (u32SumMv < u32PuvClear)
-                                                                   : (u32SumMv <= BmsCore_u32PuvWarnMv);
+        bool     bWantPov    = BmsCore_astWarnDebounce[4u].bActive ? (u32PackMv > u32PovClear)
+                                                                   : (u32PackMv >= BmsCore_u32PovWarnMv);
+        bool     bWantPuv    = BmsCore_astWarnDebounce[5u].bActive ? (u32PackMv < u32PuvClear)
+                                                                   : (u32PackMv <= BmsCore_u32PuvWarnMv);
 
         BmsCore_StepWarnBit(4u, bWantPov, u32Tick);
         BmsCore_StepWarnBit(5u, bWantPuv, u32Tick);
@@ -1574,18 +1745,6 @@ static BMS_CORE_NOINLINE void BmsCore_StepWarnings(const BmsAfe_Reading *pstRead
     BmsCore_u8WarnMask = u8Warn;
 }
 
-/**
- * @brief Update DIO23 from the charge-side faults: AFE COV/COVL and OCC, and the charge
- *        over/undertemperature on all six thermistors (BmsCore_StepNtc).
- *
- * Intentionally ignores discharge faults (CUV, OCD/SCD, OTD/UTD), open-wire tap glitches,
- * open or shorted thermistors, AFE peripheral faults (WDT, VREF, VSS, HWDF, PTOS, PF, Die OT),
- * the AFE's own TS1 OTC alarm (a shorted TS1 trips it), and AFE I2C loss, so tracker faults
- * or drone flight transients never drop DIO23.
- *
- * @param[in] pstReading  Latest completed AFE reading snapshot.
- * @param[in] u32Tick     Current 10 ms tick.
- */
 /**
  * @brief Return min/max mV across all enabled cell channels; false if any enabled cell is missing/invalid.
  */
@@ -1660,6 +1819,70 @@ static void BmsCore_StepVoltRecover(BmsCore_HwRecover_t *pstState, bool bAfeFaul
     }
 }
 
+static int32_t BmsCore_ChargeMa(const BmsAfe_Reading *pstSample);
+
+/**
+ * @brief Charge and discharge overcurrent from CC3, with buildMode 2 only.
+ *
+ * The AFE trips on its own within its delay, but only in 2 mV steps rounded up (18 A at
+ * 110 uOhm, never under 4 mV): that is the fast backstop, this the exact limit. Either one
+ * raises the fault. Charge overcurrent cuts DIO23 and holds it for 30 s, since the current is
+ * gone the moment it is cut. Discharge overcurrent is reported; this board has no switch for it.
+ */
+static BMS_CORE_NOINLINE void BmsCore_StepCurrent(const BmsAfe_Reading *pstReading, uint32_t u32Tick)
+{
+    int32_t  s32Ma    = BmsCore_ChargeMa(pstReading);
+    bool     bAfeOcc  = (pstReading->activeAfeFaults & BMS_CORE_FAULT_OCC) != 0u;
+    bool     bAfeOcd  = (pstReading->activeAfeFaults & BMS_CORE_FAULT_OCD) != 0u;
+    uint32_t u32Next;
+    uint32_t u32Hold;
+
+    if (pstReading->currentMode == false)
+    {
+        BmsCore_stOcc = (BmsCore_PackDebounce_t){0};
+        BmsCore_stOcd = (BmsCore_PackDebounce_t){0};
+    }
+    else
+    {
+        if (bAfeOcc == true) /* the AFE has waited its own delay; the hold starts when it ends */
+        {
+            BmsCore_stOcc.bActive   = true;
+            BmsCore_stOcc.u8Pending = 1u;
+        }
+        if (bAfeOcd == true)
+        {
+            BmsCore_stOcd.bActive   = true;
+            BmsCore_stOcd.u8Pending = 1u;
+        }
+
+        if (pstReading->currentsCycle != BmsCore_u32CurrentCycle)
+        {
+            BmsCore_u32CurrentCycle = pstReading->currentsCycle;
+            u32Hold = (BmsCore_u32ProtRecoveryTicks > BMS_CORE_OCC_HOLD_TICKS) ? BmsCore_u32ProtRecoveryTicks
+                                                                               : BMS_CORE_OCC_HOLD_TICKS;
+            /* Active ends 10 % under the limit. */
+            BmsCore_StepPackDebounce(&BmsCore_stOcc,
+                                     bAfeOcc || (s32Ma >= (BmsCore_stOcc.bActive ? ((BmsCore_s32OccTripMa / 10) * 9)
+                                                                                 : BmsCore_s32OccTripMa)),
+                                     BmsCore_stOcc.bActive ? u32Hold : BMS_CORE_OC_DELAY_TICKS, u32Tick);
+            BmsCore_StepPackDebounce(&BmsCore_stOcd,
+                                     bAfeOcd || (-s32Ma >= (BmsCore_stOcd.bActive ? ((BmsCore_s32OcdTripMa / 10) * 9)
+                                                                                  : BmsCore_s32OcdTripMa)),
+                                     BmsCore_stOcd.bActive ? BmsCore_u32ProtRecoveryTicks : BMS_CORE_OC_DELAY_TICKS,
+                                     u32Tick);
+        }
+    }
+
+    u32Next = (BmsCore_stOcc.bActive ? BMS_CORE_FAULT_OCC : 0u) | (BmsCore_stOcd.bActive ? BMS_CORE_FAULT_OCD : 0u);
+    /* What the AFE raised, it logs itself. */
+    BmsCore_u32PackFaultEdges      |= u32Next & ~(BmsCore_u32CurrentActiveMask | pstReading->activeAfeFaults);
+    BmsCore_u32PackFaultClearEdges |= BmsCore_u32CurrentActiveMask & ~u32Next;
+    BmsCore_u32PackLatchedMask     |= u32Next;
+    BmsCore_u32CurrentActiveMask    = u32Next;
+}
+
+/* DIO23 follows the effective configured OV state, independent latch/current/temperature
+ * and pack inhibits, and an open wire outside Discharge. Never clear a latched OV here. */
 static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading, uint32_t u32Tick)
 {
     bool    bOpenWire    = ((pstReading->activeAfeFaults & (1u << 13)) != 0u) ||
@@ -1675,21 +1898,23 @@ static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading, uint32_t u32Ti
     int16_t s16MinMv     = 0;
     int16_t s16MaxMv     = 0;
     bool    bCellsValid  = BmsCore_ReadCellBounds(pstReading, bOpenWire, &s16MinMv, &s16MaxMv);
+    /* A substituted pair mean cannot prove that each physical cell has recovered. */
+    bool    bCanRecover  = bCellsValid && (pstReading->skewMask == 0u) && (s16MaxMv <= 5500);
     uint8_t u8Cut        = 0u;
 
-    BmsCore_StepVoltRecover(&BmsCore_stCovRecov, bAfeCov, bCellsValid,
+    BmsCore_StepVoltRecover(&BmsCore_stCovRecov, bAfeCov, bCanRecover,
                             (s16MaxMv <= (int16_t)BmsCore_u16CovClearMv),
                             (s16MaxMv >= (int16_t)BmsCore_u16CovTripMv), u32Tick);
-    BmsCore_StepVoltRecover(&BmsCore_stCuvRecov, bAfeCuv, bCellsValid,
+    BmsCore_StepVoltRecover(&BmsCore_stCuvRecov, bAfeCuv, bCanRecover,
                             (s16MinMv >= (int16_t)BmsCore_u16CuvClearMv),
                             (s16MinMv <= (int16_t)BmsCore_u16CuvTripMv), u32Tick);
 
     /* Exact 1 mV software COV/CUV fallback covers BQ76952 50.6 mV rounding & 4048 mV CUV clamp. */
     if (bCellsValid == true)
     {
-        bool     bWantCovSw = BmsCore_stCovSw.bActive ? (s16MaxMv > (int16_t)BmsCore_u16CovClearMv)
+        bool     bWantCovSw = BmsCore_stCovSw.bActive ? (!bCanRecover || (s16MaxMv > (int16_t)BmsCore_u16CovClearMv))
                                                       : (s16MaxMv >= (int16_t)BmsCore_u16CovTripMv);
-        bool     bWantCuvSw = BmsCore_stCuvSw.bActive ? (s16MinMv < (int16_t)BmsCore_u16CuvClearMv)
+        bool     bWantCuvSw = BmsCore_stCuvSw.bActive ? (!bCanRecover || (s16MinMv < (int16_t)BmsCore_u16CuvClearMv))
                                                       : (s16MinMv <= (int16_t)BmsCore_u16CuvTripMv);
         uint32_t u32NextSw;
         uint32_t u32RisenSw;
@@ -1716,36 +1941,46 @@ static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading, uint32_t u32Ti
             BmsCore_u32PackFaultClearEdges |= u32ClearedSw;
         }
     }
-
+    else
+    {
+        BmsCore_CancelPending(&BmsCore_stCovSw);
+        BmsCore_CancelPending(&BmsCore_stCuvSw);
+    }
+    if (((pstReading->safety[5] & BMS_CORE_AFE_SSC_COVL_BIT) != 0u) || (BmsCore_stCovSw.bActive == true))
+    {
+        u8Cut |= BMS_CORE_CUT_CELL_OV;
+    }
+    BmsCore_StepCurrent(pstReading, u32Tick);
+    if (((pstReading->safety[1] & BMS_CORE_AFE_SSA_OCC_BIT) != 0u) || (BmsCore_stOcc.bActive == true))
+    {
+        u8Cut |= BMS_CORE_CUT_OCC;
+    }
     if (bOpenWire == false)
     {
-        BmsCore_bOpenWireCut = false;
-        if ((bAfeCovLatch == true) || ((bAfeCov == true) && (BmsCore_stCovRecov.bRecovered == false)) ||
-            (BmsCore_stCovSw.bActive == true))
+        if ((bAfeCov == true) && (BmsCore_stCovRecov.bRecovered == false))
         {
             u8Cut |= BMS_CORE_CUT_CELL_OV;
         }
-        if (((pstReading->safety[1] & BMS_CORE_AFE_SSA_OCC_BIT) != 0u) ||
-            ((pstReading->activeAfeFaults & (1u << BMS_AFE_FAULT_OCC_BIT)) != 0u)) /* HW or SW OCC */
-        {
-            u8Cut |= BMS_CORE_CUT_OCC;
-        }
     }
-    else if (pstReading->model.batteryState == BMS_CORE_CHART_DISCHARGE)
+    else if (pstReading->model.batteryState != BMS_CORE_CHART_DISCHARGE)
     {
-        BmsCore_bOpenWireCut = false;
-    }
-    else if ((pstReading->model.batteryState == BMS_CORE_CHART_CHARGE) ||
-             ((pstReading->currentsCycle != 0u) && (BmsCore_ReadingCurrentMa(pstReading) >= BMS_CORE_SKEW_CHARGE_MA)) ||
-             (BmsCore_bOpenWireCut == true))
-    {
-        BmsCore_bOpenWireCut = true;
+        /* Not only in Charge: the models stop on an invalid cell, so a charger plugged in
+         * after the wire opened is never seen as Charge. */
         u8Cut |= BMS_CORE_CUT_OPEN_WIRE;
     }
-    BmsCore_u8CutAfe = u8Cut;
+    else
+    {
+        /* In flight an open wire never cuts. */
+    }
     BmsCore_StepNtc(pstReading, u32Tick);
+    if ((BmsCore_stNtcLost.bActive == true) && (pstReading->model.batteryState != BMS_CORE_CHART_DISCHARGE))
+    {
+        /* Shorted reads hot, open reads cold; 0xB3 says which sensor. */
+        u8Cut |= (BmsCore_u8NtcShort != 0u) ? BMS_CORE_CUT_OVER_T : BMS_CORE_CUT_UNDER_T;
+    }
+    BmsCore_u8CutAfe = u8Cut;
     BmsCore_StepPackVolt(pstReading, u32Tick);
-    BmsCore_StepWarnings(pstReading, u32Tick, bOpenWire);
+    BmsCore_StepWarnings(pstReading, u32Tick, !bCellsValid);
 
     BmsCore_bFaultCharge = (u8Cut != 0u) || (BmsCore_u8NtcOver != 0u) || (BmsCore_u8NtcUnder != 0u) ||
                            (BmsCore_stPackOv.bActive == true);
@@ -1787,13 +2022,28 @@ static void BmsCore_UpdateFaultWake(uint32_t u32Tick)
 /*============================================================================*/
 
 /**
+ * @brief Pack current from the last CC3 read in mA (+ charging), 0 if none was read yet.
+ */
+static int32_t BmsCore_ChargeMa(const BmsAfe_Reading *pstSample)
+{
+    static const int32_t as32TenthMa[4] = {1, 10, 100, 1000}; /* currentUnit 1..4: 0.1, 1, 10, 100 mA */
+
+    if ((pstSample->currentsCycle == 0u) || (pstSample->currentUnit < 1u) || (pstSample->currentUnit > 4u))
+    {
+        return 0;
+    }
+
+    return ((int32_t)pstSample->cc3Current * as32TenthMa[pstSample->currentUnit - 1u]) / 10;
+}
+
+/**
  * @brief Undo charger balance-lead skew in one cell burst, in place.
  *
  * A hobby charger's balance lead (SkyRC) shares the sense wires with the AFE. Its balance
  * current drops a voltage on a shared wire, which reads on one cell as +E and on the cell
  * next to it as -E: logs bms-20261205-* show adjacent cells at +200 / -400 / +200 mV with
  * their sum unchanged (spread 600..900 mV on a pack within 20 mV), always while charging.
- * Only while CC3 reads >= 50 mA charge: for every run of adjacent populated cells that are
+ * Only in Charge (state, or CC3 >= 50 mA): for every run of adjacent populated cells that are
  * each >= 25 mV from the pack median, holding two adjacent cells >= 150 mV from it in
  * opposite directions, whose deviations largely cancel (|sum| <= half of the sum of
  * |deviation|), each cell is set to the run's mean: the run's true total is kept, the wire
@@ -1804,7 +2054,7 @@ static void BmsCore_UpdateFaultWake(uint32_t u32Tick)
  * changed. The AFE's own protections (COV/CUV) still see the raw cells.
  *
  * @param[in,out] ps16Mv  The 16 channel voltages, mV.
- * @param[in]     u16Map  Populated channels; adjacency follows this order (VC13/14 skipped on 14S).
+ * @param[in]     u16Map  Populated channels; adjacency follows this order (VC11..14 skipped on 12S, VC13/14 on 14S).
  *
  * @return The channels replaced (0 = none).
  */
@@ -1894,26 +2144,10 @@ static uint16_t BmsCore_CorrectSkew(int16_t *ps16Mv, uint16_t u16Map)
 }
 
 /**
- * @brief Callback invoked by the AFE engine when the 32-byte cell burst completes.
- *
- * Charger balance-lead skew is corrected first, so the models, balancing, charge checks,
- * telemetry and advertising all see the same cells (skewMask marks what was replaced).
- *
- * @param[in,out] pstSample  Reading being populated for this cycle.
- * @param[in]     u32Tick    Current 10 ms tick.
- */
-/**
- * @brief Apply calibrated logical per-cell and pack voltage trims (mV) to a reading.
- *
- * Maps logical cells 0..13 across populated cellMap bits (skipping unpopulated VC13/14
- * on 14S 0xCFFF), refreshes afeMax/Min/Sum when any cell offset is active so 0xAF
- * matches 0xA1/0xA2, and trims stackMv while clamping >= 0.
- */
-/**
  * @brief Apply calibrated logical per-cell trims (mV) at cell-burst completion.
  *
- * Maps logical cells 0..13 across populated cellMap bits (skipping unpopulated VC13/14
- * on 14S 0xCFFF) before skew correction and models run.
+ * Maps logical cells 0..11 across populated cellMap bits (skipping unpopulated VC11..14
+ * BMS_BOARD_CELL_MAP) before skew correction and models run.
  */
 static void BmsCore_ApplyCellOffsets(BmsAfe_Reading *pstSample)
 {
@@ -2009,7 +2243,7 @@ static void BmsCore_ApplyNtcConfig(BmsAfe_Reading *pstSample)
  * @brief Apply pack trim, cell stats recomputation, and NTC trims on completed cycles.
  *
  * Runs on BmsCore's private published copy (never mutating bq76952_sm's persistent afe_work
- * buffer across slow-read skips, so stackMv and ntcDc never get overwritten or 10x-summed).
+ * buffer across slow-read skips, so packMv and ntcDc never get overwritten or 10x-summed).
  */
 static void BmsCore_ApplyPostCycleTrims(BmsAfe_Reading *pstSample)
 {
@@ -2021,7 +2255,6 @@ static void BmsCore_ApplyPostCycleTrims(BmsAfe_Reading *pstSample)
     bool      bAnyCellOff = false;
     int32_t   s32Max      = INT16_MIN;
     int32_t   s32Min      = INT16_MAX;
-    int32_t   s32Sum      = 0;
 
     if (pstSample == NULL)
     {
@@ -2051,7 +2284,6 @@ static void BmsCore_ApplyPostCycleTrims(BmsAfe_Reading *pstSample)
                 int32_t s32Mv = (int32_t)pstSample->channelMv[u8Ch];
                 s32Max = (s32Mv > s32Max) ? s32Mv : s32Max;
                 s32Min = (s32Mv < s32Min) ? s32Mv : s32Min;
-                s32Sum += s32Mv;
             }
             u8Cell++;
         }
@@ -2060,27 +2292,111 @@ static void BmsCore_ApplyPostCycleTrims(BmsAfe_Reading *pstSample)
         {
             pstSample->afeMaxCellMv = (int16_t)s32Max;
             pstSample->afeMinCellMv = (int16_t)s32Min;
-            pstSample->afeCellSumMv = (s32Sum > 0) ? (uint32_t)s32Sum : 0u;
         }
 
-        if ((s16PackOff != 0) && (pstSample->stackMv > 0u))
+        if (pstSample->packMv >= BMS_CORE_PACK_MIN_MV)
         {
-            int64_t s64Stack = (int64_t)pstSample->stackMv + (int64_t)s16PackOff;
-            pstSample->stackMv = (s64Stack > 0) ? (uint32_t)s64Stack : 0u;
+            pstSample->packMv = (uint32_t)((int32_t)pstSample->packMv + s16PackOff);
         }
     }
 
     BmsCore_ApplyNtcConfig(pstSample);
 }
 
+/**
+ * @brief Complete a copy of the snapshot: the faults the core itself decides, and while no cycle
+ *        completes the engine's state and error of now.
+ */
+static void BmsCore_Compose(BmsAfe_Reading *pstOut)
+{
+    uint32_t u32Active = BmsCore_u32PackActiveMask | BmsCore_u32NtcActiveMask | BmsCore_u32SwVoltActiveMask |
+                         BmsCore_u32CurrentActiveMask;
+
+    if (((pstOut->safety[5] & BMS_CORE_AFE_SSC_COVL_BIT) == 0u) && (BmsCore_stCovRecov.bRecovered == true) &&
+        (BmsCore_stCovSw.bActive == false))
+    {
+        pstOut->activeAfeFaults &= ~(1u << 0);
+    }
+    if ((BmsCore_stCuvRecov.bRecovered == true) && (BmsCore_stCuvSw.bActive == false))
+    {
+        pstOut->activeAfeFaults &= ~(1u << 1);
+    }
+    pstOut->activeAfeFaults  |= u32Active;
+    pstOut->latchedAfeFaults |= BmsCore_u32PackLatchedMask;
+    if ((BmsCore_u32Tick - BmsCore_u32CycleTick) >= BMS_CORE_AFE_STALE_TICKS)
+    {
+        /* A completed cycle always stores RUN. This one is old, so report what the
+         * engine does now; RUN here is only a retry between failures. */
+        pstOut->state     = BmsAfe_EngineState();
+        pstOut->lastError = BmsAfe_LastError();
+        if (pstOut->state == (uint8_t)BMS_AFE_ST_RUN)
+        {
+            pstOut->state = (uint8_t)BMS_AFE_ST_BACKOFF;
+        }
+    }
+}
+
+/**
+ * @brief Freeze the reading that showed a fault rise or clear, in the same SWI run, for the log.
+ *
+ * The log task may come much later, after other cycles: it must not take the reading of then.
+ * If the ring is full the edges join the newest event, whose reading stays.
+ */
+static BMS_CORE_NOINLINE void BmsCore_FreezeFaults(void)
+{
+    uint32_t            u32Risen   = BmsAfe_TakeFaultEdges() | BmsCore_u32PackFaultEdges;
+    uint32_t            u32Cleared = BmsAfe_TakeFaultClearEdges() | BmsCore_u32PackFaultClearEdges;
+    BmsCore_FaultEvent *pstEv;
+    uint32_t            u32Active;
+
+    if ((u32Risen | u32Cleared) == 0u)
+    {
+        return;
+    }
+    BmsCore_u32PackFaultEdges      = 0u;
+    BmsCore_u32PackFaultClearEdges = 0u;
+
+    if (BmsCore_u8FaultEvCount < BMS_CORE_FAULT_EVENTS)
+    {
+        pstEv = &BmsCore_astFaultEv[(BmsCore_u8FaultEvHead + BmsCore_u8FaultEvCount) % BMS_CORE_FAULT_EVENTS];
+        BmsCore_u8FaultEvCount++;
+        pstEv->u32Risen   = 0u;
+        pstEv->u32Cleared = 0u;
+        pstEv->u32Tick    = BmsCore_u32Tick;
+        pstEv->bHave      = BmsCore_bHaveReading;
+        pstEv->stReading  = BmsCore_stSnapshot;
+        BmsCore_Compose(&pstEv->stReading);
+        u32Active = pstEv->stReading.activeAfeFaults;
+    }
+    else
+    {
+        pstEv     = &BmsCore_astFaultEv[(BmsCore_u8FaultEvHead + BmsCore_u8FaultEvCount - 1u) % BMS_CORE_FAULT_EVENTS];
+        u32Active = BmsCore_stSnapshot.activeAfeFaults | BmsCore_u32SwVoltActiveMask | BmsCore_u32CurrentActiveMask |
+                    BmsCore_u32NtcActiveMask;
+    }
+    pstEv->u32Risen |= u32Risen;
+    /* Bits 0..3 and 12 have two sources, the AFE and the core: cleared only once both are. */
+    pstEv->u32Cleared |= u32Cleared & ~(u32Active & (0x0Fu | BMS_CORE_FAULT_THERM));
+}
+
+/**
+ * @brief Callback invoked by the AFE engine when the 32-byte cell burst completes.
+ *
+ * Charger balance-lead skew is corrected first, so the models, balancing, charge checks,
+ * telemetry and advertising all see the same cells (skewMask marks what was replaced).
+ *
+ * @param[in,out] pstSample  Reading being populated for this cycle.
+ * @param[in]     u32Tick    Current 10 ms tick.
+ */
 static void BmsCore_OnCellsReady(BmsAfe_Reading *pstSample, uint32_t u32Tick)
 {
-    uint32_t u32Period       = BmsAfe_LowPower() ? BMS_CORE_LP_PERIOD_TICKS : BMS_CORE_PERIOD_TICKS;
-    int32_t  s32CurrMa       = BmsCore_ReadingCurrentMa(pstSample);
+    uint32_t u32Period = BmsAfe_LowPower() ? BMS_CORE_LP_PERIOD_TICKS : BMS_CORE_PERIOD_TICKS;
+    int32_t  s32CurrentMa = BmsCore_ChargeMa(pstSample);
     uint16_t u16ChartButtonS = BmsCore_bWakePending ? 1u : BmsCore_u16ButtonSeconds;
 
     BmsCore_ApplyCellOffsets(pstSample);
-    pstSample->skewMask = (s32CurrMa >= BMS_CORE_SKEW_CHARGE_MA)
+    pstSample->skewMask = ((s32CurrentMa >= BMS_CORE_SKEW_CHARGE_MA) ||
+                           (BmsAfe_Latest()->model.batteryState == BMS_CORE_CHART_CHARGE))
                               ? BmsCore_CorrectSkew(pstSample->channelMv, pstSample->cellMap)
                               : 0u;
 
@@ -2100,7 +2416,7 @@ static void BmsCore_OnCellsReady(BmsAfe_Reading *pstSample, uint32_t u32Tick)
     }
 #endif
 
-    BmsModels_Step(pstSample->channelMv, pstSample->cellMap, u32Tick, u32Period, s32CurrMa, BmsCore_bConnected,
+    BmsModels_Step(pstSample->channelMv, pstSample->cellMap, u32Tick, u32Period, s32CurrentMa, BmsCore_bConnected,
                    u16ChartButtonS, &pstSample->model);
 #if (BMS_SW1_TEST_CMD_ENABLED == 1)
     if (pstSample->model.batteryState != BMS_CORE_CHART_STANDBY)
@@ -2128,12 +2444,6 @@ static void BmsCore_SwiHandler(uintptr_t uArg0, uintptr_t uArg1)
 
     /* Advance 10 ms tick from RTC and evaluate SW1 debounce/wake state machine. */
     BmsCore_AdvanceTick();
-    if (BmsCore_bAlertWakeIrq == true)
-    {
-        BmsCore_bAlertWakeIrq = false;
-        BmsCore_bWakePending  = true;
-        BmsCore_u32WakeTick   = BmsCore_u32Tick;
-    }
     BmsCore_StepButtonSm(BmsCore_u32Tick);
     bFastWake = (BmsCore_bWakePending == true) && ((BmsCore_u32Tick - BmsCore_u32WakeTick) < BMS_CORE_WAKE_FAST_TICKS);
 
@@ -2147,6 +2457,13 @@ static void BmsCore_SwiHandler(uintptr_t uArg0, uintptr_t uArg1)
         BmsCore_stSnapshot = *BmsAfe_Latest();
         BmsCore_ApplyPostCycleTrims(&BmsCore_stSnapshot);
         BmsCore_bHaveReading = true;
+        BmsCore_u32CycleTick = BmsCore_u32Tick;
+        BmsCore_bAfeLostCut  = false;
+        if (BmsCore_bAfeLostLogged == true)
+        {
+            BmsCore_bAfeLostLogged = false;
+            BmsCore_u32PackFaultClearEdges |= BMS_AFE_EDGE_I2C_REOPEN;
+        }
         BmsCore_CheckCharge(&BmsCore_stSnapshot, BmsCore_u32Tick);
         BmsCore_bActiveFault = BmsCore_HasDisqualifyingFault(&BmsCore_stSnapshot);
         if ((BmsCore_bStorage == true) && (BmsCore_bActiveFault == true))
@@ -2176,12 +2493,31 @@ static void BmsCore_SwiHandler(uintptr_t uArg0, uintptr_t uArg1)
         BmsAfe_SetLowPower(false);
     }
 
+    /* Failsafe: no AFE data means no protection, so do not charge. Never from Discharge. */
+    if ((BmsCore_bAfeLostCut == false) &&
+        ((BmsCore_u32Tick - BmsCore_u32CycleTick) >= BMS_CORE_AFE_LOST_TICKS) &&
+        (BmsCore_stSnapshot.model.batteryState != BMS_CORE_CHART_DISCHARGE))
+    {
+        BmsCore_bAfeLostCut = true;
+        BmsCore_ApplyCharge();
+    }
+
+    /* The same loss goes to the fault log, in every state, also if the AFE never answered since boot. */
+    if ((BmsCore_bAfeLostLogged == false) &&
+        ((BmsCore_u32Tick - BmsCore_u32CycleTick) >= BMS_CORE_AFE_LOST_TICKS))
+    {
+        BmsCore_bAfeLostLogged = true;
+        BmsCore_u32PackFaultEdges |= BMS_AFE_EDGE_I2C_REOPEN;
+    }
+
     /* Failsafe: turn off active balancer if AFE readings stop arriving for > 3 cycles. */
     if ((BmsCore_bActiveEnabled == true) &&
         ((BmsCore_u32Tick - BmsCore_u32BalCheckedTick) > (3u * BMS_CORE_PERIOD_TICKS)))
     {
         BmsCore_StopBalance();
     }
+
+    BmsCore_FreezeFaults();
 
     /* Reprogram ClockP for next 10 ms tick or deep one-shot standby wait. */
     BmsCore_PlanClock();
@@ -2221,6 +2557,7 @@ bool BmsCore_Start(const BmsThresholds *pstThresholds)
     u32TickUs = ClockP_getSystemTickPeriod();
     if ((u32TickUs == 0u) || ((BMS_CORE_TICK_US % u32TickUs) != 0u))
     {
+        BmsCore_ApplyCharge();
         return false;
     }
 
@@ -2234,6 +2571,7 @@ bool BmsCore_Start(const BmsThresholds *pstThresholds)
 
     if (SwiP_construct(&BmsCore_stSwi, BmsCore_SwiHandler, &stSwiParams) == NULL)
     {
+        BmsCore_ApplyCharge();
         return false;
     }
 
@@ -2245,6 +2583,7 @@ bool BmsCore_Start(const BmsThresholds *pstThresholds)
     if (ClockP_construct(&BmsCore_stClock, BmsCore_ClockIsr, u32Period, &stClockParams) == NULL)
     {
         SwiP_destruct(&BmsCore_stSwi);
+        BmsCore_ApplyCharge();
         return false;
     }
 
@@ -2267,8 +2606,10 @@ bool BmsCore_Start(const BmsThresholds *pstThresholds)
     BmsAfe_SetWakeFn(BmsCore_WakeSwi);
     (void)BmsAfe_Open(CONFIG_I2C_BMS, pstThresholds);
 
+    BmsCore_u32CycleTick = BmsCore_u32Tick; /* the first cycle has the same time limit */
     ClockP_start(ClockP_handle(&BmsCore_stClock));
     BmsCore_bRunning = true;
+    BmsCore_ApplyCharge();
     return true;
 }
 
@@ -2317,19 +2658,6 @@ void BmsCore_SetStorage(uint32_t u32Minutes, uint16_t u16TargetMv, uint16_t u16F
     BmsCore_u16BalanceFloorMv    = u16FloorMv;
     BmsCore_bTimingStorage       = false;
     BmsCore_bStorageDue          = false;
-    HwiP_restore(uKey);
-}
-
-/**
- * @brief Apply runtime current protection limits and nominal pack capacity from BmsConfig.
- */
-void BmsCore_SetCurrentLimits(uint32_t u32MaxChargeMa, uint32_t u32MaxDischargeMa, uint16_t u16CapacityMah)
-{
-    uintptr_t uKey = HwiP_disable();
-
-    (void)u32MaxChargeMa;
-    (void)u32MaxDischargeMa;
-    BmsModels_SetCapacity(u16CapacityMah);
     HwiP_restore(uKey);
 }
 
@@ -2456,14 +2784,16 @@ void BmsCore_SetRecoveryDelay(uint16_t u16DelayMs)
 {
     uintptr_t uKey = HwiP_disable();
 
-    BmsCore_u32ProtRecoveryTicks  = (uint32_t)u16DelayMs / BMS_CORE_TICK_MS;
+    BmsCore_u32ProtRecoveryTicks  = ((uint32_t)u16DelayMs + BMS_CORE_TICK_MS - 1u) / BMS_CORE_TICK_MS;
+    BmsCore_CancelPending(&BmsCore_stCovSw);
+    BmsCore_CancelPending(&BmsCore_stCuvSw);
     BmsCore_stCovRecov.bTiming    = false;
     BmsCore_stCuvRecov.bTiming    = false;
     HwiP_restore(uKey);
 }
 
 /**
- * @brief Configure firmware Pack OV and Pack UV protection limits and delays.
+ * @brief Configure firmware cell, pack and current protection limits and delays.
  */
 void BmsCore_SetPackLimits(const BmsThresholds *pstThresholds)
 {
@@ -2489,17 +2819,19 @@ void BmsCore_SetPackLimits(const BmsThresholds *pstThresholds)
     BmsCore_u32PackUvClearMv     = (uint32_t)pstThresholds->packUvClear10mV * 10u;
     BmsCore_u32PackOvTicks       = (uint32_t)pstThresholds->packOvDelayMs / BMS_CORE_TICK_MS;
     BmsCore_u32PackUvTicks       = (uint32_t)pstThresholds->packUvDelayMs / BMS_CORE_TICK_MS;
+    BmsCore_s32OccTripMa         = (int32_t)pstThresholds->occTrip10mA * 10;
+    BmsCore_s32OcdTripMa         = (int32_t)pstThresholds->ocd1Trip10mA * 10;
     BmsCore_u32CovDelayTicks     = (uint32_t)pstThresholds->covDelayMs / BMS_CORE_TICK_MS;
     BmsCore_u32CuvDelayTicks     = (uint32_t)pstThresholds->cuvDelayMs / BMS_CORE_TICK_MS;
-    BmsCore_stCovSw.u8Pending    = BmsCore_stCovSw.bActive ? 1u : 0u;
-    BmsCore_stCuvSw.u8Pending    = BmsCore_stCuvSw.bActive ? 1u : 0u;
-    BmsCore_stPackOv.u8Pending   = BmsCore_stPackOv.bActive ? 1u : 0u;
-    BmsCore_stPackUv.u8Pending   = BmsCore_stPackUv.bActive ? 1u : 0u;
+    BmsCore_CancelPending(&BmsCore_stCovSw);
+    BmsCore_CancelPending(&BmsCore_stCuvSw);
+    BmsCore_CancelPending(&BmsCore_stPackOv);
+    BmsCore_CancelPending(&BmsCore_stPackUv);
     HwiP_restore(uKey);
 }
 
 /**
- * @brief Configure runtime early-warning limits and debounce timers from BmsConfig.
+ * @brief Configure runtime early-warning limits from BmsConfig.
  */
 void BmsCore_SetWarnLimits(uint16_t u16CovWarnMv, uint16_t u16CuvWarnMv, int16_t s16OtWarnDc, int16_t s16UtWarnDc,
                            uint16_t u16PovWarn10mV, uint16_t u16PuvWarn10mV, uint16_t u16DetectMs,
@@ -2539,30 +2871,20 @@ uint8_t BmsCore_WarningMask(void)
     return BmsCore_u8WarnMask;
 }
 
-/**
- * @brief Consume and clear rising Pack OV/UV and NTC OT/UT fault edges captured for NV fault logging.
- */
-uint32_t BmsCore_TakePackFaultEdges(void)
+bool BmsCore_TakeFaultEvent(BmsCore_FaultEvent *pstOut, uint32_t *pu32AgeS)
 {
     uintptr_t uKey = HwiP_disable();
-    uint32_t  u32Edges = BmsCore_u32PackFaultEdges;
+    bool      bAny = (BmsCore_u8FaultEvCount != 0u);
 
-    BmsCore_u32PackFaultEdges = 0u;
+    if (bAny == true)
+    {
+        *pstOut   = BmsCore_astFaultEv[BmsCore_u8FaultEvHead];
+        *pu32AgeS = (BmsCore_u32Tick - pstOut->u32Tick) / BMS_CORE_TICKS_PER_SEC;
+        BmsCore_u8FaultEvHead = (uint8_t)((BmsCore_u8FaultEvHead + 1u) % BMS_CORE_FAULT_EVENTS);
+        BmsCore_u8FaultEvCount--;
+    }
     HwiP_restore(uKey);
-    return u32Edges;
-}
-
-/**
- * @brief Consume and clear falling Pack OV/UV and NTC OT/UT fault edges captured for NV fault logging.
- */
-uint32_t BmsCore_TakePackFaultClearEdges(void)
-{
-    uintptr_t uKey = HwiP_disable();
-    uint32_t  u32Edges = BmsCore_u32PackFaultClearEdges;
-
-    BmsCore_u32PackFaultClearEdges = 0u;
-    HwiP_restore(uKey);
-    return u32Edges;
+    return bAny;
 }
 
 /**
@@ -2571,8 +2893,6 @@ uint32_t BmsCore_TakePackFaultClearEdges(void)
 bool BmsCore_GetReading(BmsAfe_Reading *pstOut)
 {
     uint32_t u32Before;
-    uint32_t u32PackActive;
-    uint32_t u32PackLatched;
     uint8_t  u8Try;
 
     /* Reject null buffer or requests before the first AFE cycle publishes. */
@@ -2591,16 +2911,13 @@ bool BmsCore_GetReading(BmsAfe_Reading *pstOut)
         }
 
         __atomic_signal_fence(__ATOMIC_SEQ_CST);
-        *pstOut        = BmsCore_stSnapshot;
-        u32PackActive  = BmsCore_u32PackActiveMask | BmsCore_u32NtcActiveMask | BmsCore_u32SwVoltActiveMask;
-        u32PackLatched = BmsCore_u32PackLatchedMask;
+        *pstOut = BmsCore_stSnapshot;
+        BmsCore_Compose(pstOut);
         __atomic_signal_fence(__ATOMIC_SEQ_CST);
 
         /* Succeed only if SWI did not start another write mid-copy. */
         if (BmsCore_u32Seq == u32Before)
         {
-            pstOut->activeAfeFaults  |= u32PackActive;
-            pstOut->latchedAfeFaults |= u32PackLatched;
             return true;
         }
     }
@@ -2726,6 +3043,66 @@ uint16_t BmsCore_BalanceMask(void)
 
     HwiP_restore(uKey);
     return u16Mask;
+}
+
+uint16_t BmsCore_StorageTarget(void)
+{
+    return (uint16_t)BmsCore_StorageTargetMv();
+}
+
+BmsCore_StorageAnswer BmsCore_RequestStorage(bool bEnter)
+{
+    BmsCore_StorageAnswer eAnswer = BMS_CORE_STORAGE_OK;
+    const BmsAfe_Reading *pstNow  = &BmsCore_stSnapshot;
+    int16_t               s16Min;
+    int16_t               s16Max;
+    uintptr_t             uKey;
+
+    if ((BmsCore_bRunning == false) || (BmsCore_bHaveReading == false))
+    {
+        return BMS_CORE_STORAGE_NOT_IDLE;
+    }
+
+    uKey = HwiP_disable();
+
+    if (bEnter == false)
+    {
+        BmsCore_bStorageStart = false;
+        BmsCore_bStorageStop  = true;
+    }
+    else if (BmsCore_bStorage == true)
+    {
+        BmsCore_bStorageStop  = false;
+        BmsCore_bStorageStart = true; /* already running: now it no longer depends on the timer */
+    }
+    else if ((pstNow->model.sampleValid == false) || (pstNow->model.ready == 0u) ||
+             ((pstNow->model.batteryState != BMS_CORE_CHART_STANDBY) &&
+              (pstNow->model.batteryState != BMS_CORE_CHART_SLEEP)))
+    {
+        eAnswer = BMS_CORE_STORAGE_NOT_IDLE;
+    }
+    else if (BmsCore_HasDisqualifyingFault(pstNow) == true)
+    {
+        eAnswer = BMS_CORE_STORAGE_FAULT;
+    }
+    else if (BmsCore_AnyCellAbove(pstNow, (int32_t)BmsCore_StorageTargetMv() + BMS_CORE_STORAGE_HYST_MV) == false)
+    {
+        eAnswer = BMS_CORE_STORAGE_AT_TARGET;
+    }
+    else if ((BMS_PASSIVE_BALANCER_ENABLED == 0) || (BmsCore_bDieHot == true) ||
+             (BmsCore_IsBalanceSafe(pstNow, &s16Min, &s16Max) == false))
+    {
+        eAnswer = BMS_CORE_STORAGE_BLOCKED;
+    }
+    else
+    {
+        BmsCore_bStorageStop  = false;
+        BmsCore_bStorageStart = true;
+    }
+
+    HwiP_restore(uKey);
+
+    return eAnswer;
 }
 
 uint8_t BmsCore_NtcEnabledMask(void)

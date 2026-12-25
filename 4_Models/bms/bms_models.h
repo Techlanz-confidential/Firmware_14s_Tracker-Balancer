@@ -1,48 +1,68 @@
-/**
- * @file  bms_models.h
- * @brief Public wrapper API for the current-sense SOC estimator (Adaptive V001) and state chart (V001).
- */
 #ifndef BMS_MODELS_H
 #define BMS_MODELS_H
-
 #include <stdbool.h>
 #include <stdint.h>
 
-/** @brief Output snapshot produced by BmsModels_Step() on each AFE acquisition cycle. */
 typedef struct
 {
-    uint8_t socPercent;       /**< Estimated pack state of charge, 0..100%.                  */
-    uint8_t estimatorState;   /**< Estimator sub-state (1 Init, 2 Rest, 3 Active).           */
-    uint8_t batteryState;     /**< State chart output (0 Standby, 2 Discharge, 3 Charge, 11 Sleep). */
-    uint8_t ready;            /**< 1 once warmup (20 valid contiguous steps) completes.       */
-    bool sampleValid;         /**< true when the input cell set and timing passed checks.     */
-    uint8_t lastChargeExit;   /**< 0 none/active, 1 exited Charge via zero-current counter.   */
-    uint16_t intervalTicks;   /**< Elapsed 10 ms ticks since the previous valid sample.       */
-    uint16_t chartVoltage100uV; /**< Filtered cell voltage from SOC estimator, 0.1 mV units.  */
-    float meanV;              /**< Raw pack mean cell voltage in volts.                       */
-    float socInputV;          /**< Median-filtered single-cell voltage fed to SOC model (V).  */
-    float chartSlope;         /**< Filtered voltage derivative from SOC estimator (V/s).      */
-    uint32_t steps;           /**< Total valid model steps executed since boot.               */
-    uint32_t socGained;       /**< Cumulative positive SOC percentage points since boot.      */
-    float cycleCount;         /**< Restored base plus accumulated charge-discharge cycles.    */
-    float capacitySum;        /**< Integrated SOC delta-capacity accumulator (Ah).            */
-    uint8_t cycleChartState;  /**< Cycle-count subchart state (1 summing, 2 init/reset).      */
+    /* SOC in percent: voltage-based or coulomb counting (BmsModels_SetPack). Check ready first. */
+    uint8_t socPercent;
+    /* V002 battery chart output. Sleep and Storage are 11 and 12. */
+    uint8_t batteryState;
+    /* Set after the estimator warm-up following a gap or cell-map change. */
+    uint8_t ready;
+    bool sampleValid;
+    uint8_t cycleChartState;
+    /* Whole cycles (restored at boot), the sum towards the next one, and the chart state (1 summing, 2 reset, 0 not run).
+     * Voltage mode: the sum gains 0.25 per SOC % change, a cycle at 50. Current mode: the charge in and out in Ah, a cycle
+     * at twice the pack capacity. */
+    uint32_t socGained; /* cumulative positive SOC percentage points since boot */
+    float cycleCount;
+    float capacitySum;
+#ifdef BMS_MODELS_DEBUG /* host tests and log replay only: nothing on the board reads these */
+    uint8_t estimatorState;
+    uint8_t lastChargeExit; /* 0 none, 1 went flat, 2 was falling */
+    uint16_t intervalTicks; /* time between valid model steps, in 10 ms ticks */
+    uint16_t chartVoltage100uV;
+    float meanV;
+    float socInputV;
+    float chartSlope;
+    uint32_t steps; /* valid steps since boot */
+#endif
 } BmsModel_Result;
 
 /** @brief BLE task: the state chart's app configuration request input (a
  *  submitted configuration or threshold change is waiting to be saved).
  *  With autoConfirm the wrapper confirms it for the chart in Standby, as a
- *  3 s SW1 hold would, so the chart enters Configuration confirmation (5). */
+ *  3 s SW1 hold would, so the chart enters Configuration confirmation (5);
+ *  without it a real 3 s SW1 hold is needed. Saves happen only in state 5. */
 void BmsChart_SetConfigRequest(bool request, bool autoConfirm);
 
-/** @brief Restore the persisted whole cycle count from NV storage once at startup. */
-void BmsModels_RestoreCycles(uint32_t count);
+/** Progress towards the next cycle, in 1/20000 of it (1/100 of a SOC %): 100 % out and 100 % in make a cycle. */
+#define BMS_CYCLE_PROGRESS_FULL (20000u)
 
-/** @brief Read the current lock-free cumulative cycle count for telemetry and NV persistence. */
+/* Restore before starting the core. BLE task reads the total and the progress for NV checkpoints. */
+void BmsModels_RestoreCycles(uint32_t count, uint16_t progress);
 uint32_t BmsModels_TotalCycles(void);
+uint16_t BmsModels_CycleProgress(void);
+/** @brief BLE task: the cycle count was reset; its progress starts again too. */
+void BmsModels_ClearCycleProgress(void);
 
-/** @brief Return true when the battery state chart is in Sleep (11) or Storage (12). */
+/** @brief Select active OCV-to-SOC curve from configuration chemistry name and re-seed on change. */
+void BmsModels_SetChemistry(const char *pcszChemistry);
+
+/** @brief Schedule an OCV re-seed on the next valid step after updating the Custom OCV table. */
+void BmsModels_NotifyOcvUpdated(void);
+
+/** @brief Any task: true while the state chart is in Sleep or Storage (its
+ *  battery state output 11 or 12). Reads the generated chart's output only. */
 bool BmsChart_InSleep(void);
+
+/** @brief Boot, before the first reading: the SOC displayed before the power cut (over 100: none). */
+void BmsModels_RestoreSoc(uint8_t socPercent);
+
+/** @brief Any task: the displayed SOC, %, or 0xFF while there is none. */
+uint8_t BmsModels_ReadySoc(void);
 
 /** @brief Core SWI: the state chart's passive balancing input (pas_bal_en). True
  *  while Standby levelling runs, which keeps the chart in Standby (no Sleep).
@@ -50,35 +70,16 @@ bool BmsChart_InSleep(void);
 void BmsChart_SetPassiveBalancing(bool active);
 
 /**
- * @brief Update nominal pack capacity used by Coulomb counting and cycle summation.
- *
- * @param[in] capacityMah  Nominal pack capacity in milliampere-hours (clamped >= 100 mAh).
+ * @brief Any task: select the algorithm (configuration field buildMode) and the pack data it needs.
+ * @param currentBased   true: state from the pack current, SOC by coulomb counting with OCV
+ *                       correction. false: both from the cell voltages.
+ * @param capacityMah    Pack capacity (coulomb counting only).
+ * @param cellIrMilliOhm Cell resistance used to remove the I x R drop, 0 = none.
  */
-void BmsModels_SetCapacity(uint16_t capacityMah);
+void BmsModels_SetPack(bool currentBased, uint16_t capacityMah, uint16_t cellIrMilliOhm);
 
-/**
- * @brief Select active OCV-to-SOC curve from configuration chemistry name and re-seed on change.
- */
-void BmsModels_SetChemistry(const char *pcszChemistry);
-
-/**
- * @brief Trigger an OCV re-seed on the next valid step after updating the Custom OCV table.
- */
-void BmsModels_NotifyOcvUpdated(void);
-
-/**
- * @brief Validate pack cell voltages/current, execute chart + SOC models, and update @p result.
- *
- * @param[in]  cells          Per-channel AFE cell voltages in mV.
- * @param[in]  cellMap        16-bit mask of active series cells on this pack.
- * @param[in]  tick           Current 10 ms core tick counter.
- * @param[in]  periodTicks    Active sampling period in 10 ms ticks (10 awake, 200 low-power).
- * @param[in]  currentMa      Signed pack current in mA (+ charging, - discharging).
- * @param[in]  connected      true while a BLE central is connected.
- * @param[in]  buttonSeconds  Debounced SW1 hold duration in whole seconds.
- * @param[out] result         Output snapshot populated on return.
- */
-void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, uint32_t periodTicks, int32_t currentMa,
-                    bool connected, uint16_t buttonSeconds, BmsModel_Result *result);
-
-#endif /* BMS_MODELS_H */
+/** @param periodTicks 10 ms ticks between readings (10 awake, 200 in low power).
+ *  @param currentMa   pack current, + charging; ignored unless current based. */
+void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, uint32_t periodTicks, int32_t currentMa, bool connected,
+                    uint16_t buttonSeconds, BmsModel_Result *result);
+#endif

@@ -73,13 +73,12 @@ def test_editor():
         board.future.set_result({**values, "occTrip10mA": 4000, "ocd2DelayMs": 7})
         view.read()
         board.future.set_result(values)  # voltage-only build omits current fields
-        assert view.table.set("occTrip10mA", "value") == "N/A (voltage)"
+        assert view.table.set("occTrip10mA", "value") == "Build mode 2 only"
         view.table.selection_set("occTrip10mA")
         view._select()
         assert view.save_button.instate(["disabled"])
-        # Pack OV/UV fields (ids 18..23) edit & save cleanly on protocol 10+ current-sense build.
-        pack_values = {**values, "occTrip10mA": 3500, "ocd2DelayMs": 7,
-                       "packOvTrip10mV": 5950, "packOvClear10mV": 5894,
+        # Pack OV/UV fields (ids 18..23) edit & save cleanly on protocol 10+ voltage build.
+        pack_values = {**values, "packOvTrip10mV": 5950, "packOvClear10mV": 5894,
                        "packUvTrip10mV": 3920, "packUvClear10mV": 4200,
                        "packOvDelayMs": 6700, "packUvDelayMs": 6700}
         view.read()

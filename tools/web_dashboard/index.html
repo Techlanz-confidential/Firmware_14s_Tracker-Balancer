@@ -228,7 +228,7 @@
         10: "VREF", 11: "VSS", 12: "Thermistor", 13: "Open Wire",
         14: "AFE Sealed", 15: "AFE POR", 28: "Permanent Fail", 31: "I2C Reopened"
       };
-      const PIN_NAMES = ["TS1", "TS2", "TS3", "CFETOFF", "DFETOFF", "DCHG"];
+      const PIN_NAMES = ["NTC1", "NTC2", "NTC3", "NTC4", "NTC5", "NTC6"];
 
       const state = {
         device: null, server: null, cmdChar: null, dataChar: null,
@@ -367,7 +367,6 @@
           const mask = dv.getUint8(14);
           const parts = [];
           for (let i = 0; i < 6; i++) {
-            if (i === 1) continue;
             const dc = dv.getInt16(2 + i * 2, true);
             if (!(mask & (1 << i))) parts.push(`${PIN_NAMES[i]} --`);
             else if (dc <= -450) parts.push(`${PIN_NAMES[i]} open`);
@@ -381,7 +380,9 @@
         } else if (kind === 0xB1) {
           state.totalCycles = dv.getFloat32(2, true);
           state.capSum = dv.getFloat32(6, true);
-          state.partialCycles = dv.getUint8(18) === 1 ? state.capSum / 50 : 0;
+          /* Voltage mode: a cycle at 50. Current mode: Ah in and out, a cycle at twice the capacity.
+           * This page does not read the configuration, so it shows the sum as it is. */
+          state.partialCycles = dv.getUint8(18) === 1 ? state.capSum : 0;
         } else if (kind === 0xB3) {
           const raw = dv.getInt16(6, true);
           const unit = dv.getUint8(8);
@@ -471,8 +472,8 @@
 
           kvDom["Cell Sum (AFE)"].textContent = state.afeSumMv != null ? `${(state.afeSumMv / 1000).toFixed(2)} V` : "—";
           kvDom["CC3 Current"].textContent = state.cc3Display;
-          kvDom["Partial Cycles"].textContent = state.partialCycles != null ? state.partialCycles.toFixed(3) : "—";
-          kvDom["MATLAB Cycles"].textContent = state.totalCycles != null ? `${state.totalCycles.toFixed(0)} (${state.capSum.toFixed(1)}/50)` : "—";
+          kvDom["Partial Cycles"].textContent = state.partialCycles != null ? `sum ${state.partialCycles.toFixed(2)}` : "—";
+          kvDom["MATLAB Cycles"].textContent = state.totalCycles != null ? state.totalCycles.toFixed(0) : "—";
           kvDom["Thermistors"].textContent = state.ntcText;
 
           kvDom["MCU Uptime"].textContent = state.uptimeS != null ? `${state.uptimeS} s (${(state.usageS / 3600).toFixed(2)} h)` : "—";

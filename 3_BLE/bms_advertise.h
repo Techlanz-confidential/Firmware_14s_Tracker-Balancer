@@ -24,7 +24,7 @@
  *   [11..12] highest used cell, mV
  *   [13..14] active AFE fault map, bits 0..15 (production numbering)
  *   [15]     peripheral fault byte (as telemetry 0xAA[15])
- *   [16]     build variant (bms_version.h BMS_BUILD_VARIANT): 1 voltage build, 2 current build
+ *   [16]     algorithm in use (configuration buildMode): 1 voltage, 2 current
  *   [17]     product ID (bms_version.h BMS_PRODUCT_ID): 1 IBIS, 2 Falcon, 3 Merlin
  *   [18..19] capacity in mAh / 10, uint16 little endian (e.g. 22000 mAh -> 2200 = 0x0898 -> 0x98, 0x08)
  *

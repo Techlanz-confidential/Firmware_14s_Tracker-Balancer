@@ -39,9 +39,7 @@ extern "C"
 {
 #endif
 
-#define BMS_AFE_CHANNELS      (16u)
-#define BMS_AFE_FAULT_OCC_BIT (2u)  /**< activeAfeFaults/latchedAfeFaults bit for Charge Overcurrent.    */
-#define BMS_AFE_FAULT_OCD_BIT (3u)  /**< activeAfeFaults/latchedAfeFaults bit for Discharge Overcurrent. */
+#define BMS_AFE_CHANNELS (16u)
 
 /** Engine state, sent in telemetry. */
 typedef enum
@@ -158,8 +156,8 @@ typedef enum
     BMS_AFE_ERR_DRIVER = 10    /**< I2C driver would not open.                    */
 } BmsAfe_Error;
 
-/** Log-only fault bit (never in the AFE fault map): the BLE task reopened
- *  the I2C driver after a stuck or abandoned transfer. */
+/** Log-only fault bit (never in the AFE fault map): the BLE task reopened the I2C driver
+ *  after a stuck or abandoned transfer, or the AFE gave no data for 10 s (bms_core.c). */
 #define BMS_AFE_EDGE_I2C_REOPEN (1u << 31)
 
 /** Config result bits, sent in telemetry. */
@@ -168,14 +166,12 @@ typedef enum
 
 /*
  * Current-sense shunt across SRP/SRN, in micro-ohm, as the AFE effectively sees
- * it. This is only the boot default: the effective value used at runtime is the
- * configuration record's shuntUohmX10 (0.1 uOhm), pushed with BmsAfe_SetShunt()
- * before BmsAfe_Open() and after every configuration commit, and recalibrated
- * over BLE (bms_config.c: shunt = shunt x AFE reading / meter reading).
- * History: two Littelfuse SSA3921L0M30FWR (0.3 mOhm) in parallel = 0.12 mOhm
- * nominal; a one-point bench calibration (2026-12-05) gave 67 uOhm; 110 uOhm
- * since 38b49be. The value absorbs whatever loses signal between the shunt and
- * SRP/SRN. The engine writes
+ * it: 67 uOhm, one-point calibration on the bench (2026-12-05). Fitted: two
+ * Littelfuse SSA3921L0M30FWR (0.3 mOhm) in parallel; 4.4 mV measured at J5 at
+ * 40.6 A (clamp), yet 0.12 mOhm gave -22.74 A: 120 x 22.74 / 40.6 = 67.2 uOhm.
+ * The value absorbs whatever loses signal between the shunt and SRP/SRN (still
+ * to be measured across C23); recalibrate when the board or shunt changes.
+ * The engine writes
  * CC Gain = 7.4768 / Rsense(mOhm) and Capacity Gain = CC Gain x 298261.6178 to
  * AFE RAM (TRM SLUUBY2B 13.2.2.1-2) and USER_AMPS = 10 mA, so CC3 Current
  * (cc3Current x currentUnit) is the real current up to +-327 A in 10 mA steps.
@@ -183,9 +179,11 @@ typedef enum
 #ifndef BMS_AFE_SHUNT_UOHM
 #define BMS_AFE_SHUNT_UOHM (110u)
 #endif
+#define BMS_AFE_SHUNT_X10_MIN (100u)   /* 10.0 uOhm lower bound for stored shunt */
+#define BMS_AFE_SHUNT_X10_MAX (10000u) /* 1000.0 uOhm upper bound for stored shunt */
 
-/* Six thermistors, in ntcDc order: TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG (schematic
- * ADC_IN1..6). A reading at or below OPEN is an open circuit (pin pulled to REG18),
+/* Six thermistors, ntcDc[0..5] = NTC1..NTC6 of the board connector: TS1, DDSG (12S) or TS2 (14S),
+ * TS3, CFETOFF, DFETOFF, DCHG (bms_board.h). A reading at or below OPEN is an open circuit (pin pulled to REG18),
  * at or above SHORT a short to ground; neither is a temperature (same limits as the
  * dashboard). */
 #define BMS_AFE_NTC_COUNT    (6u)
@@ -204,13 +202,15 @@ typedef struct
     int16_t channelMv[BMS_AFE_CHANNELS]; /**< VC1..VC16, mV (signed; see skewMask). */
     uint16_t batteryStatus;              /**< Battery Status (0x12).                 */
     uint16_t alarmStatus;                /**< Alarm Status (0x62).                   */
-    uint8_t currentUnit; /* userA scale: 0 unknown, 1..4 = 0.1, 1, 10, 100 mA */
-    uint32_t stackMv;                    /**< Stack voltage, mV.                     */
+    uint32_t stackMv;                    /**< Stack voltage (0x34), mV, untrimmed.   */
+    uint32_t packMv;                     /**< Pack voltage reported and protected, mV: the stack (0x34) with the pack trim. */
     uint8_t safety[6];                   /**< Safety Alert/Status A, B, C (0x02..07). */
-    int16_t ntcDc[6];                    /* TS1, TS2, TS3, CFETOFF, DFETOFF, DCHG */
+    int16_t ntcDc[6];                    /* NTC1..NTC6 (bms_board.h) */
     bool ntcMeasured;
-    int16_t dieTempDc; /**< Internal temperature, 0.1 degC.        */
+    bool currentMode; /* CC3 is reported (buildMode 2); otherwise the current reads 0 */
     bool storageActive; /* application storage mode, separate from MATLAB state */
+    uint8_t currentUnit; /* userA scale: 0 unknown, 1..4 = 0.1, 1, 10, 100 mA */
+    int16_t dieTempDc; /**< Internal temperature, 0.1 degC.        */
     uint32_t activeAfeFaults;
     uint32_t latchedAfeFaults;
     uint32_t faultSampleCycle;
@@ -226,12 +226,11 @@ typedef struct
     uint8_t reg2Live;      /**< BmsAfe_Reg2Live.                       */
     uint8_t reg12Config;   /**< REG12 Config (0x9236) as last read.    */
     uint8_t reg12Sent;     /**< Last REG12_CONTROL byte sent, 0 = none. */
-    /* DASTATUS5 (0x0075, TRM Table 4-5), read every cycle on this build (it
-     * carries the CC3 current the models use). Max/min cover the inputs enabled in Vcell Mode, so they
+    /* DASTATUS5 (0x0075, TRM Table 4-5), read on slow cycles (1 s awake, 5 s
+     * in low power). Max/min cover the inputs enabled in Vcell Mode, so they
      * match the board's cells only when configFlags shows VERIFIED. */
     int16_t afeMaxCellMv;   /**< Max Cell Voltage, mV (AFE).                 */
     int16_t afeMinCellMv;   /**< Min Cell Voltage, mV (AFE).                 */
-    uint32_t afeCellSumMv;  /**< Battery Voltage Sum, mV (AFE, user units).  */
     uint32_t cellStatsCycle; /**< Cycle these were read in, 0 = not yet.     */
     /* The pack current, from the same DASTATUS5 block (TRM 4.3, 4.6, Table 4-5):
      * CC3 (average of CC3 Samples CC2 conversions, the steadiest of the three
@@ -268,6 +267,9 @@ bool BmsAfe_NeedsRecovery(void);
 /** @brief Any context: the engine's current state (BmsAfe_State), read only. */
 uint8_t BmsAfe_EngineState(void);
 
+/** @brief Any context: the last error now (BmsAfe_Error), also while no cycle completes. */
+uint8_t BmsAfe_LastError(void);
+
 /**
  * @brief BLE task: the engine's live state, last error, Battery Status, config
  *        flags and failure counters copied into @p out (other fields untouched).
@@ -287,16 +289,41 @@ void BmsAfe_RequestConfig(const BmsThresholds *thresholds);
 /** @brief BLE task: update BQ76952 recovery time (0x92AF, ms) and OTC delay (0x929B, ms). */
 void BmsAfe_SetTiming(uint16_t recoveryMs, uint16_t otDelayMs);
 
-/** Accepted effective shunt range, 0.1 uOhm (10 uOhm .. 1 mOhm); BmsAfe_SetShunt ignores others. */
-#define BMS_AFE_SHUNT_X10_MIN (100u)
-#define BMS_AFE_SHUNT_X10_MAX (10000u)
+/** @brief BLE task: store effective shunt (0.1 uOhm) for CC/Capacity Gain and 0xB4 telemetry. */
+void BmsAfe_SetShunt(uint16_t shuntUohmX10);
+
+/** @brief BLE task: PACK pin gain (Calibration:Voltage:Pack Gain 0x91A0); 0 = factory trim. */
+void BmsAfe_SetPackGain(uint16_t gain);
+
+/** @brief Pack Gain the AFE answered with after the last verified setup (0: it does not tell). */
+uint16_t BmsAfe_PackGainUsed(void);
+
+#define BMS_AFE_PACK_CAL_SAMPLES (16u) /* raw PACK counts averaged for a calibration */
+
+typedef enum
+{
+    BMS_AFE_PACK_CAL_BUSY = 0,
+    BMS_AFE_PACK_CAL_DONE,
+    BMS_AFE_PACK_CAL_FAILED
+} BmsAfe_PackCal;
+
+/** @brief BLE task: start averaging the raw PACK counts. @return false if the AFE is not set up. */
+bool BmsAfe_StartPackCal(void);
+
+/** @brief BLE task: poll the measurement; DONE gives the gain that makes PACK read @p refMv. */
+BmsAfe_PackCal BmsAfe_PackCalResult(uint16_t refMv, uint16_t *gain, uint16_t *counts);
 
 /**
- * @brief BLE task: set the effective current-sense shunt (0.1 uOhm) used for CC Gain,
- *        Capacity Gain and the OCC/OCD1/OCD2 thresholds. Takes effect at the next
- *        configuration write (BmsAfe_Open() or BmsAfe_RequestConfig()).
+ * @brief Cells the AFE itself reports as balancing (CB_ACTIVE_CELLS read back after each write).
+ * @return false until it has answered since bleeding started (then @p pu16Mask is 0).
  */
-void BmsAfe_SetShunt(uint16_t shuntUohmX10);
+bool BmsAfe_BalanceConfirmed(uint16_t *pu16Mask);
+
+/** @brief BLE task: true reports the CC3 current (buildMode 2), false reads it as 0. */
+void BmsAfe_SetCurrentMode(bool currentMode);
+
+/** @brief Return effective shunt in whole micro-ohms used by the active AFE gain settings. */
+uint16_t BmsAfe_ShuntUohm(void);
 
 #if BMS_AFE_OTP_PROVISION
 /** @brief Any task: copy of the regulator OTP provisioning report (frame 0xB2). */
@@ -351,14 +378,6 @@ uint32_t BmsAfe_IdleTicks(uint32_t tick);
 
 /** @brief Set by bms_core.c: posts the BMS software interrupt. */
 void BmsAfe_SetWakeFn(void (*wakeFn)(void));
-
-/**
- * @brief Cancel any remaining low-power idle sleep delay and run the next measurement cycle at once.
- *
- * Called from bms_core.c when BQ76952 ALERT wakes the CC2340 from low-power Sleep
- * (e.g. due to SRP/SRN Wake Comparator current or a hardware protection event).
- */
-void BmsAfe_WakeNow(void);
 
 #ifdef __cplusplus
 }

@@ -1,4 +1,5 @@
 #include "5_Storage/bms_usage.h"
+#include "5_Storage/bms_crc.h"
 #include <assert.h>
 #include <string.h>
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
@@ -25,47 +26,47 @@ int osal_snv_write(unsigned id, osalSnvLen_t length, void *data)
 }
 int main(void)
 {
-    const uint64_t checkpoint = 21600ULL * 125000ULL;
+    const uint64_t checkpoint = 120ULL * 125000ULL;
     uint64_t start = (1ULL << 48) - 125000;
     BmsUsage_Start(start);
     assert(!BmsUsage_Epoch() && !BmsUsage_SetEpoch(UINT64_MAX));
     assert(BmsUsage_SetEpoch(UINT32_MAX));
-    BmsUsage_Update(checkpoint - 125001, 1);
-    assert(BmsUsage_Epoch() == (uint64_t)UINT32_MAX + 21599u);
-    assert(!writes && BmsUsage_Seconds() == 21599);
-    BmsUsage_Update(checkpoint - 125000, 1);
-    assert(writes == 1 && BmsUsage_Seconds() == 21600);
+    BmsUsage_Update(checkpoint - 125001, 1, 0);
+    assert(BmsUsage_Epoch() == (uint64_t)UINT32_MAX + 119u);
+    assert(!writes && BmsUsage_Seconds() == 119);
+    BmsUsage_Update(checkpoint - 125000, 1, 0);
+    assert(writes == 1 && BmsUsage_Seconds() == 120);
     BmsUsage_Start(0);
-    assert(BmsUsage_Seconds() == 21600);
+    assert(BmsUsage_Seconds() == 120);
     writeStatus = 1;
-    BmsUsage_Update(checkpoint, 1);
-    BmsUsage_Update(checkpoint + 125000, 1);
+    BmsUsage_Update(checkpoint, 1, 0);
+    BmsUsage_Update(checkpoint + 125000, 1, 0);
     assert(writes == 2 && BmsUsage_StorageStatus() == 2);
     storage[0] ^= 1;
     BmsUsage_Start(0);
-    BmsUsage_Update(checkpoint, 1);
+    BmsUsage_Update(checkpoint, 1, 0);
     assert(writes == 2 && BmsUsage_StorageStatus() == 1);
     readStatus = 1;
     BmsUsage_Start(0);
-    BmsUsage_Update(checkpoint, 1);
+    BmsUsage_Update(checkpoint, 1, 0);
     assert(writes == 2 && BmsUsage_StorageStatus() == 1);
     assert(BmsUsage_SetEpoch(253402300799ULL));
-    BmsUsage_Update(checkpoint + 125000, 1);
+    BmsUsage_Update(checkpoint + 125000, 1, 0);
     assert(BmsUsage_Epoch() == 253402300799ULL && writes == 2);
     readStatus = NVINTF_NOTFOUND;
     writeStatus = 0;
     BmsUsage_Start(0);
     assert(BmsUsage_SavedCycles() == 1);
-    BmsUsage_Update(0, 2);
-    BmsUsage_Update(0, 2);
+    BmsUsage_Update(0, 2, 0);
+    BmsUsage_Update(0, 2, 0);
     assert(writes == 3);
     BmsUsage_Start(0);
     assert(BmsUsage_SavedCycles() == 2);
     writeStatus = 1;
-    BmsUsage_Update(0, 3);
+    BmsUsage_Update(0, 3, 0);
     assert(BmsUsage_SavedCycles() == 2);
     writeStatus = 0;
-    BmsUsage_Update(125000, 3);
+    BmsUsage_Update(125000, 3, 0);
     BmsUsage_Start(0);
     assert(BmsUsage_SavedCycles() == 3);
     assert(BmsUsage_Cycles(5) == 5);
@@ -73,5 +74,48 @@ int main(void)
     assert(BmsUsage_Cycles(5) == 0 && BmsUsage_Cycles(6) == 1);
     BmsUsage_Start(0);
     assert(BmsUsage_SavedCycles() == 0);
+
+    /* User report: 2 h 43 min became 2 h after a power cycle. Any cut loses less than 2 min. */
+    readStatus = NVINTF_NOTFOUND;
+    BmsUsage_Start(0);
+    writes = 0;
+    for (uint64_t s = 1; s <= 9780u; s++) BmsUsage_Update(s * 125000u, 4, 13742);
+    assert(BmsUsage_Seconds() == 9780u && writes >= 81u && writes <= 82u);
+    BmsUsage_Start(0);
+    assert(BmsUsage_Seconds() <= 9780u && BmsUsage_Seconds() > 9780u - 120u);
+    /* The progress towards the next cycle comes back too; an old record had 0 there. */
+    assert(BmsUsage_SavedCycles() == 4 && BmsUsage_SavedProgress() == 13742);
+    assert(BmsUsage_ResetCycles(4) && BmsUsage_SavedProgress() == 0);
+
+    /* User report: 14 h 1 min became 13 h 51 min. The app disconnecting saves at once, so nothing is lost... */
+    readStatus = NVINTF_NOTFOUND;
+    BmsUsage_Start(0);
+    writes = 0;
+    for (uint64_t s = 1; s <= 50460u; s++) BmsUsage_Update(s * 125000u, 0, 0);
+    BmsUsage_Update(50519ULL * 125000u, 0, 0); writes = 0;
+    BmsUsage_SaveSoon(); BmsUsage_Update(50519ULL * 125000u, 0, 0); assert(writes == 1);
+    /* ...and a link dropping again and again does not write each time. */
+    BmsUsage_SaveSoon(); BmsUsage_Update(50520ULL * 125000u, 0, 0); assert(writes == 1);
+    BmsUsage_Start(0);
+    assert(BmsUsage_Seconds() == 50519u);
+
+    /* The displayed SOC is saved with the record, at once when it moved (at most every 10 s), and comes back. */
+    readStatus = NVINTF_NOTFOUND;
+    BmsUsage_Start(0);
+    assert(BmsUsage_SavedSoc() == BMS_USAGE_NO_SOC);
+    BmsUsage_NoteSoc(BMS_USAGE_NO_SOC);
+    for (uint64_t s = 1; s <= 30u; s++) BmsUsage_Update(s * 125000u, 0, 7);
+    writes = 0;
+    BmsUsage_NoteSoc(45); BmsUsage_Update(31u * 125000u, 0, 700); assert(writes == 1);
+    for (uint64_t s = 32; s <= 91u; s++) { BmsUsage_NoteSoc((uint8_t)(45u - (s - 31u) / 5u)); BmsUsage_Update(s * 125000u, 0, 700); }
+    assert(writes >= 5u && writes <= 8u);
+    BmsUsage_NoteSoc(BMS_USAGE_NO_SOC);                     /* not ready: the last one is kept */
+    BmsUsage_Start(0);
+    assert(BmsUsage_SavedSoc() >= 33u && BmsUsage_SavedSoc() <= 35u && BmsUsage_SavedProgress() == 700);
+    /* A record of older firmware (progress in 16 bits, no SOC) still loads. */
+    storage[13] = 0;
+    { uint16_t crc = BmsCrc16(storage, 14); memcpy(&storage[14], &crc, 2); }
+    BmsUsage_Start(0);
+    assert(BmsUsage_SavedSoc() == BMS_USAGE_NO_SOC && BmsUsage_SavedProgress() == 700 && BmsUsage_StorageStatus() == 0);
     return 0;
 }

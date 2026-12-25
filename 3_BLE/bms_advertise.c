@@ -140,11 +140,11 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
     (void)memset(out, 0, BMS_ADV_PAYLOAD_LEN);
     out[0] = BMS_ADV_FORMAT_VERSION;             /* [0] format 5                          */
     out[2] = ADV_SOC_UNKNOWN;                    /* [2] SOC unknown until ready           */
-    Adv_Put16(&out[5], ADV_CURRENT_NONE);        /* [5..6] current not measured           */
+    Adv_Put16(&out[5], 0u);                      /* [5..6] voltage mode: always 0 A       */
     out[7] = ADV_TEMP_UNKNOWN;                   /* [7] coldest NTC unknown               */
     out[8] = ADV_TEMP_UNKNOWN;                   /* [8] hottest NTC unknown               */
     out[15] = periphFaults;                      /* [15] peripheral fault byte (0xAA[15]) */
-    out[16] = (uint8_t)BMS_BUILD_VARIANT;        /* [16] 1 voltage build, 2 current build */
+    out[16] = (uint8_t)BMS_BUILD_VARIANT;        /* [16] 1 voltage, 2 current (below)     */
     out[17] = (uint8_t)BMS_PRODUCT_ID;           /* [17] 1 IBIS, 2 Falcon, 3 Merlin       */
     Adv_Put16(&out[18], (uint16_t)(capacityMah / 10u)); /* [18..19] capacity in mAh / 10   */
 
@@ -164,11 +164,20 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
         (uint8_t)((r->storageActive ? 12u : (r->model.batteryState < ADV_STATE_UNKNOWN) ? r->model.batteryState : ADV_STATE_UNKNOWN) | flags);
     /* [2] SOC 0..100 once the estimator has 20 valid readings */
     out[2] = ((r->model.ready != 0u) && (r->model.socPercent <= 100u)) ? r->model.socPercent : ADV_SOC_UNKNOWN;
-    /* [3..4] sum of cells in 10 mV: 16 bits reach 655 V (14S max 61 V) */
-    Adv_Put16(&out[3], (uint16_t)(((r->afeCellSumMv / 10u) > 0xFFFFu) ? 0xFFFFu : (r->afeCellSumMv / 10u)));
+    /* [3..4] pack (stack) voltage in 10 mV: 16 bits reach 655 V */
+    Adv_Put16(&out[3], (uint16_t)(((r->packMv / 10u) > 0xFFFFu) ? 0xFFFFu : (r->packMv / 10u)));
 
+    if (r->currentsCycle != 0u) /* the algorithm in use is known: buildMode, not the factory default */
+    {
+        out[16] = (uint8_t)((r->currentMode == true) ? BMS_BUILD_VARIANT_CURRENT : BMS_BUILD_VARIANT_VOLTAGE);
+    }
+    if (r->currentMode == true) /* configuration buildMode 2 */
+    {
+        out[16] = (uint8_t)BMS_BUILD_VARIANT_CURRENT;
+        Adv_Put16(&out[5], ADV_CURRENT_NONE);
+    }
     /* [5..6] pack current (CC3) in signed 10 mA units once read (leave 0x8000 if not yet or unscaled). */
-    if ((r->currentsCycle != 0u) && (r->currentUnit >= 1u) && (r->currentUnit <= 4u))
+    if ((r->currentMode == true) && (r->currentsCycle != 0u) && (r->currentUnit >= 1u) && (r->currentUnit <= 4u))
     {
         static const int32_t scale10mA_mul[4] = { 1, 1, 1, 10 };
         static const int32_t scale10mA_div[4] = { 100, 10, 1, 1 };

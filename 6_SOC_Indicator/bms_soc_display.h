@@ -39,14 +39,14 @@ void BmsSocDisplay_RequestPower(bool on, uint32_t nowMs);
 /** @brief BLE task, every 333 ms. @p connected: a central is connected. */
 void BmsSocDisplay_Service(bool connected);
 
+#if (BMS_SW1_TEST_CMD_ENABLED == 1)
+/** @brief BLE task: trigger an immediate 10 s SOC indicator display session over UART2 + REG2. */
+bool BmsSocDisplay_TriggerTest(uint32_t nowMs);
+#endif
+
 /** @brief Messages written / refused by the UART driver (diagnostics). */
 uint32_t BmsSocDisplay_Sent(void);
 uint32_t BmsSocDisplay_Failed(void);
-
-#if (BMS_SW1_TEST_CMD_ENABLED == 1)
-/** @brief Trigger the existing SOC indicator display sequence without simulating SW1 (cmd 0x1E 0x02). */
-bool BmsSocDisplay_TriggerTest(uint32_t nowMs);
-#endif
 
 #else
 

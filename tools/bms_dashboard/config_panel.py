@@ -3,24 +3,26 @@ import struct
 import tkinter as tk
 from tkinter import ttk
 
+from . import features
 from . import protocol as p
 
 
 # Labels follow BmsConfig_Field order. Values use the same units as the wire record.
 LABELS = (
-    "Chemistry", "Cells in series", "Capacity (mAh)", "Maximum charge current (mA)",
-    "Maximum discharge current (mA)", "Balance start (mV)", "Balance stop (mV)",
+    "Chemistry (LiHV, SSB, LiPo or Custom)", "Cells in series", "Capacity (mAh): LiHV 22000, SSB 30000", "Rated charge current (mA, information)",
+    "Rated discharge current (mA, information)", "Balance start (mV)", "Balance stop (mV)",
     "Balance margin (mV)", "Minimum cell voltage for balancing (mV)", "Storage voltage (mV/cell)",
     "Automatic storage delay (min)", "Landing threshold 1 (0.1 V)", "Landing threshold 2 (0.1 V)",
     "BLE name", "Battery ID", "Password", "Cell {} offset (mV)", "Pack offset (mV)",
     "Shunt (0.1 micro-ohm)", "Calibration meter current (mA)", "Calibration AFE current (mA)",
-    "NTC {} nominal resistance (ohm)", "NTC {} offset (°C)", "NTC enable mask", "Cell resistance (milliohm)",
+    "NTC {} nominal resistance (ohm)", "NTC {} offset (°C)", "Active NTC count (1–6)", "Cell resistance (milliohm)",
     "Active balancing start (mV)", "Active balancing stop (mV)", "Passive balancing stop (mV)",
     "Protection recovery time (ms)", "Charge overtemperature delay (ms)",
     "Cell OV warning (mV)", "Cell UV warning (mV)",
     "Overtemperature warning (0.1 degC)", "Undertemperature warning (0.1 degC)",
     "Pack OV warning (10 mV)", "Pack UV warning (10 mV)",
     "Warning detection delay (ms)", "Warning recovery delay (ms)",
+    None, "Build mode (1 = voltage, 2 = current)",
 )
 
 
@@ -48,11 +50,13 @@ def calibration_pair(meter_a: float, samples: list) -> tuple[int, int]:
 
 
 class ConfigPanel(ttk.Frame):
-    def __init__(self, parent, link, later, on_record=None, current_ma=None):
+    def __init__(self, parent, link, later, on_record=None, current_ma=None, on_loaded=None, show_inline_cal=False):
         super().__init__(parent, padding=10)
         self.link, self.later = link, later
         self.on_record = on_record
+        self.on_loaded = on_loaded
         self.current_ma = current_ma  # callable: latest BMS (CC3) current in mA, or None
+        self.show_inline_cal = bool(show_inline_cal)
         self.sampling = False
         self.connected = self.busy = self.staged_view = False
         self.generation = 0
@@ -91,14 +95,17 @@ class ConfigPanel(ttk.Frame):
         self.entry.pack(side="left", padx=6)
         self.stage = ttk.Button(edit, text="Stage field", command=self.stage_selected)
         self.stage.pack(side="left")
-        cal = ttk.Frame(self)
-        cal.pack(fill="x", pady=(0, 6))
-        ttk.Label(cal, text="Current calibration: clamp meter reading (A)").pack(side="left")
+        self.calibrate = None
+        self.meter_entry = None
         self.meter = tk.StringVar()
-        self.meter_entry = ttk.Entry(cal, textvariable=self.meter, width=10)
-        self.meter_entry.pack(side="left", padx=6)
-        self.calibrate = ttk.Button(cal, text="Calibrate current", command=self.start_calibration)
-        self.calibrate.pack(side="left")
+        if self.show_inline_cal:
+            cal = ttk.Frame(self)
+            cal.pack(fill="x", pady=(0, 6))
+            ttk.Label(cal, text="Current calibration: clamp meter reading (A)").pack(side="left")
+            self.meter_entry = ttk.Entry(cal, textvariable=self.meter, width=10)
+            self.meter_entry.pack(side="left", padx=6)
+            self.calibrate = ttk.Button(cal, text="Calibrate current", command=self.start_calibration)
+            self.calibrate.pack(side="left")
         ttk.Label(self, textvariable=self.note, wraplength=680).pack(anchor="w")
         self.controls()
 
@@ -158,6 +165,8 @@ class ConfigPanel(ttk.Frame):
             self.staged_view = staged
             if self.on_record:
                 self.on_record("staged_configuration" if staged else "live_configuration", self.record)
+            if not staged and self.on_loaded:
+                self.on_loaded(self.record, self.status)
             self.mode.set(f"{'Staged' if staged else 'Live'} configuration · NV generation {self.status.sequence}")
             self.populate()
             self.note.set(message or p.CFG_STATES.get(self.status.state, "Unknown edit state"))
@@ -172,6 +181,10 @@ class ConfigPanel(ttk.Frame):
         previous = self.table.selection()
         self.table.delete(*self.table.get_children())
         for field, name, kind, count in p.CFG_FIELDS:
+            if field >= len(LABELS) or LABELS[field] is None:  # The firmware can include fields outside this editor.
+                continue
+            if field >= 38 and self.status.version < 6:
+                continue
             if field >= 25 and self.status.version < 2:
                 continue
             if field >= 28 and self.status.version < 3:
@@ -182,6 +195,8 @@ class ConfigPanel(ttk.Frame):
             if kind == "s" or count == 1:
                 values = [values]
             for index, value in enumerate(values):
+                if field == 16 and index >= p.CELLS:  # the record always has 14 offsets
+                    break
                 if field == 15:
                     value = "Set (hidden)" if self.status.has_password else "Unset"
                 self.table.insert("", "end", iid=f"{field}.{index}", text=LABELS[field].format(index+1),
@@ -208,10 +223,11 @@ class ConfigPanel(ttk.Frame):
                                 (self.submit, available and state == 1 and self.staged_view),
                                 (self.discard, available and state in (1, 2))):
             button.configure(state="normal" if enabled else "disabled")
-        can_calibrate = bool(available and self.status and state == 0 and self.status.shunt_cal_enabled
-                             and self.current_ma is not None)
-        for widget in (self.calibrate, self.meter_entry):
-            widget.configure(state="normal" if can_calibrate else "disabled")
+        if self.calibrate is not None and self.meter_entry is not None:
+            can_calibrate = bool(available and self.status and state == 0 and self.status.shunt_cal_enabled
+                                 and self.current_ma is not None)
+            for widget in (self.calibrate, self.meter_entry):
+                widget.configure(state="normal" if can_calibrate else "disabled")
 
     def start_calibration(self):
         """Average the BMS current for ~8 s, then send the meter/BMS pair; the board computes the shunt."""
