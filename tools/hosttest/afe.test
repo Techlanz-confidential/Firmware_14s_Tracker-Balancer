@@ -3,6 +3,9 @@
 #include "2_AFE_Layer/bq76952_sm.h"
 #include "1_Init/bms_version.h"
 #include "6_SOC_Indicator/bms_features.h"
+#include "5_Storage/bms_current_cal.h"
+#include "ti/common/nv/nvintf.h"
+#include <ti/common/nv/nvocmp.h>
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 #include "ti/drivers/GPIO.h"
 #include <assert.h>
@@ -42,6 +45,8 @@ static uint8_t otp12, otp0;
 
 static bool mode(const char *name) { return strcmp(name, scenario) == 0; }
 static unsigned respLen(void) { return selected >= 0x9000u ? 32u : length[selected]; }
+static bool balMode(void) { return mode("storage") || mode("balance"); }
+static uint16_t balAsk; static uint32_t balWriteTick; static bool balDead; static uint8_t balSafetyA;
 static bool reg2(void) { return strncmp(scenario, "reg2", 4) == 0; }
 static bool stuckLike(void) { return mode("stuck") || mode("reg2_expire"); }
 uint32_t Test_NowUs(void) { static uint32_t now; return ++now; }
@@ -103,6 +108,10 @@ int I2C_transferTimeout(I2C_Handle h, I2C_Transaction *txn, unsigned timeout)
     pending = txn;
     return I2C_STATUS_SUCCESS;
 }
+static uint8_t calItem[64];
+static uint8_t calRead(NVINTF_itemID_t id, uint16_t off, uint16_t len, void *out) { (void)id; (void)off; memcpy(out, calItem, len); return 0; }
+static uint8_t calWrite(NVINTF_itemID_t id, uint16_t len, void *in) { (void)id; memcpy(calItem, in, len); return 0; }
+void NVOCMP_loadApiPtrsMin(NVINTF_nvFuncts_t *p) { p->readItem = calRead; p->writeItem = calWrite; }
 int osal_snv_read(unsigned id, osalSnvLen_t len, void *data)
 { (void)id; (void)len; (void)data; return 1; }
 int osal_snv_write(unsigned id, osalSnvLen_t len, void *data)
@@ -226,14 +235,23 @@ static void respond(void)
         assert(nowTick - dataWriteTick >= 1u); /* a whole tick after the data write */
         /* TI gauge_level2_bq76952: address + payload checksum and length. */
         if (selected == 0x83) {
-            assert(mode("storage") && !(battery & 1));
+            assert(balMode() && !(battery & 1));
             ++balWrites;
+            if (mode("balance")) {
+                uint16_t now = (uint16_t)(memory[0x83] | (memory[0x84] << 8));
+                assert(length[0x83] == 2 && (now & 0x3C00) == 0);
+                if (now && balWriteTick) { /* never sooner than the AFE needs, never later than its interval */
+                    assert(nowTick - balWriteTick >= 490u && nowTick - balWriteTick < 1000u);
+                }
+                balWriteTick = now ? nowTick : 0u;
+            }
         } else assert(battery & 1);
         assert(txn->writeCount == 3);
         sum = (selected & 255u) + (selected >> 8);
         for (i = 0; i < length[selected]; i++) sum += memory[selected + i];
         assert(tx[1] == (uint8_t)(255u - (sum & 255u)));
         assert(tx[2] == length[selected] + 4u);
+        if (selected == 0x83 && balDead) memory[0x83] = memory[0x84] = 0; /* an AFE that refuses to balance */
     } else if (reg == 0x61 && txn->readCount) {
         /* Outside CONFIG_UPDATE an unwritten Pack Gain reads back as the factory trim. */
         if (selected == 0x91A0 && !(battery & 1) && !memory[0x91A0] && !memory[0x91A1]) {
@@ -267,13 +285,13 @@ static void respond(void)
         memcpy(rx, memory + selected + (pageAdvanced ? 32u : 0u), txn->readCount);
     } else if (reg == 0x0a) {
         assert(txn->readCount == 8);
-        if (!mode("storage")) rx[5] = 0x30;
-        if (!mode("storage")) rx[7] = 1;
+        if (!balMode()) rx[5] = 0x30;
+        if (!balMode()) rx[7] = 1;
     } else if (reg == 0x68) {
         assert(txn->readCount == 20);
         tempReads++;
         for (unsigned n = 0; n < 10; n++) {
-            uint16_t raw = (uint16_t)(2731 + (mode("storage") ? 250 : n * 10));
+            uint16_t raw = (uint16_t)(2731 + (balMode() ? 250 : n * 10));
             rx[2*n] = (uint8_t)raw;
             rx[2*n+1] = (uint8_t)(raw >> 8);
         }
@@ -286,6 +304,9 @@ static void respond(void)
         assert(txn->writeCount == 3 && bits != 0 && (bits & ~alarm) == 0); /* only what was read */
         alarm &= (uint16_t)~bits;
         alarmClears++;
+    } else if (reg == 0x02 && balSafetyA) {
+        assert(txn->readCount == 6);
+        rx[1] = balSafetyA; /* Safety Status A */
     } else if (reg == 0x34) { /* stack 52159, PACK pin 52101, user volts */
         assert(txn->readCount == 4);
         rx[0] = 0xBF; rx[1] = 0xCB; rx[2] = 0x85; rx[3] = 0xCB;
@@ -445,6 +466,11 @@ static void cellsReady(BmsAfe_Reading *sample, uint32_t tick)
     {
         assert(tick - cellTick == 10u);
     }
+    if (mode("balance")) { /* noise: the core swaps cells on every reading */
+        sample->model.sampleValid = true;
+        sample->model.batteryState = 0u; /* Standby levelling: same path as Storage */
+        BmsAfe_RequestBalance(balAsk ? (uint16_t)(balAsk ^ ((cellBursts & 1u) ? 0x0014u : 0u)) : 0u);
+    }
     if (mode("storage")) {
         sample->model.sampleValid = true;
         sample->storageActive = true;
@@ -574,12 +600,47 @@ int main(int argc, char **argv)
     assert(BmsAfe_Open(0, &thresholds));
     /* Saved NV timing arriving after BmsAfe_Open (App_InitBleServices after App_InitNonBleHardware)
      * must rebuild before the first CONFIG pass and also apply if changed later while running. */
+    if (mode("overcurrent")) BmsCurrentCal_Load();
     if (mode("timing")) { BmsAfe_SetTiming(5000u, 7000u); BmsAfe_SetShunt(900u); BmsAfe_SetCurrentMode(true); }
     for (tick = 0; tick < 15000; tick++) {
         nowTick = tick;
         for (wake = 0; wake < 24; wake++) {
             if (BmsAfe_Step(tick, cellsReady)) {
                 const BmsAfe_Reading *r = BmsAfe_Latest();
+                if (mode("balance")) {
+#if BMS_PASSIVE_BALANCER_ENABLED
+                    static uint8_t step; static uint32_t at; static unsigned n;
+                    uint16_t seen = 0xFFFFu; bool told = BmsAfe_BalanceConfirmed(&seen);
+                    uint16_t issued = (uint16_t)(memory[0x83] | (memory[0x84] << 8));
+                    if (step == 0u) { /* noisy request with VC11..VC14 in it */
+                        assert(!told && seen == 0u);
+                        balAsk = 0x4001u | 0x3C00u; at = tick; step = 1u;
+                    } else if (step == 1u && tick > at + 6000u) { /* one minute */
+                        assert(balWrites >= 11u && balWrites <= 13u);
+                        assert(told && seen == issued && (seen == 0x4001u || seen == 0x4015u));
+                        balSafetyA = 0x08u; at = tick; n = balWrites; step = 2u; /* COV: bleeding goes on */
+                    } else if (step == 2u && tick > at + 1500u) {
+                        assert(issued != 0u && balWrites >= n + 2u);
+                        balSafetyA = 0x20u; at = tick; step = 3u;   /* any other fault: off within one slow cycle */
+                    } else if (step == 3u && tick > at + 130u) {
+                        assert(issued == 0u && !BmsAfe_BalanceConfirmed(&seen) && seen == 0u);
+                        balSafetyA = 0u; at = tick; step = 4u;
+                    } else if (step == 4u && tick > at + 600u) {
+                        assert(issued != 0u && told);
+                        balAsk = 0u; at = tick; step = 5u;          /* a stop is immediate */
+                    } else if (step == 5u && tick > at + 40u) {
+                        assert(issued == 0u && !told);
+                        balDead = true; balAsk = 0x0001u; at = tick; step = 6u;
+                    } else if (step == 6u && tick > at + 800u) {
+                        assert(told && seen == 0u);                 /* the AFE says no: reported, not hidden */
+                        assert(r->readsFailed == 0u && configEntries == 1u);
+                        return 0;
+                    }
+                    continue;
+#else
+                    return 0;
+#endif
+                }
                 if (mode("storage")) {
 #if BMS_PASSIVE_BALANCER_ENABLED
                     /* Eligible from the first cycle that has NTCs and a verified config; the
@@ -638,11 +699,11 @@ int main(int argc, char **argv)
                     if (tick < gaveUp + 2900u) assert(configEntries == 3 && r->cycles + 40u > (tick - gaveUp) / 10u);
                     if (tick > gaveUp + 3300u && tick < gaveUp + 5900u) assert(configEntries == 4 && !r->configFlags);
                     if (r->configFlags == 3 && verifiedAt == 0u) {
-                        assert(configEntries == 5 && tick < gaveUp + 6600u);
+                        assert(configEntries == 5 && tick < gaveUp + 6800u);
                         assert(r->appliedCrc == BmsThresholds_Crc(&thresholds));
                         verifiedAt = tick;
                     }
-                    if (verifiedAt == 0u) assert(tick < gaveUp + 6600u);
+                    if (verifiedAt == 0u) assert(tick < gaveUp + 6800u);
                     if (verifiedAt != 0u && tick > verifiedAt + 4000u) { /* and then it stops */
                         assert(configEntries == 5 && r->ntcMeasured);
                         return 0;
@@ -694,6 +755,63 @@ int main(int argc, char **argv)
                 if (reg2()) {
                     if (reg2Check(r)) return 0;
                     if (r->cycles > 14) assert(0 && "REG2 scenario never finished");
+                    continue;
+                }
+                if (mode("overcurrent")) {
+                    static uint8_t step;
+                    static uint32_t from;
+                    const uint32_t oc = (1u << 2) | (1u << 3);
+                    if (step == 0u && r->configFlags == 3u) { /* voltage mode: overcurrent off, whatever the AFE says */
+                        assert(memory[0x9261] == 0x0Cu);
+                        balSafetyA = 0x70u; from = r->cycles; step = 1u;
+                    } else if (step == 1u && r->cycles > from + 24u) {
+                        assert((r->safety[1] & 0x70u) == 0x70u && (r->activeAfeFaults & oc) == 0u && r->cc3Current == 0);
+                        balSafetyA = 0u; (void)BmsAfe_TakeFaultEdges();
+                        BmsAfe_SetCurrentMode(true); /* the switch alone reconfigures the AFE */
+                        step = 2u;
+                    } else if (step == 2u && configEntries == 2u && r->configFlags == 3u) {
+                        assert(memory[0x9261] == 0x7Cu); /* COV CUV OCC OCD1 OCD2, no SCD */
+                        assert(memory[0x9280] == 2u && memory[0x9281] == 125u);   /* 35 A x 110 uOhm = 3.85 -> 4 mV, 419 ms */
+                        assert(memory[0x9282] == 7u && memory[0x9283] == 125u);   /* 110 A = 12.1 -> 14 mV */
+                        assert(memory[0x9284] == 10u && memory[0x9285] == 1u);    /* 165 A = 18.15 -> 20 mV, 10 ms */
+                        assert((int16_t)(memory[0x9288] | (memory[0x9289] << 8)) == 500);
+                        assert((int16_t)(memory[0x928D] | (memory[0x928E] << 8)) == -3000);
+                        balSafetyA = 0x10u; from = r->cycles; step = 3u;
+                    } else if (step == 3u && r->cycles > from + 24u) {
+                        assert((r->activeAfeFaults & oc) == (1u << 2) && r->cc3Current == -2801);
+                        assert(BmsAfe_TakeFaultEdges() & (1u << 2));
+                        balSafetyA = 0x40u; from = r->cycles; step = 4u;
+                    } else if (step == 4u && r->cycles > from + 24u) {
+                        assert((r->activeAfeFaults & oc) == (1u << 3) && (BmsAfe_TakeFaultClearEdges() & (1u << 2)));
+                        balSafetyA = 0u;
+                        thresholds.occTrip10mA = 5000u; /* 50 A: 5.5 -> 6 mV */
+                        BmsAfe_SetShunt(2200u);         /* and twice the shunt: 11 -> 12 mV */
+                        BmsAfe_RequestConfig(&thresholds);
+                        step = 5u;
+                    } else if (step == 5u && memory[0x9280] == 6u && r->configFlags == 3u && r->appliedCrc == BmsThresholds_Crc(&thresholds)) {
+                        uint16_t next = 0; uint8_t bad = 0;
+                        assert(memory[0x9282] == 13u && memory[0x9284] == 19u); /* 24.2 and 36.3 mV */
+                        /* A correction table corrects CC3 at the source; the raw counts stay raw. */
+                        assert(BmsCurrentCal_SetPoint(0u, -2801, -2900) && BmsCurrentCal_SetPoint(1u, 2801, 2702));
+                        assert(BmsCurrentCal_Fit(2u, 2200u, &next, &bad));
+                        BmsCurrentCal_Commit(next);
+                        assert(BmsCurrentCal_Count(next) == 2u);
+                        from = r->cycles; step = 6u;
+                        thresholds.fullChargeMv = next; /* kept for the check below; not an AFE setting */
+                    } else if (step == 6u && r->cycles > from + 24u) {
+                        assert(r->cc3Current == -2801 || BmsCurrentCal_Count(2200u) != 0u); /* other shunt: untouched */
+                        BmsAfe_SetShunt(thresholds.fullChargeMv);
+                        from = r->cycles; step = 7u;
+                    } else if (step == 7u && r->cycles > from + 40u) {
+                        assert(r->configFlags == 3u);
+                        assert(r->cc3Current == BmsCurrentCal_Apply(-2801, thresholds.fullChargeMv) && r->cc3Current < -2850);
+                        assert(r->cc3Counts == -104900);
+                        BmsAfe_SetCurrentMode(false);
+                        step = 8u;
+                    } else if (step == 8u && memory[0x9261] == 0x0Cu && r->configFlags == 3u) {
+                        return 0;
+                    }
+                    assert(r->cycles < 1000u);
                     continue;
                 }
                 if (mode("cfg_coexist")) {

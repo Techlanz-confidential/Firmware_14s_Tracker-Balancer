@@ -38,6 +38,7 @@
 #include "4_Models/bms/bms_models.h"             /* chemistry OCV curve selection    */
 #include "4_Models/bms/bms_ocv.h"                /* Custom 21-point OCV table        */
 #include "5_Storage/bms_config.h"          /* configuration record (0x18..0x1A)    */
+#include "5_Storage/bms_current_cal.h"     /* multi-point current calibration (0x23) */
 #include "4_Models/bms/bms_models.h"          /* state chart config request input     */
 #include "ti_ble_config.h"       /* attDeviceName (GAP name buffer)      */
 #include "1_Init/bms_scheduler.h" /* bare-metal RTC scheduler */
@@ -75,7 +76,7 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 #define BMS_TLM_FRAME_CELLS_B (0xA2u) /* cells 9..14, die temp, status words */
 #define BMS_TLM_FRAME_STATUS  (0xA3u) /* safety, engine, config, uptime      */
 #define BMS_TLM_FRAME_THR_A   (0xA4u) /* threshold fields 0..8               */
-#define BMS_TLM_FRAME_THR_B   (0xA5u) /* threshold fields 9..11              */
+#define BMS_TLM_FRAME_THR_B   (0xA5u) /* threshold fields 9..17              */
 #define BMS_TLM_FRAME_THR_C   (0xB5u) /* threshold fields 18..23 (Pack OV/UV) */
 #define BMS_TLM_FRAME_NTC     (0xAAu) /* thermistors + peripheral faults     */
 #define BMS_TLM_FRAME_MODEL   (0xA9u) /* SOC, chart, ALERT, SW1, usage       */
@@ -102,6 +103,7 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 #define BMS_TLM_CMD_TEST       (0x1Eu) /* bench test triggers: 1=SW1, 2=SOC  */
 #define BMS_TLM_CMD_CUSTOM_OCV (0x20u) /* custom 21-pt OCV write/save/read   */
 #define BMS_TLM_CMD_PACK_CAL   (0x22u) /* PACK pin gain calibration          */
+#define BMS_TLM_CMD_CUR_CAL    (0x23u) /* multi-point current calibration    */
 #define BMS_TLM_CMD_FLIGHT_LOG (0x21u) /* read a flight history record       */
 #define BMS_TLM_CUSTOM_OCV_SAVE (0x03u)
 #define BMS_TLM_CUSTOM_OCV_READ (0x10u)
@@ -121,6 +123,14 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 /* 152-byte record in 16-byte frame payloads: 10 parts (the last half full). */
 #define BMS_TLM_CFG_PARTS   ((sizeof(BmsConfig) + 15u) / 16u)
 #define BMS_TLM_CFG_SUMMARY (0xFFu) /* 0x18 argument: summary only, no parts */
+/* Multi-point current calibration (command 0x23). */
+#define BMS_TLM_CUR_CAL_STATUS    (0u)
+#define BMS_TLM_CUR_CAL_POINT     (1u)
+#define BMS_TLM_CUR_CAL_FIT       (2u)
+#define BMS_TLM_CUR_CAL_CLEAR     (3u)
+#define BMS_TLM_CUR_CAL_READ      (4u)
+#define BMS_TLM_CUR_CAL_POINT_LEN (8u)
+
 _Static_assert(BMS_TLM_CMD_MAX == 4u + BMS_CFG_WRITE_MAX, "config write fits one command");
 _Static_assert(BMS_CFG_CUSTOM_OCV_POINTS == BMS_OCV_CUSTOM_POINTS, "custom ocv points mismatch");
 #define BMS_TLM_FRAME_INFO  (0xADu) /* advertising counters after 0x17 */
@@ -146,8 +156,7 @@ _Static_assert(sizeof(BmsFaultLog_Record) == BMS_TLM_LOG_PARTS * 16u, "log recor
 #define BMS_TLM_PW_MAX_TRIES  (3u)
 #define BMS_TLM_PW_LOCK_MS    (60000u)
 
-#define BMS_TLM_VTG_FIELDS  (12u) /* cell/temp/map fields 0..11 */
-#define BMS_TLM_PACK_FIRST  (18u) /* Pack OV/UV fields 18..23 (12..17 reserved for current build) */
+#define BMS_TLM_PACK_FIRST  (18u) /* Pack OV/UV fields 18..23 (12..17: overcurrent, 0 without buildMode 2) */
 #define BMS_TLM_PACK_END    (24u)
 
 /*============================================================================*/
@@ -209,6 +218,7 @@ static BmsThresholds_Source bmsTlm_source;  /* where they came from             
  * the state chart is in Configuration confirmation (5). BLE task only. */
 static BmsThresholds bmsTlm_pendingThr;
 static bool bmsTlm_thrPending;
+static uint8_t bmsTlm_curCalBad = 0xFFu; /* 0x23: the point the last fit refused */
 static uint32_t bmsTlm_thrPendingMs;        /* uptime when the change was first staged     */
 
 #if BMS_PACK_GAIN_CAL_ENABLED
@@ -413,8 +423,14 @@ static void BmsTlm_Put16(uint8_t *out, uint16_t value)
     out[1] = (uint8_t)(value >> 8);
 }
 
+/** @brief True with configuration buildMode 2: current based algorithm and protections. */
+static bool BmsTlm_CurrentMode(void)
+{
+    return BmsConfig_Live()->buildMode == (uint8_t)BMS_BUILD_VARIANT_CURRENT;
+}
+
 /**
- * @brief Map protocol threshold ID (0..11) to its field inside @p t.
+ * @brief Map protocol threshold ID (0..23) to its field inside @p t.
  */
 static uint16_t *BmsTlm_Field(BmsThresholds *t, uint8_t id)
 {
@@ -444,6 +460,13 @@ static uint16_t *BmsTlm_Field(BmsThresholds *t, uint8_t id)
             return (uint16_t *)&t->utClearDc;
         case 11u:
             return &t->cellMap;
+        case 12u:
+        case 13u:
+        case 14u:
+        case 15u:
+        case 16u:
+        case 17u: /* overcurrent: unknown ids without buildMode 2, as in the voltage build */
+            return BmsTlm_CurrentMode() ? (&t->occTrip10mA + (id - 12u)) : NULL;
         case 18u:
             return &t->packOvTrip10mV;
         case 19u:
@@ -456,7 +479,7 @@ static uint16_t *BmsTlm_Field(BmsThresholds *t, uint8_t id)
             return &t->packOvDelayMs;
         case 23u:
             return &t->packUvDelayMs;
-        default: /* unknown id (12..17 reserved for current build) */
+        default: /* unknown id */
             return NULL;
     }
 }
@@ -675,7 +698,7 @@ static void BmsTlm_BuildHealth(const BmsAfe_Reading *r) /* r NULL: no AFE readin
     uint32_t ms = BmsCore_UptimeMs();
     uint32_t cycles = (r != NULL) ? r->cycles : 0u;
     static const int32_t unitTenthMa[4] = {1, 10, 100, 1000}; /* currentUnit 1..4: 0.1, 1, 10, 100 mA */
-    bool    bCurrent  = BmsConfig_Live()->buildMode == (uint8_t)BMS_BUILD_VARIANT_CURRENT;
+    bool    bCurrent  = BmsTlm_CurrentMode();
     int32_t current10 = bCurrent ? INT16_MIN : 0; /* 0x8000: not measured; voltage mode is always 0 A */
 
     /* CC3 once DASTATUS5 has been read (slow cycles: 1 s awake, 5 s in low power). */
@@ -696,7 +719,7 @@ static void BmsTlm_BuildHealth(const BmsAfe_Reading *r) /* r NULL: no AFE readin
 }
 
 /**
- * @brief Pack protection threshold slice (0..8 in 0xA4, 9..11 in 0xA5, 18..23 in 0xB5).
+ * @brief Pack protection threshold slice (0..8 in 0xA4, 9..17 in 0xA5, 18..23 in 0xB5).
  */
 static void BmsTlm_BuildThresholds(uint8_t type, uint8_t *out)
 {
@@ -704,7 +727,7 @@ static void BmsTlm_BuildThresholds(uint8_t type, uint8_t *out)
                   : (type == BMS_TLM_FRAME_THR_B) ? 9u
                                                   : BMS_TLM_PACK_FIRST;
     uint8_t last  = (type == BMS_TLM_FRAME_THR_A) ? 9u
-                  : (type == BMS_TLM_FRAME_THR_B) ? BMS_TLM_VTG_FIELDS
+                  : (type == BMS_TLM_FRAME_THR_B) ? BMS_TLM_PACK_FIRST
                                                   : BMS_TLM_PACK_END;
     uint8_t id;
 
@@ -772,6 +795,7 @@ static void BmsTlm_PushAfeConfig(const BmsThresholds *pstThr)
     uintptr_t        uKey   = HwiP_disable();
 
     BmsAfe_SetTiming(pstCfg->protRecoveryMs, pstCfg->otDelayMs);
+    BmsAfe_SetCurrentMode(BmsTlm_CurrentMode());
     BmsAfe_SetShunt(pstCfg->shuntUohmX10);
 #if BMS_PACK_GAIN_CAL_ENABLED
     BmsAfe_SetPackGain(BmsConfig_PackGain(false));
@@ -937,6 +961,11 @@ static uint16_t BmsTlm_CommandLength(const uint8_t *cmd, uint16_t len)
         return BMS_TLM_CMD_LEN; /* Save (0x03) and Read (0x10) are 4 bytes */
     }
 
+    if ((cmd[0] == BMS_TLM_CMD_CUR_CAL) && (len >= 2u) && (cmd[1] == BMS_TLM_CUR_CAL_POINT))
+    {
+        return BMS_TLM_CUR_CAL_POINT_LEN;
+    }
+
     return BMS_TLM_CMD_LEN; /* every other command is 4 bytes */
 }
 
@@ -982,6 +1011,70 @@ static uint8_t BmsTlm_StorageCommand(const uint8_t *cmd)
     bmsTlm_storageAnswer = (uint8_t)BmsCore_RequestStorage(cmd[2] == 1u);
 
     return (bmsTlm_storageAnswer == (uint8_t)BMS_CORE_STORAGE_OK) ? BMS_TLM_OK : (uint8_t)BMS_CFG_ERR_STATE;
+}
+
+/**
+ * @brief Command 0x23: multi-point current calibration (bms_current_cal.h), buildMode 2 only.
+ *
+ * 0 status, 1 n 0 bms meter: enter point n (int16, 10 mA, + charging), 2 count 0: fit and stage,
+ * 3 0 0: stage no table, 4 n 0: read point n in use. A staged result is submitted with 0x1A 1 and
+ * confirmed like any configuration change.
+ */
+static uint8_t BmsTlm_CurrentCalCommand(const uint8_t *cmd)
+{
+    uint16_t u16Live  = BmsConfig_Live()->shuntUohmX10;
+    uint16_t u16Shunt = u16Live;
+    uint8_t  au8Raw[2];
+    uint8_t  u8Answer;
+
+    bmsTlm_curCalBad = 0xFFu;
+
+    if ((cmd[1] > BMS_TLM_CUR_CAL_READ) || (cmd[3] != 0u) ||
+        ((cmd[2] != 0u) && ((cmd[1] == BMS_TLM_CUR_CAL_STATUS) || (cmd[1] == BMS_TLM_CUR_CAL_CLEAR))))
+    {
+        return BMS_TLM_ERR_RANGE;
+    }
+    if (cmd[1] == BMS_TLM_CUR_CAL_STATUS)
+    {
+        return BMS_TLM_OK;
+    }
+    if (cmd[1] == BMS_TLM_CUR_CAL_READ)
+    {
+        return (cmd[2] < BmsCurrentCal_Count(u16Live)) ? BMS_TLM_OK : BMS_TLM_ERR_RANGE;
+    }
+    if ((BmsTlm_CurrentMode() == false) || (BMS_CFG_SHUNT_CAL_ENABLE == 0))
+    {
+        return BMS_TLM_ERR_DISABLED; /* the current reads 0 in voltage mode */
+    }
+    if (cmd[1] == BMS_TLM_CUR_CAL_POINT) /* in any state: the current is flowing */
+    {
+        return BmsCurrentCal_SetPoint(cmd[2], (int16_t)((uint16_t)cmd[4] | ((uint16_t)cmd[5] << 8)),
+                                      (int16_t)((uint16_t)cmd[6] | ((uint16_t)cmd[7] << 8)))
+                   ? BMS_TLM_OK
+                   : BMS_TLM_ERR_RANGE;
+    }
+    if ((BmsTlm_ConfigWindow() == BMS_TLM_CFG_WINDOW_NONE) || (BmsConfig_Awaiting() == true))
+    {
+        return (uint8_t)BMS_CFG_ERR_STATE;
+    }
+
+    if (cmd[1] == BMS_TLM_CUR_CAL_CLEAR)
+    {
+        BmsCurrentCal_StageClear(u16Live);
+    }
+    else if (BmsCurrentCal_Fit(cmd[2], u16Live, &u16Shunt, &bmsTlm_curCalBad) == false)
+    {
+        return BMS_TLM_ERR_RANGE;
+    }
+
+    BmsTlm_Put16(au8Raw, u16Shunt);
+    u8Answer = (uint8_t)BmsConfig_Write((uint8_t)BMS_CFG_F_SHUNT, 0u, au8Raw, 2u, BmsCore_UptimeMs());
+    if (u8Answer != BMS_TLM_OK)
+    {
+        BmsCurrentCal_Drop();
+    }
+
+    return u8Answer;
 }
 
 #if BMS_PACK_GAIN_CAL_ENABLED
@@ -1138,7 +1231,12 @@ static uint8_t BmsTlm_CycleReset(const uint8_t *cmd)
                      BmsCore_ButtonSeconds() >= BMS_CFG_CONFIRM_HOLD_S;
     cycleResetArmed = false;
     if (!confirmed) return BMS_CFG_ERR_STATE;
-    return BmsUsage_ResetCycles(BmsModels_TotalCycles()) ? BMS_TLM_OK : BMS_TLM_ERR_NVM;
+    if (BmsUsage_ResetCycles(BmsModels_TotalCycles()) == false)
+    {
+        return BMS_TLM_ERR_NVM;
+    }
+    BmsModels_ClearCycleProgress();
+    return BMS_TLM_OK;
 }
 
 /**
@@ -1343,6 +1441,11 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
         return BmsTlm_CustomOcvCommand(cmd, len);
     }
 
+    if ((cmd[0] == BMS_TLM_CMD_CUR_CAL) && (cmd[1] == BMS_TLM_CUR_CAL_POINT))
+    {
+        return (len == BMS_TLM_CUR_CAL_POINT_LEN) ? BmsTlm_CurrentCalCommand(cmd) : BMS_TLM_ERR_LENGTH;
+    }
+
     if (len != BMS_TLM_CMD_LEN) /* all remaining commands are exactly 4 bytes */
     {
         return BMS_TLM_ERR_LENGTH;
@@ -1466,6 +1569,9 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
 
             return (uint8_t)BmsConfig_Submit((bmsTlm_thrPending == true) ? &bmsTlm_pendingThr : &bmsTlm_thresholds,
                                              BmsCore_UptimeMs());
+
+        case BMS_TLM_CMD_CUR_CAL:
+            return BmsTlm_CurrentCalCommand(cmd);
 
 #if BMS_PACK_GAIN_CAL_ENABLED
         case BMS_TLM_CMD_PACK_CAL:
@@ -1668,6 +1774,7 @@ static void BmsTlm_ApplyStorage(bool bPushAfe)
     if (bPushAfe == true)
     {
         BmsAfe_SetTiming(pstCfg->protRecoveryMs, pstCfg->otDelayMs);
+        BmsAfe_SetCurrentMode(BmsTlm_CurrentMode());
         BmsAfe_SetShunt(pstCfg->shuntUohmX10);
 #if BMS_PACK_GAIN_CAL_ENABLED
         BmsAfe_SetPackGain(BmsConfig_PackGain(false));
@@ -1681,9 +1788,7 @@ static void BmsTlm_ApplyStorage(bool bPushAfe)
                           pstCfg->povWarn10mV, pstCfg->puvWarn10mV, pstCfg->warnDetectMs,
                           pstCfg->warnRecoveryMs);
     BmsModels_SetChemistry(pstCfg->chemistry);
-    BmsModels_SetPack(pstCfg->buildMode == (uint8_t)BMS_BUILD_VARIANT_CURRENT, pstCfg->capacityMah,
-                      pstCfg->cellIrMilliOhm);
-    BmsAfe_SetCurrentMode(pstCfg->buildMode == (uint8_t)BMS_BUILD_VARIANT_CURRENT);
+    BmsModels_SetPack(BmsTlm_CurrentMode(), pstCfg->capacityMah, pstCfg->cellIrMilliOhm);
 #if BMS_TLM_MEDIAN_FILTER_ENABLED
     BmsTlm_CellFilterInit(&bmsTlm_cellFilter); /* reflect updated cell trims immediately */
 #endif
@@ -1809,6 +1914,25 @@ static void BmsTlm_BuildAckFrame(void)
     {
         bmsTlm_dataValue[4] = bmsTlm_storageAnswer;
         BmsTlm_Put16(&bmsTlm_dataValue[5], BmsCore_StorageTarget());
+    }
+    else if (u8Cmd == BMS_TLM_CMD_CUR_CAL)
+    {
+        uint16_t u16Live = BmsConfig_Live()->shuntUohmX10;
+        int16_t  s16Raw  = 0;
+        int16_t  s16Real = 0;
+
+        if ((stCmd.data[1] == BMS_TLM_CUR_CAL_READ) && (u8Status == BMS_TLM_OK))
+        {
+            (void)BmsCurrentCal_GetPoint(stCmd.data[2], &s16Raw, &s16Real);
+        }
+        bmsTlm_dataValue[4] = (uint8_t)BmsCurrentCal_GetState();
+        bmsTlm_dataValue[5] = BmsCurrentCal_Count(u16Live);
+        bmsTlm_dataValue[6] = BMS_CURRENT_CAL_POINTS;
+        bmsTlm_dataValue[7] = bmsTlm_curCalBad;
+        BmsTlm_Put16(&bmsTlm_dataValue[8], u16Live);
+        BmsTlm_Put16(&bmsTlm_dataValue[10], BmsConfig_View(true)->shuntUohmX10);
+        BmsTlm_Put16(&bmsTlm_dataValue[12], (uint16_t)s16Raw);
+        BmsTlm_Put16(&bmsTlm_dataValue[14], (uint16_t)s16Real);
     }
 #if BMS_PACK_GAIN_CAL_ENABLED
     else if (u8Cmd == BMS_TLM_CMD_PACK_CAL)
@@ -2179,6 +2303,13 @@ static bool BmsTlm_BuildNextStreamFrame(uint32_t u32NowMs)
         BmsTlm_Put32(&bmsTlm_dataValue[6], BmsTlm_stReading.cycles);
         BmsTlm_Put16(&bmsTlm_dataValue[10], BmsCore_BalanceMask());
         BmsTlm_Put16(&bmsTlm_dataValue[12], BmsConfig_Live()->storageMv);
+        {
+            uint16_t u16Confirmed;
+
+            /* [3] 0xB1: [14..15] is what the AFE answered; 0xB0: not answered yet. */
+            bmsTlm_dataValue[3] = BmsAfe_BalanceConfirmed(&u16Confirmed) ? 0xB1u : 0xB0u;
+            BmsTlm_Put16(&bmsTlm_dataValue[14], u16Confirmed);
+        }
         BmsTlm_Put32(&bmsTlm_dataValue[16], BmsUsage_Seconds());
         return true;
     }
@@ -2312,8 +2443,8 @@ void BmsTelemetry_ServiceFaultLog(uint32_t u32NowMs)
         bHave     = BmsCore_GetReading(&BmsTlm_stReading);
         if (bHave == true)
         {
-            /* Bits 0/1/12 can be driven by both AFE and CC2340; log clear only once both sources clear. */
-            u32Cleared &= ~(BmsTlm_stReading.activeAfeFaults & ((1u << 0) | (1u << 1) | BMS_CORE_FAULT_THERM));
+            /* Bits 0..3 and 12 can be driven by both AFE and CC2340; log clear only once both sources clear. */
+            u32Cleared &= ~(BmsTlm_stReading.activeAfeFaults & (0x0Fu | BMS_CORE_FAULT_THERM));
         }
     }
 
@@ -2342,6 +2473,7 @@ void BmsTelemetry_ServiceConfig(uint32_t u32NowMs)
     if (BmsConfig_Step(u32Now, bConfirming, bConnected) == true)
     {
         bool bDeferAfe = (bmsTlm_thrPending == true);
+        BmsCurrentCal_Commit(BmsConfig_Live()->shuntUohmX10);
         BmsTlm_ApplyStorage(bDeferAfe == false);
         BmsTlm_ApplyName();
         if (bDeferAfe == true)
@@ -2382,6 +2514,17 @@ void BmsTelemetry_ServiceConfig(uint32_t u32NowMs)
     {
         bmsTlm_afeDeferred = false;
         BmsTlm_PushAfeConfig(&bmsTlm_thresholds);
+    }
+
+    if (BmsCurrentCal_GetState() == BMS_CURRENT_CAL_STAGED) /* its configuration change expired or was dropped */
+    {
+        BmsConfig_Status stCfg;
+
+        BmsConfig_GetStatus(&stCfg, u32Now);
+        if (stCfg.state == (uint8_t)BMS_CFG_IDLE)
+        {
+            BmsCurrentCal_Drop();
+        }
     }
 
     /* Ask the chart for Configuration confirmation while anything waits; without the SW1

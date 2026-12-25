@@ -37,6 +37,8 @@ real32_T rtasw_batt_soc_volt_based_est_e; /* estimator enable (1.0 = run)      *
 #define SPREAD_JUMP_MV      (80u)    /* cell spread jump of a scan torn by a charger pulse       */
 #define SPREAD_STREAK       (8u)     /* a wider spread is real after 0.8 s                       */
 #define SLEEP_WAKE_V        (0.010F) /* Sleep: a 10 mV change of the mean wakes the chart        */
+#define CYCLE_STEPS         (200u)   /* SOC % steps in one cycle                                 */
+#define CYCLE_SUMMING       (1u)     /* cycle_count chart: adding up                             */
 #define CELL_IR_MAX_MOHM    (50u)    /* larger configured values are not a cell resistance       */
 
 /* Set by the BLE task. */
@@ -51,17 +53,23 @@ static uint16_t lastMap;       /* cell map of the previous reading              
 static uint32_t socGained;
 static uint32_t cycleBase = 1u;
 static volatile uint32_t totalCycles = 1u;
+static volatile uint8_t  cycleProgress; /* SOC % steps towards the next cycle            */
+static uint8_t           cycleCarry;    /* steps to add once the cycle chart is summing  */
+static volatile bool     cycleClear;    /* the count was reset over BLE                  */
 
 /**
  * @brief Restore persisted whole charge cycle baseline from NV usage record at boot.
  *
- * @param[in] count  Saved cycle count returned by BmsUsage_SavedCycles() (from app_main.c).
+ * @param[in] count     Saved cycle count returned by BmsUsage_SavedCycles() (from app_main.c).
+ * @param[in] progress  Saved progress towards the next one, BmsUsage_SavedProgress().
  */
-void BmsModels_RestoreCycles(uint32_t count)
+void BmsModels_RestoreCycles(uint32_t count, uint8_t progress)
 {
     /* Anchor whole cycle accumulator and telemetry total to restored NV baseline. */
     cycleBase = count;
     totalCycles = count;
+    cycleCarry = progress;
+    cycleProgress = progress;
 }
 
 /**
@@ -72,6 +80,16 @@ void BmsModels_RestoreCycles(uint32_t count)
 uint32_t BmsModels_TotalCycles(void)
 {
     return totalCycles;
+}
+
+uint8_t BmsModels_CycleProgress(void)
+{
+    return cycleProgress;
+}
+
+void BmsModels_ClearCycleProgress(void)
+{
+    cycleClear = true;
 }
 
 static BmsOcv_Curve activeCurve = BMS_OCV_LIHV;
@@ -190,6 +208,57 @@ static void Models_StepSoc(float cellV, uint32_t intervalTicks, BmsSocCurrent_Ou
 }
 
 /**
+ * @brief Carry the cycle progress over a restart, and publish it for the NV checkpoint.
+ *
+ * Both cycle charts add one step per SOC % change and count a cycle at 200 steps; only the
+ * size of a step differs (0.25, or 1 % of the capacity).
+ */
+static void Models_StepCycleProgress(BmsSocCurrent_Out *soc)
+{
+    float step = (currentBased == true) ? ((float)packCapacityMah * 0.00001F) : 0.25F;
+
+    if (cycleClear == true)
+    {
+        cycleClear    = false;
+        cycleCarry    = 0u;
+        cycleProgress = 0u;
+        if (soc->cycleState == CYCLE_SUMMING)
+        {
+            soc->capacitySum = 0.0F;
+        }
+    }
+    else if (soc->cycleState != CYCLE_SUMMING)
+    {
+        cycleProgress = cycleCarry; /* a finished cycle's sum stays until the next SOC change */
+        return;
+    }
+    else if (cycleCarry != 0u)
+    {
+        soc->capacitySum += (float)cycleCarry * step;
+        cycleCarry        = 0u;
+    }
+    else
+    {
+        cycleProgress = (soc->capacitySum >= ((float)(CYCLE_STEPS - 1u) * step))
+                            ? (uint8_t)(CYCLE_STEPS - 1u)
+                            : (uint8_t)((soc->capacitySum / step) + 0.5F);
+        return;
+    }
+
+    if (soc->cycleState == CYCLE_SUMMING)
+    {
+        if (currentBased == true)
+        {
+            BmsSocCurrent_SetCapacitySum(soc->capacitySum);
+        }
+        else
+        {
+            rtDW_l.Vxx_asw_capacity_sum = soc->capacitySum;
+        }
+    }
+}
+
+/**
  * @brief Execute one BMS SOC/cycle/chart step using a completed BQ76952 cell reading burst.
  *
  * @param[in]  cells          16 raw AFE channel voltages in mV (from BmsAfe_Reading.channelMv).
@@ -287,11 +356,12 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
      * voltage SOC: the coulomb counter keeps its value, and corrects itself at the next rest. */
     newSoc = (lastPeriod == 0u) || (cellMap != lastMap) || (appliedOcvEpoch != ocvEpoch) ||
              (currentBased != wantCurrentBased);
-    if (currentBased != wantCurrentBased)
+    if ((currentBased != wantCurrentBased) || ((newSoc == true) && (currentBased == true)))
     {
         currentBased = wantCurrentBased;
-        cycleBase    = totalCycles; /* the other model counts from 1 again */
-        rtVxx_asw_cycle_count = 1.0F;
+        cycleBase    = totalCycles; /* the model counts from 1 again: carry what it had */
+        cycleCarry   = cycleProgress;
+        rtDW_l.is_active_c1_asw_batt_soc_vol_b = 0U;
     }
     appliedOcvEpoch = ocvEpoch;
     if ((newSoc == true) || (interval > SOC_RESTART_TICKS))
@@ -341,6 +411,7 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     }
 
     Models_StepSoc(filtered, interval, &soc);
+    Models_StepCycleProgress(&soc);
     if (wakeStep == true) /* the step that ended Sleep counts as the start of the load or charge */
     {
         rtDW_l.slope_slow = sleepAnchorV;

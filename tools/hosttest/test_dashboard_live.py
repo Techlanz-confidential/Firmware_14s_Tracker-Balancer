@@ -27,10 +27,27 @@ def main():
         assert panel.pack_values.get("Pack voltage") == "—"
         panel.receive(b)
         panel.receive(status)
-        assert panel.cell_values[13].cget("text") == "3.714 V"
+        assert panel.cell_values[11].cget("text") == "3.712 V"
         assert panel.pack_values.get("Pack voltage") == "52.19 V"
         assert panel.pack_values.get("AFE sleep") == "Sleeping · autonomous sleep allowed"
         assert panel.temperature.get("AFE die") == "24.7 °C"
+        # 12S: twelve tiles only, the spread ignores the two empty wire slots.
+        assert len(panel.cell_tiles) == 12 and panel.tiles["spread"].value.cget("text") == "11 mV"
+        assert panel.tiles["spread"].sub.cget("text") == "High 12 · low 1"
+        assert panel.tiles["pack"].value.cget("text") == "52.19 V"
+        assert [tile.tag.cget("text") for tile in panel.cell_tiles] == ["LOW"] + [""] * 10 + ["HIGH"]
+        # Bleeding: requested first, then what the AFE itself reports (byte 3 = 0xB1).
+        def model(flag, asked, confirmed):
+            panel.receive(struct.pack("<BBBBBBIHHHI", 0xA9, 0, 60, flag, 0, 1, 1, asked, 3800, confirmed, 0))
+            return [i + 1 for i, tile in enumerate(panel.cell_tiles) if tile.tag.cget("text") == "BLEED"]
+        assert model(0xB0, 0x8001, 0) == [1, 12] and "not confirmed" in panel.cell_caption.cget("text")
+        assert model(0xB1, 0x8001, 0x4001) == [1, 11] and "bleeding confirmed" in panel.cell_caption.cget("text")
+        assert model(0xB1, 0x8001, 0) == [] and "reports none" in panel.cell_caption.cget("text")
+        assert model(0x00, 0, 0) == [] and "bleeding" not in panel.cell_caption.cget("text")
+        assert panel.tiles["soc"].value.cget("text") == "60%" and panel.tiles["state"].value.cget("text") == "Standby"
+        for name in panel.trend.points:
+            panel.trend.select(name)
+        assert [round(v, 2) for _, v in panel.trend.points["Pack voltage"]] == [52.19]
         panel.receive(struct.pack("<BBII4xhI", 0xA7, 0, 1000, 150, 221, 0))
         assert panel.pack_values.get("AFE cycles") == "150"
         assert panel.pack_values.get("Current (CC3)") == "+2.21 A"  # 0xA7 [14..15]: 221 x 10 mA, every set
@@ -103,7 +120,7 @@ def main():
         assert panel.board.get("Usage") == "2.00 h (checkpoint write failed)"
         panel.receive(bytes([0xA3, 255, 0x08, 0x40, 0x02]) + bytes(15))
         assert panel.board.get("Safety status") == "A 0x08 · B 0x40 · C 0x02"
-        assert panel.cell_values[13].cget("text") == "3.714 V"
+        assert panel.cell_values[11].cget("text") == "3.712 V"
         panel.receive(struct.pack("<4BQ8x", 0xA6, 0, 0x14, 0, 0))
         assert panel.board.get("Board clock") == "not synchronized"
         panel.receive(struct.pack("<4BQ8x", 0xA6, 0, 0x14, 0, 0x100000001))
@@ -162,7 +179,7 @@ def main():
         panel.reset()
         panel.receive(b)
         panel.receive(status)
-        assert panel.cell_values[13].cget("text") == "—"
+        assert panel.cell_values[11].cget("text") == "—"
 
         # An open wire (0 mV) is shown in red, a good cell in the normal colour.
         colors = panel.colors

@@ -61,6 +61,7 @@ extern void AssertHandler(uint8_t assertCause, uint8_t assertSubcause);
 #include "3_BLE/Profiles/app_oad.h"
 #include "4_Models/bms/bms_models.h"
 #include "5_Storage/bms_config.h"
+#include "5_Storage/bms_current_cal.h"
 #include "5_Storage/bms_fault_log.h"
 /* #include "5_Storage/bms_flight_log.h" */ /* flight logs disabled */
 #include "5_Storage/bms_thresholds.h"
@@ -157,7 +158,7 @@ static void App_TaskAfeRecovery(uint32_t u32NowMs)
 static void App_TaskUsageAndClock(uint32_t u32NowMs)
 {
     (void)u32NowMs;
-    BmsUsage_Update(RTCGet48BitTime8Us(), BmsModels_TotalCycles());
+    BmsUsage_Update(RTCGet48BitTime8Us(), BmsModels_TotalCycles(), BmsModels_CycleProgress());
     OAD_ProcessBootConfirmation();
 }
 
@@ -193,13 +194,14 @@ static void App_InitPersistentStorage(BmsThresholds *pstThresholds, BmsThreshold
     /* Seed usage/epoch timer from the 48-bit CC2340 RTC and NVM checkpoint. */
     BmsUsage_Start(RTCGet48BitTime8Us());
     /* Restore whole charge-cycle counter for the MATLAB SOC/cycle estimator. */
-    BmsModels_RestoreCycles(BmsUsage_SavedCycles());
+    BmsModels_RestoreCycles(BmsUsage_SavedCycles(), BmsUsage_SavedProgress());
     /* Initialize persistent fault ring buffer and arm 60 s startup suppression. */
     BmsFaultLog_Init(BmsCore_UptimeSeconds());
     /* Flight logs disabled and commented out (re-enable when flight-summary algorithm lands). */
     /* BmsFlightLog_Init(); */
     /* Load stored pack geometry, balancing deltas, and user config fields. */
     (void)BmsConfig_Load();
+    BmsCurrentCal_Load(); /* multi-point current calibration (buildMode 2) */
 }
 
 /**

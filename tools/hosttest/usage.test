@@ -25,47 +25,47 @@ int osal_snv_write(unsigned id, osalSnvLen_t length, void *data)
 }
 int main(void)
 {
-    const uint64_t checkpoint = 21600ULL * 125000ULL;
+    const uint64_t checkpoint = 120ULL * 125000ULL;
     uint64_t start = (1ULL << 48) - 125000;
     BmsUsage_Start(start);
     assert(!BmsUsage_Epoch() && !BmsUsage_SetEpoch(UINT64_MAX));
     assert(BmsUsage_SetEpoch(UINT32_MAX));
-    BmsUsage_Update(checkpoint - 125001, 1);
-    assert(BmsUsage_Epoch() == (uint64_t)UINT32_MAX + 21599u);
-    assert(!writes && BmsUsage_Seconds() == 21599);
-    BmsUsage_Update(checkpoint - 125000, 1);
-    assert(writes == 1 && BmsUsage_Seconds() == 21600);
+    BmsUsage_Update(checkpoint - 125001, 1, 0);
+    assert(BmsUsage_Epoch() == (uint64_t)UINT32_MAX + 119u);
+    assert(!writes && BmsUsage_Seconds() == 119);
+    BmsUsage_Update(checkpoint - 125000, 1, 0);
+    assert(writes == 1 && BmsUsage_Seconds() == 120);
     BmsUsage_Start(0);
-    assert(BmsUsage_Seconds() == 21600);
+    assert(BmsUsage_Seconds() == 120);
     writeStatus = 1;
-    BmsUsage_Update(checkpoint, 1);
-    BmsUsage_Update(checkpoint + 125000, 1);
+    BmsUsage_Update(checkpoint, 1, 0);
+    BmsUsage_Update(checkpoint + 125000, 1, 0);
     assert(writes == 2 && BmsUsage_StorageStatus() == 2);
     storage[0] ^= 1;
     BmsUsage_Start(0);
-    BmsUsage_Update(checkpoint, 1);
+    BmsUsage_Update(checkpoint, 1, 0);
     assert(writes == 2 && BmsUsage_StorageStatus() == 1);
     readStatus = 1;
     BmsUsage_Start(0);
-    BmsUsage_Update(checkpoint, 1);
+    BmsUsage_Update(checkpoint, 1, 0);
     assert(writes == 2 && BmsUsage_StorageStatus() == 1);
     assert(BmsUsage_SetEpoch(253402300799ULL));
-    BmsUsage_Update(checkpoint + 125000, 1);
+    BmsUsage_Update(checkpoint + 125000, 1, 0);
     assert(BmsUsage_Epoch() == 253402300799ULL && writes == 2);
     readStatus = NVINTF_NOTFOUND;
     writeStatus = 0;
     BmsUsage_Start(0);
     assert(BmsUsage_SavedCycles() == 1);
-    BmsUsage_Update(0, 2);
-    BmsUsage_Update(0, 2);
+    BmsUsage_Update(0, 2, 0);
+    BmsUsage_Update(0, 2, 0);
     assert(writes == 3);
     BmsUsage_Start(0);
     assert(BmsUsage_SavedCycles() == 2);
     writeStatus = 1;
-    BmsUsage_Update(0, 3);
+    BmsUsage_Update(0, 3, 0);
     assert(BmsUsage_SavedCycles() == 2);
     writeStatus = 0;
-    BmsUsage_Update(125000, 3);
+    BmsUsage_Update(125000, 3, 0);
     BmsUsage_Start(0);
     assert(BmsUsage_SavedCycles() == 3);
     assert(BmsUsage_Cycles(5) == 5);
@@ -73,5 +73,17 @@ int main(void)
     assert(BmsUsage_Cycles(5) == 0 && BmsUsage_Cycles(6) == 1);
     BmsUsage_Start(0);
     assert(BmsUsage_SavedCycles() == 0);
+
+    /* User report: 2 h 43 min became 2 h after a power cycle. Any cut loses less than 2 min. */
+    readStatus = NVINTF_NOTFOUND;
+    BmsUsage_Start(0);
+    writes = 0;
+    for (uint64_t s = 1; s <= 9780u; s++) BmsUsage_Update(s * 125000u, 4, 137);
+    assert(BmsUsage_Seconds() == 9780u && writes >= 81u && writes <= 82u);
+    BmsUsage_Start(0);
+    assert(BmsUsage_Seconds() <= 9780u && BmsUsage_Seconds() > 9780u - 120u);
+    /* The progress towards the next cycle comes back too; an old record had 0 there. */
+    assert(BmsUsage_SavedCycles() == 4 && BmsUsage_SavedProgress() == 137);
+    assert(BmsUsage_ResetCycles(4) && BmsUsage_SavedProgress() == 0);
     return 0;
 }

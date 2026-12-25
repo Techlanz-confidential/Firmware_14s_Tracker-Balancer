@@ -310,6 +310,12 @@ bool BmsAfe_StartPackCal(void);
 /** @brief BLE task: poll the measurement; DONE gives the gain that makes PACK read @p refMv. */
 BmsAfe_PackCal BmsAfe_PackCalResult(uint16_t refMv, uint16_t *gain, uint16_t *counts);
 
+/**
+ * @brief Cells the AFE itself reports as balancing (CB_ACTIVE_CELLS read back after each write).
+ * @return false until it has answered since bleeding started (then @p pu16Mask is 0).
+ */
+bool BmsAfe_BalanceConfirmed(uint16_t *pu16Mask);
+
 /** @brief BLE task: true reports the CC3 current (buildMode 2), false reads it as 0. */
 void BmsAfe_SetCurrentMode(bool currentMode);
 

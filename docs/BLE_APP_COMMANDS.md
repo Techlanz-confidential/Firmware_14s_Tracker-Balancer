@@ -13,12 +13,12 @@ The same mobile application supports both hardware build families (`VWL_Curr_1` 
 | Area | Production Firmware (`VWL_Curr_1` / `VWL_Vtg_1`) | Bench / Test Build Overrides (NOT in default Production) |
 |---|---|---|
 | **Protocol version (`0x17` ACK `[7]`)** | `10` | Earlier firmware reported `6`–`9` (no `0xB5` Pack OV/UV or Format 4 Product ID). |
-| **Build variant (Adv `[16]`)** | `2` = Current-sense build (`VWL_Curr_1`: current-based SOC, HW OCC/OCD1/OCD2, shunt calibration enabled)<br>`1` = Voltage-only build (`VWL_Vtg_1`: voltage-based SOC/state, HW overcurrent & shunt calibration disabled) | Identical in testing builds of the same family. |
+| **Algorithm in use (Adv `[16]`)** | Set at run time by config field `39` `buildMode`: `1` = voltage (default), `2` = current: coulomb counting, overcurrent limits (threshold IDs `12..17`), calibration. | The same firmware does both. |
 | **Product ID (Adv `[17]`)** | `1` = `IBIS`, `2` = `Falcon`, `3` = `Merlin` (selected at compile time via `BMS_PRODUCT_ID`) | Older Format 3 (`17` B) omitted `[17]`; Format 2 (`16` B) omitted `[16..17]`. |
 | **Threshold & Config confirmation (`0x11`, `0x12`, `0x1A 01`)** | **`BMS_CFG_REQUIRE_SW1_CONFIRM = 1` (Default):** Accepted only in Standby (`batteryState == 0`, not Storage). After `0x11`, `0x12`, or `0x1A 01`, the user must **hold physical button `SW1` for 3 s within 12 s** while in Standby to save to NVM and apply. | No-button test builds compiled with `BMS_CFG_REQUIRE_SW1_CONFIRM = 0` confirm automatically ~1 s after staging in Standby without holding `SW1`. |
-| **Current calibration (Config fields `18..20`)** | Enabled on current-sense builds (`0x18` ACK `[18] = 1`); read-only on voltage-only builds (`0x18` ACK `[18] = 0`, writing returns code `6`). | Production firmware retains stored NVM calibration even if calibration UI is hidden. |
+| **Current calibration (Config fields `18..20`, command `0x23`)** | Writable when `0x18` ACK `[18] = 1`. The current is measured only with `buildMode = 2`. | The stored calibration stays in use when calibration is compiled out. |
 | **OAD safety & version gates (`0xFFC0`)** | **`OAD_ENFORCE_BMS_SAFETY_GATE = 1`:** Requires Standby (`0`), Sleep (`11`), or Storage (`12`), `SOC >= 30%`, and zero active AFE faults (if AFE samples are valid).<br>**`OAD_ENFORCE_VERSION_GATE = 1`:** Rejects same-version or older image versions. | Engineering OAD test builds compiled with those gates set to `0` accept OAD in any pack state/SOC/version. |
-| **Bench test commands (`0x1E`)** | **Not present in production** (returns ACK error `5 = unknown command`). | Included on **`temp_VWL_Vtg_1`** when `ENABLE_GUI_TEST_CONTROLS=1` / `ENABLE_DUMMY_FAULT_INJECTION=1` (Section 7); set those macros to `0` to compile out cleanly. |
+| **Bench test commands (`0x1E 01`, `0x1E 02`)** | Present while `BMS_SW1_TEST_CMD_ENABLED` is `1` (Section 7); otherwise ACK `5`. | — |
 
 ---
 
@@ -198,13 +198,13 @@ Once notifications on `0xFFF4` are enabled, the BMS streams frames at `~3` frame
 |---|---|---|---|
 | `0..1` | `uint8[2]` | Header | `0xA9`, `setSeq` |
 | `2` | `uint8` | `socPercent` | Battery State of Charge (`0..100` %). Show only once `ready == 1` (`255` or wait while `ready == 0`). |
-| `3` | 1 B | Unused | Ignore. |
+| `3` | `uint8` | `balConfirm` | `0xB1` = bytes `14..15` are valid, `0xB0` = the AFE has not answered yet. Any other value: older firmware, ignore bytes `14..15`. |
 | `4` | `uint8` | `batteryState` | **`0`** = Standby<br>**`2`** = Discharge<br>**`3`** = Charge<br>**`5`** = Configuration confirmation<br>**`6`** = OTA update<br>**`11`** = Sleep<br>**`12`** = Storage |
 | `5` | `uint8` | `ready` | `1` = SOC valid, `0` = waiting for startup samples. |
 | `6..9` | `uint32` | `modelCycle` | AFE cycle of this model snapshot. |
-| `10..11` | `uint16` | `balMask` *(test build)* | Active passive-balancing channel bitmask (`VC1`=`bit 0` .. `VC16`=`bit 15`, `0` = none). *(Unused on plain production builds without test controls.)* |
-| `12..13` | `uint16` | `storageTargetMv` *(test build)* | Active per-cell storage bleed target in `mV` (`BmsConfig.storageMv`). *(Unused on plain production builds.)* |
-| `14..15` | 2 B | Unused | Ignore. |
+| `10..11` | `uint16` | `balMask` | Cells the firmware wants to bleed (`VC1`=`bit 0` .. `VC16`=`bit 15`, `0` = none). |
+| `12..13` | `uint16` | `storageTargetMv` | Active per-cell storage bleed target in `mV` (`BmsConfig.storageMv`). |
+| `14..15` | `uint16` | `balActive` | Cells the AFE itself reports as bleeding (same bits), read back 2.5 s after each mask write; the mask is written every 5 s. |
 | `16..19` | `uint32` | `usageSeconds` | Cumulative operating seconds stored in NVM. |
 
 ### 4.8 `0xAA` (`NTC`) — All 6 Thermistors & Peripheral Faults *(Slow Page)*
@@ -274,8 +274,8 @@ Once notifications on `0xFFF4` are enabled, the BMS streams frames at `~3` frame
 | `8` | `uint8` | `currentUnit` | `1`=0.1 mA, `2`=1 mA, `3`=10 mA, `4`=100 mA (`0`=unknown / not read yet). |
 | `9` | `uint8` | `chargeMosfetOn` | **`DIO23` level:** `1` = Charging Allowed (High), `0` = Charge Cut Off (Low). |
 | `10` | `uint8` | `cutReasons` | Bitmask of why `DIO23` is cut off (`0` = allowed):<br>- Bit `0` (`0x01`): Cell OV (`COV`/`COVL`)<br>- Bit `1` (`0x02`): Charge Overcurrent (`OCC`)<br>- Bit `2` (`0x04`): Any NTC over-temp trip<br>- Bit `3` (`0x08`): Any NTC under-temp trip<br>- Bit `4` (`0x10`): Manual App cut-off (`0x1B 00`)<br>- **Bit `5` (`0x20`): Firmware Pack OV (`POV`)**<br>- Bit `6` (`0x40`): Open cell wire, in any state except Discharge<br>- Bit `7` (`0x80`): No protection: start-up failure, or no AFE data for 10 s (never from Discharge) |
-| `11` | `uint8` | `ntcOpenMask` | Bit `n` (`0..5`) = thermistor `n` open (`<= -45.0 °C`; ignored by protection). |
-| `12` | `uint8` | `ntcShortMask` | Bit `n` (`0..5`) = thermistor `n` shorted (`>= 140.0 °C`; ignored by protection). |
+| `11` | `uint8` | `ntcOpenMask` | Bit `n` (`0..5`) = thermistor `n` open (`<= -45.0 °C`). On an enabled sensor it cuts charging after `otDelayMs`, except in Discharge, with cut reason bit `3` and fault bit `12`. |
+| `12` | `uint8` | `ntcShortMask` | Bit `n` (`0..5`) = thermistor `n` shorted (`>= 140.0 °C`). As open, with cut reason bit `2`. |
 | `13` | `uint8` | `ntcOverMask` | Bit `n` (`0..5`) = charge over-temp active on thermistor `n`. |
 | `14` | `uint8` | `ntcUnderMask` | Bit `n` (`0..5`) = charge under-temp active on thermistor `n`. |
 | `15..19` | 5 B | Reserved (`0`) | Ignore. |
@@ -302,7 +302,7 @@ Once notifications on `0xFFF4` are enabled, the BMS streams frames at `~3` frame
 - **Response:**
   1. ACK `0xA6` (`cmd = 0x10`, `result = 0`): **`ACK[4]` = total threshold frames (`3` on Protocol 10+)**. *(Older Protocol `<= 9` sets `ACK[4] = 0` and sends 2 frames.)*
   2. Frame **`0xA4`** (`[2..19]` = field IDs `0..8`, 2 bytes each)
-  3. Frame **`0xA5`** (`[2..19]` = field IDs `9..17`, 2 bytes each; on voltage-only builds, IDs `12..17` are zero/`[8..19]` = `0`)
+  3. Frame **`0xA5`** (`[2..19]` = field IDs `9..17`, 2 bytes each; with `buildMode = 1`, IDs `12..17` read `0`)
   4. Frame **`0xB5`** (`[2..13]` = **Pack OV/UV field IDs `18..23`**, 2 bytes each; `ACK[4] == 3` tells the app to expect `0xB5`)
 - **App Parsing & Display:** Buffer the `0xA4`, `0xA5`, and `0xB5` payloads matching the same `setSeq` byte `[1]` as the ACK (`0xA4[2..19] + 0xA5[2..19] + 0xB5[2..13]` = `48 bytes`), unpack as signed/unsigned 16-bit values per the table below, and populate the **Protection Thresholds** screen.
 
@@ -334,12 +334,12 @@ Once notifications on `0xFFF4` are enabled, the BMS streams frames at `~3` frame
 | `9` | `utTripDc` | `int16` | `0.1 °C` | `-200..100` (`-20.0..10.0 °C`) | `0` | Undertemperature trip |
 | `10` | `utClearDc` | `int16` | `0.1 °C` | `(utTrip + 1)..150` | `50` | Undertemperature recovery |
 | `11` | `cellMap` | `uint16` | bitmask | bits `0, 1, 15` set, `>= 3` bits | `0xCFFF` (14S) | Active BQ76952 VC inputs (auto-updates `18..21`) |
-| `12` | `occTrip10mA` | `uint16` | `10 mA` | `500..32700` (`5..327 A`) | `3500` (`35 A`) | **Current build only** (ACK err `2` on Voltage build) |
-| `13` | `occDelayMs` | `uint16` | ms | `3..419` | `419` | **Current build only** |
-| `14` | `ocd1Trip10mA` | `uint16` | `10 mA` | `500..32700` | `11000` (`110 A`) | **Current build only** |
-| `15` | `ocd1DelayMs` | `uint16` | ms | `3..419` | `419` | **Current build only** |
-| `16` | `ocd2Trip10mA` | `uint16` | `10 mA` | `500..32700`, `>= ocd1Trip` | `16500` (`165 A`) | **Current build only** |
-| `17` | `ocd2DelayMs` | `uint16` | ms | `3..419`, `<= ocd1Delay` | `7` | **Current build only** |
+| `12` | `occTrip10mA` | `uint16` | `10 mA` | `500..32700` (`5..327 A`) | `3500` (`35 A`) | **`buildMode = 2` only** |
+| `13` | `occDelayMs` | `uint16` | ms | `3..419` | `419` | **`buildMode = 2` only** |
+| `14` | `ocd1Trip10mA` | `uint16` | `10 mA` | `500..32700` | `11000` (`110 A`) | **`buildMode = 2` only** |
+| `15` | `ocd1DelayMs` | `uint16` | ms | `3..419` | `419` | **`buildMode = 2` only** |
+| `16` | `ocd2Trip10mA` | `uint16` | `10 mA` | `500..32700`, `>= ocd1Trip` | `16500` (`165 A`) | **`buildMode = 2` only** |
+| `17` | `ocd2DelayMs` | `uint16` | ms | `3..419`, `<= ocd1Delay` | `7` | **`buildMode = 2` only** |
 | **`18`** | **`packOvTrip10mV`** | `uint16` | `10 mV` | `1200..7200` (`12.00..72.00 V`) | `5950` (`59.50 V`) | **FW Pack OV trip (both builds)** |
 | **`19`** | **`packOvClear10mV`** | `uint16` | `10 mV` | `< trip`, hyst `<= 1500`, `> uvClear` | `5894` (`58.94 V`) | **FW Pack OV recovery (both builds)** |
 | **`20`** | **`packUvTrip10mV`** | `uint16` | `10 mV` | `750..5500` (`7.50..55.00 V`) | `3920` (`39.20 V`) | **FW Pack UV trip (both builds)** |
@@ -446,11 +446,11 @@ Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..77` match
 | `14..15` | `uint16` | `recordSize`: `156` |
 | `16` | `uint8` | `parts`: `10` |
 | `17` | `uint8` | `hasPassword`: `1` if set, `0` if empty |
-| `18` | `uint8` | `shuntCalWritable`: **`1` on current-sense build** (show Current Calibration UI), **`0` on voltage-only build** |
+| `18` | `uint8` | `shuntCalWritable`: `1` = calibration can be written, `0` = compiled out |
 | `19` | `uint8` | `cfgVersion`: `4` on `VWL_Curr_1` / `prod_currsense` |
 
 #### Stage Field `0x19` & Commit/Discard `0x1A`
-1. Check `batteryState == 0` (Standby, not Storage) in production (`ENABLE_GUI_TEST_CONTROLS == 0`). On `temp_VWL_Vtg_1` (`ENABLE_GUI_TEST_CONTROLS == 1`), config and threshold writes are accepted in any battery state and apply immediately without SW1 confirmation.
+1. Check `batteryState == 0` (Standby, not Storage): writes in any other state answer `7`.
 2. Send one or more **`0x19`** writes: `19 <fieldId> <indexOrOffset> <len> <dataBytes...>`
    - **Numeric scalar / array item:** `index` = element index (`0` for scalar, `0..13` for `cellOffsetMv`, `0..5` for NTC arrays); `len` = `1`, `2`, or `4`; `data` = little endian.
    - **ASCII string (`chemistry`, `deviceName`, `batteryId`):** send up to `16` bytes per write. Start with `offset = 0` (clears buffer first). For `17..20`-byte names, follow with a second write at `offset = 16` for the remaining bytes + optional NUL. `deviceName` **must begin with `"Vouwl"`**.
@@ -459,8 +459,7 @@ Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..77` match
    - If ACK result `3`: validation failed; still in Editing so you can fix fields and re-submit.
    - If ACK result `0`: enters confirmation state (`editState = 2`).
 4. **Confirm & Verify:**
-   - **Production (`ENABLE_GUI_TEST_CONTROLS == 0`, `BMS_CFG_REQUIRE_SW1_CONFIRM = 1`):** Prompt user to **hold physical button `SW1` for 3 s within 12 s**.
-   - **Bench test (`temp_VWL_Vtg_1`, `ENABLE_GUI_TEST_CONTROLS == 1`):** `1A 01 00 00` confirms, saves to NVM, and refreshes live AFE/telemetry immediately (`ACK[4] == 0`, `ACK[5] == 1`). No `SW1` hold or `0x1E 01` step is required.
+   - Prompt the user to **hold physical button `SW1` for 3 s within 12 s** (`BMS_CFG_REQUIRE_SW1_CONFIRM = 1`). On the bench `1E 01 00 00` does the same (Section 7).
    - Poll `18 FF 00 00` every `~400 ms` until `ACK[4] == 0`, check `ACK[5] == 1` (Confirmed & saved), then re-read `18 00 00 00`.
 
 #### Complete 156-Byte Configuration Record Table (IDs `0..29`)
@@ -497,9 +496,24 @@ Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..77` match
 | `149` | `27` | `passiveStopMv` | `uint8` | Passive stage stop spread, mV | `1..255` (default `20`) |
 | `150..151` | `28` | `protRecoveryMs` | `uint16` | AFE fault recovery time, ms (`1 s` steps) | `0..65000` (default `10000`) |
 | `152..153` | `29` | `otDelayMs` | `uint16` | NTC OT delay, ms (`1 s` steps) | `0..65000` (default `10000`) |
-| `154..155` | — | `reserved` | `uint8[2]` | Always `0` | Ignore |
+| `154..170` | `30..38` | warning limits and delays, flight log | | Not listed here; see `BmsConfig` in `5_Storage/bms_config.h` | |
+| `171` | `39` | `buildMode` | `uint8` | `1` = voltage, `2` = current (see below) | `1..2` (default `1`) |
 
-#### One-Point Shunt Calibration Flow (`shuntCalWritable == 1` only)
+#### Current mode and overcurrent protection (`buildMode`, field `39`)
+
+`19 27 00 01 02`, then `1A 01 00 00` and `SW1`, switches the board to current mode; `...01` back to voltage mode. It needs no other firmware, and a restart keeps it.
+
+With `buildMode = 2`:
+- State from the measured current, SOC by coulomb counting, `0xA7`/`0xB3`/`0xB4`/advertising carry the current.
+- **Threshold IDs `12..17` work** (Section 5.2). Read the thresholds again after the change. In voltage mode they read `0` and a write answers `2`.
+- **Charge overcurrent** (`occTrip10mA`, fault bit `2`) cuts `DIO23` for at least 30 s, then tries again.
+- **Discharge overcurrent** (`ocd1Trip10mA`, fault bit `3`) is reported and logged. This board cannot disconnect the load.
+- The AFE trips by itself after the set delay, but only in 2 mV steps, rounded up: 18 A at 110 µΩ, never under 36 A. The exact limit is checked in firmware once a second and needs two readings. The AFE keeps a discharge fault until the discharge falls under about 3 A.
+- There is **no short-circuit protection** (AFE `SCD` stays off).
+
+Fields `3` and `4` (rated charge and discharge current) are information only; the limits are the threshold IDs above.
+
+#### One-Point Shunt Calibration Flow (`shuntCalWritable == 1`, `buildMode == 2`)
 
 1. Run a steady pack current `>= 2 A` (charge or discharge) with a clamp meter on the pack wire.
 2. Average `0xA7[14..15]` for ~8 s -> take magnitude in mA (`bmsMa`); read clamp meter magnitude in mA (`meterMa`). Verify `0.25 < (bmsMa / meterMa) < 4`.
@@ -524,6 +538,22 @@ Two-step protected reset (cannot run while a Config confirmation is waiting):
 
 - **Send (4 bytes):** `1D 01 00 00` (Start / restart 10 s REG2 + buzzer window) or `1D 00 00 00` (Stop)
 - **Behavior:** Works in **any battery state** (Sleep, Standby, Charge, Discharge, Storage). Note: waking from Sleep by connecting BLE also starts a 10 s find window automatically.
+
+### 5.10b Multi-Point Current Calibration — `0x23` *(buildMode `2` only)*
+
+The board fits up to 10 points itself. The result is one shunt value, which sets the AFE gain, and a small table that corrects what is left at each point: a zero offset, or a charge/discharge difference. Every current the board reports or acts on is corrected. **Optional for the app:** the one-point flow (fields `19`/`20`) still works and replaces the table.
+
+| Send | Does |
+|---|---|
+| `23 01 <n> 00 <bms int16> <meter int16>` | Point `n` (`0..9`, in order; `0` starts a new set). Both in `10 mA`, `+` charging, `-` discharging, `1..320 A`. `bms` is what `0xA7[14..15]` showed at that moment. Accepted in any state, while the current flows. |
+| `23 02 <count> 00` | Fits the points and stages the result. Standby only. Then submit with `1A 01 00 00` and confirm as any change (Section 5.7). |
+| `23 03 00 00` | Stages "no table" (submit and confirm the same way). |
+| `23 04 <n> 00` | Reads point `n` of the table in use. |
+| `23 00 00 00` | Status only. |
+
+ACK `[4]` state (`0` idle, `1` staged, `2` saved, `3` NVM write failed), `[5]` points in use, `[6]` most points (`10`), `[7]` the point the fit refused (`0xFF` = none), `[8..9]` shunt in use, `[10..11]` staged shunt (`0.1 µΩ`), `[12..13]`/`[14..15]` AFE reading and real current of the point read.
+
+Results: `3` a point is out of range or does not fit the others (more than 10 % and 0.5 A off, or closer than 0.5 A to another); `6` the board is in voltage mode; `7` not in Standby. The table belongs to its shunt value: writing field `18` ends it.
 
 ### 5.11 Pack Voltage Calibration (AFE Pack Gain) — `0x22`
 
@@ -586,48 +616,19 @@ Drains every cell above the storage voltage (field `9`, `storageMv`, default 380
 | **Scanner** | Adv `0xFFFF` Format `2/3/4` (`[0..17]`), Scan Response name | Filter `Vouwl*`; display Name, Product (`IBIS`/`Falcon`/`Merlin`), Build Variant, SOC %, Stack V, Current, Fault badge. |
 | **Dashboard / Live** | `0xA1`, `0xA2`, `0xAF`, `0xA7`, `0xA9`, `0xAA`, `0xAB`, `0xB1`, `0xB3`, `0xB4` | Display 14 Cell Voltages + Min/Max/Delta, Stack V, CC3 Pack Current, SOC %, State, Cycle Count, All 6 NTC Temps, Charge MOSFET (`DIO23`) + Cut Reason, Active Faults (including **POV / PUV**). Buttons: **Charge Allow/Cut (`0x1B`)**, **Display REG2 (`0x15`)**, **Find Battery (`0x1D`)**. |
 | **Faults & Logs** | `0x16 FF` summary, `0x16 <age>` (5 × `0xAC`), `0xAB[18..19]` | Auto-fetch when `0xAB[18..19]` changes. Show timestamp, triggered faults (**including POV/PUV**), active faults, current, stack V, **all 14 active cell voltages**, and **all 6 NTC temperatures** captured at the fault instant. Show banner if `summary.status & 0x04` (waiting for clock sync `0x13`). |
-| **Protections** | `0x10` (`0xA4` + `0xA5` + `0xB5`) | Edit cell OV/UV, delays, OT/UT, cellMap, **Pack OV/UV (`18..23`)**, and (on `VWL_Curr_1` only) OCC/OCD1/OCD2 (`12..17`) via `0x11` or Reset via `0x12` (Standby + `SW1` hold in production). |
+| **Protections** | `0x10` (`0xA4` + `0xA5` + `0xB5`) | Edit cell OV/UV, delays, OT/UT, cellMap, **Pack OV/UV (`18..23`)**, and (with `buildMode = 2`) OCC/OCD1/OCD2 (`12..17`) via `0x11` or Reset via `0x12` (Standby + `SW1` hold in production). |
 | **Configuration** | `0x18`, `0xAE`, `0x19`, `0x1A`, `0x17`/`0xAD`, `0x1C` | Edit pack name/chemistry/balancing/storage/recovery timings (`0x19` + `0x1A 01` + `SW1` hold in production). Show Current Calibration card only if `0x18 ACK[18] == 1`. Reset cycle counter (`0x1C`). View FW/Protocol/CRC/Reset diagnostics (`0x17`/`0xAD`). |
 | **Firmware Update** | `0xFFC0` TI OAD Service | Check `batteryState` (`0`/`11`/`12`), `SOC >= 30%`, and zero active faults before uploading `.bin` in production. |
 
 ---
 
-## 7. Bench-Test Commands & Calibration (`temp_VWL_Vtg_1` Only)
+## 7. Bench-Test Commands
 
-> **Production vs. Testing Separation:** Everything in this section exists **only** on **`temp_VWL_Vtg_1`** while its compile-time test switches (`ENABLE_GUI_TEST_CONTROLS`, `ENABLE_DUMMY_FAULT_INJECTION`, `ENABLE_CURRENT_CALIBRATION` in `6_SOC_Indicator/bms_features.h`) are `1`. When those switches are set to `0` for production builds (matching `VWL_Vtg_1`), command `0x1E` is compiled out (`ACK = 5 = unknown command`), calibration fields `18..20` lock read-only (`ACK = 6`), and previously saved NVM calibration values remain active without being erased.
+`0xAD[19]` (after `0x17`) says what is compiled in: bit `2` (`0x04`) calibration writable, bit `3` (`0x08`) the two test commands below (`BMS_SW1_TEST_CMD_ENABLED` in `6_SOC_Indicator/bms_features.h`; with `0` they answer `ACK = 5`).
 
-Check `0xAD[19]` (after `0x17`) to detect which bench capabilities are compiled in:
-- Bit `1` (`0x02`): Dummy fault log injection (`0x1E 04`) compiled in
-- Bit `2` (`0x04`): Temporary current calibration UI / config fields `18..20` writable (`0x18` ACK `[18]` also = `1`)
-- Bit `3` (`0x08`): Software SW1 confirm (`0x1E 01`) compiled in
+| Send | Does |
+|---|---|
+| `1E 01 00 00` | Confirms a waiting change as a 3 s hold of `SW1` would. `7` when nothing waits or the pack is not in Standby. |
+| `1E 02 00 00` | Shows the SOC display test. |
 
-### 7.1 Software SW1 Config Confirmation (`0x1E 01`)
-
-Simulates the physical `3 s` `SW1` hold when needed. On `temp_VWL_Vtg_1` (`ENABLE_GUI_TEST_CONTROLS == 1`), `0x1A 01`, `0x11`, and `0x12` already auto-confirm and apply immediately in any state without requiring `0x1E 01`, and `1E 01 00 00` returns `ACK 0xA6` with `result = 0` cleanly as a no-op if the app still sends it.
-
-- **Send (4 bytes):** `1E 01 00 00`
-- **Preconditions:** Accepted in any state when `ENABLE_GUI_TEST_CONTROLS == 1` (returns `0` immediately if nothing is pending, or triggers confirmation if pending).
-- **Response:** `ACK 0xA6` (`cmd = 0x1E`, `result = 0` on `temp_VWL_Vtg_1`; `5` if compiled out). Does **not** wake Sleep, increment button count, exit Storage, or arm cycle reset.
-
-### 7.2 Storage Mode (`0x1E 03`)
-
-Now in every build: see Section 5.12.
-
-### 7.3 Dummy Fault Log Injection (`0x1E 04`)
-
-Generates and stores one randomized **80-byte `FORMAT_FULL` v2** fault log record into the 125-slot flash ring to test ring capacity (`125` slots, `100` minimum kept after page erase wrap) and log readout (`0x16`).
-
-- **Send (4 bytes):** `1E 04 00 00`
-- **Response:** `ACK 0xA6` (`cmd = 0x1E`):
-  - `result = 0`: Record written & verified; `ACK[4..19]` carries the updated **Fault Log Summary** (same layout as `0x16 FF 00 00`, Section 5.5). Re-read the newest entry via `16 00 00 00`.
-  - `result = 7`: Busy because a `0x16` log read-out is currently in progress.
-  - `result = 4`: Flash erase/write/verify error.
-  - `result = 5`: Compiled out (`ENABLE_DUMMY_FAULT_INJECTION == 0`).
-- **Behavior:** Picks a fault type pseudo-randomly on each press, builds valid cells/temps/current/status bytes (`epoch` from `0x13` if synced, else deterministic fallback timestamp), and leaves any pending real fault snapshot undisturbed.
-
-### 7.4 Temporary Current Calibration Interface (`ENABLE_CURRENT_CALIBRATION == 1`)
-
-Enables write access to `BmsConfig` fields `18` (`shuntUohmX10`), `19` (`currentCalClampMa`), and `20` (`currentCalAfeMa`) via commands `0x19` + `0x1A 01` (Section 5.7).
-
-- **Multi-point / manual clamp calibration:** Run steady test points (e.g., `10 A..50 A` charging & discharging) against an external clamp meter, average `bmsMa` vs `meterMa` (check `0.25 < bmsMa / meterMa < 4`), and submit fields `19`/`20` or enter direct shunt resistance `100..10000` (`0.1 µΩ` units) into field `18`.
-- **NVM Persistence:** Stored in `BmsConfig` alternating NV slots and verified on readback; survives power cycles and remains active even after disabling `ENABLE_CURRENT_CALIBRATION` (`0`).
+Storage mode (`1E 03`) is in every build: Section 5.12. Dummy fault injection (`1E 04`) no longer exists.

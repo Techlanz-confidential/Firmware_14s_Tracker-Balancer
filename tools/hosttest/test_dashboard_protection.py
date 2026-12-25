@@ -73,7 +73,7 @@ def test_editor():
         board.future.set_result({**values, "occTrip10mA": 4000, "ocd2DelayMs": 7})
         view.read()
         board.future.set_result(values)  # voltage-only build omits current fields
-        assert view.table.set("occTrip10mA", "value") == "N/A (voltage)"
+        assert view.table.set("occTrip10mA", "value") == "Build mode 2 only"
         view.table.selection_set("occTrip10mA")
         view._select()
         assert view.save_button.instate(["disabled"])

@@ -5,12 +5,14 @@
 /* BLE task only, time in RTC 8 us ticks. */
 /* Load the last valid whole-second usage checkpoint and anchor the RTC for this boot. */
 void BmsUsage_Start(uint64_t now);
-/* Accumulate elapsed whole seconds from the wrapping RTC and service the hourly checkpoint. */
+/* Accumulate elapsed whole seconds from the wrapping RTC and service the 2 min checkpoint. */
 uint32_t BmsUsage_SavedCycles(void);
+/* Progress towards the next cycle at the last checkpoint, in SOC % steps (0..199). */
+uint8_t BmsUsage_SavedProgress(void);
 /* BLE task only. Maintenance changes the persisted whole count independent of model state. */
 uint32_t BmsUsage_Cycles(uint32_t modelCount);
 bool BmsUsage_ResetCycles(uint32_t modelCount);
-void BmsUsage_Update(uint64_t now, uint32_t cycles);
+void BmsUsage_Update(uint64_t now, uint32_t cycles, uint8_t progress);
 /* Total accumulated uptime in seconds, saturated at UINT32_MAX. */
 uint32_t BmsUsage_Seconds(void);
 /* Telemetry storage status: 0 healthy, 1 unreadable record, 2 checkpoint failure. */

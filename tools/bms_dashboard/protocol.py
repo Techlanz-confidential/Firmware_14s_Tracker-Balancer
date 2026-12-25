@@ -34,6 +34,8 @@ CMD_CFG_COMMIT = 0x1A
 CMD_CUSTOM_OCV = 0x20
 FRAME_CUSTOM_OCV = 0xB6
 CMD_PACK_CAL = 0x22
+CMD_CUR_CAL = 0x23  # multi-point current calibration, buildMode 2
+CUR_CAL_POINTS = 10
 PACK_CAL_IDLE, PACK_CAL_MEASURING, PACK_CAL_STAGED, PACK_CAL_FAILED = range(4)
 CMD_TEST = 0x1E
 CELL_MAP_12S = 0xC3FF  # VC11..VC14 are shorted on the 12S board
@@ -803,6 +805,33 @@ def pack_cal_factory() -> bytes:
 
 def pack_cal_status(ack: Ack) -> PackCal:
     return PackCal(*struct.unpack_from("<BHHHHI", ack.extra, 0))
+
+
+@dataclass
+class CurrentCal:         # 0xA6 answer to 0x23
+    state: int            # 0 idle, 1 staged, 2 saved, 3 NVM write failed
+    count: int            # points in use
+    capacity: int
+    bad_point: int        # point the last fit refused, 0xFF none
+    shunt_x10: int
+    staged_shunt_x10: int
+
+
+def current_cal_point(index: int, bms_a: float, meter_a: float) -> bytes:
+    """One point in A, + charging and - discharging."""
+    return command(CMD_CUR_CAL, 1, index) + struct.pack("<hh", round(bms_a * 100), round(meter_a * 100))
+
+
+def current_cal_fit(count: int) -> bytes:
+    return command(CMD_CUR_CAL, 2, count)
+
+
+def current_cal_clear() -> bytes:
+    return command(CMD_CUR_CAL, 3)
+
+
+def current_cal_status(ack: Ack) -> CurrentCal:
+    return CurrentCal(*struct.unpack_from("<4BHH", ack.extra, 0))
 
 
 def custom_ocv_write_commands(points_mv: list[int] | tuple[int, ...]) -> list[bytes]:

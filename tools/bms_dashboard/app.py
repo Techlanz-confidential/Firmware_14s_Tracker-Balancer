@@ -7,7 +7,7 @@ import tkinter as tk
 from concurrent.futures import Future
 from dataclasses import asdict
 from datetime import datetime
-from tkinter import filedialog, font as tkfont, messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 from typing import Callable, Optional
 
 from . import fault_export
@@ -17,7 +17,8 @@ from .live import CHART_STATES, LivePanel
 from .csv_capture import CsvCapture
 from .config_panel import ConfigPanel
 from .protection import ProtectionPanel
-
+from .theme import (COLORS, FONT_CARD, FONT_MONO, FONT_NAV, FONT_SMALL, FONT_TITLE, Card, Chips, KeyValues, apply_theme,
+                    button as theme_button, px)
 from .calibration_panel import CalibrationPanel
 if features.BMS_SW1_TEST_CMD_ENABLED:
     from .test_pages import SocTestPage, Sw1ConfirmBar
@@ -25,19 +26,6 @@ if features.BMS_SW1_TEST_CMD_ENABLED:
 STALE_FRAME_S = 5.0
 STALE_CYCLES_S = 8.0  # Normally ~1.7 s between HEALTH pages, ~3.7 s across slow pages + retries.
 MAX_EVENTS = 300
-
-COLORS = {
-    "bg": "#0e1117", "card": "#161b22", "edge": "#262d36", "text": "#e6edf3", "muted": "#8b949e",
-    "accent": "#58a6ff", "ok": "#3fb950", "warn": "#d29922", "bad": "#f85149",
-    "chip_off": "#21262d", "chip_latched": "#3d2e0a", "chip_active": "#4a1414",
-}
-FONT = ("Segoe UI", 10)
-FONT_SMALL = ("Segoe UI", 9)
-FONT_TITLE = ("Segoe UI Semibold", 15)
-FONT_CARD = ("Segoe UI Semibold", 11)
-FONT_MONO = ("Consolas", 9)
-FONT_MONO_VALUE = ("Consolas", 10)
-
 
 def uptime_text(seconds: int) -> str:
     hours, rest = divmod(int(seconds), 3600)
@@ -49,96 +37,6 @@ def when_text(record: p.LogRecord) -> str:
     if record.epoch:
         return datetime.fromtimestamp(record.epoch).strftime("%Y-%m-%d %H:%M:%S")
     return f"up {uptime_text(record.uptime_s)}"
-
-
-class Card(tk.Frame):
-    def __init__(self, parent, title: str):
-        super().__init__(parent, bg=COLORS["card"], highlightbackground=COLORS["edge"], highlightthickness=1)
-        tk.Label(self, text=title, bg=COLORS["card"], fg=COLORS["text"], font=FONT_CARD,
-                 anchor="w").pack(fill="x", padx=14, pady=(10, 6))
-        self.body = tk.Frame(self, bg=COLORS["card"])
-        self.body.pack(fill="both", expand=True, padx=14, pady=(0, 12))
-
-
-class KeyValues:
-    """Two-column label grid with pinned column widths so live updates never jiggle."""
-
-    def __init__(self, parent, keys: list[str], multiline: tuple[str, ...] = (), mono: tuple[str, ...] = ()):
-        self.values: dict[str, tk.Label] = {}
-        self.keys: list[tk.Label] = []
-        self._cache: dict[str, tuple[str, str]] = {}
-        self._last_wrap = 0
-        key_font = tkfont.Font(root=parent.winfo_toplevel(), font=FONT_SMALL)
-        self._key_width = max((key_font.measure(key) for key in keys), default=80) + 18
-        multiline_set = set(multiline)
-        mono_set = set(mono)
-        for row, key in enumerate(keys):
-            label = tk.Label(parent, text=key, bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL, anchor="nw")
-            label.grid(row=row, column=0, sticky="nw", padx=(0, 14), pady=1)
-            value = tk.Label(
-                parent, text="—", bg=COLORS["card"], fg=COLORS["text"],
-                font=FONT_MONO_VALUE if key in mono_set else FONT,
-                anchor="nw", justify="left",
-                height=2 if key in multiline_set else 1,
-            )
-            value.grid(row=row, column=1, sticky="new", pady=1)
-            self.keys.append(label)
-            self.values[key] = value
-        parent.columnconfigure(0, minsize=self._key_width)
-        parent.columnconfigure(1, weight=1, minsize=180)
-        parent.bind("<Configure>", self._wrap, add="+")
-
-    def _wrap(self, event) -> None:
-        """Wrap values to the card's current width with hysteresis to avoid feedback jitter."""
-        if event.width < 120:
-            return
-        wrap = max(140, event.width - self._key_width - 8)
-        if abs(wrap - self._last_wrap) < 4:
-            return
-        self._last_wrap = wrap
-        for value in self.values.values():
-            value.configure(wraplength=wrap)
-
-    def set(self, key: str, text: str, tone: str = "text") -> None:
-        if self._cache.get(key) == (text, tone):
-            return
-        self._cache[key] = (text, tone)
-        self.values[key].configure(text=text, fg=COLORS[tone])
-
-    def get(self, key: str) -> str:
-        return self.values[key].cget("text")
-
-
-class Chips:
-    """One chip per fault: red while active, amber when seen since boot, dark when clear."""
-
-    def __init__(self, parent, bits: dict[int, str], columns: int = 3):
-        self.chips: dict[int, tk.Label] = {}
-        self._cache: dict[int, tuple[int, int]] = {}
-        for index, (bit, name) in enumerate(sorted(bits.items())):
-            chip = tk.Label(parent, text=name, bg=COLORS["chip_off"], fg=COLORS["muted"], font=FONT_SMALL,
-                            padx=8, pady=4, anchor="w")
-            chip.grid(row=index // columns, column=index % columns, sticky="ew", padx=3, pady=3)
-            self.chips[bit] = chip
-        for column in range(columns):
-            parent.columnconfigure(column, weight=1, uniform="chip")
-
-    def show(self, active: int, latched: int) -> None:
-        for bit, chip in self.chips.items():
-            state = (1 if (active & (1 << bit)) else 0, 1 if (latched & (1 << bit)) else 0)
-            if self._cache.get(bit) == state:
-                continue
-            self._cache[bit] = state
-            if state[0]:
-                chip.configure(bg=COLORS["chip_active"], fg=COLORS["bad"])
-            elif state[1]:
-                chip.configure(bg=COLORS["chip_latched"], fg=COLORS["warn"])
-            else:
-                chip.configure(bg=COLORS["chip_off"], fg=COLORS["muted"])
-
-    def state(self, bit: int) -> str:
-        bg = self.chips[bit].cget("bg")
-        return {COLORS["chip_active"]: "active", COLORS["chip_latched"]: "latched"}.get(bg, "clear")
 
 
 class Dashboard:
@@ -187,92 +85,84 @@ class Dashboard:
         width = min(root.winfo_screenwidth() - 40, int(1180 * scale))
         height = min(root.winfo_screenheight() - int(110 * scale), int(860 * scale))  # clear of the taskbar
         root.geometry(f"{width}x{height}+20+10")
-        root.minsize(int(900 * scale), int(600 * scale))
-        style = ttk.Style(root)
-        style.theme_use("clam")
-        style.configure("Dark.TCombobox", fieldbackground=COLORS["chip_off"], background=COLORS["chip_off"],
-                        foreground=COLORS["text"], arrowcolor=COLORS["text"], bordercolor=COLORS["edge"],
-                        lightcolor=COLORS["chip_off"], darkcolor=COLORS["chip_off"], padding=4)
-        style.map("Dark.TCombobox",
-                  fieldbackground=[("readonly", COLORS["chip_off"])], foreground=[("readonly", COLORS["text"])],
-                  selectbackground=[("readonly", COLORS["chip_off"])], selectforeground=[("readonly", COLORS["text"])])
-        root.option_add("*TCombobox*Listbox.background", COLORS["card"])
-        root.option_add("*TCombobox*Listbox.foreground", COLORS["text"])
-        root.option_add("*TCombobox*Listbox.selectBackground", "#1f3b5c")
-        root.option_add("*TCombobox*Listbox.font", FONT_SMALL)
-        style.configure("Dark.Treeview", background=COLORS["card"], fieldbackground=COLORS["card"],
-                        foreground=COLORS["text"], rowheight=int(22 * root.winfo_fpixels("1i") / 96),
-                        font=FONT_SMALL, borderwidth=0, bordercolor=COLORS["edge"],
-                        lightcolor=COLORS["card"], darkcolor=COLORS["card"])
-        style.configure("Dark.Treeview.Heading", background=COLORS["chip_off"], foreground=COLORS["muted"],
-                        font=FONT_SMALL, relief="flat")
-        style.map("Dark.Treeview", background=[("selected", "#1f3b5c")])
+        root.minsize(min(width, int(1090 * scale)), min(height, int(660 * scale)))
+        apply_theme(root)
 
-        header = tk.Frame(root, bg=COLORS["bg"])
-        header.pack(fill="x", padx=18, pady=(14, 8))
-        tk.Label(header, text="VouwlBatt BMS", bg=COLORS["bg"], fg=COLORS["text"],
-                 font=FONT_TITLE).pack(side="left")
-        self.pill = tk.Label(header, text="  Not connected  ", bg=COLORS["chip_off"], fg=COLORS["muted"],
-                             font=FONT_SMALL, width=22, padx=6, pady=3, anchor="center")
+        header = tk.Frame(root, bg=COLORS["side"])
+        header.pack(fill="x")
+        inner = tk.Frame(header, bg=COLORS["side"])
+        inner.pack(fill="x", padx=18, pady=(10, 4))
+        brand = tk.Frame(inner, bg=COLORS["side"], width=px(root, 160), height=px(root, 30))
+        brand.pack_propagate(False)
+        brand.pack(side="left")
+        tk.Label(brand, text="VouwlBatt BMS", bg=COLORS["side"], fg=COLORS["text"], font=FONT_TITLE).pack(side="left")
+        self.pill = tk.Label(inner, text="  Not connected  ", bg=COLORS["chip_off"], fg=COLORS["muted"],
+                             font=FONT_SMALL, padx=8, pady=4)
         self.pill.pack(side="right", padx=(10, 0))
-        self.connect_button = self._button(header, "Connect", self.toggle_connection)
-        self.connect_button.configure(width=11)
-        self.connect_button.pack(side="right", padx=4)
-        self._button(header, "Scan", self.scan).pack(side="right", padx=4)
-
-        # Board picker on its own full-width row, so the whole advert summary fits.
-        pick = tk.Frame(root, bg=COLORS["bg"])
-        pick.pack(fill="x", padx=18, pady=(0, 4))
-        tk.Label(pick, text="Board", bg=COLORS["bg"], fg=COLORS["muted"], font=FONT_SMALL,
-                 width=10, anchor="w").pack(side="left")
-        self.device = ttk.Combobox(pick, state="readonly", style="Dark.TCombobox", font=FONT_MONO)
+        # Two buttons in one place: connecting is the main action, disconnecting is not.
+        self.connect_button = theme_button(inner, "Connect", self.toggle_connection, "primary")
+        self.connect_button.configure(width=10)
+        self.connect_button.pack(side="right", padx=(6, 0))
+        self.disconnect_button = theme_button(inner, "Disconnect", self.toggle_connection)
+        self.disconnect_button.configure(width=10)
+        self._button(inner, "Scan", self.scan).pack(side="right", padx=(10, 0))
+        self.device = ttk.Combobox(inner, state="readonly", style="Dark.TCombobox", font=FONT_MONO)
         self.device.pack(side="left", fill="x", expand=True)
         self.device.bind("<<ComboboxSelected>>", lambda _event: self.show_advert())
 
         # What the selected board advertises, read without connecting (a connection wakes it from Sleep).
-        adv = tk.Frame(root, bg=COLORS["bg"])
-        adv.pack(fill="x", padx=18, pady=(0, 8))
-        tk.Label(adv, text="Advertised", bg=COLORS["bg"], fg=COLORS["muted"], font=FONT_SMALL,
-                 width=10, anchor="w").pack(side="left")
+        adv = tk.Frame(header, bg=COLORS["side"])
+        adv.pack(fill="x", padx=18, pady=(0, 9))
+        tk.Label(adv, text="Advertised", bg=COLORS["side"], fg=COLORS["muted"], font=FONT_SMALL, anchor="w").pack(side="left")
         self.adv_state = tk.Label(adv, text="  —  ", bg=COLORS["chip_off"], fg=COLORS["muted"],
-                                  font=FONT_CARD, padx=10, pady=1)
-        self.adv_state.pack(side="left")
-        self.adv_text = tk.Label(adv, text="Scan: the state and pack summary of the selected board show here, "
-                                 "no connection needed", bg=COLORS["bg"], fg=COLORS["muted"],
-                                 font=FONT_MONO_VALUE, anchor="w", justify="left")
+                                  font=FONT_SMALL, padx=6, pady=1)
+        self.adv_state.pack(side="left", padx=(10, 0))
+        self.adv_text = tk.Label(adv, text="Scan to see a board's state and pack summary here without connecting",
+                                 bg=COLORS["side"], fg=COLORS["muted"], font=FONT_SMALL, anchor="w", justify="left")
         self.adv_text.pack(side="left", fill="x", expand=True, padx=(10, 0))
-        adv.bind("<Configure>", lambda event: self.adv_text.configure(wraplength=max(200, event.width - 260)))
+        adv.bind("<Configure>", lambda event: self.adv_text.configure(wraplength=max(200, event.width - px(root, 220))))
 
         self.sw1_bar = None
         if features.BMS_SW1_TEST_CMD_ENABLED:
             self.sw1_bar = Sw1ConfirmBar(root, self.link, self.later, self.note)
-            self.sw1_bar.pack(side="bottom", fill="x", padx=18, pady=(0, 8))
+            self.sw1_bar.pack(side="bottom", fill="x", padx=18, pady=(0, 6))
 
-        self.tabs = ttk.Notebook(root)
-        self.tabs.pack(fill="both", expand=True, padx=18, pady=(0, 8))
+        self.sidebar = tk.Frame(root, bg=COLORS["side"], width=px(root, 178))
+        self.sidebar.pack_propagate(False)
+        self.sidebar.pack(side="left", fill="y")
+        self.nav: list[tk.Label] = []
+
+        self.tabs = ttk.Notebook(root, style="Pages.TNotebook")
+        self.tabs.pack(fill="both", expand=True, padx=(14, 18), pady=(12, 8))
         self.live = LivePanel(self.tabs, self.link, self.later)
-        tools_row = tk.Frame(self.live.actions, bg=COLORS["card"])
-        tools_row.pack(fill="x", anchor="w", pady=(6, 0))
-        self.csv_button = self._button(tools_row, "Start CSV", self.toggle_csv)
-        self.csv_button.pack(side="left", padx=(0, 6))
-        self.reset_cycles = self._button(tools_row, "Reset cycle count", self.arm_cycle_reset)
-        self.reset_cycles.pack(side="left")
+        actions = self.live.actions
+
+        def section(text: str) -> None:
+            tk.Label(actions, text=text, bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL,
+                     anchor="w").pack(fill="x", pady=(0, 3))
+
+        section("Charging")
+        row = tk.Frame(actions, bg=COLORS["card"])
+        row.pack(fill="x", pady=(0, 8))
         self.mos_buttons = []
-        for level in (0, 1):
-            label = "Allow charging (DIO23 High)" if level else "Cut off charging (DIO23 Low)"
-            mos_row = tk.Frame(self.live.actions, bg=COLORS["card"])
-            mos_row.pack(fill="x", anchor="w", pady=(6, 0))
-            button = self._button(mos_row, label, lambda value=level: self.set_mos(value))
-            button.pack(side="left")
-            self.mos_buttons.append(button)
-        storage_row = tk.Frame(self.live.actions, bg=COLORS["card"])
-        storage_row.pack(fill="x", anchor="w", pady=(6, 0))
-        self.storage_button = self._button(storage_row, "Start storage mode", self.toggle_storage)
-        self.storage_button.pack(side="left")
-        self.storage_text = tk.Label(storage_row, text="", bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL,
-                                     anchor="w", justify="left", wraplength=300)
-        self.storage_text.pack(side="left", padx=(8, 0))
+        for level, label in ((0, "Cut off"), (1, "Allow")):
+            made = self._button(row, label, lambda value=level: self.set_mos(value))
+            made.pack(side="left", fill="x", expand=True, padx=(0 if level == 0 else 6, 0))
+            self.mos_buttons.append(made)
+        section("Storage")
+        self.storage_button = self._button(actions, "Start storage mode", self.toggle_storage)
+        self.storage_button.pack(fill="x")
+        self.storage_text = tk.Label(actions, text="", bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL,
+                                     anchor="nw", justify="left", height=2, wraplength=px(root, 200))
+        self.storage_text.pack(fill="x", pady=(2, 2))
+        row = tk.Frame(actions, bg=COLORS["card"])
+        row.pack(fill="x")
+        self.csv_button = self._button(row, "Start CSV", self.toggle_csv)
+        self.csv_button.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.reset_cycles = self._button(row, "Reset cycles", self.arm_cycle_reset)
+        self.reset_cycles.pack(side="left", fill="x", expand=True)
         grid = tk.Frame(self.tabs, bg=COLORS["bg"])
+        board_page = tk.Frame(self.tabs, bg=COLORS["bg"])
         self.calibration_page = None
         self.soc_test_page = None
         self.fault_inject_page = None
@@ -284,8 +174,8 @@ class Dashboard:
         )
         self.protection = ProtectionPanel(self.tabs, self.link, self.later, self.log_event)
         self.faults_page = grid
-        for panel, title in ((self.live, "Live telemetry"), (self.live.cells_page, "Cells and temperatures"),
-                             (grid, "Faults and recovery"),
+        for panel, title in ((self.live, "Overview"), (self.live.details_page, "Details"),
+                             (grid, "Faults and recovery"), (board_page, "Board and events"),
                              (self.configuration, "Configuration"), (self.protection, "Protection thresholds")):
             self.tabs.add(panel, text=title)
         if features.BMS_SW1_TEST_CMD_ENABLED:
@@ -301,6 +191,21 @@ class Dashboard:
         )
         self.tabs.add(self.calibration_page, text="Current Calibration")
         self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
+        for index in range(self.tabs.index("end")):
+            item = tk.Label(self.sidebar, text=self.tabs.tab(index, "text"), bg=COLORS["side"], fg=COLORS["muted"],
+                            font=FONT_NAV, anchor="w", padx=18, pady=8, cursor="hand2")
+            item.pack(fill="x", pady=(10 if index == 0 else 0, 0))
+            item.bind("<Button-1>", lambda _e, i=index: self.tabs.select(i))
+            item.bind("<Enter>", lambda _e, i=index: self._paint_nav(i))
+            item.bind("<Leave>", lambda _e: self._paint_nav())
+            self.nav.append(item)
+        # The latest event, whatever page is open.
+        self.last_note = tk.Label(self.sidebar, text="", bg=COLORS["side"], fg=COLORS["muted"], font=FONT_SMALL,
+                                  anchor="sw", justify="left", wraplength=px(root, 148))
+        self.last_note.pack(side="bottom", fill="x", padx=18, pady=(0, 12))
+        self.fault_pill = tk.Label(self.sidebar, text="", bg=COLORS["side"], fg=COLORS["muted"], font=FONT_SMALL,
+                                   anchor="w", padx=8, pady=4)
+        self.fault_pill.pack(side="bottom", fill="x", padx=12, pady=(0, 8))
         grid.columnconfigure(0, weight=1, uniform="col")
         grid.columnconfigure(1, weight=1, uniform="col")
         scale = root.winfo_fpixels("1i") / 96
@@ -333,14 +238,12 @@ class Dashboard:
             mono=("I2C driver reopened", "Failed AFE transactions", "Notification failures", "MCU uptime"),
         )
 
-        bottom = tk.Frame(grid, bg=COLORS["bg"])
-        bottom.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(10, 0))
-        for column in range(3):
-            bottom.columnconfigure(column, weight=1, uniform="bottom")
-        bottom.rowconfigure(0, weight=1)
+        for column in range(2):
+            board_page.columnconfigure(column, weight=1, uniform="board")
+        board_page.rowconfigure(1, weight=1)
 
-        reg2 = Card(bottom, "REG2 supply")
-        reg2.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        reg2 = Card(board_page, "REG2 supply")
+        reg2.grid(row=0, column=1, sticky="nsew")
         self.reg2 = KeyValues(
             reg2.body,
             ["Commanded", "Last request", "REG12 Config", "Last byte sent"],
@@ -356,8 +259,8 @@ class Dashboard:
         self.find_button = self._button(buttons, "Find my battery", self.find_battery)
         self.find_button.pack(side="left", padx=(6, 0))
 
-        board = Card(bottom, "Board configuration")
-        board.grid(row=0, column=1, sticky="nsew", padx=8)
+        board = Card(board_page, "Board configuration")
+        board.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
         self.board = KeyValues(
             board.body,
             ["Firmware", "AFE", "Settings on the AFE", "Thresholds", "Advertising", "Regulator OTP"],
@@ -388,18 +291,36 @@ class Dashboard:
         scroll.pack(side="right", fill="y")
         self.log_table.pack(fill="both", expand=True)
 
-        events = Card(bottom, "Events")
-        events.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
+        events = Card(board_page, "Events")
+        events.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(10, 0))
         self.events = tk.Text(events.body, height=8, width=10, bg=COLORS["card"], fg=COLORS["text"], font=FONT_MONO,
                               relief="flat", insertbackground=COLORS["text"], wrap="word")
         self.events.pack(fill="both", expand=True)
         self.events.configure(state="disabled")
         self._set_controls()
 
-    def _button(self, parent, text: str, command) -> tk.Button:
-        return tk.Button(parent, text=text, command=command, bg=COLORS["chip_off"], fg=COLORS["text"],
-                         activebackground="#30363d", activeforeground=COLORS["text"], relief="flat",
-                         font=FONT_SMALL, padx=12, pady=4, cursor="hand2", disabledforeground="#484f58")
+    @staticmethod
+    def _button(parent, text: str, command) -> tk.Button:
+        return theme_button(parent, text, command)
+
+    def _paint_nav(self, hover: int = -1) -> None:
+        current = self.tabs.index("current")
+        for index, item in enumerate(self.nav):
+            bg = "accent_bg" if index == current else "raised" if index == hover else "side"
+            item.configure(bg=COLORS[bg], fg=COLORS["text" if index in (current, hover) else "muted"])
+
+    def _show_fault_count(self) -> None:
+        active = self.fault_map.active if self.fault_map is not None and self.fault_map.cycle else None
+        board = self.peripheral.active if self.peripheral is not None else 0
+        if not self.connected or active is None:
+            text, bg, fg = "", "side", "muted"
+        elif active or board:
+            count = bin(active).count("1") + bin(board).count("1")
+            text, bg, fg = f"⚠ {count} active fault{'s' if count > 1 else ''}", "chip_active", "bad"
+        else:
+            text, bg, fg = "✓ No active faults", "ok_bg", "ok"
+        if self.fault_pill.cget("text") != text:
+            self.fault_pill.configure(text=text, bg=COLORS[bg], fg=COLORS[fg])
 
     def _set_controls(self) -> None:
         state = "normal" if self.connected else "disabled"
@@ -408,7 +329,11 @@ class Dashboard:
             button.configure(state=state)
         if not self.connected:
             self.show_storage()
-        self.connect_button.configure(text="Disconnect" if self.connected else "Connect")
+        show, hide = ((self.disconnect_button, self.connect_button) if self.connected else
+                      (self.connect_button, self.disconnect_button))
+        if not show.winfo_manager():
+            hide.pack_forget()
+            show.pack(side="right", padx=(6, 0), after=self.pill)
 
     # ------------------------------------------------------------------ plumbing
 
@@ -445,6 +370,7 @@ class Dashboard:
         self.events.insert("1.0", f"{time.strftime('%H:%M:%S')}  {text}\n")
         self.events.delete(f"{MAX_EVENTS}.0", "end")
         self.events.configure(state="disabled")
+        self.last_note.configure(text=text)
 
     # ------------------------------------------------------------------ link events
 
@@ -513,9 +439,9 @@ class Dashboard:
         if s.fault:
             bg, fg = COLORS["chip_active"], COLORS["bad"]
         elif s.state in (11, 12):  # Sleep, Storage
-            bg, fg = "#1f3b5c", COLORS["accent"]
+            bg, fg = COLORS["accent_bg"], COLORS["accent"]
         elif s.state == 0:
-            bg, fg = "#12301b", COLORS["ok"]
+            bg, fg = COLORS["ok_bg"], COLORS["ok"]
         elif s.state == 15:
             bg, fg = COLORS["chip_off"], COLORS["muted"]
         else:
@@ -578,7 +504,7 @@ class Dashboard:
                           self.calibration_page, self.sw1_bar):
                 if panel is not None:
                     panel.set_connected(connected)
-        self.pill.configure(text=f"  {text}  ", bg=COLORS["chip_off"] if not connected else "#12301c",
+        self.pill.configure(text=f"  {text}  ", bg=COLORS["chip_off"] if not connected else COLORS["ok_bg"],
                             fg=COLORS["ok"] if connected else COLORS["muted"])
         self.note(text)
         self._set_controls()
@@ -589,6 +515,7 @@ class Dashboard:
             self._tab_changed()
 
     def _tab_changed(self, event=None):
+        self._paint_nav()
         if self.connected and self.needs_history and self.tabs.select() == str(self.faults_page):
             self.read_log_all()
 
@@ -704,6 +631,7 @@ class Dashboard:
 
     def refresh(self) -> None:
         self.live.refresh()
+        self._show_fault_count()
         seconds, stale_time = self.live.uptime()
         if seconds is not None:
             text = uptime_text(seconds) + (" · stale" if stale_time else "")

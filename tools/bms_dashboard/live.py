@@ -5,6 +5,8 @@ import tkinter as tk
 from datetime import datetime, timezone
 
 from . import protocol as p
+from .theme import (COLORS, FONT_CELL, FONT_SMALL, FONT_TINY, Card, KeyValues, Meter, StatTile, button, px)
+from .trend import Trend
 
 if __package__ == "bms_dashboard":  # python tools/bms_dashboard
     from bms_compact_cli import CHART_STATES, decode, dio23_text  # noqa: F401 (dio23_text: app.py)
@@ -17,21 +19,102 @@ USAGE_STATUS = {0: "hourly checkpoint", 1: "record unreadable; counting this boo
 CELL_SET_STALE_S = 8.0
 
 
+CELLS = 12
+BAR_LOW_MV, BAR_HIGH_MV = 3000, 4400  # range of the level bar in each cell tile
+SPREAD_MARK_MV = 5                    # name the highest and lowest cell only from this spread up
+
+
+class CellTile(tk.Frame):
+    """One cell: number, voltage, level bar and distance from the pack average."""
+
+    def __init__(self, parent, number: int):
+        super().__init__(parent, bg=COLORS["raised"], highlightbackground=COLORS["raised"], highlightthickness=1)
+        top = tk.Frame(self, bg=COLORS["raised"])
+        top.pack(fill="x", padx=9, pady=(6, 0))
+        tk.Label(top, text=f"Cell {number}", bg=COLORS["raised"], fg=COLORS["muted"], font=FONT_SMALL).pack(side="left")
+        self.tag = tk.Label(top, text="", bg=COLORS["raised"], fg=COLORS["muted"], font=FONT_TINY, padx=4)
+        self.tag.pack(side="right")
+        self.value = tk.Label(self, text="—", bg=COLORS["raised"], fg=COLORS["text"], font=FONT_CELL, anchor="w")
+        self.value.pack(fill="x", padx=9)
+        self.meter = Meter(self, 4)
+        self.meter.configure(bg=COLORS["bg"])
+        self.meter.pack(fill="x", padx=9, pady=(3, 2))
+        self.delta = tk.Label(self, text="", bg=COLORS["raised"], fg=COLORS["muted"], font=FONT_SMALL, anchor="w")
+        self.delta.pack(fill="x", padx=9, pady=(0, 5))
+        self._mark = None
+
+    def mark(self, text: str, tone: str = "muted", bg: str = "raised", edge: str = "raised") -> None:
+        if self._mark != (text, tone, bg, edge):
+            self._mark = (text, tone, bg, edge)
+            self.tag.configure(text=text, fg=COLORS[tone], bg=COLORS[bg])
+            self.configure(highlightbackground=COLORS[edge], highlightcolor=COLORS[edge])
+
+
 class LivePanel(tk.Frame):
     """Tk-thread-only view; receive() takes one unmodified notification."""
 
     def __init__(self, parent, link=None, later=None):
-        from .app import Card, COLORS, FONT_MONO_VALUE, FONT_SMALL, KeyValues
-
         super().__init__(parent, bg=COLORS["bg"])
         self.link = link
         self.later = later
         self.connected = False
-        self.columnconfigure(0, weight=3, uniform="live_col")
-        self.columnconfigure(1, weight=2, uniform="live_col")
-        self.rowconfigure(1, weight=1)
-        pack = Card(self, "Pack")
-        pack.grid(row=0, column=0, sticky="nsew", padx=(10, 4), pady=(10, 4))
+        self.colors = COLORS
+        self.stale = False
+        self._build_overview()
+        self._build_details(parent)
+        self.reset()
+        self.set_connected(False)
+
+    def _build_overview(self) -> None:
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(2, weight=1)
+        tiles = tk.Frame(self, bg=COLORS["bg"])
+        tiles.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 10))
+        self.tiles = {}
+        for column, (key, label, meter) in enumerate((
+                ("state", "Battery state", False), ("soc", "State of charge", True), ("pack", "Pack voltage", False),
+                ("current", "Current", False), ("spread", "Cell spread", False), ("temp", "Hottest sensor", False))):
+            tiles.columnconfigure(column, weight=1, uniform="tile")
+            tile = StatTile(tiles, label, meter)
+            tile.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 10, 0))
+            self.tiles[key] = tile
+
+        cells = Card(self, "Cell voltages")
+        cells.grid(row=1, column=0, sticky="nsew", padx=(0, 10))
+        self.sample_age = tk.StringVar()
+        self.sample_age_label = tk.Label(cells.header, textvariable=self.sample_age, bg=COLORS["card"],
+                                         fg=COLORS["muted"], font=FONT_SMALL, anchor="e")
+        self.sample_age_label.pack(side="right")
+        self.cell_tiles = []
+        for index in range(CELLS):
+            row, column = divmod(index, 6)
+            cells.body.columnconfigure(column, weight=1, uniform="cell")
+            tile = CellTile(cells.body, index + 1)
+            tile.grid(row=row, column=column, sticky="nsew", padx=(0 if column == 0 else 6, 0), pady=(0 if row == 0 else 6, 0))
+            self.cell_tiles.append(tile)
+        self.cell_values = [tile.value for tile in self.cell_tiles]
+        self.cell_caption = tk.Label(cells.body, text="", bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL, anchor="w")
+        self.cell_caption.grid(row=2, column=0, columnspan=6, sticky="ew", pady=(6, 0))
+
+        controls = Card(self, "Controls")
+        controls.grid(row=1, column=1, sticky="nsew")
+        self.columnconfigure(1, minsize=px(self, 238))  # its texts change; the cells beside it must not move
+        self.actions = controls.body  # the app adds the command buttons
+
+        trend = Card(self, "Last 10 minutes")
+        trend.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(10, 0))
+        picker = tk.Frame(trend.header, bg=COLORS["card"])
+        picker.pack(side="right")
+        self.trend = Trend(trend.body, picker)
+        self.trend.pack(fill="both", expand=True)
+
+    def _build_details(self, parent) -> None:
+        """Second page (the app adds it as a tab): every raw reading behind the overview."""
+        page = self.details_page = tk.Frame(parent, bg=COLORS["bg"])
+        page.columnconfigure(0, weight=3, uniform="details")
+        page.columnconfigure(1, weight=2, uniform="details")
+        pack = Card(page, "Pack")
+        pack.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
         self.pack_values = KeyValues(
             pack.body,
             [
@@ -44,9 +127,8 @@ class LivePanel(tk.Frame):
             mono=("Pack voltage", "Stack voltage", "SOC", "Cycles", "Current (CC3)", "CC3 raw",
                   "Partial cycles", "AFE cycles"),
         )
-
-        board = Card(self, "Board telemetry")
-        board.grid(row=0, column=1, sticky="nsew", padx=(4, 10), pady=(10, 4))
+        board = Card(page, "Board telemetry")
+        board.grid(row=0, column=1, sticky="nsew")
         self.board = KeyValues(
             board.body,
             [
@@ -56,56 +138,20 @@ class LivePanel(tk.Frame):
             multiline=("Usage",),
             mono=("Firmware", "MCU uptime", "Notification failures", "Safety status", "Board clock"),
         )
-        actions = tk.Frame(board.body, bg=COLORS["card"])
-        actions.grid(row=len(self.board.values), column=0, columnspan=2, sticky="w", pady=(8, 0))
-        self.actions = actions
-        clock_row = tk.Frame(actions, bg=COLORS["card"])
-        clock_row.pack(fill="x", anchor="w")
-        self.read_clock_button = self._button(clock_row, "Read clock", lambda: self.request_clock(False))
+        clock_row = tk.Frame(board.body, bg=COLORS["card"])
+        clock_row.grid(row=len(self.board.values), column=0, columnspan=2, sticky="w", pady=(10, 0))
+        self.read_clock_button = button(clock_row, "Read clock", lambda: self.request_clock(False))
         self.read_clock_button.pack(side="left", padx=(0, 6))
-        self.sync_clock_button = self._button(clock_row, "Sync to this PC", lambda: self.request_clock(True))
+        self.sync_clock_button = button(clock_row, "Sync to this PC", lambda: self.request_clock(True))
         self.sync_clock_button.pack(side="left")
-
-        # Cells and temperatures have their own page (the app adds cells_page as a tab): the Pack card is tall.
-        self.cells_page = tk.Frame(parent, bg=COLORS["bg"])
-        self.cells_page.columnconfigure(0, weight=1)
-        cells = Card(self.cells_page, "Cell voltages")
-        cells.grid(row=0, column=0, sticky="new", padx=10, pady=(10, 4))
-        self.cell_values = []
-        self._cell_cache = [None] * 14
-        for i in range(14):
-            row, col = divmod(i, 7)
-            cells.body.columnconfigure(col, weight=1, uniform="cell")
-            tk.Label(cells.body, text=f"Cell {i + 1}", bg=COLORS["card"], fg=COLORS["muted"],
-                     font=FONT_SMALL).grid(row=2 * row, column=col, sticky="ew", pady=(3, 0))
-            value = tk.Label(cells.body, bg=COLORS["card"], fg=COLORS["text"], font=FONT_MONO_VALUE,
-                             width=8, anchor="center")
-            value.grid(row=2 * row + 1, column=col, sticky="ew", pady=(0, 4))
-            self.cell_values.append(value)
-        self.sample_age = tk.StringVar()
-        self.sample_age_label = tk.Label(cells.body, textvariable=self.sample_age, bg=COLORS["card"],
-                                         fg=COLORS["muted"], font=FONT_SMALL, anchor="w")
-        self.sample_age_label.grid(row=4, column=0, columnspan=7, sticky="ew")
-        self.colors = COLORS
-        self.stale = False
-
-        temp = Card(self.cells_page, "Temperatures")
-        temp.grid(row=1, column=0, sticky="new", padx=10, pady=4)
+        temp = Card(page, "Temperatures")
+        temp.grid(row=1, column=0, columnspan=2, sticky="new", pady=(10, 0))
         self.temperature = KeyValues(
             temp.body,
             ["AFE die", "Thermistors"],
             multiline=("Thermistors",),
             mono=("AFE die",),
         )
-        self.reset()
-        self.set_connected(False)
-
-    def _button(self, parent, text, command):
-        from .app import COLORS, FONT_SMALL
-
-        return tk.Button(parent, text=text, command=command, bg=COLORS["chip_off"], fg=COLORS["text"],
-                         activebackground="#30363d", activeforeground=COLORS["text"], relief="flat",
-                         font=FONT_SMALL, padx=12, pady=4, cursor="hand2", disabledforeground="#484f58")
 
     def set_connected(self, connected: bool) -> None:
         self.connected = connected
@@ -123,9 +169,16 @@ class LivePanel(tk.Frame):
         self.usage_seconds = None
         self.usage_status = None
         self.stale = False
-        self._cell_cache = [(None, None)] * 14
-        for label in self.cell_values:
-            label.configure(text="—", fg=self.colors["text"])
+        for tile in self.cell_tiles:
+            tile.value.configure(text="—", fg=self.colors["text"])
+            tile.delta.configure(text="")
+            tile.meter.set(0)
+            tile.mark("")
+        self.cell_caption.configure(text="")
+        for tile in self.tiles.values():
+            tile.set("—")
+        self.tiles["soc"].meter.set(0)
+        self.trend.reset()
         self.sample_age_label.configure(fg=self.colors["muted"])
         for group in (self.pack_values, self.temperature, self.board):
             for key in group.values:
@@ -156,15 +209,77 @@ class LivePanel(tk.Frame):
             if stale != self.stale:  # dim the readings while they are old
                 self.stale = stale
                 self.sample_age_label.configure(fg=self.colors["warn" if stale else "muted"])
-                for idx, (label, mv) in enumerate(zip(self.cell_values, self.state.get("cells", []))):
-                    fg = self.colors["muted"] if stale else self._cell_color(mv)
-                    label.configure(fg=fg)
-                    if idx < len(self._cell_cache):
-                        self._cell_cache[idx] = (self._cell_cache[idx][0], fg)
+                self._show_cells()
+        self.trend.refresh()
 
-    def _cell_color(self, mv):
-        # The firmware sends 0 for an open wire or a channel not in the cell map.
-        return self.colors["bad"] if mv == 0 else self.colors["text"]
+    def _show_cells(self) -> None:
+        """Paint the 12 cell tiles from the last complete set and the latest balancing state."""
+        cells = self.state.get("cells", [])[:CELLS]
+        if self.last_set is None or len(cells) < CELLS:
+            return
+        good = [mv for mv in cells if mv]  # the firmware sends 0 for an open wire
+        average = sum(good) / len(good) if good else 0
+        marked = bool(good) and max(good) - min(good) >= SPREAD_MARK_MV
+        asked = p.pack_cells(self.state.get("bal_mask") or 0)
+        confirmed = self.state.get("bal_confirmed")  # None: the AFE has not answered yet, or older firmware
+        bleeding = asked if confirmed is None else p.pack_cells(confirmed)
+        for index, (tile, mv) in enumerate(zip(self.cell_tiles, cells)):
+            color = "muted" if self.stale else "text" if mv else "bad"
+            tile.value.configure(text=f"{mv / 1000:.3f} V", fg=self.colors[color])
+            tile.meter.set((mv - BAR_LOW_MV) / (BAR_HIGH_MV - BAR_LOW_MV), "faint" if self.stale else "accent")
+            away = round(mv - average)
+            tile.delta.configure(text="open wire" if not mv else f"{away:+d} mV".replace("-", "−") if away else "0 mV")
+            if not mv:
+                tile.mark("OPEN", "bad", "chip_active", "bad")
+            elif index + 1 in bleeding:
+                tile.mark("BLEED", "text", "accent_bg", "accent")
+            elif marked and mv == max(good):
+                tile.mark("HIGH")
+            elif marked and mv == min(good):
+                tile.mark("LOW")
+            else:
+                tile.mark("")
+        note = f"Average {average / 1000:.3f} V · bars {BAR_LOW_MV / 1000:.1f} to {BAR_HIGH_MV / 1000:.1f} V"
+        if asked and confirmed is None:
+            note += " · bleeding requested, not confirmed by the AFE yet"
+        elif asked and not confirmed:
+            note += " · bleeding requested, but the AFE reports none active"
+        elif asked:
+            note += " · bleeding confirmed by the AFE"
+        self.cell_caption.configure(text=note, fg=self.colors["warn" if asked and confirmed == 0 else "muted"])
+        if good:
+            spread = max(good) - min(good)
+            self.tiles["spread"].set(f"{spread} mV", f"High {cells.index(max(good)) + 1} · low {cells.index(min(good)) + 1}")
+
+    def _show_state(self) -> None:
+        """State tile, with the charge switch as its context line."""
+        s = self.state
+        if "battery_state" not in s:
+            return
+        if not s["model_ready"]:
+            self.tiles["state"].set("Starting", "Awaiting valid samples", "muted")
+            return
+        name = CHART_STATES.get(s["battery_state"], f"State {s['battery_state']}")
+        name = "Confirm" if s["battery_state"] == 5 else name
+        cut = str(s.get("dio23", "")).startswith("Low")
+        self.tiles["state"].set(name, "" if "dio23" not in s else "Charging cut off" if cut else "Charging allowed",
+                                sub_tone="warn" if cut else "muted")
+
+    def _show_current(self) -> None:
+        amps = self.state["cc3_ma"] / 1000
+        power = amps * self.state.get("stack_mv", 0) / 1000
+        self.tiles["current"].set(f"{amps:+.2f} A" if amps else "0.00 A", f"{abs(power):.0f} W")
+
+    def _show_temperature(self, received: float) -> None:
+        mask, raw = self.state.get("ntc_mask", 0), self.state.get("ntc_raw", {})
+        live = [(dc / 10, name.removesuffix("_deci_c")) for i, (name, dc) in enumerate(raw.items())
+                if mask & (1 << i) and -450 < dc < 1400]
+        if live:
+            hottest, name = max(live)
+            self.tiles["temp"].set(f"{hottest:.1f} °C", f"{name} · min {min(live)[0]:.1f} °C")
+            self.trend.add("Temperature", hottest, received)
+        else:
+            self.tiles["temp"].set("—", "No sensor reading")
 
     def receive(self, raw, received=None):
         if len(raw) != 20 or raw[0] not in (0xA1, 0xA2, 0xA3, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAF, 0xB1, 0xB2, 0xB3, 0xB4):
@@ -183,13 +298,6 @@ class LivePanel(tk.Frame):
             self.board.set("Safety status", f"A 0x{raw[2]:02X} · B 0x{raw[3]:02X} · C 0x{raw[4]:02X}")
             if s.get("seq") != raw[1] or not s.get("cells_complete"):
                 return
-            for idx, (value, mv) in enumerate(zip(self.cell_values, s["cells"])):
-                text = f"{mv / 1000:.3f} V"
-                fg = self._cell_color(mv)
-                entry = (text, fg)
-                if self._cell_cache[idx] != entry:
-                    self._cell_cache[idx] = entry
-                    value.configure(text=text, fg=fg)
             if self.stale:
                 self.stale = False
                 self.sample_age_label.configure(fg=self.colors["muted"])
@@ -197,6 +305,12 @@ class LivePanel(tk.Frame):
             self.pack_values.set("AFE sleep", s["afe_sleep"])
             self.temperature.set("AFE die", f"{s['die_c']:.1f} °C")
             self.last_set = received
+            self._show_cells()
+            self.tiles["pack"].set(f"{s['stack_mv'] / 1000:.2f} V", f"{s['stack_mv'] / 1000 / CELLS:.3f} V per cell")
+            self.trend.add("Pack voltage", s["stack_mv"] / 1000, received)
+            used = [mv for mv in s["cells"][:CELLS] if mv]
+            if used:
+                self.trend.add("Cell spread", max(used) - min(used), received)
             self.last_sequence = raw[1]
             self.published_cells = {f"cell_{i}_mv": mv for i, mv in enumerate(s["cells"], 1)}
             self.published_cells.update(cell_set_seq=raw[1], pack_mv=s["stack_mv"], die_c=s["die_c"],
@@ -213,6 +327,8 @@ class LivePanel(tk.Frame):
             self.pack_values.set("AFE cycles", str(s["cycles"]))
             if int.from_bytes(raw[14:16], "little", signed=True) != -32768:  # current in every set (~2 s)
                 self.pack_values.set("Current (CC3)", s["current_display"])
+                self._show_current()
+                self.trend.add("Current", s["cc3_ma"] / 1000, received)
             ms = s["uptime_ms"]
             if self.uptime_seconds_sample is not None:
                 # A7 milliseconds wrap after 49.7 days. A3 supplies full uptime seconds.
@@ -229,20 +345,27 @@ class LivePanel(tk.Frame):
             self.pack_values.set("Battery chart", s["chart_label"] if s["model_ready"] else "Awaiting valid samples")
             self.usage_seconds = s["usage_seconds"]
             self._show_usage()
+            self._show_state()
+            self._show_cells()
+            self.tiles["soc"].set(f"{s['soc']}%" if s["model_ready"] else "—", "Estimated" if s["model_ready"] else "Awaiting valid samples")
+            self.tiles["soc"].meter.set(s["soc"] / 100 if s["model_ready"] else 0)
         elif kind == 0xB3:
             if "current_display" in s:
                 self.pack_values.set("Current (CC3)", s["current_display"])
             self.pack_values.set("DIO23", s["dio23"])
+            self._show_state()
         elif kind == 0xB4:
             if "current_display" in s:
                 self.pack_values.set("Current (CC3)", s["current_display"])
             self.pack_values.set("CC3 raw", s["cc3_raw"])
         elif kind == 0xAA:
             self.temperature.set("Thermistors", s["thermistors"])
+            self._show_temperature(received)
         elif kind == 0xB1:
             self.pack_values.set("Partial cycles", f"{s['partial_cycles']:.3f}")
             # V003 Vxx_asw_cycle_count: whole count restored at boot; partial progress is volatile.
             self.pack_values.set("Cycles", f"{s['matlab_cycle_count']:g}")
+
     def _show_usage(self) -> None:
         if self.usage_seconds is None:
             return

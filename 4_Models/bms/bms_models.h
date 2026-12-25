@@ -37,9 +37,13 @@ typedef struct
  *  without it a real 3 s SW1 hold is needed. Saves happen only in state 5. */
 void BmsChart_SetConfigRequest(bool request, bool autoConfirm);
 
-/* Restore before starting the core. BLE task reads the total for NV checkpoints. */
-void BmsModels_RestoreCycles(uint32_t count);
+/* Restore before starting the core. BLE task reads the total and the progress for NV checkpoints.
+ * Progress towards the next cycle is in SOC % steps: 200 (100 out and 100 in) make a cycle. */
+void BmsModels_RestoreCycles(uint32_t count, uint8_t progress);
 uint32_t BmsModels_TotalCycles(void);
+uint8_t BmsModels_CycleProgress(void);
+/** @brief BLE task: the cycle count was reset; its progress starts again too. */
+void BmsModels_ClearCycleProgress(void);
 
 /** @brief Select active OCV-to-SOC curve from configuration chemistry name and re-seed on change. */
 void BmsModels_SetChemistry(const char *pcszChemistry);

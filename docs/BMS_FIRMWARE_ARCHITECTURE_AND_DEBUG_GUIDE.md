@@ -83,7 +83,7 @@ flowchart TD
 | Protection settings | `5_Storage/bms_thresholds.c/.h` | thresholds record, validation, CRC, NV A/B | `Load`, `Save`, `Valid`, `Crc` | NV | app_main, telemetry | `bms_nv_layout.h` |
 | Faults | `5_Storage/bms_fault_log.c/.h` | 44-record NV fault log | `Note`, `Due`, `Write`, `Read` | NV | telemetry | |
 | Config | `5_Storage/bms_config.c/.h` | 152-byte device configuration, staging, SW1 confirm | `Load`, `Write`, `Submit`, `Step` | NV | telemetry | |
-| Usage / time | `5_Storage/bms_usage.c` | usage seconds, hourly checkpoint, Unix clock | `Start`, `Update`, `SetEpoch` | NV, RTC | telemetry | |
+| Usage / time | `5_Storage/bms_usage.c` | usage seconds, cycle progress, 2 min checkpoint, Unix clock | `Start`, `Update`, `SetEpoch` | NV, RTC | telemetry | |
 | Advertising | `3_BLE/bms_advertise.c` | 16-byte pack summary in adverts | `BmsAdv_Service`, `BmsAdv_Encode` | GAP adv | telemetry, peripheral | |
 | Indicator | `6_SOC_Indicator/bms_soc_display.c`, `6_SOC_Indicator/indicator/` | Button-operated J12 display and timed REG2 power (0.6.3) | | UART2 | telemetry | |
 | NV driver | `common/Drivers/NV/nvocmp.c` (TI) | NV pages, compaction | | flash | BLE NV API | `NVOCMP_NVPAGES=6` |

@@ -160,7 +160,9 @@ def decode(frame, state):
         bal_cells = [f"VC{bit + 1}" for bit in range(16) if bal_mask & (1 << bit)]
         state.update(soc=soc, battery_state=battery, model_ready=bool(ready),
                      bal_mask=bal_mask, bal_cells=", ".join(bal_cells) if bal_cells else "none",
-                     storage_target_mv=storage_target_mv)
+                     storage_target_mv=storage_target_mv,
+                     # Byte 3 is 0xB1 once the AFE has reported which cells it is balancing.
+                     bal_confirmed=int.from_bytes(frame[14:16], "little") if frame[3] == 0xB1 else None)
         state["chart_label"] = f"{CHART_STATES.get(battery, 'Unknown')} ({battery})"
         usage = struct.unpack_from("<I", frame, 16)[0]
         state.update(model_cycle=cycle, usage_seconds=usage)

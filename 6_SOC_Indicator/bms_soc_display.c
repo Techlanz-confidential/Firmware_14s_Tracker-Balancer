@@ -15,6 +15,8 @@
 
 #include "2_AFE_Layer/bms_core.h"                 /* readings and SW1 presses       */
 #include "1_Init/bms_version.h"              /* firmware version in the LOAD   */
+#include "4_Models/bms/bms_models.h"         /* cycle count                    */
+#include "5_Storage/bms_usage.h"
 #include "6_SOC_Indicator/indicator/protocol_build.h" /* indicator protocol v5 builder  */
 
 #if !defined(CONFIG_UART2_SOC) || !defined(CONFIG_GPIO_UART2_SOC_TX)
@@ -158,6 +160,7 @@ static int8_t SocD_DegC(int16_t dc)
 static uint8_t SocD_BuildLoad(const BmsAfe_Reading *r, bool connected, uint8_t counter)
 {
     protocol_load_t load;
+    uint32_t cycles = BmsUsage_Cycles(BmsModels_TotalCycles());
     uint8_t channel;
     uint8_t cell = 0u;
     int16_t minMv = INT16_MAX;
@@ -190,7 +193,7 @@ static uint8_t SocD_BuildLoad(const BmsAfe_Reading *r, bool connected, uint8_t c
     load.cell_count = cell; /* [4]: must be 6, 12, 14 or 18, else the builder returns 0 */
     load.soc_percent = ((r->model.ready != 0u) && (r->model.socPercent <= 100u)) ? r->model.socPercent : 0u; /* [5] */
     load.soh_percent = 100u; /* [6] no SOH estimate */
-    load.cycle_count = 0u;   /* [9..10] no cycle counter on this board yet */
+    load.cycle_count = (uint16_t)((cycles > UINT16_MAX) ? UINT16_MAX : cycles); /* [9..10] as in 0xB1 */
     load.pack_voltage_cv = SocD_Cv((int32_t)((r->packMv > 0x7FFFFFFFu) ? 0x7FFFFFFFu : r->packMv)); /* [7..8] */
     load.imbalance_cv = (cell != 0u) ? SocD_Cv((int32_t)maxMv - minMv) : 0xFFFFu; /* [13..14] max - min cell */
     load.temp_max_c = (int8_t)-128; /* [11] not available unless measured below */

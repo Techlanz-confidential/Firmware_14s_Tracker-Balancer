@@ -59,6 +59,9 @@
 #define BMS_CORE_BAL_MAX_TEMP_DC  (600)
 #define BMS_CORE_AFE_STALE_TICKS  (500u)  /* 5 s without a completed AFE cycle: the stored state is old */
 #define BMS_CORE_AFE_LOST_TICKS   (1000u) /* 10 s: charging is cut, except from Discharge     */
+/* Overcurrent (buildMode 2), checked on every new CC3 reading, one a second awake. */
+#define BMS_CORE_OC_DELAY_TICKS   (50u)   /* a second reading over the limit confirms it      */
+#define BMS_CORE_OCC_HOLD_TICKS   (3000u) /* the cut itself stops the current: retry after 30 s */
 #define BMS_CORE_PACK_MIN_MV      (5000u) /* PACK pin under 5 V: not connected, not a pack voltage */
 #define BMS_CORE_LEVEL_MAX_CELLS   (6u) /* Standby levelling: up to 6 non-adj cells (12S max; die/NTC protected) */
 #define BMS_CORE_STORAGE_MAX_CELLS (6u) /* Storage: up to 6 non-adjacent cells (guarded by 70 C die & NTC OT)    */
@@ -208,6 +211,13 @@ static uint32_t               BmsCore_u32PackOvTicks   = 6700u / BMS_CORE_TICK_M
 static uint32_t               BmsCore_u32PackUvTicks   = 6700u / BMS_CORE_TICK_MS;
 static uint32_t               BmsCore_u32CovDelayTicks = 6700u / BMS_CORE_TICK_MS;
 static uint32_t               BmsCore_u32CuvDelayTicks = 6700u / BMS_CORE_TICK_MS;
+static int32_t                BmsCore_s32OccTripMa     = 35000;
+static int32_t                BmsCore_s32OcdTripMa     = 110000;
+static uint32_t               BmsCore_u32CurrentCycle; /* CC3 reading already checked            */
+static volatile uint32_t      BmsCore_u32CurrentActiveMask;
+static BmsCore_PackDebounce_t BmsCore_stOcc;
+static BmsCore_PackDebounce_t BmsCore_stOcd;
+static BmsCore_PackDebounce_t BmsCore_stNtcLost;       /* an enabled thermistor is open or short  */
 static BmsCore_PackDebounce_t BmsCore_stCovSw;
 static BmsCore_PackDebounce_t BmsCore_stCuvSw;
 static volatile uint32_t      BmsCore_u32SwVoltActiveMask;
@@ -647,6 +657,7 @@ static bool BmsCore_HasDisqualifyingFault(const BmsAfe_Reading *pstSample)
            ((u8Ssa | pstSample->safety[3] | pstSample->safety[5]) != 0u) ||
            (BmsCore_u32PackActiveMask != 0u) ||
            (BmsCore_u32SwVoltActiveMask != 0u) ||
+           (BmsCore_u32CurrentActiveMask != 0u) ||
            (((BmsCore_u8NtcOver | BmsCore_u8NtcUnder) & BmsCore_u8NtcEnabledMask) != 0u);
 }
 
@@ -1240,9 +1251,10 @@ static BMS_CORE_NOINLINE void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstS
 
 /**
  * @brief Refresh DIO23 charge blocking mask from active charge-safety faults (COV, OCC, Pack OV, OT/UT,
- *        open wire, AFE lost).
+ *        lost thermistor, open wire, AFE lost).
  *
- * Discharge faults never drop DIO23, and in Discharge neither does an open wire or a lost AFE.
+ * Discharge faults never drop DIO23, and in Discharge neither does an open wire, a lost thermistor
+ * or a lost AFE.
  */
 static void BmsCore_ApplyCharge(void)
 {
@@ -1276,6 +1288,9 @@ static void BmsCore_ApplyCharge(void)
     BmsCore_bChargeHigh  = (u8Cut == 0u);
     GPIO_write(CONFIG_GPIO_MOS_SW, BmsCore_bChargeHigh ? 1u : 0u);
 }
+
+static void BmsCore_StepPackDebounce(BmsCore_PackDebounce_t *pstState, bool bWantActive, uint32_t u32DelayTicks,
+                                     uint32_t u32Tick);
 
 /* Per-thermistor charge temperature state (BmsCore_au8NtcPending). */
 #define BMS_CORE_NTC_OK    (0u)
@@ -1385,9 +1400,12 @@ static BMS_CORE_NOINLINE void BmsCore_StepNtc(const BmsAfe_Reading *pstReading, 
     BmsCore_u8NtcShort = u8Short;
     BmsCore_u8NtcOver  = u8Over;
     BmsCore_u8NtcUnder = u8Under;
+    /* An enabled sensor without a reading cannot protect the charge. */
+    BmsCore_StepPackDebounce(&BmsCore_stNtcLost, (u8Open | u8Short) != 0u, BmsCore_u32TempDelayTicks, u32Tick);
 
     {
-        uint32_t u32NextNtc    = (((u8Over | u8Under) & u8Mask) != 0u) ? BMS_CORE_FAULT_THERM : 0u;
+        uint32_t u32NextNtc    = ((((u8Over | u8Under) & u8Mask) != 0u) || (BmsCore_stNtcLost.bActive == true))
+                                     ? BMS_CORE_FAULT_THERM : 0u;
         uint32_t u32NtcRisen   = u32NextNtc & ~BmsCore_u32NtcActiveMask;
         uint32_t u32NtcCleared = BmsCore_u32NtcActiveMask & ~u32NextNtc;
 
@@ -1693,6 +1711,66 @@ static void BmsCore_StepVoltRecover(BmsCore_HwRecover_t *pstState, bool bAfeFaul
 
 static int32_t BmsCore_ChargeMa(const BmsAfe_Reading *pstSample);
 
+/**
+ * @brief Charge and discharge overcurrent from CC3, with buildMode 2 only.
+ *
+ * The AFE trips on its own within its delay, but only in 2 mV steps rounded up (18 A at
+ * 110 uOhm, never under 4 mV): that is the fast backstop, this the exact limit. Either one
+ * raises the fault. Charge overcurrent cuts DIO23 and holds it for 30 s, since the current is
+ * gone the moment it is cut. Discharge overcurrent is reported; this board has no switch for it.
+ */
+static BMS_CORE_NOINLINE void BmsCore_StepCurrent(const BmsAfe_Reading *pstReading, uint32_t u32Tick)
+{
+    int32_t  s32Ma    = BmsCore_ChargeMa(pstReading);
+    bool     bAfeOcc  = (pstReading->activeAfeFaults & BMS_CORE_FAULT_OCC) != 0u;
+    bool     bAfeOcd  = (pstReading->activeAfeFaults & BMS_CORE_FAULT_OCD) != 0u;
+    uint32_t u32Next;
+    uint32_t u32Hold;
+
+    if (pstReading->currentMode == false)
+    {
+        BmsCore_stOcc = (BmsCore_PackDebounce_t){0};
+        BmsCore_stOcd = (BmsCore_PackDebounce_t){0};
+    }
+    else
+    {
+        if (bAfeOcc == true) /* the AFE has waited its own delay; the hold starts when it ends */
+        {
+            BmsCore_stOcc.bActive   = true;
+            BmsCore_stOcc.u8Pending = 1u;
+        }
+        if (bAfeOcd == true)
+        {
+            BmsCore_stOcd.bActive   = true;
+            BmsCore_stOcd.u8Pending = 1u;
+        }
+
+        if (pstReading->currentsCycle != BmsCore_u32CurrentCycle)
+        {
+            BmsCore_u32CurrentCycle = pstReading->currentsCycle;
+            u32Hold = (BmsCore_u32ProtRecoveryTicks > BMS_CORE_OCC_HOLD_TICKS) ? BmsCore_u32ProtRecoveryTicks
+                                                                               : BMS_CORE_OCC_HOLD_TICKS;
+            /* Active ends 10 % under the limit. */
+            BmsCore_StepPackDebounce(&BmsCore_stOcc,
+                                     bAfeOcc || (s32Ma >= (BmsCore_stOcc.bActive ? ((BmsCore_s32OccTripMa / 10) * 9)
+                                                                                 : BmsCore_s32OccTripMa)),
+                                     BmsCore_stOcc.bActive ? u32Hold : BMS_CORE_OC_DELAY_TICKS, u32Tick);
+            BmsCore_StepPackDebounce(&BmsCore_stOcd,
+                                     bAfeOcd || (-s32Ma >= (BmsCore_stOcd.bActive ? ((BmsCore_s32OcdTripMa / 10) * 9)
+                                                                                  : BmsCore_s32OcdTripMa)),
+                                     BmsCore_stOcd.bActive ? BmsCore_u32ProtRecoveryTicks : BMS_CORE_OC_DELAY_TICKS,
+                                     u32Tick);
+        }
+    }
+
+    u32Next = (BmsCore_stOcc.bActive ? BMS_CORE_FAULT_OCC : 0u) | (BmsCore_stOcd.bActive ? BMS_CORE_FAULT_OCD : 0u);
+    /* What the AFE raised, it logs itself. */
+    BmsCore_u32PackFaultEdges      |= u32Next & ~(BmsCore_u32CurrentActiveMask | pstReading->activeAfeFaults);
+    BmsCore_u32PackFaultClearEdges |= BmsCore_u32CurrentActiveMask & ~u32Next;
+    BmsCore_u32PackLatchedMask     |= u32Next;
+    BmsCore_u32CurrentActiveMask    = u32Next;
+}
+
 /* DIO23 follows the effective configured OV state, independent latch/current/temperature
  * and pack inhibits, and an open wire outside Discharge. Never clear a latched OV here. */
 static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading, uint32_t u32Tick)
@@ -1762,7 +1840,8 @@ static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading, uint32_t u32Ti
     {
         u8Cut |= BMS_CORE_CUT_CELL_OV;
     }
-    if ((pstReading->safety[1] & BMS_CORE_AFE_SSA_OCC_BIT) != 0u)
+    BmsCore_StepCurrent(pstReading, u32Tick);
+    if (((pstReading->safety[1] & BMS_CORE_AFE_SSA_OCC_BIT) != 0u) || (BmsCore_stOcc.bActive == true))
     {
         u8Cut |= BMS_CORE_CUT_OCC;
     }
@@ -1783,8 +1862,13 @@ static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading, uint32_t u32Ti
     {
         /* In flight an open wire never cuts. */
     }
-    BmsCore_u8CutAfe = u8Cut;
     BmsCore_StepNtc(pstReading, u32Tick);
+    if ((BmsCore_stNtcLost.bActive == true) && (pstReading->model.batteryState != BMS_CORE_CHART_DISCHARGE))
+    {
+        /* Shorted reads hot, open reads cold; 0xB3 says which sensor. */
+        u8Cut |= (BmsCore_u8NtcShort != 0u) ? BMS_CORE_CUT_OVER_T : BMS_CORE_CUT_UNDER_T;
+    }
+    BmsCore_u8CutAfe = u8Cut;
     BmsCore_StepPackVolt(pstReading, u32Tick);
     BmsCore_StepWarnings(pstReading, u32Tick, !bCellsValid);
 
@@ -2508,7 +2592,7 @@ void BmsCore_SetRecoveryDelay(uint16_t u16DelayMs)
 }
 
 /**
- * @brief Configure firmware Pack OV and Pack UV protection limits and delays.
+ * @brief Configure firmware cell, pack and current protection limits and delays.
  */
 void BmsCore_SetPackLimits(const BmsThresholds *pstThresholds)
 {
@@ -2534,6 +2618,8 @@ void BmsCore_SetPackLimits(const BmsThresholds *pstThresholds)
     BmsCore_u32PackUvClearMv     = (uint32_t)pstThresholds->packUvClear10mV * 10u;
     BmsCore_u32PackOvTicks       = (uint32_t)pstThresholds->packOvDelayMs / BMS_CORE_TICK_MS;
     BmsCore_u32PackUvTicks       = (uint32_t)pstThresholds->packUvDelayMs / BMS_CORE_TICK_MS;
+    BmsCore_s32OccTripMa         = (int32_t)pstThresholds->occTrip10mA * 10;
+    BmsCore_s32OcdTripMa         = (int32_t)pstThresholds->ocd1Trip10mA * 10;
     BmsCore_u32CovDelayTicks     = (uint32_t)pstThresholds->covDelayMs / BMS_CORE_TICK_MS;
     BmsCore_u32CuvDelayTicks     = (uint32_t)pstThresholds->cuvDelayMs / BMS_CORE_TICK_MS;
     BmsCore_CancelPending(&BmsCore_stCovSw);
@@ -2638,7 +2724,8 @@ bool BmsCore_GetReading(BmsAfe_Reading *pstOut)
 
         __atomic_signal_fence(__ATOMIC_SEQ_CST);
         *pstOut        = BmsCore_stSnapshot;
-        u32PackActive  = BmsCore_u32PackActiveMask | BmsCore_u32NtcActiveMask | BmsCore_u32SwVoltActiveMask;
+        u32PackActive  = BmsCore_u32PackActiveMask | BmsCore_u32NtcActiveMask | BmsCore_u32SwVoltActiveMask |
+                         BmsCore_u32CurrentActiveMask;
         u32PackLatched = BmsCore_u32PackLatchedMask;
         u32Age         = BmsCore_u32Tick - BmsCore_u32CycleTick;
         bool bMaskCov  = ((pstOut->safety[5] & BMS_CORE_AFE_SSC_COVL_BIT) == 0u) &&

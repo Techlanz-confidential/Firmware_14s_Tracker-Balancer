@@ -23,7 +23,7 @@ class Sw1ConfirmBar(ttk.Frame):
 
         self.button = ttk.Button(self, text="SW1 (Confirm Config)", command=self.trigger_sw1)
         self.button.pack(side="left", padx=(0, 10))
-        ttk.Label(self, textvariable=self.status_var).pack(side="left", fill="x", expand=True)
+        ttk.Label(self, textvariable=self.status_var, style="Muted.TLabel").pack(side="left", fill="x", expand=True)
         self._update_controls()
 
     def set_connected(self, connected: bool) -> None:

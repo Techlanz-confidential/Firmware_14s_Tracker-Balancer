@@ -249,18 +249,37 @@ int main(void)
         reading.ntcDc[1] = 40; nowUs += 20000000; cycle(); assert(!mosHigh); /* below 5.0 C */
         reading.ntcDc[1] = 50; cycle(); nowUs += 10100000; cycle(); assert(mosHigh);
 
-        /* Open (<= -45.0 C) and short (>= 140.0 C) never cut, however long they last. */
+        /* Open (<= -45.0 C) or short (>= 140.0 C) on an enabled thermistor: charging is cut after the same
+         * delay, except in Discharge, and comes back with the sensor. */
         reading.ntcDc[0] = BMS_AFE_NTC_OPEN_DC; reading.ntcDc[3] = BMS_AFE_NTC_SHORT_DC;
         reading.ntcDc[5] = -900;                                   /* far below: still open */
-        cycle(); nowUs += 60000000; cycle(); assert(mosHigh);
+        cycle(); nowUs += 9900000; cycle(); assert(mosHigh);
+        nowUs += 200000; cycle(); assert(!mosHigh);
         BmsCore_GetChargeStatus(&cs);
-        assert(cs.openMask == 0x21 && cs.shortMask == 0x08 && !cs.overMask && !cs.underMask && !cs.cutReasons);
+        assert(cs.openMask == 0x21 && cs.shortMask == 0x08 && !cs.overMask && !cs.underMask &&
+               cs.cutReasons == BMS_CORE_CUT_OVER_T);
+        {
+            BmsAfe_Reading seen;
+            assert(BmsCore_GetReading(&seen) && (seen.activeAfeFaults & BMS_CORE_FAULT_THERM));
+        }
+        reading.ntcDc[3] = 250; cycle(); assert(!mosHigh); /* still open ones */
+        BmsCore_GetChargeStatus(&cs); assert(cs.cutReasons == BMS_CORE_CUT_UNDER_T);
+        reading.model.batteryState = 2u; cycle(); assert(mosHigh); /* in flight it never cuts */
+        reading.model.batteryState = 0u; cycle(); assert(!mosHigh);
+        {   /* A pack without sensors has them switched off (count 0): charging works. */
+            const int8_t none[6] = {0};
+            BmsCore_SetNtcConfig(none, 6, 0u); cycle(); nowUs += 10100000; cycle(); assert(mosHigh);
+            BmsCore_SetNtcConfig(none, 6, 0x3Fu); cycle(); nowUs += 10100000; cycle(); assert(!mosHigh);
+        }
+        reading.ntcDc[0] = 250; reading.ntcDc[5] = 250; cycle(); nowUs += 10100000; cycle(); assert(mosHigh);
+        BmsCore_TakePackFaultEdges(); BmsCore_TakePackFaultClearEdges();
 
         /* A trip that is already active holds if that thermistor then reads open or short. */
         reading.ntcDc[2] = 700; cycle(); nowUs += 10100000; cycle(); assert(!mosHigh);
         reading.ntcDc[2] = BMS_AFE_NTC_SHORT_DC; nowUs += 60000000; cycle(); assert(!mosHigh);
         BmsCore_GetChargeStatus(&cs); assert(cs.overMask == 0x04 && (cs.shortMask & 0x04));
         reading.ntcDc[2] = 500; cycle(); nowUs += 10100000; cycle(); assert(mosHigh);
+        assert(BmsCore_TakePackFaultEdges() & BMS_CORE_FAULT_THERM);
 
         /* Not measured yet (AFE pins not verified): nothing changes. */
         reading.ntcMeasured = false; reading.ntcDc[2] = 900;
@@ -287,6 +306,61 @@ int main(void)
         cycle(); assert(mosHigh);
     }
     reading.activeAfeFaults = 0;
+
+    /* Overcurrent from CC3 (10 mA units, + charging), buildMode 2 only; one reading a second. */
+    {
+        BmsCore_ChargeStatus cs;
+        BmsAfe_Reading seen;
+        BmsThresholds lim = t;
+#define AMPS(a) do { reading.cc3Current = (int16_t)((a) * 100); reading.currentsCycle++; nowUs += 1000000; cycle(); } while (0)
+        lim.occTrip10mA = 2000u; lim.ocd1Trip10mA = 8000u; /* 20 A charge, 80 A discharge */
+        BmsCore_SetPackLimits(&lim);
+        BmsCore_SetRecoveryDelay(5000u);
+        BmsCore_TakePackFaultEdges(); BmsCore_TakePackFaultClearEdges();
+        reading.currentUnit = 3u; reading.currentsCycle = 1u;
+
+        reading.currentMode = false; /* voltage mode: whatever the numbers say, nothing trips */
+        AMPS(100); AMPS(100); AMPS(-200); AMPS(-200); assert(mosHigh && BmsCore_TakePackFaultEdges() == 0u);
+
+        reading.currentMode = true;
+        AMPS(19.9); AMPS(19.9); AMPS(19.9); assert(mosHigh);
+        AMPS(25); assert(mosHigh);                      /* one reading over is not enough ... */
+        for (int i = 0; i < 9; i++) { nowUs += 100000; cycle(); }
+        assert(mosHigh);                                /* ... nor the same one seen again */
+        AMPS(5); AMPS(25); assert(mosHigh);
+        AMPS(25); assert(!mosHigh);                     /* two in a row */
+        BmsCore_GetChargeStatus(&cs); assert(cs.cutReasons == BMS_CORE_CUT_OCC);
+        assert(BmsCore_GetReading(&seen) && (seen.activeAfeFaults & BMS_CORE_FAULT_OCC) && (seen.latchedAfeFaults & BMS_CORE_FAULT_OCC));
+        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_OCC);
+        for (int i = 0; i < 30; i++) { AMPS(0); assert(!mosHigh); } /* the cut ended the current: hold 30 s */
+        AMPS(0); assert(mosHigh);
+        assert(BmsCore_TakePackFaultClearEdges() == BMS_CORE_FAULT_OCC && BmsCore_TakePackFaultEdges() == 0u);
+
+        AMPS(-79); AMPS(-79); AMPS(-79); assert(BmsCore_TakePackFaultEdges() == 0u);
+        AMPS(-85); AMPS(-85);
+        assert(mosHigh && BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_OCD); /* reported, never cut */
+        assert(BmsCore_GetReading(&seen) && (seen.activeAfeFaults & BMS_CORE_FAULT_OCD));
+        for (int i = 0; i < 10; i++) AMPS(-75);         /* within 10 % of the limit: still active */
+        assert(BmsCore_GetReading(&seen) && (seen.activeAfeFaults & BMS_CORE_FAULT_OCD));
+        for (int i = 0; i < 6; i++) AMPS(-60);          /* 5 s (protRecoveryMs) */
+        assert(BmsCore_GetReading(&seen) && !(seen.activeAfeFaults & BMS_CORE_FAULT_OCD));
+        assert(BmsCore_TakePackFaultClearEdges() == BMS_CORE_FAULT_OCD);
+
+        /* The AFE's own trip acts at once, is not logged twice, and is held the same 30 s. */
+        reading.safety[1] = 0x10; reading.activeAfeFaults = BMS_CORE_FAULT_OCC; cycle(); assert(!mosHigh);
+        assert(BmsCore_TakePackFaultEdges() == 0u);
+        reading.safety[1] = 0; reading.activeAfeFaults = 0; AMPS(0); assert(!mosHigh);
+        for (int i = 0; i < 31; i++) AMPS(0);
+        assert(mosHigh);
+
+        /* Back to voltage mode with a fault active: it goes. */
+        AMPS(25); AMPS(25); assert(!mosHigh);
+        reading.currentMode = false; cycle(); assert(mosHigh);
+        reading.currentsCycle = 0u; reading.currentUnit = 0u; reading.cc3Current = 0;
+        BmsCore_SetPackLimits(&t); BmsCore_SetRecoveryDelay(10000u);
+        BmsCore_TakePackFaultEdges(); BmsCore_TakePackFaultClearEdges();
+#undef AMPS
+    }
 
     /* Awake: a 10 ms tick, uptime from system time. */
     runTo(1000000u);

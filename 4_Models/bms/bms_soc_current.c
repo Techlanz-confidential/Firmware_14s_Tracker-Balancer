@@ -51,3 +51,8 @@ void BmsSocCurrent_Step(float cellV, float capacityAh, uint32_t stepTicks, BmsSo
     out->cycleCount     = rtVxx_asw_cycle_count;
     out->capacitySum    = rtDW_l.Vxx_asw_capacity_sum;
 }
+
+void BmsSocCurrent_SetCapacitySum(float ah)
+{
+    rtDW_l.Vxx_asw_capacity_sum = ah;
+}

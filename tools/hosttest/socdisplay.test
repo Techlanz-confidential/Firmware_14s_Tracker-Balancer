@@ -36,6 +36,9 @@ int_fast16_t UART2_write(UART2_Handle h, const void *b, size_t n, size_t *w)
     assert(h == &port && port.open && n <= sizeof(last));
     memcpy(last, b, n); lastLen = n; *w = n; writes++; return 0;
 }
+static uint32_t packCycles = 42u;
+uint32_t BmsModels_TotalCycles(void) { return packCycles + 3u; }
+uint32_t BmsUsage_Cycles(uint32_t total) { return total - 3u; } /* reset over BLE at 3 */
 bool BmsCore_GetReading(BmsAfe_Reading *out) { if (have) *out = reading; return have; }
 static uint32_t pressMs, serviceMs;
 uint32_t BmsCore_UptimeMs(void) { return serviceMs; }
@@ -59,6 +62,7 @@ static void checkLoad(uint8_t counter)
     assert(lastLen == 22u + 2u * 14u && last[0] == 5 && last[1] == 1 && last[2] == lastLen && last[3] == counter);
     assert(last[lastLen - 1] == protocol_crc8(last, (uint8_t)(lastLen - 1)));
     assert(last[4] == 14 && last[5] == 64 && (last[7] | (last[8] << 8)) == 4620);   /* cells, SOC, pack cV */
+    assert((last[9] | (last[10] << 8)) == 42); /* cycle count, as telemetry 0xB1 */
     assert((int8_t)last[11] == 31 && (int8_t)last[12] == 20 && (last[13] | (last[14] << 8)) == 2);
     assert((last[21] | (last[22] << 8)) == 330);                                   /* cell 1, cV */
 }

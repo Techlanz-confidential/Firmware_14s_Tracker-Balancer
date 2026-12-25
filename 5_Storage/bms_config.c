@@ -11,6 +11,7 @@
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 
 #include "bms_crc.h"
+#include "bms_current_cal.h"
 #include "bms_nv_layout.h"
 
 /*============================================================================*/
@@ -1055,10 +1056,12 @@ uint16_t BmsConfig_PackGain(bool staged)
  *
  * Skips recalculation when shuntUohmX10 was edited explicitly in the same submit, or when the
  * calibration pair did not change from the live record. Result outside 0..65535 becomes 0.
+ * The new shunt ends a multi-point table, so what the table had corrected is taken out first.
  */
 static void Cfg_ApplyCurrentCalibration(BmsConfig *c)
 {
     uint64_t shunt;
+    int32_t  afeMa;
 
     if ((c->shuntUohmX10 != cfg_live.shuntUohmX10) ||
         ((c->currentCalClampMa == cfg_live.currentCalClampMa) && (c->currentCalAfeMa == cfg_live.currentCalAfeMa)) ||
@@ -1067,7 +1070,16 @@ static void Cfg_ApplyCurrentCalibration(BmsConfig *c)
         return;
     }
 
-    shunt = (((uint64_t)cfg_live.shuntUohmX10 * (uint32_t)c->currentCalAfeMa) + ((uint32_t)c->currentCalClampMa / 2u)) /
+    afeMa = c->currentCalAfeMa;
+    if ((BmsCurrentCal_Count(cfg_live.shuntUohmX10) != 0u) && (afeMa <= 320000))
+    {
+        /* The pair has no sign: the mean of the charge and the discharge side. */
+        int16_t at = (int16_t)(afeMa / 10);
+        afeMa = 5 * ((int32_t)BmsCurrentCal_Raw(at, cfg_live.shuntUohmX10) -
+                     BmsCurrentCal_Raw((int16_t)-at, cfg_live.shuntUohmX10));
+    }
+
+    shunt = (((uint64_t)cfg_live.shuntUohmX10 * (uint32_t)afeMa) + ((uint32_t)c->currentCalClampMa / 2u)) /
             (uint32_t)c->currentCalClampMa;
     c->shuntUohmX10 = (shunt > 0xFFFFu) ? 0u : (uint16_t)shunt;
 }

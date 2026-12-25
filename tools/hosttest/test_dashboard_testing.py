@@ -24,6 +24,8 @@ class TestLink:
         self.records = {}
         self.seq = 10
         self.pack_calls = []
+        self.point_calls = []
+        self.table_points = 0
         self.stored = 10
 
     @staticmethod
@@ -56,6 +58,13 @@ class TestLink:
     def apply_calibration(self, shunt_x10, meter_ma=0, bms_ma=0):
         self.cal_calls.append((shunt_x10, meter_ma, bms_ma))
         return self.done(p.Ack(p.CMD_CFG_COMMIT, 0, bytes(16)))
+
+    def calibrate_points(self, points):
+        self.point_calls.append(list(points))
+        return self.done(p.CurrentCal(1, 0, 10, 0xFF, 1100, 917))
+
+    def current_cal_info(self):
+        return self.done(p.CurrentCal(0, self.table_points, 10, 0xFF, 1100, 1100))
 
     def calibrate_pack(self, meter_mv):
         self.pack_calls.append(meter_mv)
@@ -138,7 +147,7 @@ def test_gui_pages_enabled():
         assert packed.index(str(view.sw1_bar)) < packed.index(str(view.tabs))
         titles = [view.tabs.tab(i, "text") for i in range(view.tabs.index("end"))]
         assert titles == [
-            "Live telemetry", "Cells and temperatures", "Faults and recovery",
+            "Overview", "Details", "Faults and recovery", "Board and events",
             "Configuration", "Protection thresholds",
             "SOC Testing", "Current Calibration",
         ]
@@ -160,7 +169,9 @@ def test_gui_pages_enabled():
         cfg.status, cfg.record = status, record
         cfg.populate()
         assert cfg.table.exists("37.0") and "count" in cfg.table.item("23.0", "text")
-        assert not cfg.table.exists("38.0") and not cfg.table.exists("39.0")
+        assert cfg.table.exists("16.11") and not cfg.table.exists("16.12")  # 12 cells
+        assert not cfg.table.exists("38.0")  # flight log: compiled out
+        assert "Build mode" in cfg.table.item("39.0", "text")
         assert cfg.table.item("22.1", "text") == "NTC 2 offset (°C)"
         from dataclasses import replace
         cfg.table.selection_set("23.0")
@@ -203,12 +214,74 @@ def test_gui_pages_enabled():
         assert f_a8.body.heap_largest_block == 8000 and f_a8.body.heap_free_blocks == 3
 
         # Calibration page 5+5 entry + shunt + Apply
-        view.calibration_page.shunt_var.set("110.0")
-        view.calibration_page.rows[("charge", 10)]["clamp_var"].set("12")
-        view.calibration_page.apply_btn.invoke()
+        page = view.calibration_page
+        rows = page.rows
+        rec = dict(record, shuntUohmX10=1100, buildMode=1)
+        page.on_config_loaded(rec, True)       # voltage mode: nothing to sample, and it says why
+        assert "Build mode" in page.status_var.get()
+        assert str(page.apply_btn.cget("state")) == "disabled"
+        assert str(rows[("charge", 10)]["sample_btn"].cget("state")) == "disabled"
+        page.on_config_loaded(dict(rec, buildMode=2), True)
         view.pump()
-        assert link.cal_calls[-1][0] == round(1100 * 10 / 12)
-        assert "Submitted!" in view.calibration_page.status_var.get()
+        assert "Build mode" not in page.status_var.get() and str(page.apply_btn.cget("state")) == "normal"
+        # The BMS column starts empty and only Sample fills it: a clamp value alone is refused.
+        assert all(row["bms_var"].get() == "" for row in rows.values())
+        assert str(rows[("charge", 10)]["bms_entry"].cget("state")) == "readonly"
+        rows[("charge", 10)]["clamp_var"].set("12")
+        page.apply_btn.invoke()
+        assert not link.point_calls and "press Sample" in page.preview_var.get()
+
+        def sample(direction, nominal, amps):
+            values = iter(amps)
+            page.current_ma = lambda: next(values) * 1000
+            saved, page.after = page.after, lambda _ms, fn: fn()
+            page.sample_row(direction, nominal)
+            page.after = saved
+
+        sample("charge", 10, [-10.0] * 8)      # wrong direction, unsteady, no current
+        assert "not a charge current" in page.status_var.get() and not rows[("charge", 10)]["bms_var"].get()
+        sample("charge", 10, [10, 12] * 4)
+        assert "not steady" in page.status_var.get() and not rows[("charge", 10)]["bms_var"].get()
+        sample("charge", 10, [0.02] * 8)
+        assert "1 A or more" in page.status_var.get()
+        sample("charge", 10, [10.0] * 8)
+        sample("discharge", 20, [-20.0] * 8)
+        page.apply_btn.invoke()
+        assert not link.point_calls and "type the clamp" in page.preview_var.get()
+        rows[("discharge", 20)]["clamp_var"].set("21")
+        page.shunt_var.set("100")              # points and a new shunt together
+        page.apply_btn.invoke()
+        assert not link.point_calls and "not both" in page.preview_var.get()
+        page.shunt_var.set("110.0")
+        page.apply_btn.invoke()
+        view.pump()
+        assert link.point_calls == [[(10.0, 12.0), (-20.0, -21.0)]] and not link.cal_calls
+        assert "Submitted!" in page.status_var.get()
+        # A shunt value alone still goes to field 18.
+        page._stop_poll()
+        page.busy = False
+        page.clear_points()
+        page._update_controls()
+        page.shunt_var.set("67.2")
+        page.apply_btn.invoke()
+        view.pump()
+        assert link.cal_calls[-1][0] == 672
+        # A saved table is shown and can be removed.
+        page._stop_poll()
+        page.busy = False
+        assert str(page.table_btn.cget("state")) == "disabled"
+        link.table_points = 7
+        page.on_config_loaded(dict(rec, buildMode=2), True)
+        view.pump()
+        assert "7 points" in page.table_var.get()
+        page.table_btn.invoke()
+        view.pump()
+        assert link.point_calls[-1] == []
+        # Wire format, and the board's answer.
+        assert p.current_cal_point(3, -20.0, -21.05) == bytes((0x23, 1, 3, 0)) + struct.pack("<hh", -2000, -2105)
+        assert p.current_cal_fit(4) == bytes((0x23, 2, 4, 0)) and p.current_cal_clear() == bytes((0x23, 3, 0, 0))
+        cal = p.current_cal_status(p.Ack(0x23, 0, struct.pack("<4BHH", 1, 7, 10, 0xFF, 1100, 900) + bytes(8)))
+        assert (cal.state, cal.count, cal.shunt_x10, cal.staged_shunt_x10) == (1, 7, 1100, 900)
 
         # One storage button: starts, shows target and bleeding pack cells, then stops
         assert view.storage_button.cget("text") == "Start storage mode"
@@ -266,7 +339,7 @@ def test_gui_pages_disabled():
             view = Dashboard(root, TestLink())
             titles = [view.tabs.tab(i, "text") for i in range(view.tabs.index("end"))]
             assert titles == [
-                "Live telemetry", "Cells and temperatures", "Faults and recovery",
+                "Overview", "Details", "Faults and recovery", "Board and events",
                 "Configuration", "Protection thresholds", "Current Calibration",
             ]
             assert view.sw1_bar is None

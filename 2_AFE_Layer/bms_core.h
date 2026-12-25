@@ -159,6 +159,8 @@ bool BmsCore_ChargeHigh(void);
 #define BMS_CORE_CUT_OPEN_WIRE (0x40u) /**< Open wire, except in Discharge.         */
 
 /** Unified fault-map bits (0xAB / fault log / advertising [13..14]) owned by bms_core. */
+#define BMS_CORE_FAULT_OCC     (1u << 2)  /**< Charge overcurrent, AFE or CC3 (buildMode 2).   */
+#define BMS_CORE_FAULT_OCD     (1u << 3)  /**< Discharge overcurrent, AFE or CC3 (buildMode 2).*/
 #define BMS_CORE_FAULT_PACK_OV (1u << 4)  /**< Pack overvoltage active / edge.                 */
 #define BMS_CORE_FAULT_PACK_UV (1u << 5)  /**< Pack undervoltage active / edge.                */
 #define BMS_CORE_FAULT_THERM   (1u << 12) /**< Shared thermistor protection (OT/UT + AFE pin). */

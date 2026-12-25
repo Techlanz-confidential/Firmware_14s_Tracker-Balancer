@@ -5,6 +5,8 @@
 #include "5_Storage/bms_nv_layout.h"
 #include "5_Storage/bms_crc.h"
 #include "ti/common/nv/nvintf.h"
+#include <ti/common/nv/nvocmp.h>
+#include "5_Storage/bms_current_cal.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 
 static uint8_t slot[2][228];
@@ -56,6 +58,13 @@ static bool confirm(uint32_t *t)
     applied |= BmsConfig_Step(*t += 100, true, true);
     return applied;
 }
+
+/* A multi-point table in use (bms_current_cal.c, its own NV item). */
+static uint8_t calItem[64]; static uint16_t calLen;
+static uint8_t calRead(NVINTF_itemID_t id, uint16_t off, uint16_t len, void *out)
+{ (void)id; (void)off; if (calLen != len) return NVINTF_NOTFOUND; memcpy(out, calItem, len); return SUCCESS; }
+static uint8_t calWrite(NVINTF_itemID_t id, uint16_t len, void *in) { (void)id; memcpy(calItem, in, len); calLen = len; return SUCCESS; }
+void NVOCMP_loadApiPtrsMin(NVINTF_nvFuncts_t *p) { p->readItem = calRead; p->writeItem = calWrite; }
 
 int main(void)
 {
@@ -253,6 +262,29 @@ int main(void)
     assert(BmsConfig_Live()->shuntUohmX10 == (uint16_t)((1100u * 10000u + 6000u) / 12000u));
     assert(put16(BMS_CFG_F_SHUNT, 0, 850u, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK && confirm(&t));
     assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->shuntUohmX10 == 850u);
+    /* The one-point flow with a point table in use: the board shows corrected values, but the new shunt
+     * replaces the table, so it must be worked out from the uncorrected reading. */
+    {
+        uint16_t fitted = 0; uint8_t bad; int16_t raw = 2000, seen;
+        int32_t afeMa, meterMa = 21500;
+        assert(BmsCurrentCal_SetPoint(0, 1000, 1070) && BmsCurrentCal_SetPoint(1, 2000, 2090) && BmsCurrentCal_SetPoint(2, 5000, 5000));
+        assert(BmsCurrentCal_SetPoint(3, -1000, -1070) && BmsCurrentCal_SetPoint(4, -2000, -2090) && BmsCurrentCal_SetPoint(5, -5000, -5000));
+        assert(BmsCurrentCal_Fit(6, 850u, &fitted, &bad));
+        assert(put16(BMS_CFG_F_SHUNT, 0, fitted, t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK && confirm(&t));
+        BmsCurrentCal_Commit(BmsConfig_Live()->shuntUohmX10);
+        assert(BmsCurrentCal_Count(fitted) == 6u);
+        seen  = BmsCurrentCal_Apply(raw, fitted);
+        afeMa = seen * 10;
+        assert(seen > raw + 30);
+        assert(BmsConfig_Write(BMS_CFG_F_CAL_CLAMP, 0, (const uint8_t *)&meterMa, 4, t) == BMS_CFG_OK);
+        assert(BmsConfig_Write(BMS_CFG_F_CAL_AFE, 0, (const uint8_t *)&afeMa, 4, t) == BMS_CFG_OK);
+        assert(BmsConfig_Submit(&thr, t) == BMS_CFG_OK && confirm(&t));
+        {
+            uint16_t now = BmsConfig_Live()->shuntUohmX10;
+            int32_t shows = (int32_t)raw * 10 * fitted / now; /* same shunt voltage, new gain */
+            assert(BmsCurrentCal_Count(now) == 0u && shows > 21500 - 40 && shows < 21500 + 40);
+        }
+    }
 #endif
     /* Custom 21-point OCV persistence, ascending validation, V5->V6 migration, and reload preservation. */
     {

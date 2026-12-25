@@ -101,7 +101,8 @@ def c_bytes():
         subprocess.run(["gcc", "-std=c11", "-Wall", "-Werror", "-Wno-unused-parameter", "-I", str(here),
                         "-I", str(project), str(src), str(project / "5_Storage/bms_fault_log.c"),
                         str(project / "3_BLE/bms_advertise.c"), str(project / "5_Storage/bms_config.c"),
-                        str(project / "5_Storage/bms_thresholds.c"), "-o", str(exe)], check=True)
+                        str(project / "5_Storage/bms_thresholds.c"), str(project / "5_Storage/bms_current_cal.c"),
+                        "-o", str(exe)], check=True)
         out = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split()
     return tuple(bytes.fromhex(part) for part in out)
 
@@ -338,11 +339,11 @@ def test_dashboard_view():
         assert str(view.live.read_clock_button.cget("state")) == "normal"
         assert view.board.get("Settings on the AFE") == "applied, verified"
         assert not any(cmd[0] == p.CMD_FAULT_LOG for cmd in link.sent)
-        view.tabs.select(1)  # the cells page does not ask for the fault log
+        view.tabs.select(1)  # the details page does not ask for the fault log
         view._tab_changed()
         view.pump()
         assert not any(cmd[0] == p.CMD_FAULT_LOG for cmd in link.sent)
-        assert view.tabs.tab(1, "text") == "Cells and temperatures"
+        assert view.tabs.tab(1, "text") == "Details"
         view.tabs.select(view.faults_page)
         view._tab_changed()
         view.pump()
@@ -419,6 +420,40 @@ def test_dashboard_view():
         assert len(link.sent) == sent
     finally:
         root.destroy()
+
+
+def test_calibration_points_link():
+    """The points go one by one, then the fit, then the submit; a refused fit names its point and submits nothing."""
+    from bms_dashboard.link import BmsLink, CommandError
+    link = BmsLink()
+    try:
+        sent, bad = [], [0xFF]
+
+        async def answer(payload):
+            sent.append(bytes(payload))
+            extra = struct.pack("<4BHH", 1, 0, 10, bad[0], 1100, 917) + bytes(8)
+            return p.Ack(payload[0], 3 if payload[0] == 0x23 and payload[1] == 2 and bad[0] != 0xFF else 0, extra)
+
+        link._send_locked, link._check_client = answer, lambda client: None
+        cal = link.calibrate_points([(10.0, 12.0), (-20.0, -21.0)]).result(5)
+        assert cal.staged_shunt_x10 == 917
+        assert sent == [bytes((0x23, 1, 0, 0)) + struct.pack("<hh", 1000, 1200),
+                        bytes((0x23, 1, 1, 0)) + struct.pack("<hh", -2000, -2100),
+                        bytes((0x23, 2, 2, 0)), bytes((0x1A, 1, 0, 0))]
+        sent.clear()
+        bad[0] = 1
+        try:
+            link.calibrate_points([(10.0, 12.0), (-20.0, -30.0)]).result(5)
+            raise AssertionError("a refused fit must not be submitted")
+        except CommandError as exc:
+            assert "30 A" in str(exc)
+        assert sent[-1] == bytes((0x23, 2, 2, 0))
+        bad[0] = 0xFF
+        sent.clear()
+        link.calibrate_points([]).result(5)
+        assert sent == [bytes((0x23, 3, 0, 0)), bytes((0x1A, 1, 0, 0))]
+    finally:
+        link.close()
 
 
 def test_current_calibration_pair():
@@ -508,4 +543,5 @@ if __name__ == "__main__":
     test_dashboard_view()
     test_excel_export()
     test_current_calibration_pair()
+    test_calibration_points_link()
     print("Dashboard protocol, layout cross-check and view tests passed")

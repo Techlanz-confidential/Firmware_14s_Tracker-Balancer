@@ -8,7 +8,7 @@ int main(void)
 {
     int16_t cells[16] = {0};
     BmsModel_Result result = {0};
-    BmsModels_RestoreCycles(17);
+    BmsModels_RestoreCycles(17, 0);
     unsigned i;
     const float lipo111EndMv[] = {2815.60707F, 3602.26536F, 3792.43183F, 4116.17899F, 4200.0F};
     const float lipo111EndSoc[] = {0.224041075F, 43.2955055F, 64.3102112F, 99.6627731F, 100.0F};
@@ -157,6 +157,51 @@ int main(void)
         }
         assert(result.cycleCount >= before + 1.0F);
         assert(result.capacitySum >= 0.0F && result.capacitySum <= 50.25F);
+
+        /* Progress towards the next cycle survives a power cycle: 150 steps saved, so about 50 more
+         * SOC % changes complete it (0.25 a step, 200 steps). A reset over BLE clears it. */
+        {
+            uint8_t last = result.socPercent;
+            unsigned steps = 0u;
+            assert(BmsModels_CycleProgress() < 5u);
+            BmsModels_RestoreCycles(40u, 150u); /* the count base of this running model moves with it */
+            before = 0.0F;
+            for (unsigned n = 0; n < 150000u; n++) {
+                float count = result.cycleCount;
+                if ((n % 20u) == 0u) { mv += dir; if (mv >= 4200 || mv <= 3000) dir = -dir; }
+                for (i = 0; i < 16; i++) cells[i] = (int16_t)mv;
+                BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+                if (result.socPercent != last) { steps++; last = result.socPercent; }
+                if (before == 0.0F) { before = result.cycleCount; continue; }
+                assert(result.cycleCount >= count);
+                if (result.cycleCount > before) break;
+                assert(BmsModels_CycleProgress() >= 149u);
+            }
+            assert(result.cycleCount == before + 1.0F && steps >= 47u && steps <= 53u);
+            assert(BmsModels_CycleProgress() == 0u);
+            for (unsigned n = 0; n < 40000u && BmsModels_CycleProgress() < 20u; n++) {
+                if ((n % 20u) == 0u) { mv += dir; if (mv >= 4200 || mv <= 3000) dir = -dir; }
+                for (i = 0; i < 16; i++) cells[i] = (int16_t)mv;
+                BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+            }
+            assert(BmsModels_CycleProgress() == 20u && result.capacitySum == 5.0F);
+            /* Changing the algorithm keeps the count and the progress. */
+            before = result.cycleCount;
+            BmsModels_SetPack(true, 30000u, 0u);
+            for (unsigned n = 0; n < 50u; n++) BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+            assert(result.cycleCount == before && BmsModels_CycleProgress() >= 20u);
+            for (unsigned n = 0; n < 1500u; n++) BmsModels_Step(cells, 0xcfff, t += 10, 10, -90000, true, 0, &result);
+            assert(BmsModels_CycleProgress() >= 28u && BmsModels_CycleProgress() <= 36u); /* 12 % out */
+            BmsModels_SetChemistry("lipo"); /* a new curve restarts the SOC, not the count */
+            for (unsigned n = 0; n < 50u; n++) BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+            assert(result.cycleCount == before && BmsModels_CycleProgress() >= 28u);
+            BmsModels_ClearCycleProgress();
+            BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+            assert(BmsModels_CycleProgress() == 0u && result.cycleCount == before);
+            BmsModels_SetPack(false, 30000u, 0u); BmsModels_SetChemistry("LiHV");
+            for (unsigned n = 0; n < 50u; n++) BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+            assert(result.cycleCount == before);
+        }
     }
     /* Sleep immediate load wake on >= 10 mV step at 2 s low-power cadence, plus
      * SkyRC 832 mV torn-scan rejection and 1.0 s pause ride-through in Charge. */

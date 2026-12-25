@@ -20,8 +20,8 @@ extern "C"
 {
 #endif
 
-/** Bumped when BmsThresholds changes shape; V1/V2 NVM records migrate with Pack OV/UV defaults. */
-#define BMS_THRESHOLDS_VERSION (2u)
+/** Bumped when BmsThresholds changes shape; older NVM records migrate, new fields at their defaults. */
+#define BMS_THRESHOLDS_VERSION (3u)
 
 /** BQ76952 cell inputs used, 12S board: cells 1..10 on VC1..VC10, 11..12 on VC15..VC16 (VC11..VC14 shorted). */
 #define BMS_THRESHOLDS_CELL_MAP_12S (0xC3FFu)
@@ -40,6 +40,13 @@ typedef struct
     int16_t utTripDc;          /**< Undertemperature trip, 0.1 degC.                            */
     int16_t utClearDc;         /**< Undertemperature recovery, 0.1 degC.                        */
     uint16_t cellMap;          /**< BQ76952 Vcell Mode: one bit per used cell input.            */
+    /* Overcurrent, used only with buildMode 2 (fields 12..17). Trips in 10 mA, 500..32700 = 5..327 A. */
+    uint16_t occTrip10mA;      /**< Charge overcurrent.                                         */
+    uint16_t occDelayMs;       /**< Its AFE delay, 3..419 ms.                                   */
+    uint16_t ocd1Trip10mA;     /**< Discharge overcurrent.                                      */
+    uint16_t ocd1DelayMs;      /**< Its AFE delay, 3..419 ms.                                   */
+    uint16_t ocd2Trip10mA;     /**< Discharge overcurrent, fast (>= ocd1Trip10mA).              */
+    uint16_t ocd2DelayMs;      /**< Its AFE delay (<= ocd1DelayMs).                             */
     uint16_t packOvTrip10mV;   /**< Firmware Pack OV trip, 10 mV units (5280 = 52.80 V).        */
     uint16_t packOvClear10mV;  /**< Firmware Pack OV recovery, 10 mV units (5220 = 52.20 V).    */
     uint16_t packUvTrip10mV;   /**< Firmware Pack UV trip, 10 mV units (3360 = 33.60 V).        */

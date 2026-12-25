@@ -25,4 +25,7 @@ void BmsSocCurrent_Restart(bool newSoc);
  * @param stepTicks  Time this step covers, 10 ms ticks.
  */
 void BmsSocCurrent_Step(float cellV, float capacityAh, uint32_t stepTicks, BmsSocCurrent_Out *out);
+
+/** @brief Set the progress towards the next cycle, Ah. */
+void BmsSocCurrent_SetCapacitySum(float ah);
 #endif

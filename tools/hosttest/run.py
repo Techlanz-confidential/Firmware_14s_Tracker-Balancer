@@ -3,9 +3,25 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 here = Path(__file__).resolve().parent
 root = here.parents[1]
+
+
+def together(commands):
+    """Run independent commands side by side, four at a time; print each output whole and stop on a failure."""
+    def one(command):
+        return subprocess.run(command, capture_output=True, text=True)
+
+    with ThreadPoolExecutor(4) as pool:
+        for command, done in zip(commands, pool.map(one, commands)):
+            sys.stdout.write(done.stdout)
+            sys.stderr.write(done.stderr)
+            done.check_returncode()
+            print(f"{Path(str(command[1])).name if len(command) > 1 else command[0]} passed")
+
+
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "thresholds.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here),
@@ -17,17 +33,20 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DBMS_AFE_OTP_PROVISION=0", "-I", str(here),
                     "-I", str(root), "-x", "c", str(here / "afe.test"),
                     str(root / "2_AFE_Layer/bq76952_sm.c"), str(root / "5_Storage/bms_thresholds.c"),
+                    str(root / "5_Storage/bms_current_cal.c"),
                     "-o", str(afe)], check=True)
+    afe_runs = []
     for scenario in ("cadence", "nack", "timeout", "stuck", "held", "busy", "arb", "wedge", "boot_held", "wake_nack", "wake_ignored", "checksum", "mismatch", "persistent", "cfg_retry", "sealed", "por", "timing", "cfg_coexist",
                      "reg2", "reg2_no_reg1", "reg2_settle", "reg2_up", "reg2_offv", "reg2_sealed", "reg2_reg1", "reg2_voltage",
-                     "reg2_cfg", "reg2_por", "reg2_nack", "reg2_nack2", "reg2_expire", "lowpower", "storage"):
-        subprocess.run([afe, scenario], check=True)
-        print(f"AFE {scenario} passed")
+                     "reg2_cfg", "reg2_por", "reg2_nack", "reg2_nack2", "reg2_expire", "lowpower", "storage", "balance", "overcurrent"):
+        afe_runs.append([str(afe), scenario])
+    together(afe_runs)
     # PACK gain calibration is compiled out by default: test it switched on, so it can be brought back.
     cal = Path(tmp) / "afe_cal.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DBMS_AFE_OTP_PROVISION=0",
                     "-DBMS_PACK_GAIN_CAL_ENABLED=1", "-I", str(here), "-I", str(root), "-x", "c", str(here / "afe.test"),
                     str(root / "2_AFE_Layer/bq76952_sm.c"), str(root / "5_Storage/bms_thresholds.c"),
+                    str(root / "5_Storage/bms_current_cal.c"),
                     "-o", str(cal)], check=True)
     for scenario in ("pack_cal", "timing", "cfg_coexist"):
         subprocess.run([cal, scenario], check=True)
@@ -41,6 +60,7 @@ with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", f"-DBMS_AFE_OTP_PROVISION={level}",
                         "-I", str(here), "-I", str(root), "-x", "c", str(here / "afe.test"),
                         str(root / "2_AFE_Layer/bq76952_sm.c"), str(root / "5_Storage/bms_thresholds.c"),
+                    str(root / "5_Storage/bms_current_cal.c"),
                         "-o", str(otp)], check=True)
         for scenario in scenarios:
             subprocess.run([otp, scenario], check=True)
@@ -111,16 +131,23 @@ with tempfile.TemporaryDirectory() as tmp:
                     str(root / "6_SOC_Indicator/indicator/protocol_build.c"), "-o", str(socd)], check=True)
     subprocess.run([socd], check=True)
     print("SOC display UART message, boot, refresh, timeout and regulator tests passed")
+    current_cal = Path(tmp) / "current_cal.exe"
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here), "-I", str(root),
+                    "-x", "c", str(here / "current_cal.test"), str(root / "5_Storage/bms_current_cal.c"),
+                    "-o", str(current_cal)], check=True)
+    subprocess.run([current_cal], check=True)
+    print("Multi-point current calibration fit, correction, storage and refusal tests passed")
     config = Path(tmp) / "config.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DBMS_CFG_REQUIRE_SW1_CONFIRM=0", "-I", str(here), "-I", str(root),
                     "-x", "c", str(here / "config.test"), str(root / "5_Storage/bms_config.c"),
+                    str(root / "5_Storage/bms_current_cal.c"),
                     str(root / "5_Storage/bms_thresholds.c"), "-o", str(config)], check=True)
     subprocess.run([config], check=True)
     config_sw1 = Path(tmp) / "config_sw1.exe"
     subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DBMS_CFG_REQUIRE_SW1_CONFIRM=1",
                     "-I", str(here), "-I", str(root), "-x", "c", str(here / "config.test"),
                     str(root / "5_Storage/bms_config.c"), str(root / "5_Storage/bms_thresholds.c"),
-                    "-o", str(config_sw1)], check=True)
+                    str(root / "5_Storage/bms_current_cal.c"), "-o", str(config_sw1)], check=True)
     subprocess.run([config_sw1], check=True)
     print("Configuration record staging, direct/SW1 confirmation, ranges and NV slot tests passed")
     core = Path(tmp) / "core.exe"
@@ -169,8 +196,6 @@ with tempfile.TemporaryDirectory() as tmp:
                     str(root / "1_Init/bms_scheduler.c"), "-o", str(scheduler)], check=True)
     subprocess.run([scheduler], check=True)
     print("Bare-metal RTC scheduler, rollover, and ClockP tests passed")
-    subprocess.run([sys.executable, str(here / "test_dashboard.py")], check=True)
-    subprocess.run([sys.executable, str(here / "test_dashboard_live.py")], check=True)
-    subprocess.run([sys.executable, str(here / "test_dashboard_protection.py")], check=True)
-    subprocess.run([sys.executable, str(here / "test_compact_gui.py")], check=True)
-    subprocess.run([sys.executable, str(here / "test_dashboard_testing.py")], check=True)
+    together([[sys.executable, str(here / name)] for name in (
+        "test_dashboard.py", "test_dashboard_live.py", "test_dashboard_protection.py", "test_compact_gui.py",
+        "test_dashboard_testing.py")])

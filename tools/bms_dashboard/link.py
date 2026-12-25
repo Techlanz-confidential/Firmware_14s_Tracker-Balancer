@@ -309,6 +309,34 @@ class BmsLink:
             self._check_client(client)
             return self._accepted(await self._send_locked(p.config_submit()))
 
+    def calibrate_points(self, points):
+        """Send [(BMS A, meter A)], + charging; the board fits and stages them, then submit. [] clears its table."""
+        return self._submit(self._calibrate_points(self._client, points))
+
+    async def _calibrate_points(self, client, points):
+        async with self._command_lock:
+            for index, (bms_a, meter_a) in enumerate(points):
+                self._check_client(client)
+                self._accepted(await self._send_locked(p.current_cal_point(index, bms_a, meter_a)))
+            self._check_client(client)
+            ack = await self._send_locked(p.current_cal_fit(len(points)) if points else p.current_cal_clear())
+            if not ack.ok and ack.result == 3:
+                bad = p.current_cal_status(ack).bad_point
+                if bad < len(points):
+                    raise CommandError(f"The point at {abs(points[bad][1]):g} A does not fit the others. Take it again.")
+                raise CommandError("The points do not give a usable shunt value.")
+            cal = p.current_cal_status(self._accepted(ack))
+            self._accepted(await self._send_locked(p.config_submit()))
+            return cal
+
+    def current_cal_info(self):
+        return self._submit(self._current_cal_info(self._client))
+
+    async def _current_cal_info(self, client):
+        async with self._command_lock:
+            self._check_client(client)
+            return p.current_cal_status(self._accepted(await self._send_locked(p.command(p.CMD_CUR_CAL))))
+
     def calibrate_pack(self, meter_mv: Optional[int]):
         """Stage the AFE Pack Gain for a meter reading (None: the factory trim), then submit."""
         return self._submit(self._calibrate_pack(self._client, meter_mv))
