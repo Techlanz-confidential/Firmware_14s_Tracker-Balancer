@@ -107,7 +107,7 @@ int main(void)
     BmsAdv_Encode(p, NULL, 0x21, 22000u);
     assert(p[0] == 5 && p[1] == 0x4F && p[2] == 0xFF && p[5] == 0x00 && p[6] == 0x00);
     assert(p[7] == 0x80 && p[8] == 0x80 && p[9] == 0 && p[12] == 0 && p[13] == 0 && p[15] == 0x21);
-    assert(p[16] == BMS_BUILD_VARIANT && BMS_BUILD_VARIANT == 1u); /* voltage build */
+    assert(p[16] == BMS_BUILD_VARIANT); /* voltage build */
     assert(p[17] == BMS_PRODUCT_ID && p[17] >= BMS_PRODUCT_IBIS && p[17] <= BMS_PRODUCT_MERLIN);
     assert(p[18] == 0x98 && p[19] == 0x08);
 
@@ -124,6 +124,7 @@ int main(void)
     BmsAdv_Encode(p, &r, 0, 30000u);
     assert(p[7] == 0x80 && p[8] == 0x80);                        /* none real: unknown */
     r = reading();
+    r.currentsCycle = 1u; /* voltage mode in use, whatever the factory default is */
     BmsAdv_Encode(p, &r, 0, 30000u);
     assert((p[9] | (p[10] << 8)) == 3299 && (p[11] | (p[12] << 8)) == 3410); /* used cells only */
     assert(p[16] == 1u && p[17] == BMS_PRODUCT_ID && p[18] == 0xB8 && p[19] == 0x0B);

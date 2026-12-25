@@ -167,6 +167,10 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
     /* [3..4] pack (stack) voltage in 10 mV: 16 bits reach 655 V */
     Adv_Put16(&out[3], (uint16_t)(((r->packMv / 10u) > 0xFFFFu) ? 0xFFFFu : (r->packMv / 10u)));
 
+    if (r->currentsCycle != 0u) /* the algorithm in use is known: buildMode, not the factory default */
+    {
+        out[16] = (uint8_t)((r->currentMode == true) ? BMS_BUILD_VARIANT_CURRENT : BMS_BUILD_VARIANT_VOLTAGE);
+    }
     if (r->currentMode == true) /* configuration buildMode 2 */
     {
         out[16] = (uint8_t)BMS_BUILD_VARIANT_CURRENT;

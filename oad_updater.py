@@ -134,7 +134,7 @@ KEY_ROT_STATUS_UUID    = "f000ffb2-0451-4000-b000-000000000000"   # Notify
 
 # key_rotation.h  KeyRotationResult_e
 KEY_ROT_RESULTS = {
-    0x00: ("OK",      "Key rotated successfully. Device is rebooting."),
+    0x00: ("OK",      "New key accepted. It waits for an image signed with it."),
     0x01: ("ARG",     "Packet too short or null pointer."),
     0x02: ("SEQ",     "Anti-rollback: keyVersion <= stored sequence."),
     0x03: ("SIG",     "ECDSA signature verification failed (wrong root key?)."),
@@ -835,6 +835,8 @@ class OADBackend:
         self._log("Device is rebooting with new firmware...")
         self._log("=" * 50)
         self._log("OAD UPDATE COMPLETE!")
+        self._log("Check the version after the restart. If it is still the old one, the board refused the")
+        self._log("image: it was not signed with the key the board uses.")
         self._log("=" * 50)
 
         await asyncio.sleep(1.0)
@@ -985,8 +987,8 @@ class OADBackend:
         self._log("")
         if code == 0x00:
             self._log(f"RESULT: {name} — {desc}")
-            self._log("Device will reboot in ~500 ms to apply the new key.")
-            self._log("Reconnect after reboot to continue.")
+            self._log("Now upload an image signed with the NEW key. Do not restart the board before that:")
+            self._log("the key is stored only when such an image has arrived.")
         else:
             self._log(f"RESULT: ERROR {name} (0x{code:02X}) — {desc}")
 
