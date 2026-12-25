@@ -167,6 +167,7 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
  * or unchanged mask is written only every 5 s (well inside the 20 s Cell Balance Interval): without
  * this a few mV of noise swaps cells every 100 ms and may never let them bleed. A stop is immediate. */
 #define AFE_BAL_REFRESH_TICKS     (500u)
+#define AFE_BAL_BUSY_TICKS        (110u)    /* that second: no other subcommand, the AFE may answer busy */
 #define AFE_BAL_CONFIRM_TICKS     (250u)    /* read back what the AFE really balances, once a write */
 #define AFE_FAULT_COV             (1u << 0) /* activeAfeFaults bit 0                              */
 #define AFE_FAULT_OCC             (1u << 2) /* bit 2: charge overcurrent                          */
@@ -1809,6 +1810,13 @@ static bool Afe_IsBalanceEligible(void)
     return true;
 }
 
+/** @brief In the second after a balance write the AFE may answer other subcommands with busy. */
+static bool Afe_BalanceBusy(void)
+{
+    return (Afe_u32LastBalanceWriteTick != 0u) &&
+           ((Afe_u32BalanceTick - Afe_u32LastBalanceWriteTick) < AFE_BAL_BUSY_TICKS);
+}
+
 /**
  * @brief Select the next CB_ACTIVE_CELLS (0x0083) subcommand operation for this cycle.
  *
@@ -1848,7 +1856,7 @@ static bool Afe_BalanceOp(Afe_Op *pstOp)
     /* Choose between verifying off-state readback, refreshing active mask, or idling. */
     if ((u16Mask == 0u) && (Afe_u16IssuedBalance == 0u))
     {
-        eAction = (Afe_bCheckPassiveOff == true) ? AFE_BAL_SM_READ : AFE_BAL_SM_IDLE;
+        eAction = ((Afe_bCheckPassiveOff == true) && (Afe_BalanceBusy() == false)) ? AFE_BAL_SM_READ : AFE_BAL_SM_IDLE;
     }
     else if ((u16Mask != 0u) && (Afe_u16IssuedBalance != 0u) && (u32Age < AFE_BAL_REFRESH_TICKS))
     {
@@ -1975,6 +1983,13 @@ static bool Afe_CycleOp(uint8_t index, Afe_Op *op)
             /* DASTATUS5: the AFE's own max/min cell, for delta V,
              * and the CC3 current and its raw counts (the reply is the
              * whole 32-byte block; slow cycles only; readable when SEALED too). */
+            if (Afe_BalanceBusy() == true)
+            {
+                /* The AFE is starting or ending a bleed: asked now it may only answer busy, the cycle would
+                 * fail and the readings pause. The next slow cycle reads the block (1 s later). */
+                Afe_Set(op, AFE_OP_DIRECT_READ, AFE_CMD_BATTERY_STATUS, 2u);
+                return true;
+            }
             Afe_Set(op, AFE_OP_SUB_READ, AFE_SUB_DASTATUS5, AFE_DASTATUS5_LEN);
 
             return true;
@@ -2954,7 +2969,11 @@ static void Afe_Absorb(void)
                     break;
                 case 2u: /* stack and PACK pin voltage in user units */
                     afe_work.stackMv = (uint32_t)Afe_U16(afe_rx) * afe_stackUnitMv;
-                    afe_work.packMv  = (uint32_t)Afe_U16(&afe_rx[2]) * afe_stackUnitMv;
+#if BMS_PACK_GAIN_CAL_ENABLED
+                    afe_work.packMv  = (uint32_t)Afe_U16(&afe_rx[2]) * afe_stackUnitMv; /* the calibration is of the PACK pin */
+#else
+                    afe_work.packMv  = afe_work.stackMv; /* the pack voltage is the stack: top cell + to cell 1 - */
+#endif
                     break; /* user-volts */
                 case 3u:   /* Alarm Status (cleared by op 8 if non-zero) */
                     afe_work.alarmStatus = Afe_U16(afe_rx);
@@ -2994,6 +3013,10 @@ static void Afe_Absorb(void)
                     Afe_UpdateFaultMap(afe_rx);
                     break;
                 case 7u: /* DASTATUS5 bytes 4..7: max/min cell (mV); 20..21 CC3, 28..31 CC3 counts */
+                    if (afe_op.addr != AFE_SUB_DASTATUS5) /* left out this time (Afe_CycleOp) */
+                    {
+                        break;
+                    }
                     afe_work.afeMaxCellMv = (int16_t)Afe_U16(&afe_rx[4]);
                     afe_work.afeMinCellMv = (int16_t)Afe_U16(&afe_rx[6]);
                     afe_work.cellStatsCycle = afe_work.cycles + 1u; /* the cycle being completed */

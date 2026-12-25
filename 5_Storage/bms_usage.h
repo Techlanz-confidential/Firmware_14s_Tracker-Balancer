@@ -10,6 +10,13 @@ uint32_t BmsUsage_SavedCycles(void);
 /* Progress towards the next cycle at the last checkpoint, in SOC % steps (0..199). */
 uint8_t BmsUsage_SavedProgress(void);
 
+/** @brief No SOC was saved. */
+#define BMS_USAGE_NO_SOC (0xFFu)
+/** @brief The SOC displayed before the last power cut, %, or BMS_USAGE_NO_SOC. */
+uint8_t BmsUsage_SavedSoc(void);
+/** @brief The SOC displayed now (over 100: not known). Saved with the checkpoint, and when it moved by 2 %. */
+void BmsUsage_NoteSoc(uint8_t soc);
+
 /** @brief Save at the next BmsUsage_Update (the app disconnected: the power often goes next). */
 void BmsUsage_SaveSoon(void);
 /* BLE task only. Maintenance changes the persisted whole count independent of model state. */

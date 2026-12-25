@@ -33,7 +33,7 @@
 #define BMS_THR_UT_MIN_DC       (-200)
 #define BMS_THR_UT_MAX_DC       (100)
 #define BMS_THR_UT_CLEAR_MAX_DC (150)
-/* Pack OV / UV (firmware monitoring of the BQ76952 PACK pin voltage 0x36, 10 mV units). */
+/* Pack OV / UV (firmware monitoring of the BQ76952 stack voltage 0x34, 10 mV units). */
 #define BMS_THR_PACK_OV_MIN_10MV   (1200u)  /* 12.00 V (3S x 4.00 V)                 */
 #define BMS_THR_PACK_OV_MAX_10MV   (7200u)  /* 72.00 V (> 16S x 4.40 V = 70.40 V)    */
 #define BMS_THR_PACK_UV_MIN_10MV   (750u)   /* 7.50 V  (3S x 2.50 V)                 */

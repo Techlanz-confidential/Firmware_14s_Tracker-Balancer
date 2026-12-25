@@ -38,8 +38,13 @@
  *    5 s and a 25 s average. LiHV charges at about 0.3 mV/s per cell and discharges
  *    at 0.3..1.2 mV/s, below the noise of a 1 s difference. A load or charger step
  *    still shows at once (a 20 mV step reads 0.2 mV/s after 1 s, 0.7 mV/s after 5 s).
- * 2. SOC output: rate limited by battery state to what the pack can physically do,
+ * 2. SOC output: rate limited by battery state to what the pack can physically do (per 0.1 s;
+ *    rtVxx_bsw_soc_steps is the length of this step, so that Sleep's poll counts right),
  *    so the IR drop or rebound of a load or charger cannot make it jump.
+ * 4. In Discharge the voltage drop of the load is added back before the OCV curve is read.
+ *    The drop is measured, not configured: whatever the voltage moves faster than a cell
+ *    can discharge is the load changing, down or up. It fades out towards the bottom
+ *    of the curve, where the display must be on the low side.
  * 3. The displayed percent has hysteresis: noise at a rounding boundary used to
  *    toggle it, and every toggle was counted as cycle capacity.
  */
@@ -49,9 +54,14 @@
 #define SOC_CHG_STEP         (0.006F)  /* Charge: % per 0.1 s = 0.06 %/s, about 2C       */
 #define SOC_DSG_STEP         (0.02F)   /* Discharge: 0.2 %/s, about 7C                   */
 #define SOC_EMPTY_STEP       (0.1F)    /* Discharge at 0 % voltage: 1 %/s                */
-#define SOC_RELAX_STEP       (0.003F)  /* Standby: 0.03 %/s towards the settled OCV      */
-#define SOC_SLEEP_STEP       (0.06F)   /* Sleep: the same rate at its 2 s poll           */
-#define SOC_HOLD_STEPS       (1800U)   /* 180 s hold after a load or charger goes away   */
+#define SOC_RELAX_STEP       (0.00167F)/* Standby and Sleep: 1 % a minute towards the OCV */
+#define SOC_HOLD_STEPS       BMS_SOC_HOLD_STEPS /* grace time after a load or charger goes away */
+#define SAG_STEP_V           (0.003F)  /* V in 1 s: faster than 6C of discharge = the load       */
+#define SAG_OCV_V            (0.001F)  /* V in 1 s: what the discharge itself may add            */
+#define SAG_MAX_V            (0.150F)  /* V: at most this is added back                          */
+#define SAG_FULL_V           (3.45F)   /* V, loaded: all of it from here up ...                  */
+#define SAG_NONE_V           (3.30F)   /* ... none of it from here down                          */
+#define SAG_FORGET           (0.983F)  /* a second outside Discharge: gone in minutes            */
 #define SOC_DISPLAY_HYST     (0.55F)   /* % change needed before the display moves       */
 
 /* Exported data definition */
@@ -59,6 +69,7 @@
 /* Data with Exported storage */
 uint8_T rtVnx_asw_soc_est_state;       /* '<Root>/Vnx_asw_soc_est_state' */
 uint8_T rtVnx_asw_soc_percent;         /* '<Root>/Vnx_asw_soc_percent' */
+real32_T rtVxx_asw_load_sag;           /* HAND EDIT: voltage drop of the present load, V */
 real32_T rtVxx_asw_cycle_count;        /* '<Root>/Vxx_asw_cycle_count' */
 real32_T rtVxx_asw_filtered_voltage;   /* '<Root>/Vxx_asw_filtered_voltage' */
 real32_T rtVxx_asw_filtered_voltage_deri;
@@ -97,6 +108,17 @@ static void socfromocv(real32_T rtasw_batt_soc_vol_base_u_Vcell, real32_T
 {
   /* Lookup_n-D: '<S15>/ocv_soc' */
   *rtasw_batt_soc_vol_based__y_soc = BmsOcv_Percent(rtasw_batt_soc_vol_base_u_Vcell);
+}
+
+/* HAND EDIT 4: the cell voltage without the drop of the load. */
+static real32_T volt_unloaded(real32_T volt)
+{
+  real32_T part = (volt - SAG_NONE_V) / (SAG_FULL_V - SAG_NONE_V);
+  if (rtVnx_asw_batt_stt != 2U) {
+    return volt;
+  }
+
+  return volt + rtVxx_asw_load_sag * fmaxf(0.0F, fminf(part, 1.0F));
 }
 
 /* Model step function */
@@ -153,7 +175,7 @@ void asw_batt_soc_vol_based_est_V003_step(void)
       /* Lookup_n-D: '<S1>/ocv_soc' incorporates:
        *  Saturate: '<S14>/Saturation'
        */
-      rtDW_l.ocv_soc = BmsOcv_Percent(rtDW_l.Saturation);
+      rtDW_l.ocv_soc = BmsOcv_Percent(volt_unloaded(rtDW_l.Saturation));
     }
 
     /* SampleTimeMath: '<S7>/TSamp' incorporates:
@@ -251,7 +273,7 @@ void asw_batt_soc_vol_based_est_V003_step(void)
           rtDW_l.count = 0.1F;
         } else {
           /* Outputs for Function Call SubSystem: '<S6>/socfromocv' */
-          socfromocv(rtVxx_bsw_batt_voltage, &rtDW_l.soc);
+          socfromocv(volt_unloaded(rtVxx_bsw_batt_voltage), &rtDW_l.soc);
 
           /* End of Outputs for SubSystem: '<S6>/socfromocv' */
         }
@@ -295,15 +317,15 @@ void asw_batt_soc_vol_based_est_V003_step(void)
     } else if (rtVnx_asw_batt_stt == 2U) {
       rtb_soc_rise = 0.0F;
       rtb_soc_fall = (rtb_abs_voltage <= 0.0F) ? SOC_EMPTY_STEP : SOC_DSG_STEP;
-    } else if (rtVnx_asw_batt_stt >= 11U) {
-      rtb_soc_rise = SOC_SLEEP_STEP;
-      rtb_soc_fall = SOC_SLEEP_STEP;
     } else if (rtDW_l.soc_hold_cont > 0U) {
-      rtDW_l.soc_hold_cont--;
+      rtDW_l.soc_hold_cont = (uint16_T)fmaxf((real32_T)rtDW_l.soc_hold_cont -
+        rtVxx_bsw_soc_steps, 0.0F);
       rtb_soc_rise = 0.0F;
       rtb_soc_fall = 0.0F;
     }
 
+    rtb_soc_rise *= rtVxx_bsw_soc_steps;
+    rtb_soc_fall *= rtVxx_bsw_soc_steps;
     rtb_abs_voltage -= rtDW_l.soc_out;
     if (rtb_abs_voltage > rtb_soc_rise) {
       rtb_abs_voltage = rtb_soc_rise;
@@ -391,6 +413,18 @@ void asw_batt_soc_vol_based_est_V003_step(void)
       if (rtVbx_asw_chem_lipo) {
         rtDW_l.Diff = rtDW_l.Saturation - rtDW_l.UD_DSTATE_i;
       }
+
+      /* HAND EDIT 4: the drop of the load. */
+      rtb_soc_fall = rtDW_l.UD_DSTATE_i - rtDW_l.Saturation;
+      if (fabsf(rtb_soc_fall) > SAG_STEP_V) {
+        rtVxx_asw_load_sag += rtb_soc_fall - SAG_OCV_V;
+      }
+
+      if (rtVnx_asw_batt_stt != 2U) {
+        rtVxx_asw_load_sag *= SAG_FORGET;
+      }
+
+      rtVxx_asw_load_sag = fmaxf(0.0F, fminf(rtVxx_asw_load_sag, SAG_MAX_V));
 
       rtDW_l.UD_DSTATE_i = rtDW_l.Saturation;
 

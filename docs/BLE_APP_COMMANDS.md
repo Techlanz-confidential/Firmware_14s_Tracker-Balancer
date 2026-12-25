@@ -47,7 +47,7 @@ The mobile app should locate the manufacturer record for company ID `0xFFFF`. It
 | `0` | `uint8` | `formatVersion` | `5` (current), `4`, `3`, or `2` | Check `>= 2` before decoding |
 | `1` | `uint8` | `statusFlags` | **Bits `3..0`:** `batteryState` (`0`=Standby, `2`=Discharge, `3`=Charge, `5`=ConfigConfirm, `6`=OAD, `11`=Sleep, `12`=Storage, `15`=Unknown)<br>**Bit `4` (`0x10`):** Fault active (any fault bit other than states `14`/`15`; **includes Pack OV bit 4 & Pack UV bit 5**)<br>**Bit `5` (`0x20`):** `1` = REG2 / SOC display commanded ON<br>**Bit `6` (`0x40`):** `1` = AFE not currently measuring (engine not in RUN)<br>**Bit `7` (`0x80`):** `1` = measurement fields `[2..14]` are valid (`0` right at boot before first cycle) | State badge + `FAULT` warning badge if bit 4 = `1` |
 | `2` | `uint8` | `socPercent` | `0..100` %, or `0xFF` (`255`) if estimator not ready yet | `"SOC 82%"` or `"SOC --"` if `0xFF` |
-| `3..4` | `uint16` | `stack10mV` | Pack voltage at the AFE PACK pin (register `0x36`) in `10 mV` units (`V = raw / 100.0`) | `52.40 V` |
+| `3..4` | `uint16` | `stack10mV` | Pack voltage: the AFE stack voltage (register `0x34`) in `10 mV` units (`V = raw / 100.0`) | `52.40 V` |
 | `5..6` | `int16` | `packCurrent10mA` | Signed CC3 current in `10 mA` units (`+` charging, `-` discharging; `A = raw / 100.0`). **`0x8000` (`-32768`) = not measured** | `"+15.20 A"` / `"-42.10 A"` or `"--"` if `0x8000` |
 | `7` | `int8` | `minNtcDegC` | Coldest valid thermistor in whole `°C` (`0x80` / `-128` = unknown) | Min temp `"24 °C"` |
 | `8` | `int8` | `maxNtcDegC` | Hottest valid thermistor in whole `°C` (`0x80` / `-128` = unknown) | Max temp `"31 °C"` |
@@ -127,7 +127,7 @@ Once notifications on `0xFFF4` are enabled, the BMS streams frames at `~3` frame
 |---|---|---|---|
 | `0..1` | `uint8[2]` | Header | `0xA1`, `setSeq` |
 | `2..17` | `8 × uint16` | `cellMv[0..7]` | Cells `1..8` in `mV`. Display `"Open"` / `"--"` if `0`. |
-| `18..19` | `uint16` | `stack10mV` | Pack voltage at the PACK pin (`0x36`) in `10 mV` (`raw / 100.0` V; clamped at `65535`). Display as `52.40 V`. |
+| `18..19` | `uint16` | `stack10mV` | Pack voltage: the AFE stack voltage (`0x34`) in `10 mV` (`raw / 100.0` V; clamped at `65535`). Display as `52.40 V`. |
 
 ### 4.2 `0xA2` (`CELLS_B`) — Cells 9..14, Die Temp, AFE Status
 
@@ -239,8 +239,8 @@ Once notifications on `0xFFF4` are enabled, the BMS streams frames at `~3` frame
 | `1` | `0x00000002` | **Cell Undervoltage (`CUV`)** | Hardware AFE cell UV. Reported & blocks balancing; **never cuts `DIO23` or wakes Sleep**. |
 | `2` | `0x00000004` | **Charge Overcurrent (`OCC`)** | Hardware AFE OCC *(current build)* / SW check. Cuts `DIO23` & wakes Sleep once. |
 | `3` | `0x00000008` | **Discharge Overcurrent (`OCD1` / `OCD2` / `OCDL`)** | Hardware AFE discharge overcurrent. Reported & blocks balancing; **never cuts `DIO23` or wakes Sleep**. |
-| **`4`** | **`0x00000010`** | **Pack Overvoltage (`POV` / Pack OV)** | **Firmware Pack OV (PACK pin `0x36` `>= packOvTrip10mV * 10`). Cuts `DIO23` (even during open-wire), wakes Sleep once, blocks balancing, logs fault.** |
-| **`5`** | **`0x00000020`** | **Pack Undervoltage (`PUV` / Pack UV)** | **Firmware Pack UV (PACK pin `0x36` `<= packUvTrip10mV * 10`). Reported, blocks balancing, logs fault; never cuts `DIO23` or wakes Sleep.** |
+| **`4`** | **`0x00000010`** | **Pack Overvoltage (`POV` / Pack OV)** | **Firmware Pack OV (stack voltage `0x34` `>= packOvTrip10mV * 10`). Cuts `DIO23` (even during open-wire), wakes Sleep once, blocks balancing, logs fault.** |
+| **`5`** | **`0x00000020`** | **Pack Undervoltage (`PUV` / Pack UV)** | **Firmware Pack UV (stack voltage `0x34` `<= packUvTrip10mV * 10`). Reported, blocks balancing, logs fault; never cuts `DIO23` or wakes Sleep.** |
 | `8` | `0x00000100` | AFE Die Overtemperature | `Safety Status B` bit 6 (`OTINT`): AFE die at or above 85 °C for 2 s, clears at 80 °C. Reported, blocks balancing, logged; never cuts `DIO23`. |
 | `9` | `0x00000200` | AFE Host Watchdog | `Safety Status C` bit 1 (`HWDF`). Not enabled in the AFE: never set. |
 | `10` | `0x00000400` | VREF Fault | `PF Status C` bit 4: the AFE's two voltage references disagree. Not enabled in the AFE: never set. |
@@ -408,7 +408,7 @@ Records written by firmware up to `0.6.47` stay on the board: `version 2` with `
 | **`16..47`** | **`16 × uint16`** | **`cellMv[0..15]`** | **ALL 16 VC channels in mV (`VC1..VC16`).** Active 14S cells are channels `1..12` & `15..16` (indices `0..11`, `14..15`); unused channels read **`0xFFFF`** — filter those out and display all 14 cell voltages! |
 | **`48..59`** | **`6 × int16`** | **`ntcDc[0..5]`** | **ALL 6 NTC temperatures** (`TS1`, `TS2`, `TS3`, `CFETOFF`, `DFETOFF`, `DCHG`) in `0.1 °C` (`value / 10.0 °C`; `<= -450` open, `>= 1400` short). Valid when `(byte[77] & 0x08) != 0`. |
 | `60..61` | `int16` | `currentCa` | Pack current in `10 mA` units (`value / 100.0` A, `+` charging). `0x8000` (`-32768`) = not measured. |
-| `62..63` | `uint16` | `stack10mV` | Pack voltage at the PACK pin in `10 mV` (`value / 100.0` V). |
+| `62..63` | `uint16` | `stack10mV` | Pack voltage (AFE stack) in `10 mV` (`value / 100.0` V). |
 | `64..65` | `uint16` | `batteryStatus` | BQ76952 Battery Status (`0x12`) at capture. |
 | `66..67` | `uint16` | `alarmStatus` | BQ76952 Alarm Status (`0x62`) at capture. |
 | `68..69` | `int16` | `dieTempDc` | AFE die temp in `0.1 °C`. |
@@ -487,22 +487,22 @@ Records written by firmware up to `0.6.47` stay on the board: `version 2` with `
 | `12..15` | `19` | `currentCalClampMa` | `int32` | Clamp meter mA (`shuntCalWritable==1`) | `>= 1` (default `1`) |
 | `16..19` | `20` | `currentCalAfeMa` | `int32` | BMS mA at calibration (`shuntCalWritable==1`) | `>= 1` (default `1`) |
 | `20..21` | `2` | `capacityMah` | `uint16` | mAh | `500..60000` (default `30000`) |
-| `22..23` | `5` | `balStartMv` | `uint16` | Standby levelling start spread, mV | `10..500` (default `50`) |
-| `24..25` | `6` | `balStopMv` | `uint16` | Standby levelling stop spread, mV | `0..500`, `< balStartMv` (default `20`) |
+| `22..23` | `5` | `balStartMv` | `uint16` | Spread at which passive balancing starts in Standby, after 1 s at or over it, mV. Between its stop limit (`passiveStopMv`) and this nothing changes; the two are used at least 5 mV apart | `10..500` (default `50`) |
+| `24..25` | `6` | `balStopMv` | `uint16` | Stop spread without an active balancer, mV (this build uses `passiveStopMv`) | `0..500`, `< balStartMv` (default `20`) |
 | `26..27` | `7` | `balMarginMv` | `uint16` | Balancing margin, mV (stored only: no balancing code uses it) | `0..200` (default `8`) |
 | `28..29` | `8` | `balMinCellMv` | `uint16` | Min cell voltage to balance, mV | `3000..4200` (default `3400`) |
 | `30..31` | `9` | `storageMv` | `uint16` | Storage bleed target, mV | `3400..4000`, `> cuvTripMv` (default `3800`) |
 | `32..33` | `11` | `lvl1LandingDv` | `uint16` | Landing voltage 1 (`0.1 V`) | `0..1000` (`609` = 60.9 V) |
 | `34..35` | `12` | `lvl2LandingDv` | `uint16` | Landing voltage 2 (`0.1 V`) | `0..1000` (`469` = 46.9 V) |
 | `36..63` | `16` | `cellOffsetMv[14]` | `14×int16` | Trim per cell, mV (index `0..13`) | `-10..10` |
-| `64..65` | `17` | `packOffsetMv` | `int16` | PACK pin trim, mV (for larger errors use `0x22`) | `-10..10` |
+| `64..65` | `17` | `packOffsetMv` | `int16` | Pack (stack) voltage trim, mV | `-10..10` |
 | `66..67` | `18` | `shuntUohmX10` | `uint16` | Effective shunt in `0.1 µΩ` (`1100`=`110 µΩ`) | `100..10000` (if `shuntCalWritable==1`) |
 | `68..79` | `21` | `ntcNominalR[6]` | `6×uint16` | R25 thermistor ohm (index `0..5`) | `1000..50000` (default `10000`) |
 | `80..81` | `24` | `cellIrMilliOhm` | `uint16` | Cell IR, mΩ | `0..65535` |
 | `82..87` | `22` | `ntcOffsetC[6]` | `6×int8` | Trim per NTC, °C (index `0..5`) | `-20..20` |
 | `88` | `23` | `ntcEnabledMask` | `uint8` | Active thermistor count (`1`=TS1, `2`=TS1..TS2, ..., `6`=all 6) | `0..6` (default `6`, expands to `0x3F` in `0xAA`) |
 | `89` | `1` | `cellCount` | `uint8` | Series cells | `1..16` (default `14`) |
-| `90..100` | `0` | `chemistry` | `char[11]` | `"LiPo"` (4.2 V cells), `"LiHV"` (4.35 V, default) or `"Custom"`; not case-sensitive, anything else counts as LiHV. Selects the SOC curve **and** the voltage-mode state detection (a custom curve full at 4.25 V or less uses the LiPo one) | Up to 10 ASCII chars |
+| `90..100` | `0` | `chemistry` | `char[11]` | `"SSB"` or `"LiPo"` (4.2 V cells), `"LiHV"` (4.35 V, default) or `"Custom"`; not case-sensitive, anything else counts as LiHV. Selects the SOC curve **and** the voltage-mode state detection (a custom curve full at 4.25 V or less uses the LiPo one) | Up to 10 ASCII chars |
 | `101..121` | `13` | `deviceName` | `char[21]` | BLE name (must start with `"Vouwl"`) | `5..20` ASCII chars |
 | `122..135` | `14` | `batteryId` | `char[14]` | Pack serial / ID | Up to 13 ASCII chars |
 | `136..146` | `15` | `password` | `char[11]` | **Read-only (`0`), cannot write** | Returns error `6` |
@@ -574,7 +574,7 @@ Results: `3` a point is out of range or does not fit the others (more than 10 % 
 
 > **Switched off in the current firmware** (`BMS_PACK_GAIN_CAL_ENABLED` `0` in `6_SOC_Indicator/bms_features.h`): `0x22` answers `ACK = 5`, the AFE keeps its factory trim, and the dashboard hides the section.
 
-The pack voltage (`0xA1[18..19]`, advertising, display, Pack OV / Pack UV) is the BQ76952 **PACK pin** reading, direct command `0x36`. This command calibrates it in the AFE itself, through the `Pack Gain` register (`0x91A0`), so every value above changes together. Cell voltages keep TI's factory trim and `cellOffsetMv`.
+The pack voltage (`0xA1[18..19]`, advertising, display, Pack OV / Pack UV) is the BQ76952 **stack** reading, direct command `0x34`. A build with this command uses the PACK pin (`0x36`) instead, and the command calibrates it in the AFE itself, through the `Pack Gain` register (`0x91A0`), so every value above changes together. Cell voltages keep TI's factory trim and `cellOffsetMv`.
 
 Do it in **Standby**, with no charger or load, and a trusted meter on the pack terminals.
 

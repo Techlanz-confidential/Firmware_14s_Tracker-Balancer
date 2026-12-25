@@ -3,11 +3,42 @@
 #include <math.h>
 #include <assert.h>
 #include <stdlib.h>
+#include "tools/hosttest/lihv_logs.h"
 
-int main(void)
+extern unsigned char rtVbx_asw_chem_lipo;
+
+/* A power cycle, one per process: "near", "far" or "none" is what the board had displayed before it. */
+static int bootTest(const char *what)
+{
+    static const uint8_t vc[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 14, 15};
+    BmsModel_Result r = {0};
+    int16_t c[16] = {0};
+    uint32_t at = 0u;
+    unsigned n, i;
+    uint8_t ocv = (uint8_t)(BmsOcv_Percent(3.700F) + 0.5F), last;
+    uint8_t before = (what[0] == 'n' && what[1] == 'e') ? (uint8_t)(ocv - 12u) : (what[0] == 'f') ? (uint8_t)(ocv - 30u) : 0xFFu;
+    for (i = 0; i < 12u; i++) c[vc[i]] = 3700;
+    assert(BmsModels_ReadySoc() == 0xFFu);
+    BmsModels_RestoreSoc(before);
+#define STEP(count) for (n = 0; n < (count); n++) BmsModels_Step(c, 0xC3FFu, at += 10u, 10u, 0, true, 0, &r)
+    STEP(30u);
+    assert(r.ready && BmsModels_ReadySoc() == r.socPercent);
+    last = r.socPercent;
+    if (before != 0xFFu && ocv - before <= 15) {
+        assert(last == before);                                /* 33 % stays 33 %, not 45 % */
+        STEP(5900u); assert(r.socPercent == before);           /* for the 10 min grace time */
+        for (i = 0; i < 12u; i++) { last = r.socPercent; STEP(600u); assert(r.socPercent >= last && r.socPercent <= last + 2u); }
+        STEP(3000u); assert(r.socPercent >= ocv - 1u && r.socPercent <= ocv + 1u);
+    } else assert(last >= ocv - 1u && last <= ocv + 1u);       /* charged or replaced meanwhile, or nothing saved */
+#undef STEP
+    return 0;
+}
+
+int main(int argc, char **argv)
 {
     int16_t cells[16] = {0};
     BmsModel_Result result = {0};
+    if (argc > 1) return bootTest(argv[1]);
     BmsModels_RestoreCycles(17, 0);
     unsigned i;
     const float lipo111EndMv[] = {2815.60707F, 3602.26536F, 3792.43183F, 4116.17899F, 4200.0F};
@@ -17,6 +48,7 @@ int main(void)
     assert(BmsOcv_ActiveCurve() == BMS_OCV_LIHV);
     assert(BmsOcv_Percent(2.0F) == 0.0F && BmsOcv_Percent(3.000F) == 0.0F && BmsOcv_Percent(4.350F) == 100.0F &&
            BmsOcv_Percent(5.0F) == 100.0F);
+    assert(BmsOcv_SetChemistry("SSB") == BMS_OCV_LIPO && BmsOcv_SetChemistry("ssb") == BMS_OCV_LIPO);
     assert(BmsOcv_SetChemistry("lipo") == BMS_OCV_LIPO);
     assert(BmsOcv_Percent(2.0F) == 0.0F && BmsOcv_Percent(2.8156F) == 0.0F && BmsOcv_Percent(5.0F) == 100.0F);
     for (i = 0; i < 5u; i++) {
@@ -46,10 +78,26 @@ int main(void)
     assert(result.batteryState == 11u);
     BmsModels_Step(cells, 0xcfff, 60020, 10u, 0, true, 0, &result);
     assert(result.batteryState == 0u);
-    BmsModels_Step(cells, 0xcfff, 61000, 10u, 0, true, 0, &result);
+    for (i = 60030u; i <= 60300u; i += 10u) BmsModels_Step(cells, 0xcfff, i, 10u, 0, true, 0, &result);
+    assert(result.ready);
+    /* A pause of up to 1 s, or up to 1 s of unusable readings, does not take the SOC away (it did: at every
+     * start of passive balancing, whose AFE command takes that long). */
+    {
+        uint8_t soc = result.socPercent;
+        uint32_t at = 60300u;
+        for (i = 0; i < 6u; i++) { BmsModels_Step(cells, 0xcfff, at += 21u + 13u * i, 10u, 0, true, 0, &result); assert(result.ready && result.socPercent == soc); }
+        BmsModels_Step(cells, 0xcfff, at += 100u, 10u, 0, true, 0, &result); assert(result.ready && result.socPercent == soc);
+        cells[0] = 0;
+        for (i = 0; i < 10u; i++) { BmsModels_Step(cells, 0xcfff, at += 10u, 10u, 0, true, 0, &result); assert(result.ready && !result.sampleValid && result.socPercent == soc); }
+        BmsModels_Step(cells, 0xcfff, at += 10u, 10u, 0, true, 0, &result); assert(!result.ready); /* longer: gone */
+        cells[0] = 3740;
+        for (i = 0; i < 25u; i++) BmsModels_Step(cells, 0xcfff, at += 10u, 10u, 0, true, 0, &result);
+        assert(result.ready && at < 61500u);
+    }
+    BmsModels_Step(cells, 0xcfff, 62000, 10u, 0, true, 0, &result);
     assert(!result.ready);
     cells[0] = 0;
-    BmsModels_Step(cells, 0xcfff, 61010, 10u, 0, true, 0, &result);
+    BmsModels_Step(cells, 0xcfff, 62010, 10u, 0, true, 0, &result);
     assert(!result.ready);
 
     /* Sleep with the real chart: 120 s quiet and unconnected at 100 ms -> Sleep;
@@ -64,7 +112,7 @@ int main(void)
         for (n = 0; (n < 6000) && !BmsChart_InSleep(); n++) {
             BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, false, 0, &result);
         }
-        assert(BmsChart_InSleep() && result.batteryState == 11 && n >= 1200);
+        assert(BmsChart_InSleep() && result.batteryState == 11 && n >= 1000 && n <= 1201);
         for (n = 0; n < 40; n++) {
             BmsModels_Step(cells, 0xcfff, t += 500u, 500u, 0, false, 0, &result);
             assert(BmsChart_InSleep());
@@ -534,8 +582,9 @@ int main(void)
                 BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result);
                 assert(result.socPercent <= socAtExit + 1u);
             }
-            /* After the 210 s relaxation window completes, SOC converges to the settled OCV. */
-            for (unsigned n = 0; n < 2200u; n++) BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result);
+            /* After the 10 min grace time it rises by 1 % a minute at most, to the settled OCV. */
+            for (unsigned n = 0; n < 5000u; n++) { BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result); assert(result.socPercent <= socAtExit + 1u); }
+            for (unsigned n = 0; n < 9000u; n++) BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result);
             assert(fabsf((float)result.socPercent - BmsOcv_Percent((float)(int)mv / 1000.0F)) <= 1.0F);
             /* Enter Charge, then remove charger (-50 mV relaxation): must NOT drop suddenly. */
             for (unsigned n = 0; n < 200u; n++) {
@@ -561,7 +610,7 @@ int main(void)
                 assert(result.socPercent + 1u >= socAtExit);
             }
             assert(result.socPercent == socAtExit);
-            for (unsigned n = 0; n < 4200u; n++) {
+            for (unsigned n = 0; n < 15000u; n++) {
                 uint8_t previous = result.socPercent;
                 BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result);
                 assert(result.socPercent + 1u >= previous);
@@ -700,7 +749,7 @@ int main(void)
     }
     {
         /* The chemistry picks the state detection: 4.2 V cells (LiPo, or a custom curve full at 4.25 V or less)
-         * the one released on VWL_VTG_Prod, higher ones the LiHV one. Its Standby lasts 120 s, LiHV's 180 s. */
+         * the one released on VWL_VTG_Prod, higher ones the LiHV one. Standby lasts 120 s for both. */
         static const struct { const char *name; uint16_t full; bool lipo; } chem[] = {
             {"LiPo", 0u, true}, {"LiHV", 0u, false}, {"Custom", 4200u, true}, {"Custom", 4350u, false}, {"lipo", 0u, true} };
         int16_t c[16] = {0};
@@ -723,9 +772,7 @@ int main(void)
             for (n = 0; n < 1100u; n++) LFEED(mv, false);
             assert(result.batteryState == 0u);
             for (n = 0; n < 200u; n++) LFEED(mv, false);
-            assert(result.batteryState == (chem[k].lipo ? 11u : 0u));
-            for (n = 0; n < 700u; n++) LFEED(mv, false);
-            assert(result.batteryState == 11u);
+            assert(result.batteryState == 11u && rtVbx_asw_chem_lipo == chem[k].lipo);
             for (n = 0; n < 50u; n++) LFEED(mv, true); /* connected: Standby */
             assert(result.batteryState == 0u);
             for (n = 0; n < 1200u; n++) { mv += 0.1F; LFEED(mv, true); } /* 1 mV/s: a charge */
@@ -739,6 +786,67 @@ int main(void)
         }
 #undef LFEED
         BmsModels_SetChemistry("LiHV");
+    }
+    {
+        /* The real LiHV logs. Charge and Discharge are found within seconds of the real start, held to the
+         * real end, and nothing else is ever seen: at the logged rate, and as the slower rates of the pack. */
+        static const struct { const LogPoint *p; unsigned count; uint8_t state; float on, off, slow; } logs[] = {
+            {log_dsg1, sizeof(log_dsg1) / sizeof(log_dsg1[0]), 2u, 3.0F, 588.0F, 1.0F},
+            {log_dsg1, sizeof(log_dsg1) / sizeof(log_dsg1[0]), 2u, 3.0F, 588.0F, 3.0F},
+            {log_chg1, sizeof(log_chg1) / sizeof(log_chg1[0]), 3u, 14.0F, 2443.0F, 1.0F},
+            {log_chg1, sizeof(log_chg1) / sizeof(log_chg1[0]), 3u, 14.0F, 2443.0F, 2.0F},
+            {log_dsg2, sizeof(log_dsg2) / sizeof(log_dsg2[0]), 2u, 0.0F, 823.0F, 1.0F},
+            {log_chg2, sizeof(log_chg2) / sizeof(log_chg2[0]), 3u, 14.0F, 1236.0F, 1.0F} };
+        static const uint8_t vc[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 14, 15};
+        uint32_t t = 1500000000u, seed = 99u;
+        unsigned g, i, n, j;
+        BmsModels_SetChemistry("LiHV");
+        for (g = 0; g < sizeof(logs) / sizeof(logs[0]); g++) {
+            const LogPoint *p = logs[g].p;
+            float k = logs[g].slow, found = -1.0F, left = -1.0F;
+            uint8_t socLoaded = 0u;
+            unsigned steps = (unsigned)(p[logs[g].count - 1u].s * k * 10.0F);
+            t += 20000u;
+            for (n = 0, j = 0; n < 9000u + steps; n++) {
+                float at = (n < 9000u) ? 0.0F : (float)(n - 9000u) * 0.1F / k, mv;
+                int16_t c[16] = {0};
+                while (j + 2u < logs[g].count && p[j + 1u].s <= at) j++;
+                mv = p[j].mv + (p[j + 1u].mv - p[j].mv) * (at - p[j].s) / (p[j + 1u].s - p[j].s);
+                for (i = 0; i < 12u; i++) { seed = seed * 1103515245u + 12345u; c[vc[i]] = (int16_t)(mv + 0.5F + (float)((int)((seed >> 16) % 5u) - 2)); }
+                BmsModels_Step(c, 0xC3FFu, t += 10u, 10u, 0, true, 0, &result);
+                if (n < 9000u) { if (n > 8000u) assert(result.batteryState == 0u || logs[g].on == 0.0F); continue; }
+                if ((found < 0.0F) && (result.batteryState == logs[g].state)) found = at * k;
+                if ((found >= 0.0F) && (left < 0.0F) && (result.batteryState != logs[g].state)) left = at * k;
+                if (at < 585.0F) socLoaded = result.socPercent;
+                assert(result.batteryState == 0u || result.batteryState == logs[g].state);
+                assert(left < 0.0F || result.batteryState == 0u); /* it does not come back */
+            }
+            assert(found >= 0.0F && found <= logs[g].on * k + 100.0F && (g == 4u || found <= logs[g].on * k + 20.0F));
+            assert(left < 0.0F || left >= logs[g].off * k);
+            if (g == 0u) assert(socLoaded >= 30u && socLoaded <= 41u); /* rested later: 41 %; without the correction 22 % */
+        }
+        /* Throttle: 2C, then back to 1C (30 mV up, then 10 mV more in a minute), up again, and landed. A landing
+         * wins the whole drop back; less is not one, so it stays Discharge and the SOC keeps falling. */
+        for (n = 0; n < 15000u; n++) {
+            int16_t c[16] = {0};
+            float s = (float)n * 0.1F - 900.0F, mv = 3900.0F;
+            if (s > 0.0F) mv -= 0.18F * fminf(s, 500.0F);
+            if (s > 0.0F && s < 500.0F) mv -= 60.0F * fminf(s, 1.0F);
+            if (s > 200.0F && s < 350.0F) mv += 30.0F + 10.0F * (1.0F - expf(-(s - 200.0F) / 20.0F));
+            for (i = 0; i < 12u; i++) { seed = seed * 1103515245u + 12345u; c[vc[i]] = (int16_t)(mv + 0.5F + (float)((int)((seed >> 16) % 5u) - 2)); }
+            BmsModels_Step(c, 0xC3FFu, t += 10u, 10u, 0, true, 0, &result);
+            if (s > 20.0F && s < 500.0F) assert(result.batteryState == 2u);
+            if (s > 565.0F) assert(result.batteryState == 0u);
+        }
+        /* A light load after a rest: 17 mV and 0.2 mV/s, about 0.6C. It used to take 5 minutes. */
+        for (n = 0; n < 6300u; n++) {
+            int16_t c[16] = {0};
+            float mv = 3900.0F - ((n < 6000u) ? 0.0F : fminf((float)(n - 6000u) * 0.57F, 17.0F) + (float)(n - 6000u) * 0.02F);
+            for (i = 0; i < 12u; i++) { seed = seed * 1103515245u + 12345u; c[vc[i]] = (int16_t)(mv + 0.5F + (float)((int)((seed >> 16) % 5u) - 2)); }
+            BmsModels_Step(c, 0xC3FFu, t += 10u, 10u, 0, true, 0, &result);
+            if (n > 5500u && n < 6000u) assert(result.batteryState == 0u);
+            if (n >= 6150u) assert(result.batteryState == 2u);
+        }
     }
     return 0;
 }

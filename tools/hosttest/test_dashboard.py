@@ -20,7 +20,7 @@ here = Path(__file__).resolve().parent
 project = here.parents[1]
 sys.path.insert(0, str(project / "tools"))
 from bms_dashboard import protocol as p  # noqa: E402
-from bms_dashboard.app import Dashboard, cleared_text  # noqa: E402
+from bms_dashboard.app import Dashboard, cleared_text, detail_text  # noqa: E402
 
 DUMP_C = r"""
 #include <stdio.h>
@@ -114,7 +114,7 @@ def test_layouts_match_firmware():
     record_bytes, adv_bytes, cfg_bytes, old_bytes = c_bytes()
     cfg = p.config_record(cfg_bytes)
     assert cfg["deviceName"] == "VouwlBatt" and cfg["batteryId"] == "VOUWL_Batt_01" and cfg["chemistry"] == "LiHV"
-    assert cfg["cellCount"] == 12 and cfg["capacityMah"] == 30000 and cfg["maxDischargeCurrentMa"] == 110000
+    assert cfg["cellCount"] == 12 and cfg["capacityMah"] == 22000 and cfg["maxDischargeCurrentMa"] == 110000
     assert cfg["cellOffsetMv"][13] == -9 and cfg["ntcOffsetC"][5] == -3 and cfg["currentCalAfeMa"] == 2
     assert cfg["ntcNominalR"] == [10000] * 6 and cfg["ntcEnabledMask"] == 6 and cfg["shuntUohmX10"] == 1100
     assert cfg["lvl1LandingDv"] == 522 and cfg["lvl2LandingDv"] == 402 and cfg["password"] == ""
@@ -133,6 +133,8 @@ def test_layouts_match_firmware():
     assert record.clear_epoch == 1700000200 and record.lasted_s == 87 and not record.clear_only
     assert (record.clear_max_mv, record.clear_min_mv) == (3456, 3321)
     assert cleared_text(record).endswith(" · 1m 27s")
+    detail = detail_text(record)
+    assert "1: 3.321 V   2: 3.456 V" in detail and "Pack 6.77 V" in detail and "When it cleared: cells 3.321 to 3.456 V" in detail
     assert record.new_faults == 0x80000003 and record.merged == 0 and record.active_faults == 0x102
     assert record.battery_status == 0x0208 and record.alarm_status == 0xA55A
     assert record.cells_mv == (3321, 3456) + (None,) * 14 and record.cells == [3321, 3456]

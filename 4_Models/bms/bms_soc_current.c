@@ -52,6 +52,21 @@ void BmsSocCurrent_Step(float cellV, float capacityAh, uint32_t stepTicks, BmsSo
     out->capacitySum    = rtDW_l.Vxx_asw_capacity_sum;
 }
 
+void BmsSocCurrent_Seed(uint8_t socPercent)
+{
+    rtDW_l.Coulomb_Counter        = (real32_T)socPercent;
+    rtDW_l.Coulomb_Counter_DSTATE = (real32_T)socPercent;
+    rtDW_l.Integrator             = (real32_T)socPercent;
+    rtDW_l.Integrator_DSTATE_k    = (real32_T)socPercent;
+    rtVnx_asw_soc_percent         = socPercent;
+    rtDW_l.UnitDelay_DSTATE       = socPercent;
+
+    /* Not rested yet, as far as known: the OCV correction needs its 30 min first. */
+    rtDW_l.is_c3_asw_batt_soc_current_base = IN_ACTIVE_STATE;
+    rtDW_l.count                           = 0.0F;
+    rtVnx_asw_soc_est_state                = 3U;
+}
+
 void BmsSocCurrent_SetCapacitySum(float ah)
 {
     rtDW_l.Vxx_asw_capacity_sum = ah;

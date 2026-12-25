@@ -24,7 +24,7 @@ typedef enum
 } BmsOcv_Curve;
 
 /**
- * @brief Select active OCV curve from @p pcszName (case-insensitive: LiPo, LiHV, Custom).
+ * @brief Select active OCV curve from @p pcszName (case-insensitive: LiPo or SSB, LiHV, Custom).
  *
  * Unknown labels fall back to LiHV. Selecting "Custom" activates the custom curve if a valid
  * 21-point custom table has been loaded via BmsOcv_SetCustom(), else falls back to LiHV.

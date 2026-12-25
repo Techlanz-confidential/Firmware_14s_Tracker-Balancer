@@ -166,6 +166,7 @@ static void App_TaskUsageAndClock(uint32_t u32NowMs)
         BmsUsage_SaveSoon(); /* what the app last showed is what comes back */
     }
     bLinked = bLinkNow;
+    BmsUsage_NoteSoc(BmsModels_ReadySoc());
     BmsUsage_Update(RTCGet48BitTime8Us(), BmsModels_TotalCycles(), BmsModels_CycleProgress());
     OAD_ProcessBootConfirmation();
 }
@@ -203,6 +204,7 @@ static void App_InitPersistentStorage(BmsThresholds *pstThresholds, BmsThreshold
     BmsUsage_Start(RTCGet48BitTime8Us());
     /* Restore whole charge-cycle counter for the MATLAB SOC/cycle estimator. */
     BmsModels_RestoreCycles(BmsUsage_SavedCycles(), BmsUsage_SavedProgress());
+    BmsModels_RestoreSoc(BmsUsage_SavedSoc());
     /* Initialize persistent fault ring buffer and arm 60 s startup suppression. */
     BmsFaultLog_Init(BmsCore_UptimeSeconds());
     /* Flight logs disabled and commented out (re-enable when flight-summary algorithm lands). */

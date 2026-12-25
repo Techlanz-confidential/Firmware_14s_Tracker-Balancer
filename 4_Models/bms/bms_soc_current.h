@@ -26,6 +26,9 @@ void BmsSocCurrent_Restart(bool newSoc);
  */
 void BmsSocCurrent_Step(float cellV, float capacityAh, uint32_t stepTicks, BmsSocCurrent_Out *out);
 
+/** @brief Go on from this SOC, %, instead of the OCV one: after a restart, following BmsSocCurrent_Step. */
+void BmsSocCurrent_Seed(uint8_t socPercent);
+
 /** @brief Set the progress towards the next cycle, Ah. */
 void BmsSocCurrent_SetCapacitySum(float ah);
 #endif

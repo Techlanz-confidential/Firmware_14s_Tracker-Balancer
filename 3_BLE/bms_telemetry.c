@@ -534,7 +534,7 @@ static void BmsTlm_BuildReading(uint8_t type, const BmsAfe_Reading *r, uint8_t *
     {
         case BMS_TLM_FRAME_CELLS_A:
             BmsTlm_PackCells(ps16Cells, r->cellMap, 0u, 8u, &out[2]); /* [2..17] cells 1..8, mV */
-            /* [18..19] PACK pin voltage in 10 mV: 16 bits reach 655 V */
+            /* [18..19] pack (stack) voltage in 10 mV: 16 bits reach 655 V */
             BmsTlm_Put16(&out[18], (uint16_t)((r->packMv / 10u > 65535u) ? 65535u : r->packMv / 10u));
             break;
 

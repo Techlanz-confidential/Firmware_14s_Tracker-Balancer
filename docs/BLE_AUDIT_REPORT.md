@@ -39,7 +39,7 @@ Every decoder was compared byte by byte with the frame writer. Offsets, widths, 
 | BMS parameter | Firmware source | Frame / bytes | Dashboard field | Status |
 |---|---|---|---|---|
 | Cell voltages (14) | `BmsAfe_Reading.channelMv[]` via `cellMap` | 0xA1 [2..17], 0xA2 [2..13], uint16 mV | Live → Cell voltages (0 mV now shown red) | Verified |
-| Pack voltage | `reading.packMv` (PACK pin, 0x36) | 0xA1 [18..19], uint16 10 mV | Live → Pack voltage | Verified |
+| Pack voltage | `reading.packMv` (stack, 0x34) | 0xA1 [18..19], uint16 10 mV | Live → Pack voltage | Verified |
 | Pack current | none (no shunt read) | 0xA7 [14..15] simulated from the RTC | Live → "Simulated current" | Verified as simulated; real current **Not implemented** |
 | Temperatures | `reading.ntcDc[6]`, `reading.dieTempDc` | 0xAA [2..13] int16 0.1 °C + mask [14]; 0xA2 [14..15] | Live → Thermistors (open/short/disabled), AFE die | Verified |
 | SOC | `reading.model.socPercent`, `.ready` | 0xA9 [2], [5] | Live → SOC ("Awaiting valid samples" until ready) | Verified |

@@ -269,7 +269,7 @@ bool BmsCore_TakeFaultEvent(BmsCore_FaultEvent *pstOut, uint32_t *pu32AgeS);
  *
  * @param[in] ps16CellOffsetsMv  Logical cell offset array (indexed 0..u8Count-1, mV).
  * @param[in] u8Count            Number of supplied cell offset entries (clamped to 16).
- * @param[in] s16PackOffsetMv    Pack (PACK pin) voltage offset in mV.
+ * @param[in] s16PackOffsetMv    Pack (stack) voltage offset in mV.
  */
 void BmsCore_SetVoltageOffsets(const int16_t *ps16CellOffsetsMv, uint8_t u8Count, int16_t s16PackOffsetMv);
 

@@ -209,6 +209,8 @@ with tempfile.TemporaryDirectory() as tmp:
                         *map(str, sorted(model_dir.glob("*.c"))),
                         "-lm", "-o", str(models)], check=True)
         subprocess.run([models], check=True)
+        for before in ("near", "far", "none"):  # the SOC over a power cycle
+            subprocess.run([models, before], check=True)
         print("State chart and SOC tests passed")
 
     @jobs.append

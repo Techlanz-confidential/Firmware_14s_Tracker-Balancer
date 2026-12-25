@@ -403,7 +403,7 @@ void BmsConfig_Defaults(BmsConfig *out)
     (void)memcpy(out->chemistry, "LiHV", 4u);                        /* terminator from the memset  */
     out->cellCount = (uint8_t)BMS_CFG_DEFAULT_CELLS;                   /* 12S                         */
     
-    out->capacityMah = 30000u;                                         /* 30 Ah                       */
+    out->capacityMah = 22000u;                                         /* 22 Ah LiHV (SSB: 30000)     */
     out->maxChargeCurrentMa = 35000u;                                  /* informational (no shunt)    */
     
     out->maxDischargeCurrentMa = 110000u;

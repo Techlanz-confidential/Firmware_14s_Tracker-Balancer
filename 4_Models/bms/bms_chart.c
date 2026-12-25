@@ -75,6 +75,12 @@ void BmsChart_SetPassiveBalancing(bool active)
     rtVbx_bsw_pas_bal_en = active; /* one-byte write */
 }
 
+/** @brief The readings had a gap: the pack may have been charged or loaded meanwhile. */
+void BmsChart_Gap(void)
+{
+    rtDW_l.Vnx_asw_quiet_cont = 0;
+}
+
 /**
  * @brief Forward a pending configuration change into the V002 state chart.
  *

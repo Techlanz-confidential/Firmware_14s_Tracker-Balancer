@@ -203,7 +203,7 @@ typedef struct
     uint16_t batteryStatus;              /**< Battery Status (0x12).                 */
     uint16_t alarmStatus;                /**< Alarm Status (0x62).                   */
     uint32_t stackMv;                    /**< Stack voltage (0x34), mV, untrimmed.   */
-    uint32_t packMv;                     /**< PACK pin voltage (0x36), mV: the pack voltage reported and protected. */
+    uint32_t packMv;                     /**< Pack voltage reported and protected, mV: the stack (0x34) with the pack trim. */
     uint8_t safety[6];                   /**< Safety Alert/Status A, B, C (0x02..07). */
     int16_t ntcDc[6];                    /* TS1, TS3, CFETOFF, DFETOFF, DCHG, DDSG */
     bool ntcMeasured;

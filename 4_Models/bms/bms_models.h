@@ -55,6 +55,12 @@ void BmsModels_NotifyOcvUpdated(void);
  *  battery state output 11 or 12). Reads the generated chart's output only. */
 bool BmsChart_InSleep(void);
 
+/** @brief Boot, before the first reading: the SOC displayed before the power cut (over 100: none). */
+void BmsModels_RestoreSoc(uint8_t socPercent);
+
+/** @brief Any task: the displayed SOC, %, or 0xFF while there is none. */
+uint8_t BmsModels_ReadySoc(void);
+
 /** @brief Core SWI: the state chart's passive balancing input (pas_bal_en). True
  *  while Standby levelling runs, which keeps the chart in Standby (no Sleep).
  *  One-byte write, read by the chart step in the same SWI. */

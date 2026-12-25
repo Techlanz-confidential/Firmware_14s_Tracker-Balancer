@@ -39,13 +39,16 @@ typedef struct
 {
     UsageRecord usage;
     uint32_t cycles;
-    uint16_t progress; /* towards the next cycle, SOC % steps; 0 in older records */
+    uint8_t progress; /* towards the next cycle, SOC % steps; 0 in older records */
+    uint8_t soc;      /* displayed SOC + 1; 0: none (older records)              */
     uint16_t crc;
 } UsageRecordV2;
 _Static_assert(sizeof(UsageRecordV2) == 16u && offsetof(UsageRecordV2, crc) == 14u, "usage record v2");
 
 static uint32_t savedCycles;
 static uint8_t  savedProgress;
+static uint8_t  savedSoc = BMS_USAGE_NO_SOC;
+static uint8_t  liveSoc = BMS_USAGE_NO_SOC;
 static uint32_t resetModelCount; /* subtract the pre-reset whole cycles for the rest of this boot */
 static uint64_t anchor;              /* RTC value of the last whole second counted                    */
 static uint64_t unixSeconds;         /* zero until host sync; independent of saved usage */
@@ -69,6 +72,8 @@ void BmsUsage_Start(uint64_t now)
     resetModelCount = 0u;
     savedCycles = 1u; /* V003 starts its counter at one. */
     savedProgress = 0u;
+    savedSoc = BMS_USAGE_NO_SOC;
+    liveSoc = BMS_USAGE_NO_SOC;
     /* Allow overwriting only if NV item is empty (fresh board) or validates cleanly below. */
     bool writable = rc == NVINTF_NOTFOUND; /* a blank store may be written */
 
@@ -89,7 +94,9 @@ void BmsUsage_Start(uint64_t now)
         {
             seconds = full.usage.seconds;
             savedCycles = full.cycles;
-            savedProgress = (full.progress < CYCLE_STEPS) ? (uint8_t)full.progress : 0u;
+            savedProgress = (full.progress < CYCLE_STEPS) ? full.progress : 0u;
+            savedSoc = ((full.soc >= 1u) && (full.soc <= 101u)) ? (uint8_t)(full.soc - 1u) : BMS_USAGE_NO_SOC;
+            liveSoc = savedSoc;
             writable = true;
         }
     }
@@ -111,6 +118,25 @@ uint32_t BmsUsage_SavedCycles(void)
 uint8_t BmsUsage_SavedProgress(void)
 {
     return savedProgress;
+}
+
+uint8_t BmsUsage_SavedSoc(void)
+{
+    return savedSoc;
+}
+
+void BmsUsage_NoteSoc(uint8_t soc)
+{
+    if (soc > 100u)
+    {
+        return; /* not known now: keep the last one */
+    }
+
+    liveSoc = soc;
+    if ((savedSoc > 100u) || (soc >= savedSoc + 2u) || (savedSoc >= soc + 2u))
+    {
+        BmsUsage_SaveSoon();
+    }
 }
 
 void BmsUsage_SaveSoon(void)
@@ -135,6 +161,7 @@ static void BmsUsage_Checkpoint(uint32_t cycles, uint8_t progress)
     record.usage.version = cycles == 0u ? 3u : 2u; /* V3 permits an explicit zero. */
     record.cycles = cycles;
     record.progress = progress;
+    record.soc = (liveSoc <= 100u) ? (uint8_t)(liveSoc + 1u) : 0u;
     record.crc = BmsCrc16(&record, offsetof(UsageRecordV2, crc));
     /* Restart the countdown before attempting flash write; mark status = 2 until verified. */
     secondsToCheckpoint = CHECKPOINT_SECONDS;
@@ -145,6 +172,7 @@ static void BmsUsage_Checkpoint(uint32_t cycles, uint8_t progress)
     {
         savedCycles = cycles;
         savedProgress = progress;
+        savedSoc = liveSoc;
         status = 0u;
     }
 }

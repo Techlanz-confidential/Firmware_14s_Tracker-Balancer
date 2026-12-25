@@ -164,7 +164,7 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
         (uint8_t)((r->storageActive ? 12u : (r->model.batteryState < ADV_STATE_UNKNOWN) ? r->model.batteryState : ADV_STATE_UNKNOWN) | flags);
     /* [2] SOC 0..100 once the estimator has 20 valid readings */
     out[2] = ((r->model.ready != 0u) && (r->model.socPercent <= 100u)) ? r->model.socPercent : ADV_SOC_UNKNOWN;
-    /* [3..4] PACK pin voltage in 10 mV: 16 bits reach 655 V */
+    /* [3..4] pack (stack) voltage in 10 mV: 16 bits reach 655 V */
     Adv_Put16(&out[3], (uint16_t)(((r->packMv / 10u) > 0xFFFFu) ? 0xFFFFu : (r->packMv / 10u)));
 
     if (r->currentMode == true) /* configuration buildMode 2 */

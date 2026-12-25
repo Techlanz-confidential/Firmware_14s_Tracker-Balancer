@@ -614,13 +614,14 @@ int main(void)
     cycle();
     assert(balanceMask == 0x0002 && chartPasBal);       /* spread 30: only cell 1 above 3840 */
     reading.channelMv[1] = 3838;
+    cycles(9); assert(balanceMask && chartPasBal);      /* spread 19 <= 20 ... */
     cycle();
-    assert(!balanceMask && !chartPasBal);               /* spread 19 <= 20: converged */
+    assert(!balanceMask && !chartPasBal);               /* ... for 1 s: converged */
     reading.channelMv[1] = 3900;
     cycles(10);
     assert(balanceMask && chartPasBal);
     reading.channelMv[1] = 3835; reading.channelMv[14] = 3830; reading.channelMv[15] = 3825;
-    cycle();
+    cycles(10);
     assert(!balanceMask && !chartPasBal);               /* spread 15 <= 20: converged */
     /* A LiHV pack near full (over 4250 mV) is levelled too, up to the COV trip. */
     reading.channelMv[0] = 4270; reading.channelMv[1] = 4330;
@@ -636,9 +637,9 @@ int main(void)
     reading.channelMv[1] = 3900; cycles(10); assert(balanceMask);
     lowPower = true; cycle(); assert(!balanceMask && !chartPasBal);
     lowPower = false; cycles(10); assert(balanceMask);
-    reading.safety[3] = 0x01; cycle(); assert(!balanceMask && !chartPasBal);
+    reading.safety[3] = 0x01; cycle(); assert(!balanceMask && chartPasBal); /* waits for its end */
     reading.safety[3] = 0; cycles(10); assert(balanceMask);
-    reading.activeAfeFaults = 1u << 8; reading.safety[3] = 0x40; cycle(); assert(!balanceMask && !chartPasBal && mosHigh); /* die OT */
+    reading.activeAfeFaults = 1u << 8; reading.safety[3] = 0x40; cycle(); assert(!balanceMask && chartPasBal && mosHigh); /* die OT */
     reading.activeAfeFaults = 0; reading.safety[3] = 0; cycles(10); assert(balanceMask);
     reading.channelMv[0] = 3400; cycle(); assert(!balanceMask && !chartPasBal); /* min at floor */
 #else
@@ -648,7 +649,7 @@ int main(void)
     /* AFE die >= 70 C pauses balancing; it resumes only at <= 60 C. */
 #if BMS_PASSIVE_BALANCER_ENABLED
     reading.channelMv[0] = 3820; cycles(10); assert(balanceMask);
-    reading.dieTempDc = 700; cycle(); assert(!balanceMask && !chartPasBal);
+    reading.dieTempDc = 700; cycle(); assert(!balanceMask && chartPasBal);
     reading.dieTempDc = 650; cycles(12); assert(!balanceMask);
     reading.dieTempDc = 600; cycles(10); assert(balanceMask && chartPasBal);
     reading.dieTempDc = 250;
@@ -688,7 +689,7 @@ int main(void)
         assert(ntcMask == 0x1Fu && BmsCore_NtcEnabledMask() == 0x1Fu);
         reading.ntcDc[4] = 650; /* overtemp on NTC5 (> 600 dC), even while TS1 (ntcDc[0]) stays safe at 250 dC */
         cycle();
-        assert(!balanceMask && !chartPasBal && !cellEnHigh);
+        assert(!balanceMask && chartPasBal && !cellEnHigh);
         reading.ntcDc[4] = 250; /* clear NTC5 back inside safe bounds */
         reading.ntcDc[5] = 900; /* NTC6 disconnected/invalid, but only 5 sensors enabled: must NOT block */
         cycles(10);
@@ -710,6 +711,85 @@ int main(void)
             BmsCore_SetBalanceThresholds(120u, 50u, want[w].stop); cycles(12);
             assert(balanceMask == want[w].mask && chartPasBal && !cellEnHigh);
         }
+        {   /* Start 100 mV, stop 95 mV: a spread that moves around either limit switches nothing back and forth. */
+            unsigned n, flips, on;
+            int16_t  keep = reading.ntcDc[1];
+            BmsAfe_Reading q;
+#define SPREAD(d) do { for (unsigned c = 0; c < 16u; ++c) if (reading.cellMap & (1u << c)) reading.channelMv[c] = 4100; \
+                       reading.channelMv[4] = (int16_t)(4100 + (int)(d)); } while (0)
+#define RUN(count, expr) do { flips = 0u; for (n = 0u; n < (count); n++) { SPREAD(expr); nowUs += 100000; cycle(); \
+                       if ((balanceMask != 0u) != (on != 0u)) { on = !on; flips++; } } } while (0)
+            BmsCore_SetLevelling(100, 95); BmsCore_SetBalanceThresholds(200u, 150u, 95u); on = 0u;
+            RUN(100, 96 + (n % 4));  assert(!on && !flips && !chartPasBal); /* 96..99: not started */
+            RUN(100, 99 + (n & 1));  assert(!on && !flips);                 /* never a whole second at 100 */
+            RUN(100, 100 + (n & 1)); assert(on && flips == 1u && chartPasBal);
+            RUN(100, 96 + (n % 6));  assert(on && !flips);                  /* between the limits: goes on */
+            RUN(100, 95 + (n & 1));  assert(on && !flips);                  /* a noisy touch of 95 does not end it */
+            RUN(100, 94 + (n & 1));  assert(!on && flips == 1u && !chartPasBal);
+            RUN(100, 94 + (n % 6));  assert(!on && !flips);
+            /* Limits set closer than 5 mV, or the wrong way round, are used 5 mV apart. */
+            BmsCore_SetLevelling(20, 10); BmsCore_SetBalanceThresholds(60u, 40u, 30u); on = 0u;
+            RUN(100, 16 + (n % 4));  assert(!on);
+            RUN(100, 20);            assert(on);
+            RUN(100, 16 + (n % 5));  assert(on && !flips);
+            RUN(100, 15);            assert(!on);
+
+            /* A temperature fault stops it at once. Standby is held meanwhile, and once the fault has cleared it
+             * goes on within about a second, also when the spread is only between the limits by then. */
+            BmsCore_SetLevelling(100, 95); BmsCore_SetBalanceThresholds(200u, 150u, 95u); on = 0u;
+            RUN(30, 120); assert(on);
+            reading.ntcDc[1] = 620; SPREAD(98); cycle(); assert(!balanceMask && chartPasBal); on = 0u;
+            RUN(3000, 98); assert(!on && chartPasBal && BmsCore_GetReading(&q) && (q.activeAfeFaults & BMS_CORE_FAULT_THERM));
+            reading.ntcDc[1] = 580; RUN(300, 98); assert(!on && chartPasBal);
+            reading.ntcDc[1] = 540; for (n = 0; !balanceMask && n < 500u; n++) { nowUs += 100000; cycle(); }
+            assert(n >= 100u && n <= 120u && chartPasBal);                  /* 10 s recovery delay, then 1 s */
+            /* Converged by the time the fault ends: it does not start again. */
+            reading.ntcDc[1] = 620; cycle(); assert(!balanceMask); on = 0u; RUN(300, 90);
+            reading.ntcDc[1] = 300; RUN(300, 90); assert(!on && !chartPasBal);
+            RUN(100, 98); assert(!on);
+            /* Any other fault the same way; a charge in between ends the wait. */
+            RUN(30, 120); assert(on);
+            reading.safety[3] = 0x40; reading.activeAfeFaults = 1u << 8; cycle(); assert(!balanceMask && chartPasBal);
+            reading.safety[3] = 0; reading.activeAfeFaults = 0; cycles(12); assert(balanceMask && chartPasBal);
+            reading.safety[3] = 0x40; reading.activeAfeFaults = 1u << 8; cycle(); assert(!balanceMask && chartPasBal);
+            reading.model.batteryState = 3u; cycle(); assert(!chartPasBal);
+            reading.model.batteryState = 0u; reading.safety[3] = 0; reading.activeAfeFaults = 0; on = 0u;
+            RUN(100, 98); assert(!on);
+            /* It waits 30 minutes at most, then the board may sleep. */
+            RUN(30, 120); assert(on);
+            reading.ntcDc[1] = 620; on = 0u; RUN(17900, 120); assert(chartPasBal && !on);
+            RUN(200, 120); assert(!chartPasBal && !on);
+            reading.ntcDc[1] = 300; RUN(200, 120); assert(on);
+            /* An undervoltage never keeps the pack awake. */
+            for (unsigned c = 0; c < 16u; ++c) if (reading.cellMap & (1u << c)) reading.channelMv[c] = 2700;
+            for (n = 0; n < 100u; n++) { nowUs += 100000; cycle(); }
+            assert(!balanceMask && !chartPasBal);
+            for (n = 0; n < 200u; n++) { SPREAD(0); nowUs += 100000; cycle(); }
+            /* A sensor around 10.0 or 60.0 degC: one stop; on again from 12.0, or down from 55.0. */
+            on = 0u; RUN(30, 120); assert(on);
+            for (n = 0, flips = 0; n < 600u; n++) { reading.ntcDc[1] = ((n / 20u) & 1u) ? 100 : 101; nowUs += 100000; cycle();
+                                                  if ((balanceMask != 0u) != (on != 0u)) { on = !on; flips++; } }
+            assert(!on && flips == 1u && chartPasBal);
+            reading.ntcDc[1] = 119; RUN(100, 120); assert(!on);
+            reading.ntcDc[1] = 120; RUN(12, 120); assert(on);
+            for (n = 0, flips = 0; n < 600u; n++) { reading.ntcDc[1] = ((n / 20u) & 1u) ? 600 : 599; nowUs += 100000; cycle();
+                                                  if ((balanceMask != 0u) != (on != 0u)) { on = !on; flips++; } }
+            assert(!on && flips == 1u && chartPasBal);
+            reading.ntcDc[1] = keep; for (n = 0; !balanceMask && n < 500u; n++) { nowUs += 100000; cycle(); }
+            assert(balanceMask);
+            /* An active balancer that was interrupted goes on as the active one. */
+            BmsCore_SetLevelling(50, 20); BmsCore_SetBalanceThresholds(120u, 50u, 20u);
+            SPREAD(130); cycles(30); assert(cellEnHigh && !balanceMask && chartPasBal);
+            SPREAD(80); cycles(30); assert(cellEnHigh);
+            reading.dieTempDc = 720; cycle(); assert(!cellEnHigh && !balanceMask && chartPasBal);
+            reading.dieTempDc = 590; cycles(12); assert(cellEnHigh && !balanceMask);
+            SPREAD(50); cycles(9); assert(cellEnHigh); cycles(3); assert(!cellEnHigh && balanceMask);
+            SPREAD(20); cycles(10); assert(!balanceMask && !chartPasBal);
+            reading.dieTempDc = 250;
+            memcpy(reading.channelMv, pack, sizeof(pack));
+#undef SPREAD
+#undef RUN
+        }
         /* Bleeding in Standby, then Charge, Discharge or any other state: off in that same reading, and stays off. */
         for (unsigned st = 1; st <= 10u; ++st) {
             BmsCore_SetBalanceThresholds(120u, 50u, 10u); cycles(12); assert(balanceMask == 0x0290u);
@@ -722,27 +802,27 @@ int main(void)
         BmsCore_SetBalanceThresholds(120u, 50u, 10u);
         reading.channelMv[4] = 4170; cycles(12); assert(balanceMask == 0x0010u);
         reading.channelMv[4] = 4127; cycle(); assert(balanceMask == 0x0010u); /* 11 mV: still going */
-        reading.channelMv[4] = 4126; cycle(); assert(!balanceMask && !chartPasBal); /* 10 mV: done */
+        reading.channelMv[4] = 4126; cycles(10); assert(!balanceMask && !chartPasBal); /* 10 mV: done */
         memcpy(reading.channelMv, oldMv, sizeof(oldMv)); reading.cellMap = oldMap;
         BmsCore_SetBalanceThresholds(120u, 50u, 20u); cycle();
     }
 
     /* Staged Active (DIO10 EN HIGH) >= 120 mV -> Passive handoff <= 50 mV -> Idle <= 20 mV; fault stops EN too. */
     reading.channelMv[1] = 3940;
-    cycle();
+    cycles(10);
     assert(cellEnHigh && balanceMask == 0u && chartPasBal);
     reading.safety[3] = 0x10; /* AFE OT stops active & passive balancing immediately */
     cycle();
-    assert(!cellEnHigh && !balanceMask && !chartPasBal);
+    assert(!cellEnHigh && !balanceMask && chartPasBal);
     reading.safety[3] = 0u;
-    cycle();
+    cycles(10);
     assert(cellEnHigh && balanceMask == 0u);
     reading.channelMv[1] = 3845; reading.channelMv[3] = 3840;
     reading.channelMv[5] = 3800; reading.channelMv[7] = 3800;
-    cycle();
+    cycles(10);
     assert(!cellEnHigh && balanceMask == 0x000A && chartPasBal);
     reading.channelMv[1] = 3815; reading.channelMv[3] = 3810;
-    cycle();
+    cycles(10);
     assert(!cellEnHigh && !balanceMask && !chartPasBal);
 
     /* Storage exits to Standby (and stops passive bleed) on AFE OT or NTC OT fault. */
@@ -880,7 +960,7 @@ int main(void)
     }
     BmsCore_SetConnected(false);
 #endif
-    /* Firmware Pack OV & Pack UV (packMv = PACK pin, 0x36): debounce, hysteresis, DIO23, Sleep wake, edges. */
+    /* Firmware Pack OV & Pack UV (packMv = the stack voltage, 0x34): debounce, hysteresis, DIO23, Sleep wake, edges. */
     {
         BmsAfe_Reading snap;
         BmsCore_ChargeStatus cs;

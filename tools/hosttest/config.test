@@ -251,7 +251,7 @@ int main(void)
     slot[0][40] ^= 1;
     assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->capacityMah == 43000);
     slot[1][40] ^= 1;
-    assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_DEFAULTS && BmsConfig_Live()->capacityMah == 30000);
+    assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_DEFAULTS && BmsConfig_Live()->capacityMah == 22000);
 
     /* Shunt calibration NVM persistence across enabled and disabled builds. */
     present[0] = present[1] = 0;

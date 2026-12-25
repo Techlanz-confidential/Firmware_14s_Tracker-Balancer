@@ -9,7 +9,7 @@ from . import protocol as p
 
 # Labels follow BmsConfig_Field order. Values use the same units as the wire record.
 LABELS = (
-    "Chemistry", "Cells in series", "Capacity (mAh)", "Rated charge current (mA, information)",
+    "Chemistry (LiHV, SSB, LiPo or Custom)", "Cells in series", "Capacity (mAh): LiHV 22000, SSB 30000", "Rated charge current (mA, information)",
     "Rated discharge current (mA, information)", "Balance start (mV)", "Balance stop (mV)",
     "Balance margin (mV)", "Minimum cell voltage for balancing (mV)", "Storage voltage (mV/cell)",
     "Automatic storage delay (min)", "Landing threshold 1 (0.1 V)", "Landing threshold 2 (0.1 V)",

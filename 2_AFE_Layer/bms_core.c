@@ -63,13 +63,17 @@
 /* Overcurrent (buildMode 2), checked on every new CC3 reading, one a second awake. */
 #define BMS_CORE_OC_DELAY_TICKS   (50u)   /* a second reading over the limit confirms it      */
 #define BMS_CORE_OCC_HOLD_TICKS   (3000u) /* the cut itself stops the current: retry after 30 s */
-#define BMS_CORE_PACK_MIN_MV      (5000u) /* PACK pin under 5 V: not connected, not a pack voltage */
+#define BMS_CORE_PACK_MIN_MV      (5000u) /* under 5 V: no reading, not a pack voltage */
 #define BMS_CORE_LEVEL_MAX_CELLS   (6u) /* Standby levelling: up to 6 non-adj cells (12S max; die/NTC protected) */
 #define BMS_CORE_STORAGE_MAX_CELLS (6u) /* Storage: up to 6 non-adjacent cells (guarded by 70 C die & NTC OT)    */
 #define BMS_CORE_BAL_HOLD_MV      (10)  /* a bleeding cell keeps its slot unless beaten by 10 mV  */
 #define BMS_CORE_DIE_HOT_DC       (700) /* AFE die >= 70.0 C: pause all balancing               */
 #define BMS_CORE_DIE_COOL_DC      (600) /* ... until it is back <= 60.0 C                         */
-#define BMS_CORE_LEVEL_CONFIRM    (10u) /* cycles with spread >= start before levelling (1 s awake) */
+#define BMS_CORE_LEVEL_CONFIRM    (10u) /* cycles (1 s awake) a limit must hold before a start or a stop */
+#define BMS_CORE_LEVEL_MIN_GAP_MV (5u)  /* a stop limit is at least this much under its start limit  */
+#define BMS_CORE_BAL_WARM_DC      (120) /* Standby levelling paused at <= 10.0 C goes on from 12.0 C */
+#define BMS_CORE_BAL_COOL_DC      (550) /* ... paused at >= 60.0 C goes on from 55.0 C               */
+#define BMS_CORE_BAL_PAUSE_TICKS  (180000u) /* 30 min: Standby is held this long for a paused one    */
 #define BMS_CORE_LEVEL_MIN_STOP_MV (5u) /* levelling always ends at a 5 mV spread or more           */
 #define BMS_CORE_STORAGE_HYST_MV  (10)  /* Storage starts only with a cell 10 mV above its target   */
 #define BMS_CORE_STORAGE_EXIT_S   (10u) /* SW1 held this long leaves Storage for Standby            */
@@ -280,6 +284,11 @@ static uint16_t               BmsCore_u16LevelStartMv;
 static uint16_t               BmsCore_u16LevelStopMv;
 static bool                   BmsCore_bLevelling;
 static uint8_t                BmsCore_u8LevelConfirm;
+static uint8_t                BmsCore_u8StopConfirm;
+static bool                   BmsCore_bBalPaused;     /* a fault or a temperature interrupted it: go on after it */
+static bool                   BmsCore_bPausedActive;  /* ... it was the active balancer                          */
+static bool                   BmsCore_bBalTempHold;   /* out of the balancing temperatures (hysteresis)          */
+static uint32_t               BmsCore_u32BalPauseTick;
 
 static uint16_t               BmsCore_u16BalMask;    /* last mask requested from the AFE          */
 static bool                   BmsCore_bDieHot;       /* AFE die too hot to balance (hysteresis)   */
@@ -904,6 +913,7 @@ static void BmsCore_StopLevelling(void)
 {
     BmsCore_bLevelling     = false;
     BmsCore_u8LevelConfirm = 0u;
+    BmsCore_u8StopConfirm  = 0u;
     BmsChart_SetPassiveBalancing(false);
 }
 
@@ -917,6 +927,79 @@ static void BmsCore_StopBalance(void)
     BmsCore_bStorageBleed = false;
     BmsCore_StopLevelling();
     BmsCore_RequestMask(0u);
+}
+
+/** @brief Count the cycles @p bLimit holds in a row; true once it held for 1 s. */
+static bool BmsCore_Confirmed(uint8_t *pu8Count, bool bLimit)
+{
+    if (bLimit == false)
+    {
+        *pu8Count = 0u;
+        return false;
+    }
+    if (*pu8Count < BMS_CORE_LEVEL_CONFIRM)
+    {
+        (*pu8Count)++;
+    }
+    return (*pu8Count >= BMS_CORE_LEVEL_CONFIRM);
+}
+
+/** @brief The stop limit in use: as set, but never closer to its start limit than 5 mV. */
+static uint16_t BmsCore_StopLimit(uint16_t u16StartMv, uint16_t u16StopMv)
+{
+    uint16_t u16Max = (u16StartMv > (2u * BMS_CORE_LEVEL_MIN_GAP_MV)) ? (uint16_t)(u16StartMv - BMS_CORE_LEVEL_MIN_GAP_MV)
+                                                                     : (uint16_t)BMS_CORE_LEVEL_MIN_GAP_MV;
+    uint16_t u16Stop = (u16StopMv < BMS_CORE_LEVEL_MIN_STOP_MV) ? (uint16_t)BMS_CORE_LEVEL_MIN_STOP_MV : u16StopMv;
+
+    return (u16Stop > u16Max) ? u16Max : u16Stop;
+}
+
+/**
+ * @brief Standby levelling only: stop at <= 10.0 or >= 60.0 degC, go on from 12.0 .. 55.0 degC,
+ *        so that a sensor at a limit does not switch the balancing on and off.
+ */
+static bool BmsCore_BalTempOk(const BmsAfe_Reading *pstSample)
+{
+    bool    bOut  = false;
+    bool    bBack = true;
+    uint8_t u8Ch;
+
+    for (u8Ch = 0u; u8Ch < BMS_AFE_NTC_COUNT; u8Ch++)
+    {
+        int16_t s16Dc = pstSample->ntcDc[u8Ch];
+
+        if ((BmsCore_u8NtcEnabledMask & (uint8_t)(1u << u8Ch)) != 0u)
+        {
+            bOut  = bOut || (s16Dc <= BMS_CORE_BAL_MIN_TEMP_DC) || (s16Dc >= BMS_CORE_BAL_MAX_TEMP_DC);
+            bBack = bBack && (s16Dc >= BMS_CORE_BAL_WARM_DC) && (s16Dc <= BMS_CORE_BAL_COOL_DC);
+        }
+    }
+
+    BmsCore_bBalTempHold = bOut || ((BmsCore_bBalTempHold == true) && (bBack == false));
+    return (BmsCore_bBalTempHold == false);
+}
+
+/**
+ * @brief Not safe to balance now: stop at once. One that was running is remembered, and Standby is
+ *        held for up to 30 min, so that it goes on by itself once the fault or temperature is gone.
+ *        Not with an undervoltage: that pack must go to Sleep.
+ */
+static void BmsCore_PauseBalance(uint32_t u32Tick)
+{
+    if ((BmsCore_eBalStage != BMSCORE_BAL_IDLE) || (BmsCore_bLevelling == true))
+    {
+        BmsCore_bBalPaused      = true;
+        BmsCore_bPausedActive   = (BmsCore_eBalStage == BMSCORE_BAL_ACTIVE);
+        BmsCore_u32BalPauseTick = u32Tick;
+    }
+    if (((u32Tick - BmsCore_u32BalPauseTick) >= BMS_CORE_BAL_PAUSE_TICKS) || (BmsCore_stCuvSw.bActive == true) ||
+        (BmsCore_stPackUv.bActive == true))
+    {
+        BmsCore_bBalPaused = false;
+    }
+
+    BmsCore_StopBalance();
+    BmsChart_SetPassiveBalancing(BmsCore_bBalPaused);
 }
 
 /**
@@ -1020,73 +1103,93 @@ static bool BmsCore_IsBalanceSafe(const BmsAfe_Reading *pstSample, int16_t *ps16
 static void BmsCore_StepStaged(const BmsAfe_Reading *pstSample, int16_t s16MinMv, int16_t s16MaxMv)
 {
     uint16_t u16DeltaMv  = (uint16_t)((int32_t)s16MaxMv - (int32_t)s16MinMv);
-    uint16_t u16PassStop = (BmsCore_u8PassiveStopMv >= BMS_CORE_LEVEL_MIN_STOP_MV)
-                               ? (uint16_t)BmsCore_u8PassiveStopMv
-                               : (uint16_t)BMS_CORE_LEVEL_MIN_STOP_MV;
-    uint16_t u16Mask = 0u;
+    uint16_t u16PassStop = BmsCore_StopLimit(BmsCore_u16LevelStartMv, BmsCore_u8PassiveStopMv);
+    uint16_t u16ActStop  = BmsCore_StopLimit(BmsCore_u8ActiveStartMv, BmsCore_u8ActiveStopMv);
+    uint16_t u16ActStart = BmsCore_u8ActiveStartMv;
+    uint16_t u16Start    = BmsCore_u16LevelStartMv;
+    uint16_t u16Mask     = 0u;
+    bool     bUp;
+    bool     bDown;
 
     /* Require valid monotonic thresholds and floor voltage above minimum threshold. */
     if ((s16MinMv <= (int16_t)BmsCore_u16BalanceFloorMv) ||
         (BmsCore_u8PassiveStopMv == 0u) ||
         (BmsCore_u8ActiveStartMv <= BmsCore_u8ActiveStopMv) ||
         (BmsCore_u8ActiveStopMv <= BmsCore_u8PassiveStopMv) ||
-        (BmsCore_u16LevelStartMv <= u16PassStop))
+        (BmsCore_u16LevelStartMv <= BMS_CORE_LEVEL_MIN_STOP_MV))
     {
+        BmsCore_bBalPaused = false;
         BmsCore_StopBalance();
         return;
     }
 
-    /* Step Active (high delta, EN HIGH) -> Passive (medium delta) -> Idle (converged) state machine. */
+    /* One that a fault interrupted goes on where it was: down to its stop limit, not only from the start limit. */
+    if (BmsCore_bBalPaused == true)
+    {
+        u16Start = (uint16_t)(u16PassStop + 1u);
+        if (BmsCore_bPausedActive == true)
+        {
+            u16ActStart = (uint16_t)(u16ActStop + 1u);
+        }
+    }
+
+    /* Step Active (high delta, EN HIGH) -> Passive (medium delta) -> Idle (converged). Every limit must
+     * hold for 1 s; between a stop and its start limit nothing changes. */
     switch (BmsCore_eBalStage)
     {
         case BMSCORE_BAL_ACTIVE:
-            /* Drop from Active to Passive trickle (or Idle if already converged) at <= activeStopMv. */
-            if (u16DeltaMv <= BmsCore_u8ActiveStopMv)
+            if (BmsCore_Confirmed(&BmsCore_u8StopConfirm, u16DeltaMv <= u16ActStop) == true)
             {
-                BmsCore_SetActiveEnable(false);
-                BmsCore_eBalStage = (u16DeltaMv <= u16PassStop) ? BMSCORE_BAL_IDLE : BMSCORE_BAL_PASSIVE;
+                BmsCore_u8StopConfirm = 0u;
+                BmsCore_eBalStage     = (u16DeltaMv <= u16PassStop) ? BMSCORE_BAL_IDLE : BMSCORE_BAL_PASSIVE;
             }
-            BmsCore_u8LevelConfirm = 0u;
             break;
 
         case BMSCORE_BAL_PASSIVE:
-            /* Return to Active only after confirming the passive FETs are completely off. */
-            if (u16DeltaMv >= BmsCore_u8ActiveStartMv)
+            bUp   = BmsCore_Confirmed(&BmsCore_u8LevelConfirm, u16DeltaMv >= u16ActStart);
+            bDown = BmsCore_Confirmed(&BmsCore_u8StopConfirm, u16DeltaMv <= u16PassStop);
+            if (bUp == true)
             {
+                /* To Active only after confirming that the passive FETs are completely off. */
                 BmsCore_RequestMask(0u);
                 BmsCore_eBalStage = (BmsAfe_PassiveOff() == true) ? BMSCORE_BAL_ACTIVE : BMSCORE_BAL_IDLE;
             }
-            else if (u16DeltaMv <= u16PassStop)
+            else if (bDown == true)
             {
-                BmsCore_eBalStage = BMSCORE_BAL_IDLE;
+                BmsCore_u8StopConfirm = 0u;
+                BmsCore_eBalStage     = BMSCORE_BAL_IDLE;
             }
-            BmsCore_u8LevelConfirm = 0u;
+            else
+            {
+                /* goes on */
+            }
             break;
 
         case BMSCORE_BAL_IDLE:
         default:
-            /* Enter Active stage immediately at >= activeStartMv; else Passive at >= balStartMv after 1 s confirm. */
-            if (u16DeltaMv >= BmsCore_u8ActiveStartMv)
+            if (u16DeltaMv < u16Start)
             {
-                BmsCore_u8LevelConfirm = 0u;
-                BmsCore_RequestMask(0u);
-                if (BmsAfe_PassiveOff() == true)
-                {
-                    BmsCore_eBalStage = BMSCORE_BAL_ACTIVE;
-                }
+                BmsCore_bBalPaused = false; /* converged meanwhile */
             }
-            else if (u16DeltaMv >= BmsCore_u16LevelStartMv)
+            if (BmsCore_Confirmed(&BmsCore_u8LevelConfirm, (u16DeltaMv >= u16Start) || (u16DeltaMv >= u16ActStart)) == true)
             {
-                BmsCore_u8LevelConfirm++;
-                if (BmsCore_u8LevelConfirm >= BMS_CORE_LEVEL_CONFIRM)
+                if (u16DeltaMv < u16ActStart)
                 {
-                    BmsCore_eBalStage      = BMSCORE_BAL_PASSIVE;
+                    BmsCore_eBalStage = BMSCORE_BAL_PASSIVE;
+                }
+                else
+                {
+                    BmsCore_RequestMask(0u);
+                    if (BmsAfe_PassiveOff() == true)
+                    {
+                        BmsCore_eBalStage = BMSCORE_BAL_ACTIVE;
+                    }
+                }
+                if (BmsCore_eBalStage != BMSCORE_BAL_IDLE)
+                {
                     BmsCore_u8LevelConfirm = 0u;
+                    BmsCore_bBalPaused     = false;
                 }
-            }
-            else
-            {
-                BmsCore_u8LevelConfirm = 0u;
             }
             break;
     }
@@ -1096,17 +1199,16 @@ static void BmsCore_StepStaged(const BmsAfe_Reading *pstSample, int16_t s16MinMv
 #if BMS_PASSIVE_BALANCER_ENABLED
     if (BmsCore_eBalStage == BMSCORE_BAL_PASSIVE)
     {
-        u16Mask = BmsCore_SelectPassiveMask(pstSample, (int16_t)(s16MinMv + (int16_t)u16PassStop),
-                                            BMS_CORE_LEVEL_MAX_CELLS);
-        if (u16Mask == 0u)
-        {
-            BmsCore_eBalStage = BMSCORE_BAL_IDLE;
-        }
+        /* At the stop limit the last cells go on for the 1 s that confirms it. */
+        u16Mask = (u16DeltaMv <= u16PassStop)
+                      ? BmsCore_u16BalMask
+                      : BmsCore_SelectPassiveMask(pstSample, (int16_t)(s16MinMv + (int16_t)u16PassStop),
+                                                  BMS_CORE_LEVEL_MAX_CELLS);
     }
 #else
     (void)pstSample;
 #endif
-    BmsChart_SetPassiveBalancing(BmsCore_eBalStage != BMSCORE_BAL_IDLE);
+    BmsChart_SetPassiveBalancing((BmsCore_eBalStage != BMSCORE_BAL_IDLE) || (BmsCore_bBalPaused == true));
     BmsCore_RequestMask(u16Mask);
 }
 #endif
@@ -1124,13 +1226,14 @@ static void BmsCore_StepStaged(const BmsAfe_Reading *pstSample, int16_t s16MinMv
 static void BmsCore_StepLevelling(const BmsAfe_Reading *pstSample, int16_t s16MinMv, int16_t s16MaxMv)
 {
     uint16_t u16DeltaMv = (uint16_t)((int32_t)s16MaxMv - (int32_t)s16MinMv);
-    uint16_t u16StopMv  = (BmsCore_u16LevelStopMv < BMS_CORE_LEVEL_MIN_STOP_MV) ? BMS_CORE_LEVEL_MIN_STOP_MV
-                                                                                : BmsCore_u16LevelStopMv;
+    uint16_t u16StopMv  = BmsCore_StopLimit(BmsCore_u16LevelStartMv, BmsCore_u16LevelStopMv);
+    uint16_t u16StartMv = (BmsCore_bBalPaused == true) ? (uint16_t)(u16StopMv + 1u) : BmsCore_u16LevelStartMv;
     uint16_t u16Mask    = 0u;
 
     /* Valid thresholds, and never bleed a pack whose lowest cell is at or under the floor. */
-    if ((BmsCore_u16LevelStartMv <= u16StopMv) || (s16MinMv <= (int16_t)BmsCore_u16BalanceFloorMv))
+    if ((BmsCore_u16LevelStartMv <= BMS_CORE_LEVEL_MIN_STOP_MV) || (s16MinMv <= (int16_t)BmsCore_u16BalanceFloorMv))
     {
+        BmsCore_bBalPaused = false;
         BmsCore_StopLevelling();
         BmsCore_RequestMask(0u);
         return;
@@ -1138,35 +1241,32 @@ static void BmsCore_StepLevelling(const BmsAfe_Reading *pstSample, int16_t s16Mi
 
     if (BmsCore_bLevelling == true)
     {
-        if (u16DeltaMv <= u16StopMv)
+        if (BmsCore_Confirmed(&BmsCore_u8StopConfirm, u16DeltaMv <= u16StopMv) == true)
         {
             BmsCore_StopLevelling(); /* converged */
         }
     }
-    else if (u16DeltaMv >= BmsCore_u16LevelStartMv)
+    else
     {
-        /* A single noisy reading never starts a bleed: the spread must hold for 1 s. */
-        BmsCore_u8LevelConfirm++;
-        if (BmsCore_u8LevelConfirm >= BMS_CORE_LEVEL_CONFIRM)
+        if (u16DeltaMv < u16StartMv)
+        {
+            BmsCore_bBalPaused = false; /* converged meanwhile */
+        }
+        if (BmsCore_Confirmed(&BmsCore_u8LevelConfirm, u16DeltaMv >= u16StartMv) == true)
         {
             BmsCore_bLevelling     = true;
             BmsCore_u8LevelConfirm = 0u;
+            BmsCore_bBalPaused     = false;
         }
-    }
-    else
-    {
-        BmsCore_u8LevelConfirm = 0u;
     }
 
 #if BMS_PASSIVE_BALANCER_ENABLED
     if (BmsCore_bLevelling == true)
     {
-        u16Mask = BmsCore_SelectPassiveMask(pstSample, (int16_t)(s16MinMv + (int16_t)u16StopMv),
-                                            BMS_CORE_LEVEL_MAX_CELLS);
-        if (u16Mask == 0u)
-        {
-            BmsCore_StopLevelling(); /* nothing above the stop band */
-        }
+        u16Mask = (u16DeltaMv <= u16StopMv)
+                      ? BmsCore_u16BalMask
+                      : BmsCore_SelectPassiveMask(pstSample, (int16_t)(s16MinMv + (int16_t)u16StopMv),
+                                                  BMS_CORE_LEVEL_MAX_CELLS);
     }
 #else
     (void)pstSample;
@@ -1174,7 +1274,7 @@ static void BmsCore_StepLevelling(const BmsAfe_Reading *pstSample, int16_t s16Mi
 #endif
 
     /* While levelling, the chart's pas_bal_en input keeps it in Standby (no Sleep). */
-    BmsChart_SetPassiveBalancing(BmsCore_bLevelling);
+    BmsChart_SetPassiveBalancing((BmsCore_bLevelling == true) || (BmsCore_bBalPaused == true));
     BmsCore_RequestMask(u16Mask);
 }
 #endif
@@ -1220,7 +1320,8 @@ static BMS_CORE_NOINLINE void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstS
         uint16_t u16Mask = 0u;
 
         BmsCore_SetActiveEnable(false);
-        BmsCore_eBalStage = BMSCORE_BAL_IDLE;
+        BmsCore_eBalStage  = BMSCORE_BAL_IDLE;
+        BmsCore_bBalPaused = false;
         BmsCore_StopLevelling();
 #if BMS_PASSIVE_BALANCER_ENABLED
         if (bSafe == true)
@@ -1235,12 +1336,19 @@ static BMS_CORE_NOINLINE void BmsCore_UpdateBalanceSm(const BmsAfe_Reading *pstS
 
     BmsCore_bStorageBleed = false;
 
-    /* Outside Storage: only awake in chart Standby, only when Standby levelling is built in,
-     * and only when every safety gate passes. */
-    if ((BMS_STANDBY_LEVELLING_ENABLED == 0) || (bSafe == false) || (BmsAfe_LowPower() == true) ||
+    /* Outside Storage: only awake in chart Standby, only when Standby levelling is built in. */
+    if ((BMS_STANDBY_LEVELLING_ENABLED == 0) || (BmsAfe_LowPower() == true) ||
         (pstSample->model.batteryState != BMS_CORE_CHART_STANDBY))
     {
+        BmsCore_bBalPaused = false; /* a charge or a load: start afresh afterwards */
         BmsCore_StopBalance();
+        return;
+    }
+
+    /* ... and only when every safety gate passes. */
+    if ((BmsCore_BalTempOk(pstSample) == false) || (bSafe == false))
+    {
+        BmsCore_PauseBalance(u32Tick);
         return;
     }
 
@@ -1457,10 +1565,10 @@ static void BmsCore_StepPackDebounce(BmsCore_PackDebounce_t *pstState, bool bWan
 }
 
 /**
- * @brief Evaluate firmware Pack OV / Pack UV from the PACK pin (0x36) with hysteresis and delays.
+ * @brief Evaluate firmware Pack OV / Pack UV from the stack voltage (0x34) with hysteresis and delays.
  *
- * The PACK pin does not depend on the cell wires, so an open one does not stop this. Under
- * BMS_CORE_PACK_MIN_MV the pin is not connected and nothing is decided from it.
+ * Both the trips and the recoveries use it. Under BMS_CORE_PACK_MIN_MV there is no reading and
+ * nothing is decided from it.
  *
  * Pack OV trips >= packOvTrip10mV * 10 mV and clears <= packOvClear10mV * 10 mV (cutting DIO23).
  * Pack UV trips <= packUvTrip10mV * 10 mV and clears >= packUvClear10mV * 10 mV (reported & blocks balancing,
@@ -1886,7 +1994,7 @@ static void BmsCore_CheckCharge(const BmsAfe_Reading *pstReading, uint32_t u32Ti
 /**
  * @brief Charge-side fault wake: a new COV/COVL, OCC or thermistor OT/UT fault (the DIO23 set) seen in
  *        chart Sleep wakes the chart to Standby once, as an SW1 press does (button_time 1).
- *        The fault never holds the board awake: with no other activity the chart's own 180 s
+ *        The fault never holds the board awake: with no other activity the chart's own 120 s
  *        Standby timer returns it to Sleep, fault or not. Re-armed only once the fault clears.
  *        Undervoltage and discharge faults never wake (staying awake would drain the pack).
  *

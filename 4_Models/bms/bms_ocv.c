@@ -297,7 +297,7 @@ bool BmsOcv_GetCustom(uint16_t pu16Mv[BMS_OCV_CUSTOM_POINTS])
 
 BmsOcv_Curve BmsOcv_SetChemistry(const char *pcszName)
 {
-    if (BmsOcv_EqNoCase(pcszName, "lipo") == true)
+    if ((BmsOcv_EqNoCase(pcszName, "lipo") == true) || (BmsOcv_EqNoCase(pcszName, "ssb") == true)) /* 4.2 V cells */
     {
         bmsOcv_requested = BMS_OCV_LIPO;
     }

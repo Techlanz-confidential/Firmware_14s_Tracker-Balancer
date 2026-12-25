@@ -36,7 +36,7 @@ static bool lastBusy, wedged, wedgedOnce;
 /* Data-memory reads return a 32-byte block; a combined 0x60/0x61 read moves 0x40 on to the next. */
 static bool pageAdvanced;
 /* TI SLUC701 / MSPM0 demo: 2 ms between the 0x3E data write and the 0x60 trailer. */
-static uint32_t nowTick, dataWriteTick;
+static uint32_t nowTick, dataWriteTick, busyUntil;
 static unsigned respLen(void);
 /* Regulator OTP: checks and writes seen, what the fuse holds, OTP_WRITE busy
  * echo polls left, NACKs injected while it programs, data-memory writes. */
@@ -216,6 +216,8 @@ static void respond(void)
             return;
         }
         rx[0] = rx[1] = 0xff;
+    } else if (reg == 0x3e && nowTick < busyUntil) {
+        rx[0] = rx[1] = 0xff; /* TRM 10.1: a balance write takes about 1 s */
     } else if (reg == 0x3e) {
         rx[0] = (uint8_t)selected;
         rx[1] = (uint8_t)(selected >> 8);
@@ -245,6 +247,7 @@ static void respond(void)
                     assert(nowTick - balWriteTick >= 490u && nowTick - balWriteTick < 1000u);
                 }
                 balWriteTick = now ? nowTick : 0u;
+                busyUntil = nowTick + 100u;
             }
         } else assert(battery & 1);
         assert(txn->writeCount == 3);
@@ -478,6 +481,7 @@ static void cellsReady(BmsAfe_Reading *sample, uint32_t tick)
     {
         assert(tick - cellTick == 10u);
     }
+    if (mode("balance") && cellBursts > 3u) assert(tick - cellTick <= 20u); /* over 200 ms the SOC used to vanish */
     if (mode("balance")) { /* noise: the core swaps cells on every reading */
         sample->model.sampleValid = true;
         sample->model.batteryState = balState; /* 0: Standby levelling, same path as Storage */
@@ -981,7 +985,7 @@ int main(int argc, char **argv)
                         if (mode("timing")) assert(r->currentMode && r->cc3Current == -2801 && r->cc3Counts == -104900);
                         else assert(!r->currentMode && r->cc3Current == 0 && r->cc3Counts == 0);
                         assert(r->stackMv == (mode("sealed") ? 521590u : 52159u));
-                        assert(r->packMv == (mode("sealed") ? 521010u : 52101u));
+                        assert(r->packMv == (BMS_PACK_GAIN_CAL_ENABLED ? 52101u : r->stackMv)); /* the PACK pin reads 52.101 V */
                         /* Shared bus: waits and lost arbitrations are not failures. */
                         if (mode("busy")) assert(busyChecks > transfers && opens == 1 && r->readsFailed == 0);
                         if (mode("arb")) assert(arbLosses >= 10 && opens == 1 && r->readsFailed == 0);

@@ -40,18 +40,40 @@ def when_text(record: p.LogRecord) -> str:
     return f"up {uptime_text(record.uptime_s)}"
 
 
-def cleared_text(record: p.LogRecord) -> str:
-    """When the fault ended and how long it lasted."""
+def cleared_text(record: p.LogRecord, active: bool = False) -> str:
+    """When the fault ended and how long it lasted. active: the board reports it now."""
     if record.clear_only:
         return "at that time"  # older firmware: this record is the clear itself
     if not record.clear_epoch:
-        return "not recorded"
+        return "still active" if active else "not recorded"
     cleared, start = (datetime.fromtimestamp(t) for t in (record.clear_epoch, record.epoch))
     day = "" if cleared.date() == start.date() else "%Y-%m-%d "
     minutes, seconds = divmod(record.lasted_s, 60)
     hours, minutes = divmod(minutes, 60)
     lasted = f"{hours}h {minutes:02d}m" if hours else f"{minutes}m {seconds:02d}s" if minutes else f"{seconds}s"
     return cleared.strftime(day + "%H:%M:%S") + f" · {lasted}"
+
+
+def detail_text(record: p.LogRecord) -> str:
+    """Everything the board measured in the very cycle that showed the fault."""
+    if not record.crc_ok:
+        return "Damaged record: its checksum does not match."
+    if not record.measured:
+        return "No AFE reading existed when this fault was logged."
+    if not record.full:
+        return "Older firmware: this record holds the lowest and highest cell only."
+    cells = [f"{i:>2}: {mv / 1000:.3f} V" for i, mv in enumerate(record.cells, 1)]
+    lines = [f"Fault {record.seq}, when it started"]
+    lines += ["  ".join(cells[i:i + 4]) for i in range(0, len(cells), 4)]
+    lines.append(f"Pack {record.stack_10mv / 100:.2f} V  ·  "
+                 + ("current not measured" if record.current_ca is None else f"{record.current_ca / 100:+.2f} A")
+                 + f"  ·  AFE die {record.die_dc / 10:.1f} °C  ·  cycle {record.cycle_count}")
+    sensors = [f"{name} " + ("open" if dc <= p.NTC_OPEN_DC else "short" if dc >= p.NTC_SHORT_DC else f"{dc / 10:.1f}")
+               for name, dc in zip(p.NTC_NAMES, record.ntc_dc)]
+    lines += ["  ".join(sensors[i:i + 3]) + " °C" for i in range(0, len(sensors), 3)]
+    if record.clear_epoch and record.clear_max_mv:
+        lines.append(f"When it cleared: cells {record.clear_min_mv / 1000:.3f} to {record.clear_max_mv / 1000:.3f} V")
+    return "\n".join(lines)
 
 
 class Dashboard:
@@ -241,6 +263,9 @@ class Dashboard:
         self.fault_caption = tk.Label(faults.body, text="Red: active now · amber: seen since boot",
                                       bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL, anchor="w")
         self.fault_caption.pack(fill="x", pady=(8, 0))
+        self.log_detail = tk.Label(faults.body, text="Select a fault in the log below to see its readings", bg=COLORS["card"],
+                                   fg=COLORS["muted"], font=FONT_MONO, anchor="nw", justify="left")
+        self.log_detail.pack(fill="both", expand=True, pady=(10, 0))
 
         recovery = Card(grid, "Recovery")
         recovery.grid(row=0, column=1, sticky="nsew", padx=(8, 0), pady=(0, 10))
@@ -298,7 +323,7 @@ class Dashboard:
         self.log_caption.pack(side="left", fill="x", expand=True)
         columns = ("seq", "when", "cleared", "new", "active", "cells", "stack", "ntc", "afe", "merged")
         self.log_table = ttk.Treeview(log.body, columns=columns, show="headings", height=6, style="Dark.Treeview")
-        widths = (50, 145, 145, 200, 200, 110, 70, 90, 170, 60)
+        widths = (45, 135, 135, 170, 150, 90, 60, 80, 110, 60)
         titles = ("#", "Started", "Cleared · lasted", "Faults", "Active then", "Cells mV", "Pack V", "NTC °C", "AFE", "Merged")
         for column, title, width in zip(columns, titles, widths):
             self.log_table.heading(column, text=title, anchor="w")
@@ -307,6 +332,7 @@ class Dashboard:
         self.log_table.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.log_table.pack(fill="both", expand=True)
+        self.log_table.bind("<<TreeviewSelect>>", self._show_log_detail)
 
         events = Card(board_page, "Events")
         events.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(10, 0))
@@ -940,6 +966,12 @@ class Dashboard:
             self.add_record(record)
         self._read_ages(remaining)
 
+    def _show_log_detail(self, _event=None) -> None:
+        chosen = self.log_table.selection()
+        record = self.log_records.get(int(self.log_table.item(chosen[0], "values")[0])) if chosen else None
+        if record is not None:
+            self.log_detail.configure(text=detail_text(record), fg=COLORS["text"])
+
     def add_record(self, record: p.LogRecord) -> None:
         self.log_records[record.seq] = record
         self.log_event("fault_log_record", asdict(record))
@@ -950,7 +982,9 @@ class Dashboard:
         afe = f"{p.AFE_STATES.get(record.afe_state, record.afe_state)}"
         if record.last_error:
             afe += f" · {p.AFE_ERRORS.get(record.last_error, record.last_error)}"
-        values = (record.seq, when_text(record), cleared_text(record), p.describe_mask(record.new_faults),
+        active = self.fault_map is not None and bool(record.new_faults & self.fault_map.active) and \
+            record.seq == max(self.log_records)
+        values = (record.seq, when_text(record), cleared_text(record, active), p.describe_mask(record.new_faults),
                   p.describe_mask(record.active_faults), cells, stack, ntc, afe,
                   record.merged if record.merged else "")
         if not record.crc_ok:
