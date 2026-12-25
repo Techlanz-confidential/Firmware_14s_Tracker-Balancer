@@ -97,7 +97,7 @@ If your board is already running `0.6.33` and you need to push a newer OTA:
 | `OAD Service (FFC0) not found` | Legacy non-OAD firmware on board, or wrong service state | Flash bootloader + Dual-Image `v1.bin` via UniFlash once first |
 | Firmware rolls back to previous version | Signature didn't match MCUboot key, or power cut within 5 s of reboot | Verify image is **`✔ Signed`** with the matching key and wait 10 s after reboot |
 | Transfer fails with Windows BLE write error | Weak RF signal or OS MTU negotiation stall | Move PC closer to BMS, reconnect, and retry |
-| `Image rejected` at 100 % | The image is not signed with the key the board uses now (TI sample key, or the key before a rotation) | Sign it with the current L2 key |
+| The upload reaches 100 % and the board restarts, but the **old version** still runs | The image is not signed with the key the board uses now (TI sample key, or the key before a rotation). The board erased it | Sign it with the current L2 key. Always compare the version after an update |
 
 ---
 

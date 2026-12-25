@@ -369,7 +369,7 @@ int main(void)
         crc = BmsCrc16(slot[newest], 226u);
         memcpy(&slot[newest][226], &crc, sizeof(crc));
         assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM);
-        assert(BmsConfig_Live()->flightLogEnabled == 0u && BmsConfig_Live()->buildMode == 1u);
+        assert(BmsConfig_Live()->flightLogEnabled == 0u && BmsConfig_Live()->buildMode == BMS_BUILD_VARIANT);
     }
     /* PACK gain: staged and saved with the record, beside its 172 bytes. */
     {
