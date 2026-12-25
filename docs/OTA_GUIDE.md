@@ -20,7 +20,7 @@ python oad_updater.py
 ### Board & Pack Conditions
 1. **Bootloader + A/B App Already Flashed Once:**  
    The BMS must already have MCUboot (`0x00000`) and a Dual-Image OAD application (`0x06000`) programmed via UniFlash/CCS (`Release/basic_ble.hex` or `Release/basic_ble_v1.bin`).
-   From firmware 0.6.53 this has to be the bootloader with the key store (branch `bootloader/mcuboot`, `prebuilt/mcuboot_CC2340R53_GLDO_aws_keystore.hex`), see Section 7.
+   From firmware 0.6.53 this has to be the bootloader with the key store (project `mcuboot_standalone`, not in this repository: `prebuilt/mcuboot_CC2340R53_GLDO_aws_keystore.hex`), see Section 7.
 2. **Disconnect Other BLE Clients:**  
    Close `bms_dashboard`, phone apps, or BLE scanners before starting `oad_updater.py`. The board must be advertising.
 3. **Production Safety Gate (`OAD_ENFORCE_BMS_SAFETY_GATE = 1`):**  
