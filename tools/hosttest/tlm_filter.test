@@ -102,6 +102,53 @@ int main(void)
     ComputeRange(&f, map6, &lo, &hi);
     assert(lo == 3760 && hi == 3765);
 
+    /* An open wire: cell 5 drains to 0 and below, cell 6 takes the difference. The display follows within
+     * two readings, down to 0, and comes back when the wire does. One odd reading alone is not shown. */
+    {
+        int16_t low = 3700;
+        int n;
+
+        BmsTlm_CellFilterInit(&f);
+        for (n = 0; n < 16; n++) cells[n] = 3700;
+        for (cyc = 100u; cyc < 105u; cyc++) BmsTlm_CellFilterPush(&f, cyc, 0xC3FFu, cells);
+        cells[4] = -3; cells[5] = 7403;
+        BmsTlm_CellFilterPush(&f, cyc++, 0xC3FFu, cells);
+        BmsTlm_CellFilterLatch(&f, 0xC3FFu);
+        assert(f.outputMv[4] == 3700 && f.outputMv[5] == 3700);
+        for (n = 0; n < 40; n++)
+        {
+            low = (low > 130) ? (int16_t)(low - 130) : -3;
+            cells[4] = low; cells[5] = (int16_t)(7400 - low);
+            BmsTlm_CellFilterPush(&f, cyc++, 0xC3FFu, cells);
+            BmsTlm_CellFilterLatch(&f, 0xC3FFu);
+            if (n >= 2) assert(f.outputMv[4] <= low + 260 && f.outputMv[5] >= cells[5] - 260);
+        }
+        assert(f.outputMv[4] == -3 && f.outputMv[5] == 7403); /* sent as 0 and 7403 */
+        cells[4] = cells[5] = 3700;
+        for (n = 0; n < 2; n++) BmsTlm_CellFilterPush(&f, cyc++, 0xC3FFu, cells);
+        BmsTlm_CellFilterLatch(&f, 0xC3FFu);
+        assert(f.outputMv[4] == 3700 && f.outputMv[5] == 3700);
+    }
+
+    /* Open-wire fault active: the open cell is 0 at once, every other one as measured. */
+    {
+        int n;
+
+        for (n = 0; n < 16; n++) cells[n] = 3700;
+        cells[4] = 2400; cells[5] = 5000;                      /* still draining */
+        BmsTlm_ZeroOpenCells(cells, 0xC3FFu, 2800u, 4400u);
+        for (n = 0; n < 16; n++) assert(cells[n] == ((n == 4) ? 0 : (n == 5) ? 5000 : 3700));
+        cells[9] = 5000; cells[14] = 2400; cells[4] = cells[5] = 3700; /* neighbours over the shorted VC11..VC14 */
+        BmsTlm_ZeroOpenCells(cells, 0xC3FFu, 2800u, 4400u);
+        assert(cells[14] == 0 && cells[9] == 5000 && cells[10] == 3700);
+        cells[14] = 2700; cells[9] = 3700; cells[0] = 4500;    /* a low and a high cell apart: not an open wire */
+        BmsTlm_ZeroOpenCells(cells, 0xC3FFu, 2800u, 4400u);
+        assert(cells[14] == 2700 && cells[0] == 4500);
+        cells[14] = cells[0] = 3700;                           /* the wire is back, the fault not cleared yet */
+        BmsTlm_ZeroOpenCells(cells, 0xC3FFu, 2800u, 4400u);
+        for (n = 0; n < 16; n++) assert(cells[n] == 3700);
+    }
+
     BmsTlm_CellFilterInit(&f);
     assert(f.hasOutput == false && f.count == 0u);
     printf("Telemetry 5-sample median filter tests passed\n");

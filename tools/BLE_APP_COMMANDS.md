@@ -265,7 +265,7 @@ TS2 is unused for temperature. The order above also applies to trims and protect
 | `10` | `0x00000400` | VREF Fault | `PF Status C` bit 4: the AFE's two voltage references disagree. Not enabled in the AFE: never set. |
 | `11` | `0x00000800` | VSS Fault | `PF Status C` bit 5: the AFE does not read 0 V on its own ground. Not enabled in the AFE: never set. |
 | `12` | `0x00001000` | Thermistor Protection (AFE) | `Safety Status B` temperature bits (`0xB3` mask, excl. die OT). |
-| `13` | `0x00002000` | Open-Wire Indication | Cell `COV` and `CUV` active together (loose balance/sense lead). Cuts `DIO23` in any state except Discharge. |
+| `13` | `0x00002000` | Open-Wire Indication | Cell `COV` and `CUV` active together (loose balance/sense lead). The open cell is sent as `0` while this bit is set; the next cell reads too high. Cuts `DIO23` in any state except Discharge. |
 | `14` | `0x00004000` | AFE Sealed *(State)* | AFE is in `SEALED` security mode (cannot configure thresholds). Not counted as a fault in Adv `[1]` bit 4. |
 | `15` | `0x00008000` | AFE Power-On Reset *(State)* | AFE reset since last config (`POR = 1`). Not counted as a fault in Adv `[1]` bit 4. |
 | `28` | `0x10000000` | Other Permanent Failure | Any other BQ76952 `PF` bit set. |

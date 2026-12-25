@@ -367,6 +367,25 @@ static void BmsTlm_ResetStream(void)
 }
 
 /**
+ * @brief Take the newest reading for the frames and the advertising into BmsTlm_stReading.
+ *
+ * With the open-wire fault (bit 13) the open cell reads 0 at once, not once its pin has drained.
+ * The fault log and the protections have their own copy, as measured.
+ */
+static bool BmsTlm_GetReading(void)
+{
+    bool bHave = BmsCore_GetReading(&BmsTlm_stReading);
+
+    if ((bHave == true) && ((BmsTlm_stReading.activeAfeFaults & (1u << 13)) != 0u))
+    {
+        BmsTlm_ZeroOpenCells(BmsTlm_stReading.channelMv, BmsTlm_stReading.cellMap, bmsTlm_thresholds.cuvTripMv,
+                             bmsTlm_thresholds.covTripMv);
+    }
+
+    return bHave;
+}
+
+/**
  * @brief Reset link-owned command/CCC state and increment disconnects when GAP terminates a link.
  *
  * @param[in] handle  GAP connection handle from Peripheral_GAPConnEventHandler().
@@ -402,7 +421,7 @@ void BmsTelemetry_LinkTerminated(uint16_t handle, uint8_t reason)
     if (linkDB_NumActive() == 0u)
     {
         uint32_t u32NowMs = BmsCore_UptimeMs();
-        bool     bHave    = BmsCore_GetReading(&BmsTlm_stReading);
+        bool     bHave    = BmsTlm_GetReading();
 
         BmsTelemetry_SyncPowerMode(u32NowMs);
         BmsAdv_RefreshNow(bHave ? &BmsTlm_stReading : NULL, (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()),
@@ -2324,7 +2343,7 @@ static bool BmsTlm_BuildNextStreamFrame(uint32_t u32NowMs)
     }
 
     /* Fallback while AFE has not yet published a complete cycle: alternate STATUS & HEALTH. */
-    if ((bmsTlm_slot == 0u) && (BmsCore_GetReading(&BmsTlm_stReading) == false))
+    if ((bmsTlm_slot == 0u) && (BmsTlm_GetReading() == false))
     {
         if (bmsTlm_liveStatusNext == true)
         {
@@ -2342,7 +2361,7 @@ static bool BmsTlm_BuildNextStreamFrame(uint32_t u32NowMs)
     }
 
 #if BMS_TLM_MEDIAN_FILTER_ENABLED
-    if ((bmsTlm_slot == 0u) && (BmsTlm_stReading.model.sampleValid == true))
+    if (bmsTlm_slot == 0u) /* an open cell too: it must show at once, not the last good values */
     {
         BmsTlm_CellFilterPush(&bmsTlm_cellFilter, BmsTlm_stReading.cycles, BmsTlm_stReading.cellMap,
                               BmsTlm_stReading.channelMv);
@@ -2551,7 +2570,7 @@ void BmsTelemetry_ServiceBle(uint32_t u32NowMs)
     if ((linkDB_NumActive() == 0u) && (bmsTlm_slot == 0u))
     {
         uint8_t u8AdvErr = 0u;
-        bool    bHave    = BmsCore_GetReading(&BmsTlm_stReading);
+        bool    bHave    = BmsTlm_GetReading();
 
         BmsAdv_Service(bHave ? &BmsTlm_stReading : NULL, (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits()),
                        BmsConfig_Live()->capacityMah, false, BmsCore_UptimeMs());
@@ -2613,7 +2632,7 @@ void BmsTelemetry_ServiceBle(uint32_t u32NowMs)
 
     /* Build one fresh 20-byte frame (ACK > slow metadata > cells/stats/health) and transmit. */
 #if BMS_TLM_MEDIAN_FILTER_ENABLED
-    if ((BmsCore_GetReading(&BmsTlm_stReading) == true) && (BmsTlm_stReading.model.sampleValid == true))
+    if (BmsTlm_GetReading() == true)
     {
         BmsTlm_CellFilterPush(&bmsTlm_cellFilter, BmsTlm_stReading.cycles, BmsTlm_stReading.cellMap,
                               BmsTlm_stReading.channelMv);

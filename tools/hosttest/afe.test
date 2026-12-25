@@ -958,6 +958,7 @@ int main(int argc, char **argv)
                             assert(memory[0x92A3] == 85u && memory[0x92A4] == 2u && memory[0x92A5] == 80u);
                             assert(memory[0x929A] == 60u && memory[0x929B] == expOt && memory[0x929C] == 55u);
                             assert(memory[0x92AF] == expRecov); /* global HW recovery time */
+                            assert(memory[0x9314] == 1u); /* open-wire check every second */
                             assert(memory[0x9234] == 0x92u && memory[0x9235] == 0x29u);
                             assert(memory[0x9336] == 0x80u && memory[0x9337] == 0x7Fu &&
                                    memory[0x9338] == 70u && memory[0x933A] == 6u);

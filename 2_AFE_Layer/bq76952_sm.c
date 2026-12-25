@@ -151,6 +151,10 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
 #define AFE_CAP_GAIN_FACTOR   (298261.6178F)
 #define AFE_DM_POWER_CONFIG       (0x9234u) /* TRM 13.3.2.1: Power Config (0x2982 default; bit 4 CB_LOOP_SLOW_0) */
 #define AFE_DM_POWER_CFG_VALUE    (0x2992u) /* Half-speed ADC scan during cell balancing (SLUAA81A p.13)          */
+#define AFE_DM_OPEN_WIRE_TIME     (0x9314u) /* TRM 13.3.8.1: Cell Open-Wire Check Time, U1 (1 s/LSB)      */
+/* An open cell input falls by one 3 ms, 55 uA pulse per check: 1 s (factory 5 s) drains it five times
+ * faster, for 0.165 uA on average per cell (TRM 5.3.24). */
+#define AFE_OPEN_WIRE_CHECK_S     (1u)
 #define AFE_DM_BALANCE_CONFIG     (0x9335u) /* TRM 10.1 / 13.3: Balancing Configuration                            */
 #define AFE_DM_BAL_MIN_CELL_TEMP  (0x9336u) /* TRM 13.3: Min Cell Temp (-128 C so disabled TS1/3 don't block 1-6) */
 #define AFE_DM_BAL_MAX_CELL_TEMP  (0x9337u) /* TRM 13.3: Max Cell Temp (+127 C; host validates all 1-6 NTCs)       */
@@ -361,6 +365,7 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_SHUT_CELL_MV, 2u, AFE_FIXED, 0u},                     /* no cell-voltage shutdown     */
     {AFE_DM_SHUT_STACK, 2u, AFE_FIXED, 0u},                       /* no stack-voltage shutdown    */
     {AFE_DM_AUTO_SHUT_MIN, 1u, AFE_FIXED, 0u},                    /* no automatic shutdown        */
+    {AFE_DM_OPEN_WIRE_TIME, 1u, AFE_FIXED, AFE_OPEN_WIRE_CHECK_S}, /* an open cell wire shows sooner  */
     {AFE_DM_BALANCE_CONFIG, 1u, AFE_FIXED, AFE_DM_BAL_CFG_VALUE}, /* 0x00 host only, awake; 0x10 CB_NO_CMD */
     {AFE_DM_BAL_MIN_CELL_TEMP, 1u, AFE_FIXED, 0x80u},             /* -128 C so disabled TS1/3 don't block 1-6 */
     {AFE_DM_BAL_MAX_CELL_TEMP, 1u, AFE_FIXED, 0x7Fu},             /* +127 C; host validates all enabled NTCs  */

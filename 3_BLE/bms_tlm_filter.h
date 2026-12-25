@@ -6,6 +6,9 @@
  * pulses (e.g. 50-70 mV adjacent-lead skew) do not cause transient delta-V jumps in live
  * frames, while leaving AFE protections, fault logging, SOC estimation, and state chart
  * inputs untouched.
+ *
+ * Every reading goes in, also one the models refuse (a cell <= 0 or > 5500 mV: open wire).
+ * Leaving those out froze the display at the last good values until the next connection.
  */
 #ifndef BMS_TLM_FILTER_H
 #define BMS_TLM_FILTER_H
@@ -35,6 +38,51 @@ typedef struct
     bool     hasOutput;
     int16_t  outputMv[BMS_TLM_FILTER_CHANNELS];
 } BmsTlm_CellFilter;
+
+/**
+ * @brief For an active open-wire fault: set the open cells to 0.
+ *
+ * Open is a cell at or under the CUV trip next to one at or over the COV trip (TRM 5.3.24): its pin is
+ * floating and still draining. Any other cell keeps its reading, also when the wire is back.
+ */
+static inline void BmsTlm_ZeroOpenCells(int16_t ps16ChannelMv[BMS_TLM_FILTER_CHANNELS], uint16_t u16CellMap,
+                                        uint16_t u16CuvTripMv, uint16_t u16CovTripMv)
+{
+    uint16_t u16Open = 0u;
+    int8_t   s8Prev  = -1; /* the used cell below this one */
+    uint8_t  u8Ch;
+
+    for (u8Ch = 0u; u8Ch < BMS_TLM_FILTER_CHANNELS; u8Ch++)
+    {
+        if ((u16CellMap & (uint16_t)(1u << u8Ch)) == 0u)
+        {
+            continue;
+        }
+        if (s8Prev >= 0)
+        {
+            int32_t s32Below = ps16ChannelMv[s8Prev];
+            int32_t s32This  = ps16ChannelMv[u8Ch];
+
+            if ((s32Below <= (int32_t)u16CuvTripMv) && (s32This >= (int32_t)u16CovTripMv))
+            {
+                u16Open |= (uint16_t)(1u << (uint8_t)s8Prev);
+            }
+            if ((s32This <= (int32_t)u16CuvTripMv) && (s32Below >= (int32_t)u16CovTripMv))
+            {
+                u16Open |= (uint16_t)(1u << u8Ch);
+            }
+        }
+        s8Prev = (int8_t)u8Ch;
+    }
+
+    for (u8Ch = 0u; u8Ch < BMS_TLM_FILTER_CHANNELS; u8Ch++)
+    {
+        if ((u16Open & (uint16_t)(1u << u8Ch)) != 0u)
+        {
+            ps16ChannelMv[u8Ch] = 0;
+        }
+    }
+}
 
 /**
  * @brief Reset telemetry filter history and cached output snapshot.

@@ -8,7 +8,7 @@
 /* Three version components share the configuration-summary frame with the protocol revision. */
 #define BMS_FW_VERSION_MAJOR (0u)
 #define BMS_FW_VERSION_MINOR (6u) /* 0.6.0: stalled-link guard, legitimate-only resets, watchdog */
-#define BMS_FW_VERSION_PATCH (51u) /* 0.6.51: pack voltage from the stack, SOC kept over a power cycle, 10 min SOC grace time; 0.6.50: balancing resumes after faults, SOC stays while it starts, Sleep after 120 s; 0.6.49: SOC corrected under load, SSB; 0.6.48: one fault record with start and clear time, exact samples, LiPo and LiHV detection by chemistry */
+#define BMS_FW_VERSION_PATCH (52u) /* 0.6.52: an open cell wire shows at once, checked every second; 0.6.51: pack voltage from the stack, SOC kept over a power cycle, 10 min SOC grace time; 0.6.50: balancing resumes after faults, SOC stays while it starts, Sleep after 120 s; 0.6.49: SOC corrected under load, SSB; 0.6.48: one fault record with start and clear time, exact samples, LiPo and LiHV detection by chemistry */
 
 /* Bumped whenever a frame or command layout in bms_telemetry.h changes.
  * 7: CC3-only currents (0xB4), find-my-battery command 0x1D, advertising format 3.
