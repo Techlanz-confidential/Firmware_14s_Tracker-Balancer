@@ -20,6 +20,9 @@ here = Path(__file__).resolve().parent
 project = here.parents[1]
 sys.path.insert(0, str(project / "tools"))
 from bms_dashboard import protocol as p  # noqa: E402
+
+# The factory default algorithm of this branch: 1 voltage, 2 current (1_Init/bms_version.h).
+BUILD = 2 if "BMS_BUILD_VARIANT         BMS_BUILD_VARIANT_CURRENT" in (project / "1_Init/bms_version.h").read_text(encoding="utf-8") else 1
 from bms_dashboard.app import Dashboard, cleared_text, detail_text  # noqa: E402
 
 DUMP_C = r"""
@@ -123,7 +126,7 @@ def test_layouts_match_firmware():
     assert cfg["otWarnDc"] == 550 and cfg["utWarnDc"] == 50
     assert cfg["povWarn10mV"] == 436 * p.CELLS and cfg["puvWarn10mV"] == 300 * p.CELLS
     assert cfg["warnDetectMs"] == 2000 and cfg["warnRecoveryMs"] == 2000
-    assert cfg["flightLogEnabled"] == 0 and cfg["buildMode"] == 1
+    assert cfg["flightLogEnabled"] == 0 and cfg["buildMode"] == BUILD
     assert p.config_record(cfg_bytes[:152])["passiveStopMv"] == cfg["passiveStopMv"]
     assert p.config_record(cfg_bytes[:156])["otDelayMs"] == 10000
     # Full snapshot (firmware 0.6.32+): written once the clock was set, stamped when the fault rose.
@@ -170,7 +173,7 @@ def test_layouts_match_firmware():
     assert summary is not None and summary.soc == 42 and summary.state == 2 and summary.measured
     assert summary.fault and not summary.reg2_on and not summary.afe_down
     assert abs(summary.stack_v - 6.77) < 1e-9 and (summary.min_cell_mv, summary.max_cell_mv) == (3321, 3456)
-    assert summary.faults == 0x102 and summary.peripheral == 0x12 and summary.build == 1 and summary.product_id == 1
+    assert summary.faults == 0x102 and summary.peripheral == 0x12 and summary.build in (1, BUILD) and summary.product_id == 1
     assert summary.capacity_mah == 22000
     assert p.advert({0x1234: adv_bytes}) is None and p.advert({p.COMPANY_ID: adv_bytes[:16]}) is None
     for pid, name in ((1, "IBIS"), (2, "Falcon"), (3, "Merlin")):
