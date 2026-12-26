@@ -33,6 +33,7 @@
 
 #include "5_Storage/bms_thresholds.h"
 #include "4_Models/bms/bms_models.h"
+#include "bms_faults.h"
 
 #ifdef __cplusplus
 extern "C"
@@ -155,10 +156,6 @@ typedef enum
     BMS_AFE_ERR_SEALED = 9,    /**< Device sealed: settings cannot be written.    */
     BMS_AFE_ERR_DRIVER = 10    /**< I2C driver would not open.                    */
 } BmsAfe_Error;
-
-/** Log-only fault bit (never in the AFE fault map): the BLE task reopened the I2C driver
- *  after a stuck or abandoned transfer, or the AFE gave no data for 10 s (bms_core.c). */
-#define BMS_AFE_EDGE_I2C_REOPEN (1u << 31)
 
 /** Config result bits, sent in telemetry. */
 #define BMS_AFE_CFG_APPLIED  (1u << 0) /**< Written inside CONFIG_UPDATE.           */
@@ -345,8 +342,7 @@ BmsAfe_Reg2Outcome BmsAfe_Reg2Result(void);
 void BmsAfe_SetNtcMask(uint8_t u8EnabledMask);
 
 /**
- * @brief BLE task: fault-map bits that rose since the last call (plus
- *        BMS_AFE_EDGE_I2C_REOPEN), cleared as they are taken.
+ * @brief BLE task: fault-map bits that rose since the last call, cleared as they are taken.
  */
 uint32_t BmsAfe_TakeFaultEdges(void);
 
@@ -367,6 +363,9 @@ void BmsAfe_RequestBalance(uint16_t mask);
 /* SWI: request an AFE status read before energizing the external balancer. */
 bool BmsAfe_PassiveOff(void);
 void BmsAfe_SetLowPower(bool lowPower);
+/** BLE task: switch the AFE off (SHUTDOWN subcommand) at the next cycle boundary, with it its
+ *  regulators and this MCU. Sealed, it needs two requests within 4 s. */
+void BmsAfe_RequestShutdown(void);
 /** Current acquisition schedule. Read Battery Status bit 15 separately for actual silicon sleep. */
 bool BmsAfe_LowPower(void);
 

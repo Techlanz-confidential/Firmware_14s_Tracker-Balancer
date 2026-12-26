@@ -23,11 +23,12 @@ THRESHOLD_FIELDS = ("covTripMv", "covClearMv", "cuvTripMv", "cuvClearMv", "covDe
 CURRENT_THRESHOLD_FIELDS = ("occTrip10mA", "occDelayMs", "ocd1Trip10mA", "ocd1DelayMs",
                             "ocd2Trip10mA", "ocd2DelayMs")
 PACK_VOLTAGE_THRESHOLD_FIELDS = ("packOvTrip10mV", "packOvClear10mV", "packUvTrip10mV",
-                                 "packUvClear10mV", "packOvDelayMs", "packUvDelayMs")
+                                 "packUvClear10mV", "packOvDelayMs", "packUvDelayMs", "shutdownMv")
 ALL_THRESHOLD_FIELDS = THRESHOLD_FIELDS + CURRENT_THRESHOLD_FIELDS + PACK_VOLTAGE_THRESHOLD_FIELDS
 CMD_READ_THRESHOLDS = 0x10
 CMD_REG2 = 0x15
 CMD_FIND = 0x1D  # find-my-battery: 1 start (REG2 + buzzer, 10 s), 0 stop
+CMD_BUZZER = 0x24  # the whole buzzer: 1 on, 0 off
 CMD_FAULT_LOG = 0x16
 CMD_INFO = 0x17
 CMD_CFG_READ = 0x18
@@ -46,8 +47,8 @@ TEST_SOC_DISPLAY = 0x02
 TEST_STORAGE = 0x03  # in every firmware build
 CFG_SUMMARY_ONLY = 0xFF
 LOG_SUMMARY_ONLY = 0xFF
-LOG_DEPTH = 210  # bms_fault_log.h (96-byte record: 10 x 21; 105 before, 125 for 80-byte, 100 before, 32 up to 0.6.1)
-LOG_AGE_MAX = 0xFE  # any age the command can carry; the board answers "none" past its oldest
+LOG_DEPTH = 420  # bms_fault_log.h (48-byte record: 10 x 42; 210 with 96 bytes, up to 0.6.55)
+LOG_AGE_MAX = LOG_DEPTH - 1  # from 255 on in the long form of the command (0.6.56)
 
 ACK_RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range",
                4: "NVM write failed", 5: "unknown command", 6: "disabled in this build",
@@ -95,13 +96,17 @@ AFE_ERRORS = {0: "none", 1: "NACK", 2: "timeout", 3: "bus error", 4: "wrong devi
               8: "setting read back different", 9: "sealed", 10: "I2C driver would not open"}
 THRESHOLD_SOURCES = {0: "none", 1: "NVM", 2: "defaults", 3: "defaults (NOT stored)"}
 
-# AFE fault map, production bit numbering (bq76952_sm.c Afe_UpdateFaultMap).
+# The frozen fault map (2_AFE_Layer/bms_faults.h).
 FAULT_BITS = {0: "Cell overvoltage", 1: "Cell undervoltage", 2: "Charge overcurrent",
               3: "Discharge overcurrent", 4: "Pack overvoltage", 5: "Pack undervoltage",
-              8: "AFE die overtemperature", 9: "AFE host watchdog", 10: "VREF fault",
-              11: "VSS fault", 12: "Thermistor protection", 13: "Open-wire indication",
-              14: "AFE sealed", 15: "AFE power-on reset", 28: "Permanent failure",
-              31: "AFE communication lost / I2C restarted"}
+              6: "Current sensor fault", 7: "Undertemperature",
+              8: "AFE chip overtemperature", 9: "Thermistor open or shorted",
+              12: "Overtemperature", 13: "Open cell wire",
+              14: "AFE sealed", 15: "AFE power-on reset",
+              24: "AFE read error, retrying", 25: "I2C restarted", 26: "BLE send error", 27: "Storage error",
+              28: "AFE internal failure", 31: "AFE communication lost"}
+PERIPHERAL_MAP_BITS = (24, 25, 26, 27)  # the peripheral byte again, as part of the one map
+SNAP_CURRENT, SNAP_TEMP, SNAP_AFE = (2, 3, 6), (7, 12), (8,)  # what a log record holds; the others: cell voltages
 STATE_BITS = (14, 15)  # states rather than faults
 PERIPHERAL_BITS = {0: "AFE retry", 1: "I2C recovery", 2: "BLE notify error", 3: "Usage storage"}
 
@@ -246,9 +251,20 @@ def format_balance_mask(mask: int) -> str:
 
 
 def log_command(age: int) -> bytes:
-    if isinstance(age, bool) or not isinstance(age, int) or (age != LOG_SUMMARY_ONLY and not 0 <= age <= LOG_AGE_MAX):
-        raise ValueError(f"fault log age is 0..{LOG_AGE_MAX} or 0xFF")
+    if isinstance(age, bool) or not isinstance(age, int) or (age != LOG_SUMMARY_ONLY and not 0 <= age < LOG_SUMMARY_ONLY):
+        raise ValueError("fault log age is 0..254 or 0xFF")
     return command(CMD_FAULT_LOG, age)
+
+
+def log_record_command(age: int) -> bytes:
+    """Any record, 255 too: 0x16 FF 00 00 alone would ask for the summary."""
+    if age >= LOG_SUMMARY_ONLY:
+        return command(CMD_FAULT_LOG, age & 0xFF, age >> 8, 1)
+    return log_command(age)
+
+
+def buzzer_command(on: bool) -> bytes:
+    return command(CMD_BUZZER, 1 if on else 0)
 
 
 def info_command() -> bytes:
@@ -287,7 +303,7 @@ def decode_thresholds(data: bytes) -> dict[str, int]:
     if any(extra):
         values.update(zip(CURRENT_THRESHOLD_FIELDS, extra))
     if len(data) >= 48:
-        values.update(zip(PACK_VOLTAGE_THRESHOLD_FIELDS, struct.unpack_from("<6H", data, 36)))
+        values.update(zip(PACK_VOLTAGE_THRESHOLD_FIELDS, struct.unpack_from("<7H" if len(data) >= 50 else "<6H", data, 36)))
     return values
 
 
@@ -360,7 +376,7 @@ class LogPart:           # 0xAC
     age: int
     part: Optional[int]  # 0.., or None when the record is missing
     data: bytes
-    total: int = 3       # parts in the record: 3 (48 B), 5 (80 B), or 6 (96 B)
+    total: int = 3       # parts in the record: 3 (48 B), 5 (80 B), or 6 (96 B); age: its low byte
 
 
 @dataclass
@@ -462,6 +478,8 @@ class LogSummary:
 
 def log_summary(ack: Ack) -> LogSummary:
     seq, stored, depth, failures, merged, tokens, status, pending = struct.unpack_from("<IBBHHBBI", ack.extra, 0)
+    if depth == 255:  # firmware 0.6.56+: the count is 16 bits, in the place of the merged ones
+        stored, depth, merged = merged, LOG_DEPTH, 0
     return LogSummary(seq, stored, depth, failures, merged, tokens, status, pending)
 
 
@@ -528,6 +546,10 @@ class LogRecord:
     clear_epoch: int = 0              # when every fault in it had cleared (0: not recorded)
     clear_max_mv: int = 0             # highest / lowest cell then (0: unknown)
     clear_min_mv: int = 0
+    # One fault with only its own readings (firmware 0.6.56+).
+    fault: Optional[int] = None       # its bit in the fault map
+    pack_state: Optional[int] = None  # chart state then, None unknown
+    afe_dc: Optional[int] = None
 
     @property
     def clear_only(self) -> bool:
@@ -594,8 +616,39 @@ def _full_record(raw: bytes, fmt_str: str = FULL_FMT) -> LogRecord:
                      cycle_count=cycle_count, clear_epoch=clear_epoch, clear_max_mv=clear_max, clear_min_mv=clear_min)
 
 
+FAULT_FMT = "<IIHBB28sIHH"
+assert struct.calcsize(FAULT_FMT) == 48
+FAULT_FORMAT = 5
+NO_TEMP = -32768
+
+
+def _fault_record(raw: bytes) -> LogRecord:
+    """Firmware 0.6.56+: one fault, and only the readings that belong to it."""
+    seq, epoch, cycle, fault, info, snap, clear_epoch, _, crc = struct.unpack(FAULT_FMT, raw)
+    cells, ntcs, current, die = (), (), None, None
+    if fault in SNAP_CURRENT:
+        value = struct.unpack_from("<i", snap)[0]
+        current = None if value == -2**31 else round(value / 10)
+    elif fault in SNAP_TEMP:
+        ntcs = tuple(dc for dc in struct.unpack_from("<6h", snap) if dc != NO_TEMP)
+    elif fault in SNAP_AFE:
+        value = struct.unpack_from("<h", snap)[0]
+        die = None if value == NO_TEMP else value
+    else:
+        cells = tuple(mv for mv in struct.unpack("<14H", snap) if mv != NO_CELL)
+    real = [dc for dc in ntcs if NTC_OPEN_DC < dc < NTC_SHORT_DC]
+    state = info & 0x0F
+    return LogRecord(seq, epoch, 0, 1 << fault, 0, 0, 0, min(cells, default=0), max(cells, default=0), 0, die or 0,
+                     min(real, default=0), max(real, default=0), bytes(3), 0, 0, 0, 0, 0, FAULT_FORMAT, 0, crc,
+                     crc_ok=crc16_ccitt(raw[:46]) == crc, full=True, cells_mv=cells, ntc_dc=ntcs, current_ca=current,
+                     cycle_count=cycle, clear_epoch=clear_epoch, fault=fault,
+                     pack_state=None if state == 15 else state, afe_dc=die)
+
+
 def log_record(raw: bytes) -> LogRecord:
-    """A 48-byte, 80-byte, or 96-byte fault log record (formats 1 V1, 2 occurred, 3 cleared)."""
+    """A 48-byte, 80-byte, or 96-byte fault log record (formats 1 V1, 2 occurred, 3 cleared, 5 one fault)."""
+    if len(raw) == 48 and raw[11] >> 4 == FAULT_FORMAT and raw[44] == 0:  # V1 has its version, 1, in byte 44
+        return _fault_record(raw)
     if len(raw) == 48:
         record = LogRecord(*struct.unpack(LOG_FMT, raw))
         record.crc_ok = crc16_ccitt(raw[:46]) == record.crc
@@ -624,7 +677,7 @@ class LogAssembler:
 
     def add(self, part: LogPart) -> bool:
         """True when finished (complete or reported missing)."""
-        if part.age != self.age:
+        if part.age != self.age & 0xFF:
             return False
         if part.part is None:
             self.missing = True
@@ -658,6 +711,7 @@ class AdvertSummary:
     faults: int
     peripheral: int
     build: Optional[int] = None        # format 3+: 1 voltage build, 2 current build; None on format 2
+    button: bool = field(default=False, kw_only=True)  # wkButtonFlag: SW1 pressed in the last 5 s
     product_id: Optional[int] = None   # format 4+: 1 IBIS, 2 Falcon, 3 Merlin
     capacity_mah: Optional[int] = None # format 5+: pack capacity in mAh ((bytes 18..19 LE) * 10)
     current_ma: Optional[int] = None   # bytes 5..6 x 10 mA; None = not measured (0x8000)
@@ -680,12 +734,13 @@ def advert(manufacturer_data: dict[int, bytes]) -> Optional[AdvertSummary]:
     return AdvertSummary(flags & 0x0F, bool(flags & 0x10), bool(flags & 0x20), bool(flags & 0x40),
                          bool(flags & 0x80), None if data[2] == 0xFF else data[2], stack / 100,
                          low, high, faults, peripheral,
-                         data[16] if data[0] >= 3 else None,
+                         data[16] & 0x7F if data[0] >= 3 else None,
                          data[17] if data[0] >= 4 else None,
                          capacity_mah,
                          None if current == -0x8000 else current * 10,
                          None if cold == -0x80 else cold,
-                         None if hot == -0x80 else hot)
+                         None if hot == -0x80 else hot,
+                         button=data[0] >= 3 and bool(data[16] & 0x80))
 
 
 # ----------------------------------------------------------------------------- configuration record (bms_config.h)

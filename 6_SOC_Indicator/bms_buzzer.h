@@ -25,8 +25,8 @@ extern "C"
 #define BMS_BUZZER_WARN_PERIOD_MS   (2000u)
 #define BMS_BUZZER_WARN_ON_MS       (200u)
 
-/** Fault/trip cadence: 200 ms ON / 200 ms OFF. */
-#define BMS_BUZZER_FAULT_PERIOD_MS  (400u)
+/** Fault cadence, a beep every 500 ms: 200 ms ON / 300 ms OFF. */
+#define BMS_BUZZER_FAULT_PERIOD_MS  (500u)
 #define BMS_BUZZER_FAULT_ON_MS      (200u)
 
 /** Find-my-battery cadence: repeating 1 s Short-Short-Long-Short for 5 s. */
@@ -48,6 +48,17 @@ void BmsBuzzer_Start(void);
 /** @brief Cancel find-my-battery without interrupting an active fault or warning. */
 void BmsBuzzer_StopFind(void);
 
+/**
+ * @brief Switch the whole buzzer on or off (command 0x24): faults, warnings and find-my-battery.
+ *
+ * Off releases DIO7 (input, pulled down, so Q4 stays off); on makes it an output again. On after
+ * every start of the board. Find-my-battery still shows itself on the display while it is off.
+ */
+void BmsBuzzer_SetEnabled(bool bEnable);
+
+/** @brief The buzzer is switched on. */
+bool BmsBuzzer_Enabled(void);
+
 /** @brief Silence the buzzer immediately and clear all alert states (DIO low, Q4 off). */
 void BmsBuzzer_Stop(void);
 
@@ -56,7 +67,7 @@ void BmsBuzzer_Stop(void);
  *
  * Rules:
  *   - Sleep (@p bActive == false) or REG2 off (@p bRailOn == false): always OFF, clears alerts.
- *   - Priority: FAULT (200/200 ms) > WARNING (200/1800 ms) > FIND (5 s rhythm) > NONE (OFF).
+ *   - Priority: FAULT (200/300 ms) > WARNING (200/1800 ms) > FIND (5 s rhythm) > NONE (OFF).
  */
 void BmsBuzzer_Service(bool bActive, bool bRailOn, bool bFaultActive, bool bWarnActive, uint32_t u32NowMs);
 

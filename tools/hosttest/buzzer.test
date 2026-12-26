@@ -5,7 +5,14 @@
 #include "ti/drivers/GPIO.h"
 #include "ti_drivers_config.h"
 
-static unsigned pinLevel, writeCount;
+static unsigned pinLevel, writeCount, pinConfig, configs;
+void GPIO_setConfig(unsigned index, unsigned config)
+{
+    assert(index == CONFIG_GPIO_BUZZER);
+    pinConfig = config;
+    configs++;
+    pinLevel = 0u;
+}
 
 void GPIO_write(unsigned index, unsigned value)
 {
@@ -29,7 +36,7 @@ int main(void)
     BmsBuzzer_Service(true, false, true, true, t += 100u);
     assert(pinLevel == 0u);
 
-    /* Exiting Sleep with fault still present immediately plays 200 ms ON / 200 ms OFF. */
+    /* Exiting Sleep with fault still present immediately beeps every 500 ms: 200 ms ON / 300 ms OFF. */
     t = 10000u;
     BmsBuzzer_Service(true, true, true, true, t);
     assert(pinLevel == 1u);
@@ -40,12 +47,14 @@ int main(void)
     BmsBuzzer_Service(true, true, true, true, t + 300u);
     assert(pinLevel == 0u);
     BmsBuzzer_Service(true, true, true, true, t + 400u);
+    assert(pinLevel == 0u);
+    BmsBuzzer_Service(true, true, true, true, t + 500u);
     assert(pinLevel == 1u);
 
     /* Find start & StopFind do not disturb an active fault. */
     BmsBuzzer_Start();
     BmsBuzzer_StopFind();
-    BmsBuzzer_Service(true, true, true, false, t + 500u);
+    BmsBuzzer_Service(true, true, true, false, t + 600u);
     assert(pinLevel == 1u);
 
     /* Fault clears while warning active -> warning pattern (200 ms ON / 1800 ms OFF). */
@@ -113,6 +122,28 @@ int main(void)
     assert(pinLevel == 1u);
     BmsBuzzer_Stop();
     assert(pinLevel == 0u && writeCount > 0u);
+
+    /* Command 0x24: off releases the pin; no fault, warning or find sounds; on takes it back. */
+    assert(BmsBuzzer_Enabled() && configs == 0u);
+    BmsBuzzer_SetEnabled(true);
+    assert(configs == 0u);
+    BmsBuzzer_Service(true, true, true, true, t + 1000u);
+    assert(pinLevel == 1u);
+    BmsBuzzer_SetEnabled(false);
+    assert(!BmsBuzzer_Enabled() && pinLevel == 0u && pinConfig == GPIO_CFG_IN_PD && configs == 1u);
+    writeCount = 0u;
+    BmsBuzzer_Start();
+    for (uint32_t i = 0u; i < 60u; i++)
+    {
+        BmsBuzzer_Service(true, true, (i < 20u), (i < 40u), t + 2000u + (i * 100u));
+    }
+    assert(writeCount == 0u && configs == 1u);
+    BmsBuzzer_SetEnabled(true);
+    assert(BmsBuzzer_Enabled() && pinConfig == (GPIO_CFG_OUTPUT | GPIO_CFG_OUT_LOW) && configs == 2u);
+    BmsBuzzer_Service(true, true, false, false, t + 9000u);
+    assert(pinLevel == 0u); /* the find asked for meanwhile does not come back */
+    BmsBuzzer_Service(true, true, true, false, t + 9100u);
+    assert(pinLevel == 1u);
 
     printf("Buzzer state machine (sleep, fault, warning, find) tests passed\n");
     return 0;

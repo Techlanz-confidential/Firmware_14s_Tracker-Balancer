@@ -17,6 +17,7 @@
 #include "1_Init/bms_version.h"              /* firmware version in the LOAD   */
 #include "4_Models/bms/bms_models.h"         /* cycle count                    */
 #include "5_Storage/bms_usage.h"
+#include "6_SOC_Indicator/bms_buzzer.h"
 #include "6_SOC_Indicator/indicator/protocol_build.h" /* indicator protocol v5 builder  */
 
 #if !defined(CONFIG_UART2_SOC) || !defined(CONFIG_GPIO_UART2_SOC_TX)
@@ -349,7 +350,7 @@ void BmsSocDisplay_Service(bool connected)
     bool haveReading = BmsCore_GetReading(&reading);
     bool inStorage = haveReading && (reading.storageActive == true);
     bool alertRail = (BmsCore_HasActiveFault() || (BmsCore_WarningMask() != 0u)) &&
-                     (BmsCore_LowPower() == false);
+                     (BmsCore_LowPower() == false) && (BmsBuzzer_Enabled() == true);
     if (inStorage)
     {
         if (socd_state == SOCD_OFF)

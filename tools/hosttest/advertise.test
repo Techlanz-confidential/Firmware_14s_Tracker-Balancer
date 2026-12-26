@@ -81,6 +81,9 @@ bStatus_t GapAdv_enable(uint8_t handle, int options, uint16_t n)
 int osal_snv_read(unsigned id, osalSnvLen_t len, void *d) { (void)id; (void)len; (void)d; return 1; }
 int osal_snv_write(unsigned id, osalSnvLen_t len, void *d) { (void)id; (void)len; (void)d; return 1; }
 
+static bool button;
+bool BmsCore_ButtonFlag(void) { return button; }
+
 static BmsAfe_Reading reading(void)
 {
     BmsAfe_Reading r;
@@ -155,6 +158,22 @@ int main(void)
     r.activeAfeFaults = (1u << 14) | (1u << 15);                 /* sealed and POR: states */
     BmsAdv_Encode(p, &r, 0, 30000u);
     assert((p[1] & 0x10) == 0 && (p[13] | (p[14] << 8)) == 0xC000);
+    r.activeAfeFaults |= BMS_FAULT_AFE_FAIL | BMS_FAULT_AFE_LOST; /* peripheral: not in the fault flag */
+    BmsAdv_Encode(p, &r, 0, 30000u);
+    assert((p[1] & 0x10) == 0);
+    for (unsigned b = 0; b < 14u; b++) {
+        BmsAfe_Reading f = r;
+        f.activeAfeFaults = 1u << b;
+        BmsAdv_Encode(p, &f, 0, 30000u);
+        assert(((p[1] & 0x10) != 0) == ((BMS_FAULT_MASK_BMS >> b) & 1u) && (p[13] | (p[14] << 8)) == (1 << b));
+    }
+    button = true; /* wkButtonFlag: bit 7 of the algorithm byte, with and without a reading */
+    BmsAdv_Encode(p, &r, 0, 30000u); assert(p[16] == (0x80u | BMS_BUILD_VARIANT));
+    r.currentsCycle = 1u; r.currentMode = true; BmsAdv_Encode(p, &r, 0, 30000u); assert(p[16] == 0x82u);
+    r.currentsCycle = 0u; r.currentMode = false;
+    BmsAdv_Encode(p, NULL, 0, 30000u); assert(p[16] == (0x80u | BMS_BUILD_VARIANT) && p[1] == 0x4F);
+    button = false;
+    BmsAdv_Encode(p, &r, 0, 30000u); assert(p[16] == BMS_BUILD_VARIANT);
     r.activeAfeFaults |= 1u << 1;
     r.reg2Live = BMS_AFE_REG2_LIVE_ON;
     r.state = BMS_AFE_ST_BACKOFF;
@@ -237,7 +256,7 @@ int main(void)
     BmsAdv_Service(&r, 0, 30000u, true, t += 2000);    /* connected: nothing */
     assert(disables == 0);
     BmsAdv_Service(&r, 0, 30000u, false, t += 2000);
-    assert(disables == 1 && intervalMin == 2056 && intervalMax == 2056 && advertising);
+    assert(disables == 1 && intervalMin == 8000 && intervalMax == 8000 && advertising);
     BmsAdv_GetStats(&st);
     assert(st.slow == 1);
     /* Slow: a changed payload goes out once per 5 s reading, not sooner. */
@@ -254,7 +273,7 @@ int main(void)
     setParamResult = bleNotReady;
     BmsAdv_SetSlow(false);
     BmsAdv_Service(&r, 0, 30000u, false, t += 1000);
-    assert(!advertising && intervalMin == 2056 && disables == 2);
+    assert(!advertising && intervalMin == 8000 && disables == 2);
     BmsAdv_GetStats(&st);
     assert(st.failures == 3 && st.slow == 1);
     setParamResult = SUCCESS;
@@ -276,7 +295,7 @@ int main(void)
     /* Immediate disconnect refresh: even 1 ms after last publish, slow->fast + name + Format 5 update while stopped. */
     BmsAdv_SetSlow(true);
     BmsAdv_Service(&r, 0, 30000u, false, t += 2000);
-    assert(intervalMin == 2056);
+    assert(intervalMin == 8000);
     advertising = false; /* stopped on LINK_ESTABLISHED */
     BmsAdv_SetSlow(false);
     BmsAdv_SetName("VouwlDisconnect");
@@ -285,5 +304,18 @@ int main(void)
     assert(!advertising && intervalMin == 160 && intervalMax == 160 && scanLoads == 2);
     assert((loaded[20] | (loaded[21] << 8)) == 2950 && loaded[29] == 0x98 && loaded[30] == 0x08);
     assert(BmsAdv_Healthy(NULL));
+
+    /* A press goes out at once, not after the 2 s of the rate limit; its end waits its turn. */
+    advertising = true;
+    BmsAdv_Service(&r, 0, 22000u, false, t += 100);
+    assert(!(loaded[27] & 0x80u));
+    button = true;
+    BmsAdv_Service(&r, 0, 22000u, false, t += 100);
+    assert(loaded[27] & 0x80u);
+    button = false;
+    BmsAdv_Service(&r, 0, 22000u, false, t += 100);
+    assert(loaded[27] & 0x80u);
+    BmsAdv_Service(&r, 0, 22000u, false, t += 2000);
+    assert(!(loaded[27] & 0x80u));
     return 0;
 }

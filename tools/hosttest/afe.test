@@ -14,7 +14,7 @@
 static I2C_Params driver;
 static I2C_Transaction *pending;
 #define UNUSED_INPUTS ((uint16_t)~BMS_BOARD_CELL_MAP)
-static unsigned opens, cancels, configEntries, clocks, sleepDisables, sleepEnables, tempReads, alarmClears;
+static unsigned opens, cancels, configEntries, clocks, sleepDisables, sleepEnables, tempReads, alarmClears, shutdowns;
 static uint16_t alarm; /* 0x62 Alarm Status: latched until written with 1s */
 static unsigned remux;
 static unsigned balWrites, calReads;
@@ -169,6 +169,9 @@ static void respond(void)
                 return;
             }
             if (!mode("wake_ignored")) battery &= (uint16_t)~0x8004u;
+        } else if (selected == 0x0010) {
+            assert(mode("lowpower") && txn->writeCount == 3 && !(battery & 1));
+            shutdowns++;
         } else if (selected == 0x0099) {
             assert(txn->writeCount == 3 && !(battery & 1));
             sleepEnables++;
@@ -468,7 +471,18 @@ static bool lowPowerCheck(const BmsAfe_Reading *r, uint32_t tick)
     } else if (r->cycles == 8) {
         assert(!BmsAfe_LowPower() && sleepDisables == 2 && (battery & 0x8004) == 0);
     } else if (r->cycles == 9) {
-        assert(tick - lastTick <= 12);                               /* 100 ms again */
+        assert(tick - lastTick <= 12 && shutdowns == 0);             /* 100 ms again */
+        BmsAfe_RequestShutdown();                                    /* one subcommand for each request */
+        assert(BmsAfe_IdleTicks(tick) == 0u);
+    } else if (r->cycles == 12) {
+        assert(shutdowns == 1);
+        BmsAfe_SetLowPower(true);
+    } else if (r->cycles == 14) {
+        assert(BmsAfe_LowPower() && shutdowns == 1);
+        BmsAfe_RequestShutdown();                                    /* asleep too, without waiting out the 2 s */
+        assert(BmsAfe_IdleTicks(tick) == 0u);
+    } else if (r->cycles == 16) {
+        assert(shutdowns == 2);
         return true;
     }
     lastTick = tick;
@@ -688,7 +702,8 @@ int main(int argc, char **argv)
                         if (balWrites == 2 && !lpStopped) {
                             lpStopped = true;
                             assert(memory[0x83] == 0 && memory[0x84] == 0 && BmsAfe_LowPower());
-                            assert(memory[0x9234] == 0x92u && memory[0x9235] == 0x29u);
+                            assert(memory[0x9234] == 0x90u && memory[0x9235] == 0x29u && /* the quiet wake comparator */
+                                   (memory[0x9248] | (memory[0x9249] << 8)) == 500 && (memory[0x924B] | (memory[0x924C] << 8)) == 1000);
                             assert(memory[0x9336] == 0x80u && memory[0x9337] == 0x7Fu &&
                                    memory[0x9338] == 70u && memory[0x933A] == BMS_BOARD_BALANCE_MAX);
                             /* Wake from low power must refresh Safety/NTC/DASTATUS5 on the very first wake cycle. */
@@ -929,14 +944,13 @@ int main(int argc, char **argv)
                         bool retried = mode("por") || mode("sealed") || mode("wake_nack") || mode("wake_ignored");
                         assert(sleepDisables == (mode("wake_ignored") ? 3u : retried ? 2u : 1u)); /* ignored: again every second */
                         assert(((r->batteryStatus & 0x8004u) != 0u) == mode("wake_ignored"));
-                        uint32_t pf = (1u << 10) | (1u << 11) | (1u << 28);
+                        uint32_t pf = BMS_FAULT_AFE_FAIL;
                         assert((r->activeAfeFaults & pf) == pf && (r->latchedAfeFaults & pf) == pf);
                         assert(r->faultSampleCycle != 0);
                         {
                             uint32_t edges = BmsAfe_TakeFaultEdges();
                             assert((edges & pf) == pf && BmsAfe_TakeFaultEdges() == 0);
-                            bool reopened = mode("stuck") || mode("held") || mode("wedge");
-                            assert(((edges & BMS_AFE_EDGE_I2C_REOPEN) != 0) == reopened);
+                            assert((edges & BMS_FAULT_AFE_LOST) == 0); /* a reopened driver shows in the peripheral byte */
                         }
                         uint8_t faults = BmsAfe_FaultBits();
                         assert((faults & 3u) == 0);
@@ -963,7 +977,8 @@ int main(int argc, char **argv)
                             assert(memory[0x929A] == 60u && memory[0x929B] == expOt && memory[0x929C] == 55u);
                             assert(memory[0x92AF] == expRecov); /* global HW recovery time */
                             assert(memory[0x9314] == 1u); /* open-wire check every second */
-                            assert(memory[0x9234] == 0x92u && memory[0x9235] == 0x29u);
+                            assert(memory[0x9234] == 0x90u && memory[0x9235] == 0x29u && /* the quiet wake comparator */
+                                   (memory[0x9248] | (memory[0x9249] << 8)) == 500 && (memory[0x924B] | (memory[0x924C] << 8)) == 1000);
                             assert(memory[0x9336] == 0x80u && memory[0x9337] == 0x7Fu &&
                                    memory[0x9338] == 70u && memory[0x933A] == BMS_BOARD_BALANCE_MAX);
                             if (mode("timing")) assert(configEntries == 1u);

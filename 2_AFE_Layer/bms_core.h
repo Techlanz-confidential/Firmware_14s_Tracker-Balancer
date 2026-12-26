@@ -148,22 +148,18 @@ void BmsCore_RequestCharge(bool bAllow);
  */
 bool BmsCore_ChargeHigh(void);
 
-/** DIO23 cut-off causes (BmsCore_ChargeStatus.cutReasons); 0 = DIO23 High. */
+/** DIO23 cut-off causes (BmsCore_ChargeStatus.cutReasons); 0 = DIO23 High. Only the BMS faults of
+ *  BMS_FAULT_MASK_CHARGE_CUT cut: no peripheral fault, no lost AFE, no open or shorted thermistor.
+ *  In Discharge nothing starts a cut; one that started before holds until its fault clears. */
 #define BMS_CORE_CUT_CELL_OV  (0x01u) /**< AFE cell overvoltage (COV / COV latch). */
 #define BMS_CORE_CUT_OCC      (0x02u) /**< AFE charge overcurrent.                 */
 #define BMS_CORE_CUT_OVER_T   (0x04u) /**< A thermistor over the OT trip.          */
 #define BMS_CORE_CUT_UNDER_T  (0x08u) /**< A thermistor under the UT trip.         */
 #define BMS_CORE_CUT_APP      (0x10u) /**< App command 0x1B 0.                     */
 #define BMS_CORE_CUT_PACK_OV   (0x20u) /**< Firmware Pack overvoltage (stack V).    */
-#define BMS_CORE_CUT_STARTUP   (0x80u) /**< No protection: clock or SWI failed, or no AFE data for 10 s. */
-#define BMS_CORE_CUT_OPEN_WIRE (0x40u) /**< Open wire, except in Discharge.         */
+#define BMS_CORE_CUT_STARTUP   (0x80u) /**< No protection: clock or SWI failed at start.  */
+#define BMS_CORE_CUT_OPEN_WIRE (0x40u) /**< Open wire found in Charge.              */
 
-/** Unified fault-map bits (0xAB / fault log / advertising [13..14]) owned by bms_core. */
-#define BMS_CORE_FAULT_OCC     (1u << 2)  /**< Charge overcurrent, AFE or CC3 (buildMode 2).   */
-#define BMS_CORE_FAULT_OCD     (1u << 3)  /**< Discharge overcurrent, AFE or CC3 (buildMode 2).*/
-#define BMS_CORE_FAULT_PACK_OV (1u << 4)  /**< Pack overvoltage active / edge.                 */
-#define BMS_CORE_FAULT_PACK_UV (1u << 5)  /**< Pack undervoltage active / edge.                */
-#define BMS_CORE_FAULT_THERM   (1u << 12) /**< Shared thermistor protection (OT/UT + AFE pin). */
 
 /** Early warning bitmap bits (BmsCore_WarningMask(), 0xB3[15] and 0xAF[17]). */
 #define BMS_CORE_WARN_COV (1u << 0) /**< Cell overvoltage warning active.  */
@@ -263,6 +259,20 @@ typedef struct
  * @return false if there is none.
  */
 bool BmsCore_TakeFaultEvent(BmsCore_FaultEvent *pstOut, uint32_t *pu32AgeS);
+
+/** SW1 counts as pressed this long after the press (advertising flag). */
+#define BMS_CORE_BUTTON_FLAG_MS (5000u)
+
+/** @brief Any context: SW1 is held, or was pressed within BMS_CORE_BUTTON_FLAG_MS. */
+bool BmsCore_ButtonFlag(void);
+
+/**
+ * @brief BLE task, about once a second: the lowest cell has reached the shutdown voltage.
+ *
+ * True at most BMS_CORE_SHUTDOWN_TRIES times, then the board gives up and may sleep. The caller
+ * stores what must survive and calls BmsAfe_RequestShutdown().
+ */
+bool BmsCore_TakeShutdown(void);
 
 /**
  * @brief Configure logical per-cell and pack voltage calibration offsets (mV).

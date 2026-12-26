@@ -34,6 +34,7 @@ LABELS = {
     "packUvClear10mV": ("Pack undervoltage recovery (FW)", "10 mV"),
     "packOvDelayMs": ("Pack overvoltage delay (FW)", "ms"),
     "packUvDelayMs": ("Pack undervoltage delay (FW)", "ms"),
+    "shutdownMv": ("Shutdown voltage, lowest cell (0 = off)", "mV"),
 }
 
 
@@ -53,7 +54,7 @@ class ProtectionPanel(ttk.Frame):
         self.rowconfigure(0, weight=1)
 
         self.table = ttk.Treeview(self, columns=("field", "value", "unit"),
-                                  show="headings", selectmode="browse", height=18, style="Dark.Treeview")
+                                  show="headings", selectmode="browse", height=19, style="Dark.Treeview")
         for col, label, width in (("field", "Protection setting", 280), ("value", "Board value", 130),
                                   ("unit", "Unit", 100)):
             self.table.heading(col, text=label)

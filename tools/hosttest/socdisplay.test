@@ -49,6 +49,8 @@ static uint8_t ntcMask = 0x3Du; /* sparse test mask with TS3 (bit 1) off */
 static bool lowPowerMode;
 uint8_t BmsCore_WarningMask(void) { return warnMask; }
 bool BmsCore_HasActiveFault(void) { return activeFault; }
+static bool buzzerOn = true;
+bool BmsBuzzer_Enabled(void) { return buzzerOn; }
 uint8_t BmsCore_NtcEnabledMask(void) { return ntcMask; }
 bool BmsCore_LowPower(void) { return lowPowerMode; }
 static void service(bool connected, uint32_t now)

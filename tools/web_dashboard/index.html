@@ -198,7 +198,7 @@
     </section>
 
     <section class="card col-6">
-      <h2>AFE Fault Map (Active = Red · Latched = Amber)</h2>
+      <h2>Fault Map (Active = Red · Latched = Amber)</h2>
       <div id="afeChips" class="chips"></div>
     </section>
 
@@ -223,10 +223,27 @@
         0: "Idle", 1: "Probing", 2: "Config", 3: "Verify", 4: "Measuring",
         5: "I2C Recover", 6: "Backoff", 7: "Wake", 8: "REG2", 9: "OTP"
       };
-      const FAULT_BITS = {
-        0: "COV", 1: "CUV", 2: "OCC", 3: "OCD", 8: "Die OT", 9: "AFE Watchdog",
-        10: "VREF", 11: "VSS", 12: "Thermistor", 13: "Open Wire",
-        14: "AFE Sealed", 15: "AFE POR", 28: "Permanent Fail", 31: "I2C Reopened"
+      const FAULT_BITS = { // frozen: 2_AFE_Layer/bms_faults.h
+        0: "Cell overvoltage",
+        1: "Cell undervoltage",
+        2: "Charge overcurrent",
+        3: "Discharge overcurrent",
+        4: "Pack overvoltage",
+        5: "Pack undervoltage",
+        6: "Current sensor fault",
+        7: "Undertemperature",
+        8: "AFE chip overtemperature",
+        9: "Thermistor open or shorted",
+        12: "Overtemperature",
+        13: "Open cell wire",
+        14: "AFE sealed",
+        15: "AFE power-on reset",
+        24: "AFE read error, retrying",
+        25: "I2C restarted",
+        26: "BLE send error",
+        27: "Storage error",
+        28: "AFE internal failure",
+        31: "AFE communication lost"
       };
       const PIN_NAMES = ["NTC1", "NTC2", "NTC3", "NTC4", "NTC5", "NTC6"];
 

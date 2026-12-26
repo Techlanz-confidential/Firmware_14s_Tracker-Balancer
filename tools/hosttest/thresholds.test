@@ -5,13 +5,13 @@
 #include "ti/common/nv/nvintf.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
 
-static uint8_t records[4][54], present[4], storedLen[4];
-static unsigned writes, tearAt = 54;
+static uint8_t records[4][56], present[4], storedLen[4];
+static unsigned writes, tearAt = 56;
 static int readFault = -1;
 int osal_snv_read(unsigned id, osalSnvLen_t length, void *out)
 {
     unsigned slot = id - BLE_NVID_CUST_START;
-    assert(slot < 4 && slot != 1 && (length == 30 || length == 42 || length == 54));
+    assert(slot < 4 && slot != 1 && (length == 30 || length == 42 || length == 54 || length == 56));
     if ((int)slot == readFault) return 1;
     if (!present[slot]) return NVINTF_NOTFOUND;
     if (storedLen[slot] != 0u && length != storedLen[slot] && slot >= 2) return 1; /* simulate strict NV length check */
@@ -21,7 +21,7 @@ int osal_snv_read(unsigned id, osalSnvLen_t length, void *out)
 int osal_snv_write(unsigned id, osalSnvLen_t length, void *data)
 {
     unsigned slot = id - BLE_NVID_CUST_START;
-    assert(slot >= 2 && slot < 4 && length == 54);
+    assert(slot >= 2 && slot < 4 && length == 56);
     writes++;
     present[slot] = 1;
     storedLen[slot] = length;
@@ -84,14 +84,14 @@ int main(void)
     b.fullChargeMv--;
     b.packOvTrip10mV = (PACK(440u) + 40u);
     b.packUvTrip10mV = (PACK(280u) - 60u);
-    for (cut = 0; cut < 54; cut++) {
-        memset(records[3], 0xA5, 54);
+    for (cut = 0; cut < 56; cut++) {
+        memset(records[3], 0xA5, 56);
         tearAt = cut;
         assert(!BmsThresholds_Save(&b));
         assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM);
         assert(loaded.fullChargeMv == a.fullChargeMv);
     }
-    tearAt = 54;
+    tearAt = 56;
     assert(BmsThresholds_Save(&b));
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.fullChargeMv == b.fullChargeMv);
     assert(loaded.packOvTrip10mV == (PACK(440u) + 40u) && loaded.packUvTrip10mV == (PACK(280u) - 60u));
@@ -116,7 +116,7 @@ int main(void)
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM);
     assert(loaded.packOvTrip10mV == PACK(440u) && loaded.packUvTrip10mV == PACK(280u));
     assert(loaded.occTrip10mA == 3500u);
-    assert(BmsThresholds_Save(&b) && present[2] && storedLen[2] == 54u);
+    assert(BmsThresholds_Save(&b) && present[2] && storedLen[2] == 56u);
 
     /* V2 30-byte dual-slot migration: loads with Pack OV/UV defaults, upgrades cleanly on save. */
     memset(present, 0, sizeof(present));
@@ -134,7 +134,7 @@ int main(void)
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM);
     assert(loaded.covTripMv == a.covTripMv && loaded.packOvTrip10mV == PACK(440u) && loaded.packUvTrip10mV == PACK(280u));
     assert(loaded.ocd2Trip10mA == 16500u);
-    assert(BmsThresholds_Save(&b) && present[3] && storedLen[3] == 54u);
+    assert(BmsThresholds_Save(&b) && present[3] && storedLen[3] == 56u);
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.packOvTrip10mV == (PACK(440u) + 40u));
 
     /* V3 records (42 bytes: Pack OV/UV, no overcurrent), as boards in the field have them now. */
@@ -156,8 +156,29 @@ int main(void)
     records[3][10] ^= 1; /* the newer one damaged: the older one serves, and saving still works */
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.packOvTrip10mV == (PACK(440u) + 40u));
     loaded.occTrip10mA = 2000u;
-    assert(BmsThresholds_Save(&loaded) && storedLen[3] == 54u && storedLen[2] == 42u);
+    assert(BmsThresholds_Save(&loaded) && storedLen[3] == 56u && storedLen[2] == 42u);
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && loaded.occTrip10mA == 2000u);
+    /* V4 records (54 bytes, no shutdown voltage), as firmware up to 0.6.55 wrote them. */
+    memset(present, 0, sizeof(present));
+    for (unsigned s = 2; s < 4; s++) {
+        uint16_t v4ver = 4u, v4seq = (uint16_t)(50u + s);
+        present[s] = 1;
+        storedLen[s] = 54;
+        memcpy(records[s] + 0, &v4ver, 2);
+        memcpy(records[s] + 2, &v4seq, 2);
+        memcpy(records[s] + 4, &loaded, 48);
+        crc = BmsCrc16(records[s], 52u);
+        memcpy(records[s] + 52, &crc, 2);
+    }
+    b = loaded;
+    assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_NVM && memcmp(&loaded, &b, sizeof(b)) == 0 && loaded.shutdownMv == 0u);
+    /* The shutdown voltage: off, or 2000 mV up to 50 mV under the undervoltage trip. */
+    b = a; b.shutdownMv = 1999u; assert(!BmsThresholds_Valid(&b));
+    b.shutdownMv = 2000u; assert(BmsThresholds_Valid(&b));
+    b.shutdownMv = 2750u; assert(BmsThresholds_Valid(&b));
+    b.shutdownMv = 2751u; assert(!BmsThresholds_Valid(&b));
+    loaded.shutdownMv = 2500u;
+    assert(BmsThresholds_Save(&loaded) && BmsThresholds_Load(&b) == BMS_THRESHOLDS_FROM_NVM && b.shutdownMv == 2500u);
     /* The old current builds wrote the same 42 bytes with the overcurrent limits in the place of Pack OV/UV. */
     memset(present, 0, sizeof(present));
     b = a; b.covTripMv = 4390u; b.occTrip10mA = 4000u; b.ocd1DelayMs = 100u;
@@ -179,9 +200,10 @@ int main(void)
     memset(present, 0, sizeof(present));
     present[3] = 1;
     storedLen[3] = 54;
+    memset(records[3], 0, sizeof(records[3]));
     records[3][0] = 4u; /* slot version */
     b = a; b.cellMap = 0xCFFFu; b.packOvTrip10mV = 6160u; b.packOvClear10mV = 6090u;
-    memcpy(records[3]+4u, &b, sizeof(b));
+    memcpy(records[3]+4u, &b, 48u);
     crc = BmsCrc16(records[3], 52u);
     memcpy(records[3]+52u, &crc, 2u);
     assert(BmsThresholds_Load(&loaded) == BMS_THRESHOLDS_FROM_DEFAULTS);

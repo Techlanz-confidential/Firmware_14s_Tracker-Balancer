@@ -47,8 +47,13 @@
 #define BMS_THR_OC_DELAY_MIN_MS (3u)
 #define BMS_THR_OC_DELAY_MAX_MS (419u)
 
+/* Shutdown voltage: 0 (off) or this range, and at least the gap under the undervoltage trip. */
+#define BMS_THR_SHUTDOWN_MIN_MV (2000u)
+#define BMS_THR_SHUTDOWN_GAP_MV (50u)
+
 #define BMS_THR_V1_SIZE   (24u) /* V1/V2 payload: fields 0..11             */
 #define BMS_THR_PACK_SIZE (12u) /* V3 payload: V1 plus the six Pack fields */
+#define BMS_THR_V4_SIZE   (48u) /* V4 payload: everything but shutdownMv   */
 
 typedef struct
 {
@@ -103,6 +108,7 @@ void BmsThresholds_Defaults(BmsThresholds *out)
     out->packUvClear10mV = (uint16_t)(300u * BMS_BOARD_CELLS);
     out->packOvDelayMs = 6700u;
     out->packUvDelayMs = 6700u;
+    out->shutdownMv = 0u; /* off until someone sets it: the board must be able to wake up again */
 }
 
 /** @brief True for a cell map this board can have. */
@@ -206,6 +212,12 @@ bool BmsThresholds_Valid(const BmsThresholds *t)
         return false;
     }
 
+    if ((t->shutdownMv != 0u) && ((t->shutdownMv < BMS_THR_SHUTDOWN_MIN_MV) ||
+                                  ((uint32_t)t->shutdownMv + BMS_THR_SHUTDOWN_GAP_MV > t->cuvTripMv)))
+    {
+        return false;
+    }
+
     /* Overcurrent: the fast discharge level is the higher one, and not slower. */
     if ((Thr_OverCurrentOk(t->occTrip10mA, t->occDelayMs) == false) ||
         (Thr_OverCurrentOk(t->ocd1Trip10mA, t->ocd1DelayMs) == false) ||
@@ -263,13 +275,14 @@ uint16_t BmsThresholds_Crc(const BmsThresholds *t)
 }
 
 _Static_assert(offsetof(BmsThresholds, packOvTrip10mV) == 36u, "threshold record payload");
-_Static_assert(sizeof(BmsThresholds) == 48u, "threshold record payload");
+_Static_assert(offsetof(BmsThresholds, shutdownMv) == BMS_THR_V4_SIZE, "threshold record payload");
+_Static_assert(sizeof(BmsThresholds) == 50u, "threshold record payload");
 _Static_assert(sizeof(Bms_ThrRecordV1) == 30u, "version 1 record layout");
 
 /* Keep ID +0 readable for installed V1 images; +1 is the usage record. */
 #define SLOT_FIRST   BMS_NV_THRESHOLDS_A
 #define SLOT_COUNT   2u
-#define SLOT_VERSION 4u /* 2: fields 0..11, 3: with Pack OV/UV, 4: with overcurrent */
+#define SLOT_VERSION 5u /* 2: fields 0..11, 3: with Pack OV/UV, 4: with overcurrent, 5: with shutdownMv */
 _Static_assert(SLOT_FIRST + SLOT_COUNT - 1u <= BLE_NVID_CUST_END, "threshold NV IDs");
 
 typedef struct
@@ -293,13 +306,22 @@ typedef struct
 {
     uint16_t version;
     uint16_t sequence;
+    uint8_t  values[BMS_THR_V4_SIZE];
+    uint16_t crc;
+} ThresholdSlotV4;
+
+typedef struct
+{
+    uint16_t version;
+    uint16_t sequence;
     BmsThresholds values;
     uint16_t crc;
 } ThresholdSlot;
 
 _Static_assert(sizeof(ThresholdSlotV2) == 30u && offsetof(ThresholdSlotV2, crc) == 28u, "threshold v2 slot ABI");
 _Static_assert(sizeof(ThresholdSlotV3) == 42u && offsetof(ThresholdSlotV3, crc) == 40u, "threshold v3 slot ABI");
-_Static_assert(sizeof(ThresholdSlot) == 54u && offsetof(ThresholdSlot, crc) == 52u, "threshold v4 slot ABI");
+_Static_assert(sizeof(ThresholdSlotV4) == 54u && offsetof(ThresholdSlotV4, crc) == 52u, "threshold v4 slot ABI");
+_Static_assert(sizeof(ThresholdSlot) == 56u && offsetof(ThresholdSlot, crc) == 54u, "threshold v5 slot ABI");
 
 typedef struct
 {
@@ -312,7 +334,7 @@ typedef struct
 } SlotSelection;
 
 /**
- * @brief Read one slot; an older record (V2, V3) is converted, its new fields at their defaults.
+ * @brief Read one slot; an older record (V2..V4) is converted, its new fields at their defaults.
  *
  * NV checks the length on a read, so each format is read with its own size.
  */
@@ -320,22 +342,32 @@ static int ReadSlot(uint8_t slot, ThresholdSlot *record, bool *upgraded)
 {
     union
     {
+        ThresholdSlotV4 v4;
         ThresholdSlotV3 v3;
         ThresholdSlotV2 v2;
     } old;
     int rc = osal_snv_read(SLOT_FIRST + slot, sizeof(*record), record);
-    int rc3;
+    int rc4;
+    int rc3 = -1;
     int rc2 = -1;
 
     *upgraded = false;
-    if ((rc == NVINTF_NOTFOUND) || ((rc == SUCCESS) && (record->version != 2u) && (record->version != 3u)))
+    if ((rc == NVINTF_NOTFOUND) || ((rc == SUCCESS) && ((record->version < 2u) || (record->version > 4u))))
     {
         return rc;
     }
 
-    rc3 = osal_snv_read(SLOT_FIRST + slot, sizeof(old.v3), &old.v3);
-    if ((rc3 == SUCCESS) && (old.v3.version == 3u) &&
-        (old.v3.crc == BmsCrc16(&old.v3, offsetof(ThresholdSlotV3, crc))))
+    rc4 = osal_snv_read(SLOT_FIRST + slot, sizeof(old.v4), &old.v4);
+    if ((rc4 == SUCCESS) && (old.v4.version == 4u) &&
+        (old.v4.crc == BmsCrc16(&old.v4, offsetof(ThresholdSlotV4, crc))))
+    {
+        BmsThresholds_Defaults(&record->values);
+        memcpy(&record->values, old.v4.values, sizeof(old.v4.values));
+        record->sequence = old.v4.sequence;
+        *upgraded = true;
+    }
+    else if (((rc3 = osal_snv_read(SLOT_FIRST + slot, sizeof(old.v3), &old.v3)) == SUCCESS) && (old.v3.version == 3u) &&
+             (old.v3.crc == BmsCrc16(&old.v3, offsetof(ThresholdSlotV3, crc))))
     {
         BmsThresholds_Defaults(&record->values);
         memcpy(&record->values, old.v3.values, sizeof(old.v3.values));
@@ -358,7 +390,7 @@ static int ReadSlot(uint8_t slot, ThresholdSlot *record, bool *upgraded)
         record->sequence = old.v2.sequence;
         *upgraded = true;
     }
-    else if ((rc3 == SUCCESS) || (rc2 == SUCCESS))
+    else if ((rc4 == SUCCESS) || (rc3 == SUCCESS) || (rc2 == SUCCESS))
     {
         record->crc = (uint16_t)~BmsCrc16(record, offsetof(ThresholdSlot, crc)); /* an old record, damaged */
         return SUCCESS;

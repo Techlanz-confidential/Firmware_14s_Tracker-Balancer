@@ -7,6 +7,7 @@
 #include <string.h> /* memcpy, memset, memcmp, strlen */
 
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h" /* GapAdv_* through ICall */
+#include "2_AFE_Layer/bms_core.h"                     /* BmsCore_ButtonFlag             */
 #include "1_Init/bms_version.h"                       /* BMS_BUILD_VARIANT              */
 
 /*============================================================================*/
@@ -26,7 +27,7 @@
 /* Payload byte 1: bits 3..0 chart state, bits 7..4 flags. */
 #define ADV_STATE_MASK    (0x0Fu)   /* chart state field                          */
 #define ADV_STATE_UNKNOWN (0x0Fu)   /* 15: no reading yet, or a state above 14    */
-#define ADV_FLAG_FAULT    (1u << 4) /* an AFE fault is active (not SEALED/POR)    */
+#define ADV_FLAG_FAULT    (1u << 4) /* a BMS fault is active                      */
 #define ADV_FLAG_REG2_ON  (1u << 5) /* REG2 commanded on                          */
 #define ADV_FLAG_AFE_DOWN (1u << 6) /* engine not measuring (not in RUN)          */
 #define ADV_FLAG_MEASURED (1u << 7) /* measurement fields are real                */
@@ -43,8 +44,7 @@
 #define ADV_ABORT_LOAD() GapAdv_abortLoad()
 #endif
 
-/* Fault map bits that are states, not faults: SEALED (14) and POR (15). */
-#define ADV_FAULT_MASK (~((1u << 14) | (1u << 15)))
+#define ADV_BUTTON_FLAG   (0x80u)   /* byte 16: SW1 pressed (wkButtonFlag)        */
 
 _Static_assert(ADV_HEADER_LEN + ADV_MANUF_LEN == BMS_ADV_DATA_LEN, "advertising data length"); /* 7 + 24 = 31 */
 _Static_assert(BMS_BUILD_VARIANT <= 0xFFu, "build variant is one byte");
@@ -87,6 +87,7 @@ static bool adv_slowApplied;                 /* the interval actually set       
 static uint8_t adv_handle;                   /* advertising set from SysConfig         */
 static bool adv_attached;                    /* handle known (BmsAdv_Attach called)    */
 static bool adv_loadedOnce;                  /* our buffer is the set's data */
+static bool adv_button;                      /* wkButtonFlag as last encoded           */
 static bool adv_tried;                       /* rate limit covers failed attempts too */
 static bool adv_dirty;                       /* adv_live edited but the load was not accepted */
 static uint32_t adv_lastMs;                  /* ms of the last publish attempt         */
@@ -147,16 +148,18 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
     out[16] = (uint8_t)BMS_BUILD_VARIANT;        /* [16] 1 voltage, 2 current (below)     */
     out[17] = (uint8_t)BMS_PRODUCT_ID;           /* [17] 1 IBIS, 2 Falcon, 3 Merlin       */
     Adv_Put16(&out[18], (uint16_t)(capacityMah / 10u)); /* [18..19] capacity in mAh / 10   */
+    adv_button = BmsCore_ButtonFlag();
 
     if (r == NULL) /* no reading yet: state unknown, AFE not measuring */
     {
         out[1] = (uint8_t)(ADV_STATE_UNKNOWN | ADV_FLAG_AFE_DOWN);
+        out[16] |= (adv_button == true) ? ADV_BUTTON_FLAG : 0u;
 
         return;
     }
 
     flags = ADV_FLAG_MEASURED;                                                       /* bit 7 */
-    flags |= ((r->activeAfeFaults & ADV_FAULT_MASK) != 0u) ? ADV_FLAG_FAULT : 0u;    /* bit 4 */
+    flags |= ((r->activeAfeFaults & BMS_FAULT_MASK_BMS) != 0u) ? ADV_FLAG_FAULT : 0u;    /* bit 4 */
     flags |= (r->reg2Live == (uint8_t)BMS_AFE_REG2_LIVE_ON) ? ADV_FLAG_REG2_ON : 0u; /* bit 5 */
     flags |= (r->state != (uint8_t)BMS_AFE_ST_RUN) ? ADV_FLAG_AFE_DOWN : 0u;         /* bit 6 */
     /* [1] chart state (0..14, else 15) in bits 3..0, flags in bits 7..4 */
@@ -176,6 +179,7 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
         out[16] = (uint8_t)BMS_BUILD_VARIANT_CURRENT;
         Adv_Put16(&out[5], ADV_CURRENT_NONE);
     }
+    out[16] |= (adv_button == true) ? ADV_BUTTON_FLAG : 0u;
     /* [5..6] pack current (CC3) in signed 10 mA units once read (leave 0x8000 if not yet or unscaled). */
     if ((r->currentMode == true) && (r->currentsCycle != 0u) && (r->currentUnit >= 1u) && (r->currentUnit <= 4u))
     {
@@ -375,14 +379,14 @@ static bool Adv_PublishName(void)
 
 /* Interval change: TI requires the set disabled for GapAdv_setParam. */
 /**
- * @brief Reprogram primary advertising interval (100 ms fast awake vs 1285 ms slow low-power).
+ * @brief Reprogram primary advertising interval (100 ms fast awake vs 5 s slow low-power).
  *
  * @param[in] forceEnable  True during periodic service (re-enables even if already off);
  *                         false during pre-start disconnect refresh so the caller enables once.
  */
 static void Adv_ApplyInterval(bool forceEnable)
 {
-    /* x 0.625 ms: 160 = 100 ms, 2056 = 1285 ms. TI's parameter is a uint32_t. */
+    /* x 0.625 ms: 160 = 100 ms, 8000 = 5 s. TI's parameter is a uint32_t. */
     uint32_t interval = (adv_slowWanted == true) ? BMS_ADV_INTERVAL_SLOW : BMS_ADV_INTERVAL_FAST;
     bStatus_t status; /* last GAP status */
     bool wasEnabled;  /* advertising was active before disable */
@@ -464,7 +468,7 @@ bool BmsAdv_Healthy(uint8_t *lastStatus)
 }
 
 /**
- * @brief Select slow low-power advertising (1285 ms) vs fast awake advertising (100 ms).
+ * @brief Select slow low-power advertising (5 s) vs fast awake advertising (100 ms).
  */
 void BmsAdv_SetSlow(bool slow)
 {
@@ -529,8 +533,8 @@ void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, uint16_t capa
         return;
     }
 
-    /* Rate limit, failed attempts included: 2 s awake, 5 s (one reading) in low power. */
-    if ((adv_tried == true) &&
+    /* Rate limit, failed attempts included: 2 s awake, 5 s (one reading) in low power. A press goes out at once. */
+    if ((adv_tried == true) && ((adv_button == true) || (BmsCore_ButtonFlag() == false)) &&
         ((uint32_t)(nowMs - adv_lastMs) < ((adv_slowApplied == true) ? BMS_ADV_SLOW_PERIOD_MS : BMS_ADV_MIN_PERIOD_MS)))
     {
         return;

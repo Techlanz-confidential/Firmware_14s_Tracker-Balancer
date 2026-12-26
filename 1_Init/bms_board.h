@@ -23,6 +23,7 @@
 #define BMS_BOARD_CAPACITY_MAH   (22000u)
 /* NTC2 is on DDSG, TS2 is not used. */
 #define BMS_BOARD_PIN_TS2        (0x00u)
+#define BMS_BOARD_AFE_SHUTDOWN   (1) /* the AFE can switch the board off (shutdown voltage) */
 #define BMS_BOARD_PIN_DDSG       (0x0Bu)
 #define BMS_BOARD_NTC2_OFFSET    (18u) /* DDSG 0x7A */
 #elif BMS_BOARD_CELLS == 14u
@@ -36,6 +37,8 @@
 #define BMS_BOARD_CAPACITY_MAH   (30000u)
 /* NTC2 is on TS2, DDSG is not a thermistor. */
 #define BMS_BOARD_PIN_TS2        (0x0Bu)
+/* TRM 7.5: a thermistor on TS2 prevents the AFE from ever fully entering SHUTDOWN. */
+#define BMS_BOARD_AFE_SHUTDOWN   (0)
 #define BMS_BOARD_PIN_DDSG       (0x00u)
 #define BMS_BOARD_NTC2_OFFSET    (10u) /* TS2 0x72 */
 #else

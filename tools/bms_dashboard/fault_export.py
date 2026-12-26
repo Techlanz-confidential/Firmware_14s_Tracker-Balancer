@@ -1,6 +1,7 @@
 """Fault log export to an Excel workbook (.xlsx, openpyxl).
 
-One row per fault, newest first: when it rose and cleared, the faults, and the pack as it was
+One row per fault, newest first: when it rose and cleared, the cycle, the pack state and the readings
+that belong to that fault (firmware 0.6.56+). Records of older firmware hold the whole pack as it was
 then: every cell voltage, every thermistor, current, stack, AFE status. Records copied
 from firmware up to 0.6.31 carry only min/max cell and thermistor; their cell columns
 stay empty and the "Record" column says so.
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from . import protocol as p
+from .live import CHART_STATES
 
 HEADER_FILL = "1F2937"
 FAULT_FILL = "FDE2E1"
@@ -57,7 +59,7 @@ def export_fault_log(records: Iterable[p.LogRecord], path: Path,
     book = Workbook()
     sheet = book.active
     sheet.title = "Fault log"
-    headers = (["#", "When (local)", "Time", "Record", "New faults", "Active then", "Merged",
+    headers = (["#", "When (local)", "Time", "Record", "New faults", "Active then", "Pack state", "Cycle",
                 "Cleared (local)", "Lasted s", "Max cell at clear V", "Min cell at clear V"]
                + [f"Cell {i + 1} V" for i in range(max_cells)]
                + ["Min cell V", "Max cell V", "Spread mV", "Pack V", "Current A"]
@@ -74,19 +76,22 @@ def export_fault_log(records: Iterable[p.LogRecord], path: Path,
 
     for record in rows:
         when = _when(record.epoch)
-        kind = "cleared (older firmware)" if record.clear_only else "full snapshot"
+        single = record.fault is not None  # firmware 0.6.56+: only the readings of this fault
+        kind = "one fault" if single else "cleared (older firmware)" if record.clear_only else "full snapshot"
         measured = record.measured
         cells = record.cells if record.full else []
         values = [record.seq, when,
                   "board clock" if when else "clock was not set",
                   kind if record.full else "older firmware: min/max only",
-                  p.describe_mask(record.new_faults), p.describe_mask(record.active_faults),
-                  record.merged, _when(record.clear_epoch), record.lasted_s,
+                  p.describe_mask(record.new_faults), "" if single else p.describe_mask(record.active_faults),
+                  CHART_STATES.get(record.pack_state, "unknown") if single else None, record.cycle_count or None,
+                  _when(record.clear_epoch), record.lasted_s,
                   record.clear_max_mv / 1000 or None, record.clear_min_mv / 1000 or None]
         values += [mv / 1000 for mv in cells] + [None] * (max_cells - len(cells))
-        values += [record.min_cell_mv / 1000 if measured else None,
-                   record.max_cell_mv / 1000 if measured else None,
-                   record.max_cell_mv - record.min_cell_mv if measured else None,
+        has_cells = measured or (single and bool(cells))
+        values += [record.min_cell_mv / 1000 if has_cells else None,
+                   record.max_cell_mv / 1000 if has_cells else None,
+                   record.max_cell_mv - record.min_cell_mv if has_cells else None,
                    record.stack_10mv / 100 if measured else None,
                    record.current_ca / 100 if record.current_ca is not None else None]
         ntcs = list(record.ntc_dc) if record.full else []
@@ -94,26 +99,27 @@ def export_fault_log(records: Iterable[p.LogRecord], path: Path,
         has_ntc = bool(ntcs) or (not record.full and measured and (record.min_ntc_dc or record.max_ntc_dc))
         values += [record.min_ntc_dc / 10 if has_ntc else None,
                    record.max_ntc_dc / 10 if has_ntc else None,
-                   record.die_dc / 10 if measured else None,
+                   record.die_dc / 10 if measured or record.afe_dc is not None else None]
+        values += [None] * 9 if single else [
                    f"0x{record.battery_status:04X}", f"0x{record.alarm_status:04X}",
                    f"0x{record.safety[0]:02X}", f"0x{record.safety[1]:02X}", f"0x{record.safety[2]:02X}",
                    p.AFE_STATES.get(record.afe_state, record.afe_state),
                    p.AFE_ERRORS.get(record.last_error, record.last_error),
                    p.describe_mask(record.peripheral, p.PERIPHERAL_BITS) if record.peripheral else "",
-                   p.REG2_LIVE.get(record.reg2_live, record.reg2_live) if measured else "",
-                   record.uptime_s if not record.full else None,
+                   p.REG2_LIVE.get(record.reg2_live, record.reg2_live) if measured else ""]
+        values += [record.uptime_s if not record.full else None,
                    "ok" if record.crc_ok else "DAMAGED"]
         sheet.append(values)
         row = sheet.max_row
-        for column in (2, 8):
+        for column in (2, 9):
             sheet.cell(row=row, column=column).number_format = "yyyy-mm-dd hh:mm:ss"
         if not when:
             sheet.cell(row=row, column=3).fill = PatternFill("solid", fgColor=STALE_FILL)
         sheet.cell(row=row, column=5).fill = PatternFill("solid", fgColor=FAULT_FILL)
-        for column in (10, 11, *range(12, 12 + max_cells + 4)):
+        for column in (11, 12, *range(13, 13 + max_cells + 4)):
             sheet.cell(row=row, column=column).number_format = "0.000"
 
-    widths = {1: 7, 2: 20, 3: 15, 4: 24, 5: 40, 6: 40, 7: 8, 8: 20}
+    widths = {1: 7, 2: 20, 3: 15, 4: 24, 5: 40, 6: 40, 7: 14, 8: 8, 9: 20}
     for column in range(1, len(headers) + 1):
         sheet.column_dimensions[get_column_letter(column)].width = widths.get(column, 11)
     sheet.row_dimensions[1].height = 32
@@ -127,7 +133,6 @@ def export_fault_log(records: Iterable[p.LogRecord], path: Path,
     if summary is not None:
         lines += [("Records on the board", f"{summary.stored} of {summary.depth} slots"),
                   ("Records written ever", summary.newest_seq),
-                  ("Fault batches merged", summary.merged),
                   ("Write failures", summary.write_failures),
                   ("Storage", summary.status_text()),
                   ("Waiting to be written", p.describe_mask(summary.pending) if summary.pending else "nothing")]

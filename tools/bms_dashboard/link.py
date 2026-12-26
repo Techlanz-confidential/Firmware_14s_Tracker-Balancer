@@ -207,7 +207,7 @@ class BmsLink:
             future = self._loop.create_future()
             self._log_waiter = (p.LogAssembler(age), future)
             try:
-                ack = await self._send_locked(p.log_command(age))
+                ack = await self._send_locked(p.log_record_command(age))
                 if not ack.ok:
                     return ack, None
                 assembler = await asyncio.wait_for(future, LOG_PART_TIMEOUT_S)

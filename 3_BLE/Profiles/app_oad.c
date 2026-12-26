@@ -133,7 +133,7 @@ static bool Oad_IsPackSafe(void)
         return false;
     }
 
-    if ((stReading.activeAfeFaults != 0u) ||
+    if (((stReading.activeAfeFaults & ~BMS_FAULT_AFE_LOST) != 0u) || /* a lost AFE may need the update */
         (stReading.safety[1] != 0u) ||
         (stReading.safety[3] != 0u) ||
         (stReading.safety[5] != 0u))

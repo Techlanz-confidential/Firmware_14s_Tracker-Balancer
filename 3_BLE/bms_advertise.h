@@ -11,7 +11,7 @@
  * with an assigned identifier before shipping), payload little endian:
  *   [0]      format version (5; format 4 had no [18..19]; format 3 had no [17..19]; format 2 had no [16..19])
  *   [1]      bits 3..0 chart state (BmsModel_Result.batteryState, 15 = unknown)
- *            bit 4 an AFE fault is active (fault map less SEALED and POR)
+ *            bit 4 a BMS fault is active (BMS_FAULT_MASK_BMS)
  *            bit 5 REG2 commanded on
  *            bit 6 AFE not measuring (engine not in RUN)
  *            bit 7 measurements present
@@ -22,9 +22,10 @@
  *   [8]      hottest measured NTC
  *   [9..10]  lowest used cell, mV
  *   [11..12] highest used cell, mV
- *   [13..14] active AFE fault map, bits 0..15 (production numbering)
+ *   [13..14] active faults, bits 0..15 of the fault map (bms_faults.h)
  *   [15]     peripheral fault byte (as telemetry 0xAA[15])
- *   [16]     algorithm in use (configuration buildMode): 1 voltage, 2 current
+ *   [16]     bits 6..0 algorithm in use (configuration buildMode): 1 voltage, 2 current
+ *            bit 7 wkButtonFlag: SW1 is held or was pressed in the last 5 s
  *   [17]     product ID (bms_version.h BMS_PRODUCT_ID): 1 IBIS, 2 Falcon, 3 Merlin
  *   [18..19] capacity in mAh / 10, uint16 little endian (e.g. 22000 mAh -> 2200 = 0x0898 -> 0x98, 0x08)
  *
@@ -55,7 +56,7 @@ extern "C"
 #define BMS_ADV_MIN_PERIOD_MS  (2000u)
 #define BMS_ADV_NAME_MAX       (20u)
 #define BMS_ADV_INTERVAL_FAST  (160u)  /* x 0.625 ms = 100 ms, as SysConfig advParams1 */
-#define BMS_ADV_INTERVAL_SLOW  (2056u) /* 1285 ms: slowest common discoverable interval */
+#define BMS_ADV_INTERVAL_SLOW  (8000u) /* 5 s: a phone may need several of these to find the board */
 /* Slow: payload at most once per 5 s AFE reading, so a phone scanning many packs sees fresh data. */
 #define BMS_ADV_SLOW_PERIOD_MS (5000u)
 

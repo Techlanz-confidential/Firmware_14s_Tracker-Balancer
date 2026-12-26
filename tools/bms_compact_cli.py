@@ -6,6 +6,7 @@
     python tools/bms_compact_cli.py --set 0 4250         # field id, value (see FIELDS)
     python tools/bms_compact_cli.py --defaults
     python tools/bms_compact_cli.py --find               # find my battery: REG2 + buzzer, 10 s
+    python tools/bms_compact_cli.py --buzzer off         # whole buzzer off (or on)
 
 Needs: pip install bleak
 """
@@ -23,7 +24,7 @@ FIELDS = ["covTripMv", "covClearMv", "cuvTripMv", "cuvClearMv", "covDelayMs", "c
           "fullChargeMv", "otTripDc", "otClearDc", "utTripDc", "utClearDc", "cellMap"]
 CURRENT_FIELDS = ["occTrip10mA", "occDelayMs", "ocd1Trip10mA", "ocd1DelayMs", "ocd2Trip10mA", "ocd2DelayMs"]
 PACK_FIELDS = ["packOvTrip10mV", "packOvClear10mV", "packUvTrip10mV", "packUvClear10mV",
-               "packOvDelayMs", "packUvDelayMs"]
+               "packOvDelayMs", "packUvDelayMs", "shutdownMv"]
 ALL_FIELDS = FIELDS + CURRENT_FIELDS + PACK_FIELDS
 SIGNED = {"otTripDc", "otClearDc", "utTripDc", "utClearDc"}
 STATES = {0: "IDLE", 1: "PROBE", 2: "CONFIG", 3: "VERIFY", 4: "RUN", 5: "RECOVER", 6: "BACKOFF", 7: "WAKE"}
@@ -248,7 +249,7 @@ def decode(frame, state):
             extra = struct.unpack_from("<6H", frame, 8)
             count = 9 if any(extra) else 3
         else:
-            first, count = 18, 6
+            first, count = 18, 7
         for i in range(count):
             name = ALL_FIELDS[first + i]
             fmt = "<h" if name in SIGNED else "<H"
@@ -273,6 +274,7 @@ async def main():
     ap.add_argument("--defaults", action="store_true", help="reset the thresholds (needs the password)")
     ap.add_argument("--password", default="12345", help="password for --defaults (firmware default 12345)")
     ap.add_argument("--find", action="store_true", help="find my battery: REG2 on + buzzer for 10 s (0x1D)")
+    ap.add_argument("--buzzer", choices=("on", "off"), help="switch the whole buzzer on or off (0x24)")
     ap.add_argument("--seconds", type=float, default=0, help="stop after this long (0 = until Ctrl+C)")
     args = ap.parse_args()
 
@@ -321,6 +323,9 @@ async def main():
         if args.find:
             await send_command(bytes([0x1D, 1, 0, 0]))
             print("Find my battery: REG2 on and buzzer for 10 s.", flush=True)
+        if args.buzzer:
+            await send_command(bytes([0x24, args.buzzer == "on", 0, 0]))
+            print(f"Buzzer {args.buzzer} (on again after a restart of the board).", flush=True)
         if args.set or args.defaults:
             print("Staged. Hold SW1 for 3 s within 12 s (production firmware; other builds save by themselves "
                   "about 1 s later). Standby only; stay connected and watch the thresholds frame.", flush=True)

@@ -9,6 +9,16 @@
 #include "ti/drivers/dpl/SwiP.h"
 #include "ti_drivers_config.h"
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h"
+#include <stdio.h>
+#include "lihv_logs.h"
+
+/* The recorded packs, for the current sensor check, with about the current that flowed. */
+static const struct { const LogPoint *p; unsigned n; float amps; } sensorLogs[] = {
+    { log_dsg1, sizeof(log_dsg1) / sizeof(log_dsg1[0]), -20.0F },
+    { log_chg1, sizeof(log_chg1) / sizeof(log_chg1[0]), 10.0F },
+    { log_dsg2, sizeof(log_dsg2) / sizeof(log_dsg2[0]), -20.0F },
+    { log_chg2, sizeof(log_chg2) / sizeof(log_chg2[0]), 10.0F },
+};
 
 /* --- time and ClockP --- */
 static uint64_t nowUs;
@@ -111,6 +121,8 @@ static uint32_t BmsCore_TakePackFaultClearEdges(void) { uint32_t e; drainEvents(
 bool BmsChart_InSleep(void) { return chartSleep; }
 static bool chartPasBal; /* the chart's pas_bal_en input */
 void BmsChart_SetPassiveBalancing(bool on) { chartPasBal = on; }
+static bool chartAwake; /* a BMS fault holds the chart out of Sleep */
+void BmsChart_SetAwake(bool on) { chartAwake = on; }
 static uint16_t lastChartBtn;
 void BmsModels_Step(const int16_t c[16], uint16_t m, uint32_t t, uint32_t p, int32_t ma, bool conn, uint16_t b, BmsModel_Result *r)
 { (void)c; (void)ma; (void)m; (void)t; (void)conn; (void)r; modelPeriod = p; lastChartBtn = b; if (b > 0) chartSleep = false; }
@@ -164,27 +176,32 @@ int main(void)
     reading.safety[1] = 0x10; cycleDone = true; swiFn(0, 0); assert(!mosHigh);
     reading.safety[1] = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
-    /* Open wire (bit 13 / COV+CUV together) keeps DIO23 High only in Discharge (drone flight fail-safe).
-     * In Standby it cuts at once: the models stop on an open cell, so Charge would never show. */
+    /* Open wire (bit 13 / COV+CUV together): found in Charge it cuts, and holds until it is gone, also
+     * when the cut itself ends the charge. In Standby and Discharge it never starts a cut. */
     reading.safety[1] = 0x0C; reading.activeAfeFaults = (1u << 13) | (1u << 0);
     reading.model.batteryState = 2u;
-    cycleDone = true; swiFn(0, 0); assert(mosHigh);
+    cycle(); assert(mosHigh);
     reading.model.batteryState = 0u;
-    cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+    cycle(); assert(mosHigh);
     {
         BmsCore_ChargeStatus cs;
         reading.model.batteryState = 3u;
-        cycleDone = true; swiFn(0, 0); assert(!mosHigh);
+        cycle(); assert(!mosHigh);
         BmsCore_GetChargeStatus(&cs); assert(cs.cutReasons == BMS_CORE_CUT_OPEN_WIRE);
-        reading.model.batteryState = 0u; /* charger cut off -> Standby while open wire remains */
-        cycleDone = true; swiFn(0, 0); assert(!mosHigh);
-        reading.model.batteryState = 2u; /* Discharge releases the open-wire cut */
-        cycleDone = true; swiFn(0, 0); assert(mosHigh);
+        reading.model.batteryState = 0u; cycles(50); assert(!mosHigh);
+        reading.model.batteryState = 2u; cycles(50); assert(!mosHigh);
         reading.model.batteryState = 0u;
         reading.safety[1] = 0; reading.activeAfeFaults = 0;
-        cycleDone = true; swiFn(0, 0); assert(mosHigh);
+        cycle(); assert(mosHigh);
         BmsCore_GetChargeStatus(&cs); assert(cs.cutReasons == 0u);
     }
+    /* Every charge fault: nothing starts in Discharge; it cuts once the discharge is over; and one that
+     * was cut before stays cut, or DIO23 would go on and off with a charger connected. */
+    reading.model.batteryState = 2u; reading.safety[1] = 0x08; cycle(); assert(mosHigh);
+    reading.model.batteryState = 0u; cycle(); assert(!mosHigh);
+    reading.model.batteryState = 2u; cycle(); assert(!mosHigh);
+    reading.safety[1] = 0; cycle(); assert(mosHigh);
+    reading.model.batteryState = 0u; cycle(); assert(mosHigh);
 
     /* CUV, discharge faults, and AFE peripheral faults (PF, VREF/VSS, WDT, Die OT, HWDF, PTOS)
      * keep DIO23 High; HW COVL/COV drop DIO23 Low. The AFE's TS1 OTC alarm (0x10 in SSB) no
@@ -202,9 +219,8 @@ int main(void)
     cycleDone = true; swiFn(0, 0); assert(mosHigh);
     reading.activeAfeFaults = 0; cycleDone = true; swiFn(0, 0); assert(mosHigh);
 
-    /* Lost AFE communication: after 10 s without a cycle DIO23 is cut, in every state but Discharge
-     * (drone flight fail-safe), and the next cycle restores it. From 5 s the reading shows the live
-     * engine state instead of the stored RUN. */
+    /* Lost AFE communication, a peripheral fault: shown from 10 s on, never logged, and DIO23 stays as it was.
+     * From 5 s the reading shows the live engine state instead of the stored RUN. */
     for (unsigned st = 0; st <= 3u; ++st) {
         BmsCore_ChargeStatus cs;
         BmsAfe_Reading snap;
@@ -212,6 +228,7 @@ int main(void)
         if (st == 1u) continue;
         reading.model.batteryState = (uint8_t)st; reading.state = BMS_AFE_ST_RUN;
         cycle(); assert(mosHigh);
+        (void)BmsCore_TakePackFaultEdges(); (void)BmsCore_TakePackFaultClearEdges();
         afeState = BMS_AFE_ST_RECOVER;
         nowUs += 4900000; swiFn(0, 0); assert(mosHigh);
         assert(BmsCore_GetReading(&snap) && snap.state == BMS_AFE_ST_RUN);
@@ -219,23 +236,17 @@ int main(void)
         assert(BmsCore_GetReading(&snap) && snap.state == BMS_AFE_ST_RECOVER);
         afeState = BMS_AFE_ST_RUN; /* a retry between failures is not a working AFE */
         assert(BmsCore_GetReading(&snap) && snap.state == BMS_AFE_ST_BACKOFF);
-        nowUs += 4800000; swiFn(0, 0); assert(mosHigh); /* 9.9 s */
-        nowUs += 200000; swiFn(0, 0); assert(mosHigh == (st == 2u));
-        BmsCore_GetChargeStatus(&cs); assert(cs.cutReasons == ((st == 2u) ? 0u : BMS_CORE_CUT_STARTUP));
-        BmsCore_RequestCharge(true); assert(mosHigh == (st == 2u)); /* the app cannot override it */
-        cycle(); assert(mosHigh);
+        nowUs += 4800000; swiFn(0, 0); /* 9.9 s */
+        assert(BmsCore_GetReading(&snap) && !(snap.activeAfeFaults & BMS_FAULT_AFE_LOST));
+        afeError = BMS_AFE_ERR_NACK;
+        nowUs += 200000; swiFn(0, 0); assert(mosHigh);
+        assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_FAULT_AFE_LOST) && snap.lastError == BMS_AFE_ERR_NACK);
+        BmsCore_GetChargeStatus(&cs); assert(cs.cutReasons == 0u);
+        nowUs += 60000000; swiFn(0, 0); assert(mosHigh);
+        cycle(); assert(mosHigh && !BmsCore_HasActiveFault());
         assert(BmsCore_GetReading(&snap) && snap.state == BMS_AFE_ST_RUN);
-    }
-    reading.model.batteryState = 0u;
-    nowUs += 70000000; cycle(); (void)BmsCore_TakePackFaultEdges(); (void)BmsCore_TakePackFaultClearEdges();
-    for (unsigned st = 0; st <= 2u; st += 2u) { /* a silent AFE is logged once, in flight too, and once when it is back */
-        BmsAfe_Reading snap;
-        reading.model.batteryState = (uint8_t)st; cycle(); afeError = BMS_AFE_ERR_NACK;
-        nowUs += 9800000; swiFn(0, 0); assert(BmsCore_TakePackFaultEdges() == 0u);
-        nowUs += 300000; swiFn(0, 0); assert(BmsCore_TakePackFaultEdges() == BMS_AFE_EDGE_I2C_REOPEN);
-        assert(BmsCore_GetReading(&snap) && snap.lastError == BMS_AFE_ERR_NACK);
-        nowUs += 60000000; swiFn(0, 0); assert(BmsCore_TakePackFaultEdges() == 0u && BmsCore_TakePackFaultClearEdges() == 0u);
-        cycle(); assert(BmsCore_TakePackFaultClearEdges() == BMS_AFE_EDGE_I2C_REOPEN && BmsCore_TakePackFaultEdges() == 0u);
+        assert(!(snap.activeAfeFaults & BMS_FAULT_AFE_LOST) && (snap.latchedAfeFaults & BMS_FAULT_AFE_LOST));
+        assert(BmsCore_TakePackFaultEdges() == 0u && BmsCore_TakePackFaultClearEdges() == 0u);
     }
     afeError = 0u; reading.model.batteryState = 0u; cycle();
 
@@ -303,37 +314,32 @@ int main(void)
         reading.ntcDc[1] = 40; nowUs += 20000000; cycle(); assert(!mosHigh); /* below 5.0 C */
         reading.ntcDc[1] = 50; cycle(); nowUs += 10100000; cycle(); assert(mosHigh);
 
-        /* Open (<= -45.0 C) or short (>= 140.0 C) on an enabled thermistor: charging is cut after the same
-         * delay, except in Discharge, and comes back with the sensor. */
+        /* Open (<= -45.0 C) or short (>= 140.0 C) on an enabled thermistor: bit 9 after the same delay.
+         * It never cuts the charge, in any state. */
+        BmsCore_TakePackFaultEdges(); BmsCore_TakePackFaultClearEdges();
         reading.ntcDc[0] = BMS_AFE_NTC_OPEN_DC; reading.ntcDc[3] = BMS_AFE_NTC_SHORT_DC;
         reading.ntcDc[5] = -900;                                   /* far below: still open */
-        cycle(); nowUs += 9900000; cycle(); assert(mosHigh);
-        nowUs += 200000; cycle(); assert(!mosHigh);
-        BmsCore_GetChargeStatus(&cs);
-        assert(cs.openMask == 0x21 && cs.shortMask == 0x08 && !cs.overMask && !cs.underMask &&
-               cs.cutReasons == BMS_CORE_CUT_OVER_T);
+        cycle(); nowUs += 9900000; cycle();
         {
             BmsAfe_Reading seen;
-            assert(BmsCore_GetReading(&seen) && (seen.activeAfeFaults & BMS_CORE_FAULT_THERM));
+            assert(BmsCore_GetReading(&seen) && (seen.activeAfeFaults == 0u));
+            nowUs += 200000; cycle(); assert(mosHigh);
+            assert(BmsCore_GetReading(&seen) && (seen.activeAfeFaults == BMS_FAULT_NTC_LOST));
         }
-        reading.ntcDc[3] = 250; cycle(); assert(!mosHigh); /* still open ones */
-        BmsCore_GetChargeStatus(&cs); assert(cs.cutReasons == BMS_CORE_CUT_UNDER_T);
-        reading.model.batteryState = 2u; cycle(); assert(mosHigh); /* in flight it never cuts */
-        reading.model.batteryState = 0u; cycle(); assert(!mosHigh);
-        {   /* A pack without sensors has them switched off (count 0): charging works. */
-            const int8_t none[6] = {0};
-            BmsCore_SetNtcConfig(none, 6, 0u); cycle(); nowUs += 10100000; cycle(); assert(mosHigh);
-            BmsCore_SetNtcConfig(none, 6, 0x3Fu); cycle(); nowUs += 10100000; cycle(); assert(!mosHigh);
-        }
-        reading.ntcDc[0] = 250; reading.ntcDc[5] = 250; cycle(); nowUs += 10100000; cycle(); assert(mosHigh);
-        BmsCore_TakePackFaultEdges(); BmsCore_TakePackFaultClearEdges();
+        BmsCore_GetChargeStatus(&cs);
+        assert(cs.openMask == 0x21 && cs.shortMask == 0x08 && !cs.overMask && !cs.underMask && !cs.cutReasons);
+        reading.model.batteryState = 3u; cycle(); assert(mosHigh);
+        reading.model.batteryState = 0u; cycle(); assert(mosHigh);
+        reading.ntcDc[0] = 250; reading.ntcDc[3] = 250; reading.ntcDc[5] = 250;
+        cycle(); nowUs += 10100000; cycle();
+        assert(BmsCore_TakePackFaultEdges() == BMS_FAULT_NTC_LOST && BmsCore_TakePackFaultClearEdges() == BMS_FAULT_NTC_LOST);
 
         /* A trip that is already active holds if that thermistor then reads open or short. */
         reading.ntcDc[2] = 700; cycle(); nowUs += 10100000; cycle(); assert(!mosHigh);
         reading.ntcDc[2] = BMS_AFE_NTC_SHORT_DC; nowUs += 60000000; cycle(); assert(!mosHigh);
         BmsCore_GetChargeStatus(&cs); assert(cs.overMask == 0x04 && (cs.shortMask & 0x04));
         reading.ntcDc[2] = 500; cycle(); nowUs += 10100000; cycle(); assert(mosHigh);
-        assert(BmsCore_TakePackFaultEdges() & BMS_CORE_FAULT_THERM);
+        assert(BmsCore_TakePackFaultEdges() & BMS_FAULT_OVERTEMP);
 
         /* Not measured yet (AFE pins not verified): nothing changes. */
         reading.ntcMeasured = false; reading.ntcDc[2] = 900;
@@ -384,24 +390,24 @@ int main(void)
         AMPS(5); AMPS(25); assert(mosHigh);
         AMPS(25); assert(!mosHigh);                     /* two in a row */
         BmsCore_GetChargeStatus(&cs); assert(cs.cutReasons == BMS_CORE_CUT_OCC);
-        assert(BmsCore_GetReading(&seen) && (seen.activeAfeFaults & BMS_CORE_FAULT_OCC) && (seen.latchedAfeFaults & BMS_CORE_FAULT_OCC));
-        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_OCC);
+        assert(BmsCore_GetReading(&seen) && (seen.activeAfeFaults & BMS_FAULT_OCC) && (seen.latchedAfeFaults & BMS_FAULT_OCC));
+        assert(BmsCore_TakePackFaultEdges() == BMS_FAULT_OCC);
         for (int i = 0; i < 30; i++) { AMPS(0); assert(!mosHigh); } /* the cut ended the current: hold 30 s */
         AMPS(0); assert(mosHigh);
-        assert(BmsCore_TakePackFaultClearEdges() == BMS_CORE_FAULT_OCC && BmsCore_TakePackFaultEdges() == 0u);
+        assert(BmsCore_TakePackFaultClearEdges() == BMS_FAULT_OCC && BmsCore_TakePackFaultEdges() == 0u);
 
         AMPS(-79); AMPS(-79); AMPS(-79); assert(BmsCore_TakePackFaultEdges() == 0u);
         AMPS(-85); AMPS(-85);
-        assert(mosHigh && BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_OCD); /* reported, never cut */
-        assert(BmsCore_GetReading(&seen) && (seen.activeAfeFaults & BMS_CORE_FAULT_OCD));
+        assert(mosHigh && BmsCore_TakePackFaultEdges() == BMS_FAULT_OCD); /* reported, never cut */
+        assert(BmsCore_GetReading(&seen) && (seen.activeAfeFaults & BMS_FAULT_OCD));
         for (int i = 0; i < 10; i++) AMPS(-75);         /* within 10 % of the limit: still active */
-        assert(BmsCore_GetReading(&seen) && (seen.activeAfeFaults & BMS_CORE_FAULT_OCD));
+        assert(BmsCore_GetReading(&seen) && (seen.activeAfeFaults & BMS_FAULT_OCD));
         for (int i = 0; i < 6; i++) AMPS(-60);          /* 5 s (protRecoveryMs) */
-        assert(BmsCore_GetReading(&seen) && !(seen.activeAfeFaults & BMS_CORE_FAULT_OCD));
-        assert(BmsCore_TakePackFaultClearEdges() == BMS_CORE_FAULT_OCD);
+        assert(BmsCore_GetReading(&seen) && !(seen.activeAfeFaults & BMS_FAULT_OCD));
+        assert(BmsCore_TakePackFaultClearEdges() == BMS_FAULT_OCD);
 
         /* The AFE's own trip acts at once, is not logged twice, and is held the same 30 s. */
-        reading.safety[1] = 0x10; reading.activeAfeFaults = BMS_CORE_FAULT_OCC; cycle(); assert(!mosHigh);
+        reading.safety[1] = 0x10; reading.activeAfeFaults = BMS_FAULT_OCC; cycle(); assert(!mosHigh);
         assert(BmsCore_TakePackFaultEdges() == 0u);
         reading.safety[1] = 0; reading.activeAfeFaults = 0; AMPS(0); assert(!mosHigh);
         for (int i = 0; i < 31; i++) AMPS(0);
@@ -444,8 +450,8 @@ int main(void)
     runTo(5810000u);
     assert(period == 0u && timeout == 4990000u && modelPeriod == BMS_CORE_LP_PERIOD_TICKS);
 
-    /* A new discharge-side fault during low power changes nothing: still low power. */
-    reading.activeAfeFaults = (1u << 1) | (1u << 2);
+    /* An undervoltage may sleep (no shutdown voltage is set), and AFE or peripheral faults do not count. */
+    reading.activeAfeFaults = (1u << 1) | (1u << 5) | (1u << 14) | (1u << 28);
     cycleDone = true;
     nextWork = 0;
     runTo(6500000u);
@@ -739,7 +745,7 @@ int main(void)
             BmsCore_SetLevelling(100, 95); BmsCore_SetBalanceThresholds(200u, 150u, 95u); on = 0u;
             RUN(30, 120); assert(on);
             reading.ntcDc[1] = 620; SPREAD(98); cycle(); assert(!balanceMask && chartPasBal); on = 0u;
-            RUN(3000, 98); assert(!on && chartPasBal && BmsCore_GetReading(&q) && (q.activeAfeFaults & BMS_CORE_FAULT_THERM));
+            RUN(3000, 98); assert(!on && chartPasBal && BmsCore_GetReading(&q) && (q.activeAfeFaults & BMS_FAULT_OVERTEMP));
             reading.ntcDc[1] = 580; RUN(300, 98); assert(!on && chartPasBal);
             reading.ntcDc[1] = 540; for (n = 0; !balanceMask && n < 500u; n++) { nowUs += 100000; cycle(); }
             assert(n >= 100u && n <= 120u && chartPasBal);                  /* 10 s recovery delay, then 1 s */
@@ -862,27 +868,22 @@ int main(void)
     for (unsigned c = 1; c < 14; ++c) if (c != 14 && c != 15) reading.channelMv[c] = 0;
 #endif
 
-    /* A new charge-side fault in Sleep wakes the chart to Standby once; it never holds the
-     * board awake: back in Sleep (the chart's own timer) it may sleep with the fault active. */
+    /* A BMS fault in Sleep wakes the board and holds it awake (buzzer) until it is gone. */
     reading.model.batteryState = 11; reading.activeAfeFaults = 0;
     chartSleep = true; lowPower = false;
     nowUs += 2000000; cycle();
-    assert(lowPowerReq);
+    assert(lowPowerReq && !chartAwake);
     lowPower = true;
     reading.activeAfeFaults = 1u << 0;           /* COV */
     cycle();
-    assert(!mosHigh);
+    assert(!mosHigh && !lowPowerReq && chartAwake);
     cycle();                                     /* the chart steps with button_time 1 */
-    assert(!chartSleep && !lowPowerReq);
-    chartSleep = true;                           /* 120 s later the chart is back in Sleep */
-    nowUs += 1100000; cycle();
-    assert(lowPowerReq);                         /* the fault is still active: sleeps anyway */
-    cycles(3);
-    assert(chartSleep && lowPowerReq);           /* same fault: no second wake */
-    reading.activeAfeFaults = 0; cycle();
-    reading.activeAfeFaults = 1u << 0; cycle(); cycle();
-    assert(!chartSleep);                         /* cleared, then a new fault: wakes again */
-    reading.activeAfeFaults = 0; cycle();
+    assert(!chartSleep);
+    lowPower = false; nowUs += 600000000; cycles(3);
+    assert(!lowPowerReq && chartAwake);
+    reading.activeAfeFaults = 0; cycle(); assert(!chartAwake);
+    chartSleep = true; nowUs += 2000000; cycle(); assert(lowPowerReq);
+    chartSleep = false; cycle();
 
     /* Charger balance-lead skew (logs bms-20261205-*): adjacent cells read +E / -E around a
      * shared sense wire. While charging, runs that cancel are set to their mean before
@@ -970,7 +971,7 @@ int main(void)
         reading.packMv = 0u;
         reading.stackMv = 30000u;
         cycle(); nowUs += 10000000; cycle();
-        assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & (BMS_CORE_FAULT_PACK_OV | BMS_CORE_FAULT_PACK_UV)) == 0u);
+        assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & (BMS_FAULT_PACK_OV | BMS_FAULT_PACK_UV)) == 0u);
 
         /* Pack OV: 4400 mV a cell held 6700 ms -> cuts DIO23 (BMS_CORE_CUT_PACK_OV), wakes Sleep, sets edge/fault. */
         (void)BmsCore_TakePackFaultEdges();
@@ -982,11 +983,11 @@ int main(void)
         assert(!mosHigh);
         BmsCore_GetChargeStatus(&cs);
         assert((cs.cutReasons & BMS_CORE_CUT_PACK_OV) != 0u);
-        assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_CORE_FAULT_PACK_OV) != 0u);
-        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_PACK_OV);
+        assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_FAULT_PACK_OV) != 0u);
+        assert(BmsCore_TakePackFaultEdges() == BMS_FAULT_PACK_OV);
         assert(BmsCore_TakePackFaultEdges() == 0u);
         cycle();
-        assert(!chartSleep); /* charge-side Pack OV wakes Sleep once */
+        assert(!chartSleep && chartAwake); /* a BMS fault wakes the board and holds it awake */
 
         /* Holds inside hysteresis (4350 mV a cell + 100) and even if an open-wire indication appears. */
         reading.packMv = (4350u * BMS_BOARD_CELLS + 100u);
@@ -999,22 +1000,22 @@ int main(void)
         reading.packMv = (4350u * BMS_BOARD_CELLS);
         cycle(); nowUs += 6600000; cycle(); assert(!mosHigh);
         nowUs += 200000; cycle(); assert(mosHigh);
-        assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_CORE_FAULT_PACK_OV) == 0u);
-        assert((snap.latchedAfeFaults & BMS_CORE_FAULT_PACK_OV) != 0u);
+        assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_FAULT_PACK_OV) == 0u);
+        assert((snap.latchedAfeFaults & BMS_FAULT_PACK_OV) != 0u);
 
         /* Pack UV: 2800 mV a cell held 6700 ms -> faults & raises edge, never cuts DIO23 or wakes Sleep. */
         chartSleep = true;
         reading.packMv = 2800u * BMS_BOARD_CELLS;
         reading.stackMv = 30000u; /* 0x34 is never used */
         cycle(); nowUs += 6800000; cycle();
-        assert(mosHigh && chartSleep);
-        assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) != 0u);
-        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_PACK_UV);
+        assert(mosHigh && chartSleep && !chartAwake);
+        assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_FAULT_PACK_UV) != 0u);
+        assert(BmsCore_TakePackFaultEdges() == BMS_FAULT_PACK_UV);
         /* Holds inside hysteresis (3000 mV a cell - 100) and recovers after >= 3000 mV a cell for 6700 ms. */
         reading.packMv = 3000u * BMS_BOARD_CELLS - 100u; nowUs += 10000000; cycle();
-        assert((snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) != 0u);
+        assert((snap.activeAfeFaults & BMS_FAULT_PACK_UV) != 0u);
         reading.packMv = 3000u * BMS_BOARD_CELLS; cycle(); nowUs += 6800000; cycle();
-        assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) == 0u);
+        assert(BmsCore_GetReading(&snap) && (snap.activeAfeFaults & BMS_FAULT_PACK_UV) == 0u);
 
         /* Custom Pack limits take effect dynamically. */
         custom.packOvTrip10mV = 5400u;
@@ -1379,28 +1380,28 @@ int main(void)
         (void)BmsCore_TakePackFaultEdges();
         (void)BmsCore_TakePackFaultClearEdges();
 
-        /* All 6 enabled: NTC6 OT raises and clears shared bit 12 (Thermistor protection). */
+        /* All 6 enabled: NTC6 OT raises and clears bit 12. */
         reading.ntcDc[5] = 600;
         cycle(); nowUs += 9900000; cycle();
         assert(BmsCore_TakePackFaultEdges() == 0u);
         nowUs += 200000; cycle();
-        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_THERM);
+        assert(BmsCore_TakePackFaultEdges() == BMS_FAULT_OVERTEMP);
         assert(BmsCore_GetReading(&snap) &&
-               ((snap.activeAfeFaults & BMS_CORE_FAULT_THERM) != 0u) &&
-               ((snap.latchedAfeFaults & BMS_CORE_FAULT_THERM) != 0u));
+               ((snap.activeAfeFaults & BMS_FAULT_OVERTEMP) != 0u) &&
+               ((snap.latchedAfeFaults & BMS_FAULT_OVERTEMP) != 0u));
         reading.ntcDc[5] = 550;
         cycle(); nowUs += 10100000; cycle();
-        assert(BmsCore_TakePackFaultClearEdges() == BMS_CORE_FAULT_THERM);
-        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_THERM) == 0u));
+        assert(BmsCore_TakePackFaultClearEdges() == BMS_FAULT_OVERTEMP);
+        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_FAULT_OVERTEMP) == 0u));
 
-        /* All 6 enabled: NTC4 UT raises and clears shared bit 12 (zero app changes needed). */
+        /* All 6 enabled: NTC4 UT raises and clears its own bit 7. */
         reading.ntcDc[3] = 0;
         cycle(); nowUs += 10100000; cycle();
-        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_THERM);
-        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_THERM) != 0u));
+        assert(BmsCore_TakePackFaultEdges() == BMS_FAULT_UNDERTEMP);
+        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_FAULT_UNDERTEMP) != 0u));
         reading.ntcDc[3] = 50;
         cycle(); nowUs += 10100000; cycle();
-        assert(BmsCore_TakePackFaultClearEdges() == BMS_CORE_FAULT_THERM);
+        assert(BmsCore_TakePackFaultClearEdges() == BMS_FAULT_UNDERTEMP);
 
         /* Disable NTC6 (5 enabled = 0x1F): NTC6 OT raises no edge; disabling a faulted NTC5 clears bit 12. */
         BmsCore_SetNtcConfig(NULL, 0u, 0x1Fu);
@@ -1409,11 +1410,11 @@ int main(void)
         assert(BmsCore_TakePackFaultEdges() == 0u);
         reading.ntcDc[4] = 650;
         cycle(); nowUs += 10100000; cycle();
-        assert(BmsCore_TakePackFaultEdges() == BMS_CORE_FAULT_THERM);
+        assert(BmsCore_TakePackFaultEdges() == BMS_FAULT_OVERTEMP);
         BmsCore_SetNtcConfig(NULL, 0u, 0x0Fu); /* 4 enabled: NTC5 disabled -> clears active OT */
         cycle();
-        assert(BmsCore_TakePackFaultClearEdges() == BMS_CORE_FAULT_THERM);
-        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_THERM) == 0u));
+        assert(BmsCore_TakePackFaultClearEdges() == BMS_FAULT_OVERTEMP);
+        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_FAULT_OVERTEMP) == 0u));
 
         reading.ntcDc[4] = 250;
         reading.ntcDc[5] = 250;
@@ -1437,7 +1438,7 @@ int main(void)
     }
 
     /* Audit regressions:
-     * 1) COVL and OCC keep DIO23 LOW even during open-wire (both Standby and Discharge).
+     * 1) COVL and OCC keep DIO23 LOW even during open-wire (a cut from before a Discharge holds).
      * 2) Pack UV works from the PACK pin with an open cell wire, and ignores an unconnected pin.
      * 3) BmsCore_GetReading().activeAfeFaults clears COV bit 0 after SW COV recovery. */
     {
@@ -1461,6 +1462,7 @@ int main(void)
         assert(!mosHigh && (cs.cutReasons & BMS_CORE_CUT_CELL_OV) != 0u);
         reading.safety[5] = 0u;
         reading.safety[1] = 0x1Cu; /* open-wire + OCC */
+        reading.model.batteryState = 0u;
         cycle();
         BmsCore_GetChargeStatus(&cs);
         assert(!mosHigh && (cs.cutReasons & BMS_CORE_CUT_OCC) != 0u);
@@ -1469,12 +1471,12 @@ int main(void)
         reading.safety[1] = 0x0Cu;
         reading.packMv = 33000u;
         cycle(); nowUs += 10000000; cycle();
-        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) != 0u));
+        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_FAULT_PACK_UV) != 0u));
         reading.packMv = 44400u;
         cycle(); nowUs += 10000000; cycle();
         reading.packMv = 3000u;
         cycle(); nowUs += 10000000; cycle();
-        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_CORE_FAULT_PACK_UV) == 0u));
+        assert(BmsCore_GetReading(&snap) && ((snap.activeAfeFaults & BMS_FAULT_PACK_UV) == 0u));
         assert((BmsCore_WarningMask() & BMS_CORE_WARN_PUV) == 0u);
         /* Clear open-wire, verify GetReading() masks COV bit 0 after SW recovery. */
         reading.packMv = 44400u;
@@ -1509,6 +1511,121 @@ int main(void)
         nowUs += 10000; cycle(); BmsCore_GetChargeStatus(&cs);
         assert(!mosHigh && cs.cutReasons == BMS_CORE_CUT_APP);
         BmsCore_RequestCharge(true); assert(mosHigh);
+    }
+    /* A BMS fault holds the board awake; an undervoltage only while a shutdown voltage is set and not reached. */
+    {
+        BmsThresholds lim = t;
+        uint64_t t0;
+        unsigned n;
+        memset(&reading, 0, sizeof(reading));
+        reading.cellMap = BMS_BOARD_CELL_MAP; reading.packMv = 3700u * BMS_BOARD_CELLS;
+        for (unsigned c = 0; c < 16u; ++c) reading.channelMv[c] = ((BMS_BOARD_CELL_MAP >> c) & 1u) ? 3700 : 0;
+        BmsCore_SetPackLimits(&lim); BmsCore_SetRecoveryDelay(1000u);
+        for (n = 0; n < 200u; n++) { nowUs += 100000; cycle(); }
+        assert(!chartAwake && !BmsCore_HasActiveFault() && mosHigh);
+        /* An undervoltage without a shutdown voltage: the pack may sleep, the buzzer still knows of it. */
+#define LOW(mv) do { reading.channelMv[3] = (int16_t)(mv); for (n = 0; n < 100u; n++) { nowUs += 100000; cycle(); } } while (0)
+        LOW(2700); assert(BmsCore_HasActiveFault() && !chartAwake && !BmsCore_TakeShutdown());
+        /* With one it stays awake, and wakes from Sleep ... */
+        lim.shutdownMv = 2500u; BmsCore_SetPackLimits(&lim);
+        chartSleep = true; cycle(); cycle(); assert(chartAwake && !chartSleep);
+        /* ... until the lowest cell has been at it for 30 s at rest. */
+        LOW(2501); LOW(2501); LOW(2501); LOW(2501); assert(!BmsCore_TakeShutdown());
+        reading.model.batteryState = 2u; LOW(2400); LOW(2400); LOW(2400); LOW(2400); /* a load: never */
+        reading.model.batteryState = 3u; LOW(2400); LOW(2400); LOW(2400); LOW(2400); /* a charger: never */
+        reading.model.batteryState = 0u; reading.safety[1] = 0x0Cu;                  /* an open wire: never */
+        LOW(0); LOW(0); LOW(0); LOW(0);
+        assert(!BmsCore_TakeShutdown());
+        reading.safety[1] = 0u; reading.channelMv[3] = 2500; t0 = nowUs;
+        for (n = 0; !BmsCore_TakeShutdown() && n < 1000u; n++) { nowUs += 100000; cycle();
+            if (!BMS_BOARD_AFE_SHUTDOWN && !chartAwake) break; }
+        assert(nowUs - t0 >= 30000000u && nowUs - t0 <= 30400000u);
+        if (BMS_BOARD_AFE_SHUTDOWN) {
+            assert(chartAwake);
+            for (n = 1; BmsCore_TakeShutdown(); n++) { cycle(); }
+            assert(n == 5u); cycle();
+        }
+        assert(!chartAwake); /* still on (a charger holds the AFE, or this board cannot): it may sleep */
+        LOW(3700); LOW(3700); LOW(3700); LOW(3700); assert(!chartAwake && !BmsCore_HasActiveFault());
+#undef LOW
+        BmsCore_SetPackLimits(&t); BmsCore_SetRecoveryDelay(10000u);
+        (void)BmsCore_TakePackFaultEdges(); (void)BmsCore_TakePackFaultClearEdges();
+    }
+
+    /* Current sensor (buildMode 2). */
+    {
+        BmsAfe_Reading seen;
+        int32_t base = 3700;
+#define SEC(a, mv) do { reading.cc3Current = (int16_t)((a) * 100); reading.currentsCycle++; nowUs += 1000000; \
+        for (unsigned c = 0; c < 16u; ++c) reading.channelMv[c] = ((BMS_BOARD_CELL_MAP >> c) & 1u) ? (int16_t)(mv) : 0; \
+        reading.packMv = (uint32_t)(mv) * BMS_BOARD_CELLS; cycle(); } while (0)
+#define FAULTY() (BmsCore_GetReading(&seen) && (seen.activeAfeFaults & BMS_FAULT_SENSOR) != 0u)
+        reading.currentMode = true; reading.currentUnit = 3u;
+        BmsThresholds wide = t; wide.occTrip10mA = 32700u; wide.ocd1Trip10mA = 32700u; wide.ocd2Trip10mA = 32700u;
+        BmsCore_SetPackLimits(&wide);
+        for (int i = 0; i < 100; i++) SEC(5, base);
+        /* A reading at the end of the range: three in a row, either sign; real currents end it. */
+        SEC(-326, base); SEC(-326, base); SEC(5, base); SEC(326, base); SEC(-326, base); assert(!FAULTY());
+        SEC(326, base); assert(FAULTY() && mosHigh && chartAwake);  /* it never stops the charge */
+        SEC(5, base); SEC(5, base); assert(FAULTY()); SEC(5, base); assert(!FAULTY());
+        assert(BmsCore_TakePackFaultEdges() == BMS_FAULT_SENSOR && BmsCore_TakePackFaultClearEdges() == BMS_FAULT_SENSOR);
+        /* The highest allowed current, for long: no fault. */
+        for (int i = 0; i < 600; i++) SEC(-165, base); assert(!FAULTY());
+        /* Rest after a discharge: the cells rise by 300 mV over 10 min. No fault. */
+        for (int i = 0; i < 3600; i++) SEC(0, 3400 + ((i < 600) ? i / 2 : 300)); assert(!FAULTY());
+        /* Rest after a charge: they fall by 100 mV. No fault. */
+        for (int i = 0; i < 60; i++) SEC(10, 4300);
+        for (int i = 0; i < 7200; i++) SEC(0, 4300 - ((i < 1000) ? i / 10 : 100)); assert(!FAULTY());
+        /* Weeks on the shelf: 150 mV, but never within half an hour. */
+        for (int i = 0; i < 40000; i++) SEC(0, 4200 - i / 100); assert(!FAULTY());
+        /* A load the sensor does not see. */
+        for (int i = 0; i < 600 && !FAULTY(); i++) SEC(0, 3800 - i); assert(FAULTY());
+        /* The cells rest for a whole window: it ends, the board may sleep. */
+        for (int i = 0; i < 4000; i++) SEC(0, 3600); assert(!FAULTY() && !chartAwake);
+        /* A charge it does not see, after a rest. */
+        for (int i = 0; i < 1200 && !FAULTY(); i++) SEC(0, 3600 + i / 3); assert(FAULTY() && mosHigh);
+        reading.currentMode = false; cycle(); assert(!FAULTY()); /* voltage mode has no sensor */
+        reading.currentMode = true;
+        /* The recorded LiHV charges and discharges (12S pack). With the real current: never a fault.
+         * With a dead sensor: every long one is found. */
+        for (unsigned l = 0; l < sizeof(sensorLogs) / sizeof(sensorLogs[0]); l++) {
+            for (int dead = 0; dead < 2; dead++) {
+                const LogPoint *p = sensorLogs[l].p; unsigned i = 0; bool hit = false;
+                float end = p[sensorLogs[l].n - 1u].s;
+                float lo = 9999.0F, hi = 0.0F;
+                for (int k = 0; k < 3; k++) SEC(5, p[0].mv);
+                for (int k = 0; k < 700; k++) SEC(0, p[0].mv);     /* rest first */
+                assert(!FAULTY());
+                for (float s = 0.0F; s < end; s += 1.0F) {
+                    while (p[i + 1u].s < s) i++;
+                    float mv = p[i].mv + (p[i + 1u].mv - p[i].mv) * (s - p[i].s) / (p[i + 1u].s - p[i].s);
+                    lo = (mv < lo) ? mv : lo; hi = (mv > hi) ? mv : hi;
+                    SEC(dead ? 0.0F : sensorLogs[l].amps, mv);
+                    hit = hit || FAULTY();
+                }
+                if (!dead) { for (int k = 0; k < 3600; k++) { SEC(0, p[sensorLogs[l].n - 1u].mv); hit = hit || FAULTY(); } }
+                if (dead ? (hit != (hi - lo >= 160.0F)) : hit) { printf("log %u dead %d hit %d span %.0f mV\n", l, dead, hit, (double)(hi - lo)); assert(0); }
+            }
+        }
+#undef SEC
+#undef FAULTY
+        reading.currentMode = false; reading.currentsCycle = 0u; reading.currentUnit = 0u; reading.cc3Current = 0;
+        BmsCore_SetPackLimits(&t); cycle();
+    }
+
+    /* The button flag for the advertising: at once, while SW1 is held, and for 5 s. */
+    {
+        nowUs += 6000000u; runTo(nowUs); assert(!BmsCore_ButtonFlag());
+        for (int sleeping = 0; sleeping < 2; sleeping++) {
+            chartSleep = sleeping != 0;
+            buttonLevel = 0u; runTo(nowUs + 60000u); assert(BmsCore_ButtonFlag());
+            buttonLevel = 1u; runTo(nowUs + 100000u);
+            runTo(nowUs + 4500000u); assert(BmsCore_ButtonFlag());
+            runTo(nowUs + 600000u); assert(!BmsCore_ButtonFlag());
+            buttonLevel = 0u; runTo(nowUs + 8000000u); assert(BmsCore_ButtonFlag()); /* held */
+            buttonLevel = 1u; runTo(nowUs + 200000u); assert(!BmsCore_ButtonFlag());
+            chartSleep = false; cycle();
+        }
     }
     return 0;
 }

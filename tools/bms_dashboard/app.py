@@ -54,10 +54,38 @@ def cleared_text(record: p.LogRecord, active: bool = False) -> str:
     return cleared.strftime(day + "%H:%M:%S") + f" · {lasted}"
 
 
+def state_text(record: p.LogRecord) -> str:
+    return "unknown" if record.pack_state is None else CHART_STATES.get(record.pack_state, str(record.pack_state))
+
+
+def sensor_lines(ntc_dc) -> list[str]:
+    sensors = [f"{name} " + ("open" if dc <= p.NTC_OPEN_DC else "short" if dc >= p.NTC_SHORT_DC else f"{dc / 10:.1f}")
+               for name, dc in zip(p.NTC_NAMES, ntc_dc)]
+    return ["  ".join(sensors[i:i + 3]) + " °C" for i in range(0, len(sensors), 3)]
+
+
+def fault_text(record: p.LogRecord) -> str:
+    """One fault (firmware 0.6.56+): the readings that belong to it, when it started."""
+    lines = [f"{p.describe_mask(record.new_faults)}, when it started",
+             f"Pack state {state_text(record)}  ·  cycle {record.cycle_count}"]
+    if record.fault in p.SNAP_CURRENT:
+        lines.append("Current not measured" if record.current_ca is None else f"Current {record.current_ca / 100:+.2f} A")
+    elif record.fault in p.SNAP_TEMP:
+        lines += sensor_lines(record.ntc_dc) or ["Temperatures not measured"]
+    elif record.fault in p.SNAP_AFE:
+        lines.append("AFE chip not measured" if record.afe_dc is None else f"AFE chip {record.afe_dc / 10:.1f} °C")
+    else:
+        cells = [f"{i:>2}: {mv / 1000:.3f} V" for i, mv in enumerate(record.cells, 1)]
+        lines += ["  ".join(cells[i:i + 4]) for i in range(0, len(cells), 4)] or ["Cell voltages not measured"]
+    return "\n".join(lines)
+
+
 def detail_text(record: p.LogRecord) -> str:
     """Everything the board measured in the very cycle that showed the fault."""
     if not record.crc_ok:
         return "Damaged record: its checksum does not match."
+    if record.fault is not None:
+        return fault_text(record)
     if not record.measured:
         return "No AFE reading existed when this fault was logged."
     if not record.full:
@@ -68,9 +96,7 @@ def detail_text(record: p.LogRecord) -> str:
     lines.append(f"Pack {record.stack_10mv / 100:.2f} V  ·  "
                  + ("current not measured" if record.current_ca is None else f"{record.current_ca / 100:+.2f} A")
                  + f"  ·  AFE die {record.die_dc / 10:.1f} °C  ·  cycle {record.cycle_count}")
-    sensors = [f"{name} " + ("open" if dc <= p.NTC_OPEN_DC else "short" if dc >= p.NTC_SHORT_DC else f"{dc / 10:.1f}")
-               for name, dc in zip(p.NTC_NAMES, record.ntc_dc)]
-    lines += ["  ".join(sensors[i:i + 3]) + " °C" for i in range(0, len(sensors), 3)]
+    lines += sensor_lines(record.ntc_dc)
     if record.clear_epoch and record.clear_max_mv:
         lines.append(f"When it cleared: cells {record.clear_min_mv / 1000:.3f} to {record.clear_max_mv / 1000:.3f} V")
     return "\n".join(lines)
@@ -254,7 +280,7 @@ class Dashboard:
         faults.grid(row=0, column=0, sticky="nsew", padx=(0, 8), pady=(0, 10))
         afe_box = tk.Frame(faults.body, bg=COLORS["card"])
         afe_box.pack(fill="x")
-        self.afe_chips = Chips(afe_box, {b: n for b, n in p.FAULT_BITS.items() if b != 31})
+        self.afe_chips = Chips(afe_box, {b: n for b, n in p.FAULT_BITS.items() if b not in p.PERIPHERAL_MAP_BITS})
         tk.Label(faults.body, text="Board", bg=COLORS["card"], fg=COLORS["muted"], font=FONT_SMALL,
                  anchor="w").pack(fill="x", pady=(8, 0))
         board_box = tk.Frame(faults.body, bg=COLORS["card"])
@@ -300,6 +326,10 @@ class Dashboard:
         self.reg2_off.pack(side="left")
         self.find_button = self._button(buttons, "Find my battery", self.find_battery)
         self.find_button.pack(side="left", padx=(6, 0))
+        self.buzzer_on = self._button(buttons, "Buzzer on", lambda: self.set_buzzer(True))
+        self.buzzer_on.pack(side="left", padx=(6, 0))
+        self.buzzer_off = self._button(buttons, "Buzzer off", lambda: self.set_buzzer(False))
+        self.buzzer_off.pack(side="left", padx=(6, 0))
 
         board = Card(board_page, "Board configuration")
         board.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
@@ -321,10 +351,10 @@ class Dashboard:
         self.log_caption = tk.Label(bar, text="Connect to read the log", bg=COLORS["card"], fg=COLORS["muted"],
                                     font=FONT_SMALL, anchor="w")
         self.log_caption.pack(side="left", fill="x", expand=True)
-        columns = ("seq", "when", "cleared", "new", "active", "cells", "stack", "ntc", "afe", "merged")
+        columns = ("seq", "when", "cleared", "new", "active", "state", "cycle", "cells", "current", "ntc")
         self.log_table = ttk.Treeview(log.body, columns=columns, show="headings", height=6, style="Dark.Treeview")
-        widths = (45, 135, 135, 170, 150, 90, 60, 80, 110, 60)
-        titles = ("#", "Started", "Cleared · lasted", "Faults", "Active then", "Cells mV", "Pack V", "NTC °C", "AFE", "Merged")
+        widths = (45, 135, 135, 170, 110, 80, 50, 90, 80, 90)
+        titles = ("#", "Started", "Cleared · lasted", "Faults", "Active then", "Pack state", "Cycle", "Cells mV", "Current A", "Temp °C")
         for column, title, width in zip(columns, titles, widths):
             self.log_table.heading(column, text=title, anchor="w")
             self.log_table.column(column, width=int(width * scale), anchor="w", stretch=column in ("new", "active"))
@@ -367,7 +397,7 @@ class Dashboard:
 
     def _set_controls(self) -> None:
         state = "normal" if self.connected else "disabled"
-        for button in (self.reg2_on, self.reg2_off, self.find_button, self.reset_cycles, *self.mos_buttons,
+        for button in (self.reg2_on, self.reg2_off, self.find_button, self.buzzer_on, self.buzzer_off, self.reset_cycles, *self.mos_buttons,
                        self.storage_button):
             button.configure(state=state)
         if not self.connected:
@@ -648,8 +678,9 @@ class Dashboard:
     def fault_map_frame(self, body: p.FaultMap) -> None:
         old = self.fault_map
         if old is not None:
-            rose = body.active & ~old.active
-            cleared = old.active & ~body.active
+            board = sum(1 << bit for bit in p.PERIPHERAL_MAP_BITS)  # noted from the peripheral byte
+            rose = body.active & ~old.active & ~board
+            cleared = old.active & ~body.active & ~board
             if rose:
                 self.note("Fault active: " + p.describe_mask(rose))
             if cleared:
@@ -672,8 +703,9 @@ class Dashboard:
         if self.log_seq16 is None:
             self.log_seq16 = body.log_seq16
         elif body.log_seq16 != self.log_seq16 and not self.log_busy:  # busy: looked at again with the next frame
+            new = (body.log_seq16 - self.log_seq16) & 0xFFFF  # faults that come together have a record each
             self.log_seq16 = body.log_seq16
-            self.read_log_newest()
+            self.read_log_newest(min(new, 20))
 
     @staticmethod
     def reg12_text(value: int) -> str:
@@ -874,6 +906,21 @@ class Dashboard:
 
         self.later(self.link.send(p.find_command(True)), done)
 
+    def set_buzzer(self, on: bool) -> None:
+        """0x24: the whole buzzer, find my battery too. It is on again after a restart of the board."""
+        word = "on" if on else "off"
+
+        def done(result: Future) -> None:
+            try:
+                ack = result.result()
+            except Exception as exc:
+                self.note(f"Buzzer {word} not delivered: {exc}")
+                return
+            self.note(f"Buzzer switched {word}" if ack.ok
+                      else f"Buzzer {word} refused: {p.ACK_RESULTS.get(ack.result, ack.result)}")
+
+        self.later(self.link.send(p.buzzer_command(on)), done)
+
     def _reg2_done(self, done: Future) -> None:
         try:
             ack = done.result()
@@ -939,12 +986,12 @@ class Dashboard:
         pending = f" · waiting: {p.describe_mask(summary.pending)}" if summary.pending else ""
         if summary.waiting_for_clock:
             pending += " (until the board clock is set)"
-        self.log_caption.configure(text=f"{summary.newest_seq} records written ever · {summary.merged} "
-                                        f"batches merged · {summary.tokens} writes available now{pending}")
+        self.log_caption.configure(text=f"{summary.newest_seq} records written ever · "
+                                        f"{summary.tokens} writes available now{pending}")
 
-    def read_log_newest(self) -> None:
+    def read_log_newest(self, count: int = 1) -> None:
         self.log_busy = True
-        self._read_ages([0])
+        self._read_ages(list(range(count)))
 
     def _read_ages(self, ages: list[int]) -> None:
         if not ages:
@@ -978,18 +1025,17 @@ class Dashboard:
     def add_record(self, record: p.LogRecord) -> None:
         self.log_records[record.seq] = record
         self.log_event("fault_log_record", asdict(record))
-        cells = f"{record.min_cell_mv}–{record.max_cell_mv}" if record.measured else "—"
-        stack = f"{record.stack_10mv / 100:.2f}" if record.measured else "—"
-        ntc = (f"{record.min_ntc_dc / 10:.1f}–{record.max_ntc_dc / 10:.1f}"
-               if record.measured and (record.min_ntc_dc or record.max_ntc_dc) else "—")
-        afe = f"{p.AFE_STATES.get(record.afe_state, record.afe_state)}"
-        if record.last_error:
-            afe += f" · {p.AFE_ERRORS.get(record.last_error, record.last_error)}"
+        cells = f"{record.min_cell_mv}–{record.max_cell_mv}" if record.measured or record.cells else "—"
+        current = "—" if record.current_ca is None else f"{record.current_ca / 100:+.2f}"
+        ntc = (f"{record.afe_dc / 10:.1f}" if record.afe_dc is not None else
+               f"{record.min_ntc_dc / 10:.1f}–{record.max_ntc_dc / 10:.1f}"
+               if record.min_ntc_dc or record.max_ntc_dc else "—")
+        newest = max(r.seq for r in self.log_records.values() if record.fault is None or r.fault == record.fault)
         active = self.fault_map is not None and bool(record.new_faults & self.fault_map.active) and \
-            record.seq == max(self.log_records)
+            record.seq == newest
         values = (record.seq, when_text(record), cleared_text(record, active), p.describe_mask(record.new_faults),
-                  p.describe_mask(record.active_faults), cells, stack, ntc, afe,
-                  record.merged if record.merged else "")
+                  p.describe_mask(record.active_faults) if record.fault is None else "",
+                  state_text(record) if record.fault is not None else "—", record.cycle_count or "", cells, current, ntc)
         if not record.crc_ok:
             values = (record.seq, "damaged record",) + ("",) * 8
         if record.seq in self.log_rows:

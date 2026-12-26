@@ -44,6 +44,8 @@ real32_T rtVxx_bsw_batt_current;         /* pack current, A, + charging         
 
 /* Set by the BLE task, read in the SWI (one byte each). */
 static volatile bool bmsChart_autoConfirm; /* confirm a pending request in Standby, no SW1 */
+static bool bmsChart_levelling;            /* Standby levelling runs   (core SWI only)      */
+static bool bmsChart_awake;                /* a BMS fault: do not sleep (core SWI only)     */
 
 #define BMS_CHART_STANDBY        (0u) /* rtVnx_asw_batt_stt: STANDBY                        */
 #define BMS_CHART_CONFIRM_HOLD_S (3u) /* the chart's SW1 hold for Configuration confirmation */
@@ -72,7 +74,15 @@ bool BmsChart_InSleep(void)
  */
 void BmsChart_SetPassiveBalancing(bool active)
 {
-    rtVbx_bsw_pas_bal_en = active; /* one-byte write */
+    bmsChart_levelling   = active;
+    rtVbx_bsw_pas_bal_en = bmsChart_levelling || bmsChart_awake;
+}
+
+/** @brief A BMS fault holds the chart out of Sleep, by the same input (core SWI). */
+void BmsChart_SetAwake(bool hold)
+{
+    bmsChart_awake       = hold;
+    rtVbx_bsw_pas_bal_en = bmsChart_levelling || bmsChart_awake;
 }
 
 /** @brief The readings had a gap: the pack may have been charged or loaded meanwhile. */

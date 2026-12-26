@@ -23,7 +23,7 @@ extern "C"
 #endif
 
 /** Bumped when BmsThresholds changes shape; older NVM records migrate, new fields at their defaults. */
-#define BMS_THRESHOLDS_VERSION (3u)
+#define BMS_THRESHOLDS_VERSION (4u)
 
 /** BQ76952 cell inputs used on this board. */
 #define BMS_THRESHOLDS_CELL_MAP BMS_BOARD_CELL_MAP
@@ -55,6 +55,7 @@ typedef struct
     uint16_t packUvClear10mV;  /**< Firmware Pack UV recovery, 10 mV units (3600 = 36.00 V).    */
     uint16_t packOvDelayMs;    /**< Firmware Pack OV detection/recovery hold, ms (default 6700). */
     uint16_t packUvDelayMs;    /**< Firmware Pack UV detection/recovery hold, ms (default 6700). */
+    uint16_t shutdownMv;       /**< The board switches itself off at this lowest cell; 0 = never. */
 } BmsThresholds;
 
 /** Where the thresholds in use came from. */

@@ -109,7 +109,7 @@ try:
         send_pack[0] = True
         values[18:24] = [5950, 5894, 3920, 4200, 6700, 6700]
         await monitor.settings_command(False)
-        assert len(monitor.state["thr"]) == len(ALL_FIELDS) and len(PACK_FIELDS) == 6
+        assert len(monitor.state["thr"]) == len(ALL_FIELDS) and len(PACK_FIELDS) == 7
         assert monitor.state["thr"]["packOvTrip10mV"] == 5950 and monitor.state["thr"]["packUvDelayMs"] == 6700
     asyncio.run(check_settings())
 finally:

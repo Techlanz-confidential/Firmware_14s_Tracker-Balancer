@@ -34,6 +34,7 @@
 #include "1_Init/bms_version.h"         /* firmware / protocol version (0x17)   */
 #include "6_SOC_Indicator/bms_features.h"
 #include "6_SOC_Indicator/bms_soc_display.h"     /* SOC display and timed REG2 power */
+#include "6_SOC_Indicator/bms_buzzer.h"
 #include "6_SOC_Indicator/bms_find.h"            /* find-my-battery (0x1D)           */
 #include "4_Models/bms/bms_models.h"             /* chemistry OCV curve selection    */
 #include "4_Models/bms/bms_ocv.h"                /* Custom 21-point OCV table        */
@@ -104,6 +105,7 @@ _Static_assert(MAX_NUM_BLE_CONNS == 1, "telemetry streams to a single central");
 #define BMS_TLM_CMD_CUSTOM_OCV (0x20u) /* custom 21-pt OCV write/save/read   */
 #define BMS_TLM_CMD_PACK_CAL   (0x22u) /* PACK pin gain calibration          */
 #define BMS_TLM_CMD_CUR_CAL    (0x23u) /* multi-point current calibration    */
+#define BMS_TLM_CMD_BUZZER     (0x24u) /* buzzer: 1 on, 0 off                */
 #define BMS_TLM_CMD_FLIGHT_LOG (0x21u) /* read a flight history record       */
 #define BMS_TLM_CUSTOM_OCV_SAVE (0x03u)
 #define BMS_TLM_CUSTOM_OCV_READ (0x10u)
@@ -135,10 +137,11 @@ _Static_assert(BMS_TLM_CMD_MAX == 4u + BMS_CFG_WRITE_MAX, "config write fits one
 _Static_assert(BMS_CFG_CUSTOM_OCV_POINTS == BMS_OCV_CUSTOM_POINTS, "custom ocv points mismatch");
 #define BMS_TLM_FRAME_INFO  (0xADu) /* advertising counters after 0x17 */
 #define BMS_TLM_FRAME_LOG   (0xACu) /* fault log record part             */
-#define BMS_TLM_LOG_PARTS   (6u)    /* 96-byte record, 16 bytes per frame */
-#define BMS_TLM_LOG_PART_ID (0x60u) /* part byte: 0x60 | part (6 parts; 0x50 = 5, 0x00 = 3) */
+#define BMS_TLM_LOG_PARTS   (3u)    /* 48-byte record, 16 bytes per frame */
+#define BMS_TLM_LOG_PART_ID (0x30u) /* part byte: 0x30 | part (older formats: 0x60, 0x50, 0x00) */
 #define BMS_TLM_LOG_NONE    (0x80u) /* part byte: record missing or damaged */
 #define BMS_TLM_LOG_SUMMARY (0xFFu) /* age: summary in the ACK only */
+#define BMS_TLM_LOG_LONG    (1u)    /* 16 ageLo ageHi 01: any age, 255 and more too */
 _Static_assert(sizeof(BmsFaultLog_Record) == BMS_TLM_LOG_PARTS * 16u, "log record frames");
 
 /* ACK result codes (byte 3 of 0xA6); 6 and 7 come from bms_config. */
@@ -157,7 +160,7 @@ _Static_assert(sizeof(BmsFaultLog_Record) == BMS_TLM_LOG_PARTS * 16u, "log recor
 #define BMS_TLM_PW_LOCK_MS    (60000u)
 
 #define BMS_TLM_PACK_FIRST  (18u) /* Pack OV/UV fields 18..23 (12..17: overcurrent, 0 without buildMode 2) */
-#define BMS_TLM_PACK_END    (24u)
+#define BMS_TLM_PACK_END    (25u) /* with 24, the shutdown voltage */
 
 /*============================================================================*/
 /*                            GATT ATTRIBUTES                                 */
@@ -376,7 +379,7 @@ static bool BmsTlm_GetReading(void)
 {
     bool bHave = BmsCore_GetReading(&BmsTlm_stReading);
 
-    if ((bHave == true) && ((BmsTlm_stReading.activeAfeFaults & (1u << 13)) != 0u))
+    if ((bHave == true) && ((BmsTlm_stReading.activeAfeFaults & BMS_FAULT_OPEN_WIRE) != 0u))
     {
         BmsTlm_ZeroOpenCells(BmsTlm_stReading.channelMv, BmsTlm_stReading.cellMap, bmsTlm_thresholds.cuvTripMv,
                              bmsTlm_thresholds.covTripMv);
@@ -450,7 +453,7 @@ static bool BmsTlm_CurrentMode(void)
 }
 
 /**
- * @brief Map protocol threshold ID (0..23) to its field inside @p t.
+ * @brief Map protocol threshold ID (0..24) to its field inside @p t.
  */
 static uint16_t *BmsTlm_Field(BmsThresholds *t, uint8_t id)
 {
@@ -499,6 +502,8 @@ static uint16_t *BmsTlm_Field(BmsThresholds *t, uint8_t id)
             return &t->packOvDelayMs;
         case 23u:
             return &t->packUvDelayMs;
+        case 24u:
+            return &t->shutdownMv;
         default: /* unknown id */
             return NULL;
     }
@@ -1497,24 +1502,25 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
             return BmsTlm_StageThresholds(&candidate);
 
         case BMS_TLM_CMD_FAULT_LOG:
-            /* 0x16 age 0 0: age 0 newest .. depth-1, or 0xFF for the summary only. */
-            if (((cmd[1] >= BMS_FAULT_LOG_DEPTH) && (cmd[1] != BMS_TLM_LOG_SUMMARY)) || (cmd[2] != 0u) ||
-                (cmd[3] != 0u))
+            /* 0x16 age 0 0: age 0 newest .. 254, or 0xFF for the summary only.
+             * 0x16 ageLo ageHi 1: any age. */
+            if ((cmd[3] > BMS_TLM_LOG_LONG) || ((cmd[3] == 0u) && (cmd[2] != 0u)) ||
+                ((((uint32_t)cmd[2] << 8) | cmd[1]) >= BMS_FAULT_LOG_DEPTH))
             {
                 return BMS_TLM_ERR_RANGE;
             }
 
             BmsTlm_StopLog(); /* a newer request replaces a read-out in progress */
 
-            if (cmd[1] == BMS_TLM_LOG_SUMMARY)
+            if ((cmd[1] == BMS_TLM_LOG_SUMMARY) && (cmd[3] == 0u))
             {
                 BmsFaultLog_ResetView();
             }
-            else /* a record: six 0xAC frames follow the ACK */
+            else /* a record: three 0xAC frames follow the ACK */
             {
                 bmsTlm_logAge = cmd[1];
                 bmsTlm_logPart = 0u;
-                bmsTlm_logRecord = BmsFaultLog_Read(cmd[1]); /* NULL: one "none" frame */
+                bmsTlm_logRecord = BmsFaultLog_Read((uint16_t)(((uint16_t)cmd[2] << 8) | cmd[1])); /* NULL: one "none" frame */
                 bmsTlm_logSending = true;
             }
 
@@ -1649,6 +1655,16 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
                 BmsFind_Stop(BmsCore_UptimeMs());
             }
 
+            return BMS_TLM_OK;
+
+        case BMS_TLM_CMD_BUZZER:
+            /* Exactly 0x24 1|0 0 0, in any state. */
+            if ((cmd[1] > 1u) || (cmd[2] != 0u) || (cmd[3] != 0u))
+            {
+                return BMS_TLM_ERR_RANGE;
+            }
+
+            BmsBuzzer_SetEnabled(cmd[1] == 1u);
             return BMS_TLM_OK;
 
         case BMS_TLM_CMD_TEST:
@@ -1831,10 +1847,10 @@ static void BmsTlm_PackLogSummary(uint8_t *out)
     BmsFaultLog_Summary stSummary;
     BmsFaultLog_GetSummary(&stSummary);
     BmsTlm_Put32(&out[0], stSummary.lastSeq);
-    out[4] = stSummary.stored;
-    out[5] = (uint8_t)BMS_FAULT_LOG_DEPTH;
+    out[4] = (uint8_t)((stSummary.stored > 255u) ? 255u : stSummary.stored); /* one byte in older apps */
+    out[5] = 255u;
     BmsTlm_Put16(&out[6], stSummary.writeFailures);
-    BmsTlm_Put16(&out[8], stSummary.mergedTotal);
+    BmsTlm_Put16(&out[8], stSummary.stored);
     out[10] = stSummary.tokens;
     out[11] = stSummary.status;
     BmsTlm_Put32(&out[12], stSummary.pendingFaults);
@@ -2088,7 +2104,7 @@ static bool BmsTlm_BuildNextStreamFrame(uint32_t u32NowMs)
         bmsTlm_dataValue[8]  = stAdv.lastStatus;
         bmsTlm_dataValue[9]  = stAdv.attached;
         bmsTlm_dataValue[10] = (uint8_t)BMS_ADV_FORMAT_VERSION;
-        bmsTlm_dataValue[11] = (uint8_t)BMS_FAULT_LOG_DEPTH;
+        bmsTlm_dataValue[11] = 255u; /* fault log depth, 420, does not fit */
         BmsTlm_Put16(&bmsTlm_dataValue[12], bmsTlm_guard.requests);
         bmsTlm_dataValue[14] = bmsTlm_guard.lastStatus;
         bmsTlm_dataValue[15] = pstLast->source;
@@ -2106,7 +2122,7 @@ static bool BmsTlm_BuildNextStreamFrame(uint32_t u32NowMs)
         return true;
     }
 
-    /* Priority 4: Transmit 6 x 16 B slices (0xAC) of a requested fault log record. */
+    /* Priority 4: Transmit 3 x 16 B slices (0xAC) of a requested fault log record. */
     if (bmsTlm_logSending == true)
     {
         BmsTlm_BeginFrame(BMS_TLM_FRAME_LOG);
@@ -2253,7 +2269,8 @@ static bool BmsTlm_BuildNextStreamFrame(uint32_t u32NowMs)
             bmsTlm_dataValue[13] = stCharge.overMask;
             bmsTlm_dataValue[14] = stCharge.underMask;
             bmsTlm_dataValue[15] = BmsCore_WarningMask(); /* bits 0..5: COV/CUV/OT/UT/POV/PUV warn */
-            (void)memset(&bmsTlm_dataValue[16], 0, BMS_TLM_FRAME_LEN - 16u);
+            bmsTlm_dataValue[16] = BmsBuzzer_Enabled() ? 1u : 2u; /* 0: firmware without the command */
+            (void)memset(&bmsTlm_dataValue[17], 0, BMS_TLM_FRAME_LEN - 17u);
         }
         return true;
     }
@@ -2277,11 +2294,15 @@ static bool BmsTlm_BuildNextStreamFrame(uint32_t u32NowMs)
     if (bmsTlm_faultMapDue == true)
     {
         BmsFaultLog_Summary stSummary;
+        uint8_t             u8Periph = (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits());
         bmsTlm_faultMapDue = false;
         bmsTlm_modelCycDue = true;
         BmsTlm_BeginFrame(0xABu);
-        BmsTlm_Put32(&bmsTlm_dataValue[2], BmsTlm_stReading.activeAfeFaults);
-        BmsTlm_Put32(&bmsTlm_dataValue[6], BmsTlm_stReading.latchedAfeFaults);
+        /* The whole map: the peripheral byte (low nibble active, high since boot) is its bits 24..27. */
+        BmsTlm_Put32(&bmsTlm_dataValue[2], BmsTlm_stReading.activeAfeFaults |
+                                               ((uint32_t)(u8Periph & 0x0Fu) << BMS_FAULT_PERIPH_SHIFT));
+        BmsTlm_Put32(&bmsTlm_dataValue[6], BmsTlm_stReading.latchedAfeFaults |
+                                               ((uint32_t)(u8Periph >> 4) << BMS_FAULT_PERIPH_SHIFT));
         BmsTlm_Put32(&bmsTlm_dataValue[10], BmsTlm_stReading.faultSampleCycle);
         bmsTlm_dataValue[14] = BmsTlm_stReading.reg2Outcome;
         bmsTlm_dataValue[15] = BmsTlm_stReading.reg2Live;
@@ -2452,20 +2473,19 @@ void BmsTelemetry_ServiceFaultLog(uint32_t u32NowMs)
     static BmsCore_FaultEvent stEvent; /* BLE task only; too large for its stack */
     uint32_t u32UptimeS = BmsCore_UptimeSeconds();
     uint32_t u32AgeS;
-    uint8_t  u8Periph = (uint8_t)(bmsTlm_faults | BmsAfe_FaultBits());
 
     (void)u32NowMs;
 
     /* Each fault with the reading and the time of the AFE cycle that showed it (captured in RAM only). */
     while (BmsCore_TakeFaultEvent(&stEvent, &u32AgeS) == true)
     {
-        BmsFaultLog_StepWithClear(stEvent.u32Risen, stEvent.u32Cleared, stEvent.bHave ? &stEvent.stReading : NULL,
-                                  BmsUsage_Epoch(), (u32UptimeS > u32AgeS) ? (u32UptimeS - u32AgeS) : 0u, u8Periph,
-                                  false, BmsUsage_Cycles(BmsModels_TotalCycles()));
+        BmsFaultLog_Step(stEvent.u32Risen, stEvent.u32Cleared, stEvent.bHave ? &stEvent.stReading : NULL,
+                         BmsUsage_Epoch(), (u32UptimeS > u32AgeS) ? (u32UptimeS - u32AgeS) : 0u, false,
+                         BmsUsage_Cycles(BmsModels_TotalCycles()));
     }
 
     /* Written at once, also while connected (as NVOCMP and OAD do): the power may go next. */
-    BmsFaultLog_StepWithClear(0u, 0u, NULL, BmsUsage_Epoch(), u32UptimeS, u8Periph, true, 0u);
+    BmsFaultLog_Step(0u, 0u, NULL, BmsUsage_Epoch(), u32UptimeS, true, 0u);
 }
 
 void BmsTelemetry_SaveBeforeReset(void)

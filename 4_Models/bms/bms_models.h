@@ -69,6 +69,9 @@ uint8_t BmsModels_ReadySoc(void);
  *  One-byte write, read by the chart step in the same SWI. */
 void BmsChart_SetPassiveBalancing(bool active);
 
+/** @brief Core SWI: a BMS fault is active, the chart must not go to Sleep. */
+void BmsChart_SetAwake(bool hold);
+
 /**
  * @brief Any task: select the algorithm (configuration field buildMode) and the pack data it needs.
  * @param currentBased   true: state from the pack current, SOC by coulomb counting with OCV

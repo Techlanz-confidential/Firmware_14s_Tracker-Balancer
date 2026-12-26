@@ -159,6 +159,7 @@ static void App_TaskUsageAndClock(uint32_t u32NowMs)
 {
     static bool bLinked;
     bool        bLinkNow = (linkDB_NumActive() != 0u);
+    bool        bShutdown = false;
 
     (void)u32NowMs;
     if ((bLinked == true) && (bLinkNow == false))
@@ -166,9 +167,19 @@ static void App_TaskUsageAndClock(uint32_t u32NowMs)
         BmsUsage_SaveSoon(); /* what the app last showed is what comes back */
     }
     bLinked = bLinkNow;
+    if (BmsCore_TakeShutdown() == true) /* empty: store everything, then the AFE takes our supply away */
+    {
+        BmsUsage_SaveSoon(); /* written by BmsUsage_Update below */
+        BmsTelemetry_SaveBeforeReset();
+        bShutdown = true;
+    }
     BmsUsage_NoteSoc(BmsModels_ReadySoc());
     BmsUsage_Update(RTCGet48BitTime8Us(), BmsModels_TotalCycles(), BmsModels_CycleProgress());
     BmsRecovery_KeepClock(BmsUsage_Epoch());
+    if (bShutdown == true)
+    {
+        BmsAfe_RequestShutdown();
+    }
     OAD_ProcessBootConfirmation();
 }
 

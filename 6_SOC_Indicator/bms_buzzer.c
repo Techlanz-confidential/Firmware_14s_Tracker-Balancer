@@ -14,6 +14,7 @@ static uint8_t  buzzer_alert;
 static bool     buzzer_findRequested;
 static bool     buzzer_findStarted;
 static uint32_t buzzer_patternStart;
+static bool     buzzer_disabled; /* command 0x24: DIO7 is not ours */
 
 /**
  * @brief Request the 5 s find-my-battery rhythm.
@@ -59,9 +60,39 @@ void BmsBuzzer_Stop(void)
     GPIO_write(CONFIG_GPIO_BUZZER, 0u);
 }
 
+void BmsBuzzer_SetEnabled(bool bEnable)
+{
+    if (bEnable == (buzzer_disabled == false))
+    {
+        return;
+    }
+    if (bEnable == true)
+    {
+        GPIO_setConfig(CONFIG_GPIO_BUZZER, GPIO_CFG_OUTPUT | GPIO_CFG_OUT_LOW);
+        buzzer_disabled = false;
+    }
+    else
+    {
+        BmsBuzzer_Stop();
+        GPIO_setConfig(CONFIG_GPIO_BUZZER, GPIO_CFG_IN_PD);
+        buzzer_disabled = true;
+    }
+}
+
+bool BmsBuzzer_Enabled(void)
+{
+    return (buzzer_disabled == false);
+}
+
 void BmsBuzzer_Service(bool bActive, bool bRailOn, bool bFaultActive, bool bWarnActive, uint32_t u32NowMs)
 {
     bool bOn = false;
+
+    if (buzzer_disabled == true)
+    {
+        buzzer_findRequested = false;
+        return;
+    }
 
     /* Rule 1: In Sleep (or while REG2 is off), buzzer must ALWAYS stay OFF. */
     if ((bActive == false) || (bRailOn == false))
