@@ -15,6 +15,7 @@ PAGE = 0x800
 COUNT = 6
 FLASH_END = 0x80000
 SRAM_BASE = 0x20000000
+KEPT_RAM = 0x20007000  # .TI.noinit: outside the bootloader's data (up to 0x20002721) and stack (from 0x20008000)
 # The device the CCS project selects: 12S board CC2340R52 (SDK target CC2340R5), 14S board CC2340R53.
 DEVICES = {"CC2340R5": 36 * 1024, "CC2340R53": 64 * 1024}
 DEVICE = re.search(r"DEVICE_CONFIGURATION_ID=Cortex M\.(\w+)", (ROOT / ".cproject").read_text(encoding="utf-8"))[1]
@@ -149,6 +150,9 @@ def main():
 
     installed = check_image((build / "basic_ble.hex").read_text().splitlines(), flash_start, nv_base)
     used, unused, msp = check_sram(genmap, layout, installed, flash_start)
+    kept = re.search(r"^\.TI\.noinit\s+\*?\s*\d+\s+([\da-fA-F]+)\s+([\da-fA-F]+)\s+UNINITIALIZED", layout, re.M)
+    if not kept or int(kept[1], 16) != KEPT_RAM or not int(kept[2], 16):
+        raise ValueError(f"expected .TI.noinit, not loaded, at {KEPT_RAM:#x}: the bootloader overwrites other places")
     if not args.objcopy:
         makefile = (build / "makefile").read_text()
         root = re.search(r'^CG_TOOL_ROOT\s*[:?]?=\s*"?([^"\r\n]+)', makefile, re.M)

@@ -13,6 +13,7 @@
 #if defined(OAD_CFG) && defined(OAD_DUAL_IMAGE)
 
 #include "3_BLE/Profiles/app_oad.h"
+#include "3_BLE/bms_telemetry.h"
 #include "3_BLE/Security/key_rotation.h"
 #include "3_BLE/Security/key_rotation_service.h"
 #include "3_BLE/Security/key_storage.h"
@@ -254,6 +255,7 @@ static OADProfile_AppCommand_e Oad_ProfileCallback(OADProfile_App_Msg_e eMsg, vo
                 Oad_InvalidateCandidateImage();
                 return OAD_PROFILE_CANCEL;
             }
+            BmsTelemetry_SaveBeforeReset(); /* the board restarts into the new image */
             return Oad_SetBootPending() ? OAD_PROFILE_PROCEED : OAD_PROFILE_CANCEL;
 
         case OAD_PROFILE_MSG_REVOKE_IMG_HDR:

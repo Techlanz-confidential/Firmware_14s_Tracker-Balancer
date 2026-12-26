@@ -110,6 +110,11 @@ void BmsTelemetry_LinkUp(void);
 void BmsTelemetry_ServiceFaultLog(uint32_t u32NowMs);
 
 /**
+ * @brief A deliberate reset follows: write the faults that still wait (BLE task).
+ */
+void BmsTelemetry_SaveBeforeReset(void);
+
+/**
  * @brief Scheduler task: step SW1 configuration confirmation and apply live updates.
  *
  * @param[in] u32NowMs  Current scheduler millisecond timestamp.

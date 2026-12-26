@@ -130,7 +130,7 @@ BLEAppUtil_PeriCentParams_t appMainPeriCentParams;
 static void App_TaskWatchdogAndRecovery(uint32_t u32NowMs)
 {
     (void)u32NowMs;
-    BmsRecovery_Service();
+    BmsRecovery_Service(BmsTelemetry_SaveBeforeReset);
 }
 
 /**
@@ -168,6 +168,7 @@ static void App_TaskUsageAndClock(uint32_t u32NowMs)
     bLinked = bLinkNow;
     BmsUsage_NoteSoc(BmsModels_ReadySoc());
     BmsUsage_Update(RTCGet48BitTime8Us(), BmsModels_TotalCycles(), BmsModels_CycleProgress());
+    BmsRecovery_KeepClock(BmsUsage_Epoch());
     OAD_ProcessBootConfirmation();
 }
 
@@ -202,6 +203,8 @@ static void App_InitPersistentStorage(BmsThresholds *pstThresholds, BmsThreshold
     *peSource = BmsThresholds_Load(pstThresholds);
     /* Seed usage/epoch timer from the 48-bit CC2340 RTC and NVM checkpoint. */
     BmsUsage_Start(RTCGet48BitTime8Us());
+    /* A reset without a power cut (watchdog, assert, OTA) keeps the synced clock. */
+    (void)BmsUsage_SetEpoch(BmsRecovery_KeptClock()); /* 0 is refused: wait for the app */
     /* Restore whole charge-cycle counter for the MATLAB SOC/cycle estimator. */
     BmsModels_RestoreCycles(BmsUsage_SavedCycles(), BmsUsage_SavedProgress());
     BmsModels_RestoreSoc(BmsUsage_SavedSoc());

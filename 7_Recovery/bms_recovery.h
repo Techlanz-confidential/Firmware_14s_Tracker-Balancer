@@ -96,6 +96,42 @@ static inline void BmsRecovery_Fill(BmsRecovery_Record *r, uint8_t source, uint8
     r->check = BmsRecovery_Check(r);
 }
 
+/** @brief The board clock across a reset that keeps the RAM. */
+typedef struct
+{
+    uint32_t magic; /* BMS_RECOVERY_MAGIC                        */
+    uint32_t epoch; /* Unix seconds, renewed every second        */
+    uint32_t check; /* BmsRecovery_ClockCheck(epoch)             */
+} BmsRecovery_Clock;
+
+static inline uint32_t BmsRecovery_ClockCheck(uint32_t epoch)
+{
+    return (epoch ^ 0xC3C33C3Cu) * 2654435761u;
+}
+
+/* epoch 0: the clock is not set. */
+static inline void BmsRecovery_FillClock(BmsRecovery_Clock *c, uint32_t epoch)
+{
+    c->magic = 0u; /* a reset half way leaves nothing to believe */
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    c->epoch = epoch;
+    c->check = BmsRecovery_ClockCheck(epoch);
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    c->magic = (epoch != 0u) ? BMS_RECOVERY_MAGIC : 0u;
+}
+
+/* The clock to go on with (0: wait for the app). Only after a system reset (watchdog, assert, OTA):
+ * those take seconds. After a power-on, pin or debugger reset nobody knows how long it was off. */
+static inline uint32_t BmsRecovery_ClockAfter(const BmsRecovery_Clock *c, bool shortReset, bool watchdog)
+{
+    if ((shortReset == false) || (c->magic != BMS_RECOVERY_MAGIC) || (c->epoch == 0u) || (c->check != BmsRecovery_ClockCheck(c->epoch)))
+    {
+        return 0u;
+    }
+    /* A watchdog reset comes this long after the BLE task last ran. */
+    return c->epoch + ((watchdog == true) ? (BMS_RECOVERY_WDT_MS / 1000u) : 0u);
+}
+
 /* A record is believed only after a firmware-requested system reset. */
 static inline bool BmsRecovery_Valid(const BmsRecovery_Record *r, bool systemReset)
 {
@@ -141,8 +177,15 @@ void BmsRecovery_ResetNow(uint8_t source, uint8_t code, uint8_t sub);
  *  engine is out of CONFIG_UPDATE (or after BMS_RECOVERY_DEFER_MS). */
 void BmsRecovery_Request(uint8_t source, uint8_t code, uint8_t sub);
 
-/** BLE task, every service pass: feeds the watchdog, runs a pending request. */
-void BmsRecovery_Service(void);
+/** BLE task, every service pass: feeds the watchdog, runs a pending request.
+ *  beforeReset (may be NULL) is called right before that reset. */
+void BmsRecovery_Service(void (*beforeReset)(void));
+
+/** BLE task, every second: keep the board clock for a reset (0: not set). */
+void BmsRecovery_KeepClock(uint64_t epoch);
+
+/** Unix time from before the last reset, or 0: wait for the app. */
+uint32_t BmsRecovery_KeptClock(void);
 
 /** BLE task, after the service is up: start the watchdog (cannot be stopped). */
 bool BmsRecovery_StartWatchdog(void);

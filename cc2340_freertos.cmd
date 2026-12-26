@@ -280,14 +280,17 @@ SECTIONS
 
 #if defined(RAM_BASE) && defined(RAM_SIZE)
     .ramVecs        :   > SRAM, type = NOLOAD, ALIGN(256)
-    .data           :   > SRAM
-    .bss            :   > SRAM
     .sysmem         :   > SRAM
     .stack          :   > SRAM (HIGH)
     .nonretenvar    :   > SRAM
-    /* Neither zeroed nor loaded at boot: bms_recovery.c keeps the reason for
-     * a deliberate reset here across that reset (checked by magic + check word). */
-    .TI.noinit      :   > SRAM, type = NOINIT
+    /* .TI.noinit is neither zeroed nor loaded at boot: bms_recovery.c keeps the reason for a
+     * deliberate reset and the board clock here (checked by magic + check word). The bootloader
+     * runs in between and uses 0x20000000..0x20002721 and its stack from 0x20008000. A fixed
+     * address between them, so that the next firmware finds it there after an OTA update
+     * (tools/check_nvm_layout.py checks it). .bss lies below it, .data above. */
+    .TI.noinit      :   > 0x20007000, type = NOINIT
+    .data           :   > SRAM
+    .bss            :   > SRAM
 #endif
 
 #if defined(S2RRAM_BASE) && defined(S2RRAM_SIZE)

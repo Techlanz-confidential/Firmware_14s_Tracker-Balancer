@@ -669,9 +669,11 @@ class Dashboard:
         self.reg2.set("Last request", outcome, "bad" if refused else "text")
         self.reg2.set("REG12 Config", self.reg12_text(body.reg12_config))
         self.reg2.set("Last byte sent", "none since boot" if body.reg12_sent == 0 else f"0x{body.reg12_sent:02X}")
-        if self.log_seq16 is not None and body.log_seq16 != self.log_seq16 and not self.log_busy:
+        if self.log_seq16 is None:
+            self.log_seq16 = body.log_seq16
+        elif body.log_seq16 != self.log_seq16 and not self.log_busy:  # busy: looked at again with the next frame
+            self.log_seq16 = body.log_seq16
             self.read_log_newest()
-        self.log_seq16 = body.log_seq16
 
     @staticmethod
     def reg12_text(value: int) -> str:

@@ -25,8 +25,14 @@
 /*============================================================================*/
 
 /* Not cleared or loaded by the boot code (.TI.noinit, cc2340_freertos.cmd). */
-__attribute__((section(".TI.noinit"))) static BmsRecovery_Record recovery_noinit;
+/* One variable: the compiler merges two into a section that is loaded after all. */
+__attribute__((section(".TI.noinit"))) static struct
+{
+    BmsRecovery_Record record;
+    BmsRecovery_Clock  clock; /* the board clock of the last second, for a reset that keeps the RAM */
+} recovery_noinit;
 
+static uint32_t recovery_clock;          /* Unix time taken over from before the reset, or 0 */
 static BmsRecovery_Record recovery_last; /* previous run's reason (source NONE if none)   */
 static Watchdog_Handle recovery_wdt;     /* NULL until started                            */
 static bool recovery_pending;            /* a deliberate reset waits for the AFE engine   */
@@ -61,9 +67,9 @@ void BmsRecovery_Boot(void)
         (reason & (PMCTL_RSTSTA_SYSSRC_M | PMCTL_RSTSTA_RESETSRC_M)) == PMCTL_RESET_SYSTEM; /* Power_reset() */
 
     /* Only trust recovery_noinit when PMCTL confirms Power_reset() and CRC/magic both validate. */
-    if (BmsRecovery_Valid(&recovery_noinit, systemReset) == true)
+    if (BmsRecovery_Valid(&recovery_noinit.record, systemReset) == true)
     {
-        recovery_last = recovery_noinit;
+        recovery_last = recovery_noinit.record;
     }
     else
     {
@@ -71,9 +77,26 @@ void BmsRecovery_Boot(void)
         recovery_last.source = BMS_RECOVERY_NONE; /* power-on, pin, watchdog, debugger: no record */
     }
 
+    recovery_clock = BmsRecovery_ClockAfter(
+        &recovery_noinit.clock,
+        ((reason & PMCTL_RSTSTA_RESETSRC_M) == PMCTL_RSTSTA_RESETSRC_SYSRESET) &&
+            ((reason & PMCTL_RSTSTA_SYSSRC_M) != PMCTL_RSTSTA_SYSSRC_SWDRSTEV),
+        (reason & (PMCTL_RSTSTA_SYSSRC_M | PMCTL_RSTSTA_RESETSRC_M)) == PMCTL_RESET_WATCHDOG);
+    recovery_noinit.clock.magic = 0u;
+
     /* Clear .TI.noinit sentinel immediately so subsequent hardware resets never replay stale data. */
-    recovery_noinit.magic = 0u; /* taken once: a later reset without a record is not this one */
-    recovery_noinit.source = BMS_RECOVERY_NONE;
+    recovery_noinit.record.magic = 0u; /* taken once: a later reset without a record is not this one */
+    recovery_noinit.record.source = BMS_RECOVERY_NONE;
+}
+
+void BmsRecovery_KeepClock(uint64_t epoch)
+{
+    BmsRecovery_FillClock(&recovery_noinit.clock, (epoch > UINT32_MAX) ? 0u : (uint32_t)epoch);
+}
+
+uint32_t BmsRecovery_KeptClock(void)
+{
+    return recovery_clock;
 }
 
 /**
@@ -98,7 +121,7 @@ void BmsRecovery_ResetNow(uint8_t source, uint8_t code, uint8_t sub)
     /* Mask all interrupts so neither BLE nor SWI modifies state while writing reset metadata. */
     (void)HwiP_disable(); /* nothing else runs from here on */
     /* Populate magic, source/code/sub, uptime minutes, and hash into uninitialized SRAM. */
-    BmsRecovery_Fill(&recovery_noinit, source, code, sub, BmsCore_UptimeSeconds());
+    BmsRecovery_Fill(&recovery_noinit.record, source, code, sub, BmsCore_UptimeSeconds());
     /* Trigger hardware PMCTL system reset (does not return). */
     Power_reset();
 
@@ -132,8 +155,10 @@ void BmsRecovery_Request(uint8_t source, uint8_t code, uint8_t sub)
 
 /**
  * @brief Clear hardware watchdog each scheduler pass and run any pending deferred reset safely.
+ *
+ * @param[in] beforeReset  Called right before such a reset (BLE task: may write flash).
  */
-void BmsRecovery_Service(void)
+void BmsRecovery_Service(void (*beforeReset)(void))
 {
     uint8_t state;
     bool configuring;
@@ -159,6 +184,10 @@ void BmsRecovery_Service(void)
     /* Wait until AFE exits CONFIG_UPDATE, or force reset after BMS_RECOVERY_DEFER_MS (30 s). */
     if (BmsRecovery_DeferDone(configuring, (uint32_t)(BmsRecovery_NowMs() - recovery_requestMs)) == true)
     {
+        if (beforeReset != NULL)
+        {
+            beforeReset();
+        }
         BmsRecovery_ResetNow(recovery_source, recovery_code, recovery_sub);
     }
 }

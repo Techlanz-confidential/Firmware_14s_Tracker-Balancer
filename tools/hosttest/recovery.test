@@ -74,6 +74,26 @@ int main(void)
     BmsRecovery_Fill(&r, BMS_RECOVERY_STACK_ASSERT, 0x06u, 0u, 1000000u);
     assert(r.uptimeMin == 255u && BmsRecovery_Valid(&r, true) == true);
 
+    /* Board clock: kept over a reset that keeps the RAM, never guessed after the others. */
+    {
+        BmsRecovery_Clock c, bad;
+
+        BmsRecovery_FillClock(&c, 1700000000u);
+        assert(BmsRecovery_ClockAfter(&c, true, false) == 1700000000u);
+        assert(BmsRecovery_ClockAfter(&c, true, true) == 1700000020u); /* the watchdog waited 20 s */
+        assert(BmsRecovery_ClockAfter(&c, false, false) == 0u);        /* power-on, pin, debugger  */
+        for (unsigned bit = 0; bit < 8u * sizeof(c); bit++)
+        {
+            bad = c;
+            ((unsigned char *)&bad)[bit / 8u] ^= (unsigned char)(1u << (bit % 8u));
+            assert(BmsRecovery_ClockAfter(&bad, true, false) == 0u);
+        }
+        BmsRecovery_FillClock(&c, 0u); /* never synced: stays so */
+        assert(BmsRecovery_ClockAfter(&c, true, false) == 0u);
+        memset(&c, 0xA5, sizeof(c));
+        assert(BmsRecovery_ClockAfter(&c, true, false) == 0u);
+    }
+
     /* Start-up failure: one retry, never a loop. */
     BmsRecovery_Fill(&r, BMS_RECOVERY_NONE, 0u, 0u, 0u);
     r.source = BMS_RECOVERY_NONE;

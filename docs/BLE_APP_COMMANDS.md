@@ -371,14 +371,14 @@ The order above also applies to trims and protection bits. Check existing channe
 
 ### 5.3 Clock Sync — `0x13` & Read Clock — `0x14`
 
-Because the MCU resets its RTC epoch to `0` on power loss, **always sync the clock right after connecting**:
+Because the clock is `0` after a power loss (from firmware 0.6.54 it survives a watchdog, OTA or error restart), **always sync the clock right after connecting**:
 - **Set Clock `0x13` (9 bytes):** `13` + 8-byte `uint64` UTC Unix **seconds** (`1 .. 253402300799`)
   - Flutter/Dart example: `epochSec = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000`
   - JS/React Native example: `BigInt(Math.floor(Date.now() / 1000))` written as little-endian `uint64`
   - Example packet for `1734092400`: `13 70 34 5C 67 00 00 00 00`
 - **Read Clock `0x14` (4 bytes):** `14 00 00 00`
 - **ACK (`0xA6` for both `0x13` & `0x14`):** `ACK[4..11]` = `uint64` board UTC Unix seconds (`0` = not synced yet).
-- **UI Display:** Show `"Board UTC: synced (<timestamp>)"` or alert `"Clock unsynced — sync to save fault logs"` when `0`. Faults captured after the `60 s` boot guard stay buffered in RAM (`WAIT_CLOCK`) and write to flash with exact back-calculated timestamps the moment `0x13` runs.
+- **UI Display:** Show `"Board UTC: synced (<timestamp>)"` or alert `"Clock unsynced — sync to save fault logs"` when `0`. Faults captured after the `60 s` boot guard stay buffered in RAM (`WAIT_CLOCK`) and write to flash with exact back-calculated timestamps the moment `0x13` runs, about one a second, also while connected (firmware 0.6.54; before that only after the disconnect). Without `0x13` they are lost when the power goes.
 
 ### 5.4 SOC Display / REG2 Power — `0x15`
 
@@ -387,7 +387,7 @@ Because the MCU resets its RTC epoch to `0` on power loss, **always sync the clo
 
 ### 5.5 Fault Log Summary & Full Snapshot Records — `0x16`
 
-The BMS stores up to **125 records** (`80 bytes` each) in a raw flash ring (`0x79000..0x7B7FF`, keeping at least 100 on wrap). Fault edges are ignored during the first `60 s` after boot; after `60 s` and once the clock (`0x13`) is set, **all faults in Section 4.9—including Pack OV (`bit 4`) and Pack UV (`bit 5`)—log automatically** with a full pack snapshot.
+The BMS stores up to **210 records** (`96 bytes` each) in a raw flash ring (`0x79000..0x7DFFF`, keeping at least 189 on wrap). Fault edges are ignored during the first `60 s` after boot; after `60 s` and once the clock (`0x13`) is set, **all faults in Section 4.9—including Pack OV (`bit 4`) and Pack UV (`bit 5`)—log automatically** with a full pack snapshot.
 
 #### Read Summary: `16 FF 00 00`
 Returns `ACK[3] = 0` with summary metadata in `ACK[4..19]`:
@@ -399,7 +399,7 @@ Returns `ACK[3] = 0` with summary metadata in `ACK[4..19]`:
 | `9` | `uint8` | `logDepth` | Ring capacity (`210`; `125` or `100` on older firmware). |
 | `10..11` | `uint16` | `writeFailures` | Saturating flash erase/write failures. |
 | `12..13` | `uint16` | `mergedTotal` | Fault edges folded into a pending write while waiting. |
-| `14` | `uint8` | `tokens` | Flash wear-limiter write tokens left (`max 8`). |
+| `14` | `uint8` | `tokens` | Flash wear-limiter write tokens left (`max 20`; 8 up to firmware 0.6.53). |
 | `15` | `uint8` | `status` | Bit `0`: old record unreadable at boot<br>Bit `1`: last write failed<br>**Bit `2` (`0x04`): Fault captured & waiting for `0x13` clock sync** |
 | `16..19` | `uint32` | `pendingFaults` | Fault bitmap currently waiting in RAM to be written. |
 
@@ -417,6 +417,8 @@ Verify `CRC16-CCITT` (`init = 0xFFFF`, `poly = 0x1021`) over bytes `0..93` match
 1. If `clearEpoch != 0`: show "Cleared" with that time and `clearEpoch - epoch` as the duration.
 2. If `clearEpoch == 0`: show "Not cleared yet / not recorded" (still active, or the power was lost first).
 3. Re-read records that had `clearEpoch == 0` after each new connection: the clear time is added to the **same** `seq`, so `0xAB[18..19]` does not change.
+
+**Restarts (firmware 0.6.54, no app change).** A fault that is still active after a restart or power loss stays in its record: no second record, and the clear time is added to the first. If it ended while the board was off, `clearEpoch` stays `0`. A record written during a read-out does not shift the ages: they count from the last summary or `age 0` request.
 
 An app without this change keeps working: these bytes were `0` before and it ignores them. Several faults that start together share a record; `clearEpoch` is then when the last of them cleared.
 Records written by firmware up to `0.6.47` stay on the board: `version 2` with `clearEpoch = 0`, and separate `version 3` records where `epoch` is the **clear** time and `newFaults` the faults that cleared.

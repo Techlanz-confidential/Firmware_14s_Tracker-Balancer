@@ -9,8 +9,12 @@
  *
  * One record per fault: it is written when the fault rises, with its last bytes (the clear
  * time) left blank. They are programmed when every fault in the record has cleared; that needs
- * no erase. A power cut before that leaves them blank: "clear not recorded". A fault that
- * is already in an open record is not logged again until it has cleared.
+ * no erase. A fault that is already in an open record is not logged again until it has cleared.
+ *
+ * Resets: a blank clear time shows after a reset which faults were active. One that is active
+ * again within BMS_FAULT_LOG_STARTUP_DELAY_S of the AFE measuring is still the same fault: no
+ * second record, and its clear time goes into the first. The others ended unseen: they are closed
+ * with clear time 0 ("clear not recorded"), so the next fault of that kind gets its own record.
  *
  * Steps (BmsFaultLog_StepWithClear, every scheduler tick):
  *   STARTUP    first 60 s after boot: a fault that comes and goes is ignored (bench/debugger
@@ -22,8 +26,8 @@
  *              Lost on reset before the clock is set.
  *   WAIT_SLOT  the clock is set: the record is written, stamped with the time the fault rose
  *              (clock minus time since capture), once a write token is free, writes are 1 s
- *              apart and no BLE read-out is in progress. -> IDLE when written and verified;
- *              stays here after a failed write.
+ *              apart and no BLE read-out is in progress, also while connected. -> IDLE when
+ *              written and verified; stays here after a failed write.
  * Eight snapshots can wait, each fault with its own readings and time. Only when all are taken
  * does a further fault merge into the newest (newFaults ORed, merged++).
  *
@@ -69,10 +73,10 @@ extern "C"
 #define BMS_FAULT_LOG_FORMAT_EVENT    (4u)
 
 /** @brief Maximum accumulated write tokens in the wear-limiting bucket. */
-#define BMS_FAULT_LOG_BURST           (8u)
+#define BMS_FAULT_LOG_BURST           (20u)
 
 /** @brief Initial write tokens available at boot (limits reset-loop flash wear). */
-#define BMS_FAULT_LOG_BOOT_TOKENS     (8u)
+#define BMS_FAULT_LOG_BOOT_TOKENS     (20u)
 
 /** @brief Token refill interval in seconds. */
 #define BMS_FAULT_LOG_REFILL_S        (600u)
@@ -211,7 +215,16 @@ void BmsFaultLog_StepWithClear(uint32_t u32Risen, uint32_t u32Cleared, const Bms
                                uint32_t u32CycleCount);
 
 /**
+ * @brief A deliberate reset follows: write everything that waits, without the 1 s spacing.
+ *        Nothing without the clock (no real time, no record) or during STARTUP.
+ */
+void BmsFaultLog_SaveNow(uint64_t u64Epoch, uint32_t u32NowS);
+
+/**
  * @brief Record by age from newest (0 = newest).
+ *
+ * Ages count from the record that was the newest at the last age 0 or BmsFaultLog_ResetView(),
+ * so a record written during a read-out moves nothing.
  *
  * An EVENT record is handed out as FULL (a RAM copy, valid until the next call, crc over bytes
  * 0..93), so a reader that knows nothing of the clear time still accepts it. Others are read in
@@ -225,6 +238,11 @@ const BmsFaultLog_Record *BmsFaultLog_Read(uint8_t u8Age);
  * @brief Release the hold after a BLE read-out completes or disconnects.
  */
 void BmsFaultLog_Release(void);
+
+/**
+ * @brief Count ages from the newest record of now (log summary asked for, link ended).
+ */
+void BmsFaultLog_ResetView(void);
 
 /**
  * @brief Copy counters and state without touching flash.

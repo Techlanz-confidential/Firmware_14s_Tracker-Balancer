@@ -409,6 +409,7 @@ void BmsTelemetry_LinkTerminated(uint16_t handle, uint8_t reason)
     bmsTlm_faults &= (uint8_t)~4u; /* clear any stale TX notify fault from the dropped link */
     GATTServApp_InitCharCfg(LINKDB_CONNHANDLE_INVALID, bmsTlm_dataCfg); /* reset CCC across handles */
     BmsTlm_ResetStream();
+    BmsFaultLog_ResetView();
     BmsLinkGuard_LinkEnded(&bmsTlm_guard); /* the next link is timed from its own start */
     bmsTlm_lastReason = reason;            /* 0xA8 [14] */
 
@@ -1510,7 +1511,11 @@ static uint8_t BmsTlm_Command(const uint8_t *cmd, uint16_t len)
 
             BmsTlm_StopLog(); /* a newer request replaces a read-out in progress */
 
-            if (cmd[1] != BMS_TLM_LOG_SUMMARY) /* a record: six 0xAC frames follow the ACK */
+            if (cmd[1] == BMS_TLM_LOG_SUMMARY)
+            {
+                BmsFaultLog_ResetView();
+            }
+            else /* a record: six 0xAC frames follow the ACK */
             {
                 bmsTlm_logAge = cmd[1];
                 bmsTlm_logPart = 0u;
@@ -2464,9 +2469,14 @@ void BmsTelemetry_ServiceFaultLog(uint32_t u32NowMs)
                                   false, BmsUsage_Cycles(BmsModels_TotalCycles()));
     }
 
-    /* Flush all flash writes only while BLE is disconnected. */
-    BmsFaultLog_StepWithClear(0u, 0u, NULL, BmsUsage_Epoch(), u32UptimeS, u8Periph,
-                              (bmsTlm_slot == 0u) && (linkDB_NumActive() == 0u), 0u);
+    /* Written at once, also while connected (as NVOCMP and OAD do): the power may go next. */
+    BmsFaultLog_StepWithClear(0u, 0u, NULL, BmsUsage_Epoch(), u32UptimeS, u8Periph, true, 0u);
+}
+
+void BmsTelemetry_SaveBeforeReset(void)
+{
+    BmsTelemetry_ServiceFaultLog(0u); /* what the core has seen since the last pass */
+    BmsFaultLog_SaveNow(BmsUsage_Epoch(), BmsCore_UptimeSeconds());
 }
 
 /**

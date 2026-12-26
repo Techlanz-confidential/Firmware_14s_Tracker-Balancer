@@ -2,6 +2,7 @@
  * merge, wear bounds, wrap with page erase, torn writes, failed erases, reboot,
  * and the one-time copy of old NVOCMP records. */
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 #include "5_Storage/bms_fault_log.h"
 #include "1_Init/bms_version.h"
@@ -14,7 +15,8 @@
 #include <ti/common/nv/nvocmp.h>
 
 #define DEPTH BMS_FAULT_LOG_DEPTH
-uint8_t BmsAfe_EngineState(void) { return BMS_AFE_ST_RECOVER; }
+static uint8_t engine = BMS_AFE_ST_RECOVER;
+uint8_t BmsAfe_EngineState(void) { return engine; }
 uint8_t BmsAfe_LastError(void) { return BMS_AFE_ERR_NACK; }
 #define E0    1700000000ull
 
@@ -104,6 +106,9 @@ static void oldRecord(uint32_t seq, int where) /* where: 100 app ring, 44 or 32 
 }
 
 /* ------------------------------------------------------------------ helpers */
+/* Record by age from the newest of now, as after a summary request. */
+static const BmsFaultLog_Record *at(uint8_t age) { BmsFaultLog_ResetView(); return BmsFaultLog_Read(age); }
+
 static BmsAfe_Reading reading(int16_t base)
 {
     BmsAfe_Reading r;
@@ -145,11 +150,197 @@ static void checkOrder(unsigned expect)
     uint32_t newest = sum().lastSeq;
     unsigned i;
     for (i = 0; i < expect; i++) {
-        rec = BmsFaultLog_Read((uint8_t)i);
+        rec = at((uint8_t)i);
         assert(rec && rec->seq == newest - i);
         BmsFaultLog_Release();
     }
-    assert(BmsFaultLog_Read((uint8_t)expect) == NULL);
+    assert(at((uint8_t)expect) == NULL);
+}
+
+/* ------------------------------------------- resets: nothing lost, nothing twice */
+static void blank(void)
+{
+    memset(flash, 0xFF, sizeof(flash));
+    memset(appPresent, 0, sizeof(appPresent));
+    memset(snvPresent, 0, sizeof(snvPresent));
+    engine = BMS_AFE_ST_RUN;
+    BmsFaultLog_Init(0);
+}
+
+static void resets(const BmsAfe_Reading *r)
+{
+    const BmsFaultLog_Record *rec;
+    uint32_t t;
+    unsigned before;
+
+    /* Active over a reset: the same record, and the clear time (4 h later) goes into it. */
+    blank();
+    BmsFaultLog_Step(1u << 0, r, E0 + 100, 100, 0, true);
+    assert(sum().lastSeq == 1);
+    BmsFaultLog_Init(0);
+    BmsFaultLog_Step(1u << 0, r, 0, 3, 0, true); /* seen again; the clock is not set yet */
+    for (t = 4; t < 200; t++) BmsFaultLog_Step(0, NULL, 0, t, 0, true);
+    assert(sum().lastSeq == 1 && sum().pendingFaults == 0 && sum().state == BMS_FAULT_LOG_IDLE);
+    BmsFaultLog_StepWithClear(0, 1u << 0, r, 0, 200, 0, true, 0);
+    BmsFaultLog_Step(0, NULL, 0, 210, 0, true);
+    assert(at(0)->clearEpoch == 0); /* waits for the clock */
+    BmsFaultLog_Release();
+    BmsFaultLog_Step(0, NULL, E0 + 14500, 300, 0, true);
+    rec = at(0);
+    assert(rec->seq == 1 && rec->epoch == E0 + 100 && rec->clearEpoch == E0 + 14400 && rec->cellMv[0] == 3300);
+    BmsFaultLog_Release();
+    BmsFaultLog_Step(1u << 0, r, E0 + 15000, 800, 0, true); /* the next one is a new one */
+    assert(sum().lastSeq == 2);
+
+    /* It ended while the board was off: closed without a time, also without the clock... */
+    BmsFaultLog_Init(0);
+    before = closes;
+    for (t = 1; t <= 60; t++) BmsFaultLog_Step(0, NULL, 0, t, 0, true);
+    assert(closes == before + 1 && at(0)->clearEpoch == 0);
+    BmsFaultLog_Release();
+    BmsFaultLog_Step(1u << 0, r, E0 + 20000, 61, 0, true); /* ...so this one is not taken for it */
+    assert(sum().lastSeq == 3 && at(0)->epoch == E0 + 20000);
+    BmsFaultLog_Release();
+
+    /* While the AFE does not answer nothing is decided. */
+    BmsFaultLog_Init(0);
+    engine = BMS_AFE_ST_RECOVER;
+    before = closes;
+    for (t = 1; t < 500; t++) BmsFaultLog_Step(0, NULL, E0 + 21000 + t, t, 0, true);
+    engine = BMS_AFE_ST_RUN;
+    BmsFaultLog_Step(1u << 0, r, E0 + 21500, 500, 0, true);
+    for (; t < 700; t++) BmsFaultLog_Step(0, NULL, E0 + 21000 + t, t, 0, true);
+    assert(closes == before && sum().lastSeq == 3);
+    /* Back and gone within one step: closes the old one, no new one. */
+    BmsFaultLog_Init(0);
+    BmsFaultLog_StepWithClear(1u << 0, 1u << 0, r, E0 + 22010, 10, 0, true, 0);
+    for (t = 11; t < 100; t++) BmsFaultLog_Step(0, NULL, E0 + 22000 + t, t, 0, true);
+    assert(sum().lastSeq == 3 && at(0)->clearEpoch == E0 + 22010);
+    BmsFaultLog_Release();
+
+    /* Only the newest record of a fault can go on: an old one without a clear time stays as it is. */
+    blank();
+    BmsFaultLog_Step(1u << 1, r, E0 + 100, 100, 0, true);
+    memcpy(&flash[96], &flash[0], 96); /* as firmware up to 0.6.53 left them */
+    ((BmsFaultLog_Record *)(void *)&flash[96])->seq = 2;
+    ((BmsFaultLog_Record *)(void *)&flash[96])->crc = BmsCrc16(&flash[96], 84);
+    BmsFaultLog_Init(0);
+    BmsFaultLog_Step(1u << 1, r, E0 + 1003, 3, 0, true);
+    BmsFaultLog_StepWithClear(0, 1u << 1, r, E0 + 1100, 100, 0, true, 0);
+    BmsFaultLog_Step(0, NULL, E0 + 1101, 101, 0, true);
+    assert(sum().lastSeq == 2 && at(0)->clearEpoch == E0 + 1100 && at(1)->clearEpoch == 0);
+    BmsFaultLog_Release();
+
+    /* A record written during a read-out moves no age. */
+    assert(BmsFaultLog_Read(0)->seq == 2);
+    BmsFaultLog_Release();
+    BmsFaultLog_Step(1u << 2, r, E0 + 1200, 200, 0, true);
+    assert(sum().lastSeq == 3 && BmsFaultLog_Read(1)->seq == 1 && BmsFaultLog_Read(2) == NULL);
+    BmsFaultLog_Release();
+    assert(BmsFaultLog_Read(0)->seq == 3);
+    BmsFaultLog_Release();
+
+    /* A deliberate reset: all that waits is written at once, but nothing without the clock. */
+    blank();
+    BmsFaultLog_Step(0, NULL, 0, 60, 0, true);
+    for (t = 0; t < 6; t++) BmsFaultLog_Step(1u << t, r, 0, 100 + t, 0, true);
+    BmsFaultLog_SaveNow(0, 110);
+    assert(sum().stored == 0);
+    BmsFaultLog_StepWithClear(0, 1u << 3, r, 0, 120, 0, true, 0);
+    BmsFaultLog_SaveNow(E0 + 130, 130);
+    assert(sum().stored == 6 && sum().state == BMS_FAULT_LOG_IDLE);
+    rec = at(2);
+    assert(rec->newFaults == 8 && rec->epoch == E0 + 103 && rec->clearEpoch == E0 + 120);
+    BmsFaultLog_Release();
+}
+
+static uint32_t rnd(uint32_t n)
+{
+    static uint32_t x = 2463534242u;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    return x % n;
+}
+
+/* Random faults, resets with and without the clock, power cuts in the middle of a write: every
+ * fault has at most one record, and exactly one with exact times if the clock was set in time. */
+#define BITS 4u
+#define EPISODES 120u
+static void randomResets(const BmsAfe_Reading *r)
+{
+    struct { uint32_t start, end; unsigned bit; bool sure, endSeen; unsigned found; } ep[EPISODES];
+    int      cur[BITS];
+    unsigned n = 0, b, i, run, logged = 0, resetsDone = 0, cut = 0;
+
+    for (run = 0; run < 100; run++) {
+        uint32_t T = 1000; /* true time after E0 */
+        n = 0;
+        for (b = 0; b < BITS; b++) cur[b] = -1;
+        blank();
+        while (n < EPISODES - 2 * BITS) {
+            bool     warm = resetsDone && rnd(2), lossy = rnd(4) == 0;
+            uint32_t boot = T, up, end = 150 + rnd(400), sync = warm ? 0 : 5 + rnd(lossy ? 50 : 100), rise = 0, clear = 0;
+
+            resetsDone++;
+            BmsFaultLog_Init(0);
+            for (up = 1; up < end; up++) {
+                rise = clear = 0;
+                T = boot + up;
+                if (up == 2) {
+                    for (b = 0; b < BITS; b++) if (cur[b] >= 0) rise |= 1u << b;
+                } else if (up > 61 && up + 60 < end && rnd(25) == 0) {
+                    b = rnd(BITS);
+                    if (cur[b] < 0) {
+                        cur[b] = (int)n;
+                        ep[n].start = T; ep[n].end = 0; ep[n].bit = b; ep[n].sure = true; ep[n].endSeen = false;
+                        ep[n++].found = 0;
+                        rise = 1u << b;
+                    } else {
+                        ep[cur[b]].end = T; ep[cur[b]].endSeen = true;
+                        cur[b] = -1;
+                        clear = 1u << b;
+                    }
+                    if (n >= EPISODES - BITS) end = up + 60;
+                }
+                if (lossy && up > 100 && (rise | clear)) { /* the power goes during this write */
+                    tearProgram = 1;
+                    cut++;
+                }
+                BmsFaultLog_StepWithClear(rise, clear, r, (up >= sync) ? E0 + T : 0, up, 0, true, 0);
+                if (lossy && up > 100 && (rise | clear)) {
+                    for (i = 0; i < n; i++) if (ep[i].start + 10 > T || ep[i].end + 10 > T) ep[i].sure = false; /* one write a second */
+                    tearProgram = 0;
+                    break;
+                }
+            }
+            T += 1 + rnd(5000); /* off */
+            for (b = 0; b < BITS; b++) if (cur[b] >= 0 && rnd(4) == 0) { ep[cur[b]].end = T; cur[b] = -1; }
+        }
+        BmsFaultLog_Init(0); /* the last ones: closed or still open */
+        for (i = 0; i < sum().stored; i++) {
+            const BmsFaultLog_Record *rec = at((uint8_t)i);
+            unsigned e, hit = 0;
+            for (e = 0; e < n; e++) {
+                uint32_t s = rec->epoch - (uint32_t)E0;
+                if (!(rec->newFaults & (1u << ep[e].bit)) || s < ep[e].start || (ep[e].end && s > ep[e].end)) continue;
+                hit++;
+                ep[e].found++;
+                if (ep[e].sure) {
+                    assert(s == ep[e].start && rec->newFaults == (1u << ep[e].bit));
+                    assert(rec->clearEpoch == (ep[e].endSeen ? (uint32_t)E0 + ep[e].end : 0u));
+                }
+            }
+            assert(hit >= 1);
+            BmsFaultLog_Release();
+        }
+        for (i = 0; i < n; i++) {
+            assert(ep[i].found <= 1);              /* never twice */
+            assert(!ep[i].sure || ep[i].found == 1); /* never lost  */
+            logged += ep[i].found;
+        }
+    }
+    assert(logged > 7500 && resetsDone > 1500 && cut > 150);
+    printf("Fault log: %u faults over %u resets, %u power cuts during a write: none twice, none lost\n",
+           logged, resetsDone, cut);
 }
 
 int main(void)
@@ -166,7 +357,7 @@ int main(void)
     BmsFaultLog_Init(0);
     s = sum();
     assert(s.lastSeq == 0 && s.stored == 0 && s.tokens == BMS_FAULT_LOG_BOOT_TOKENS && s.status == 0);
-    assert(s.state == BMS_FAULT_LOG_STARTUP && BmsFaultLog_Read(0) == NULL);
+    assert(s.state == BMS_FAULT_LOG_STARTUP && at(0) == NULL);
 
     /* First 60 s: faults that come and go are dropped, even with the clock set. */
     BmsFaultLog_Step(1u << 0, &r, E0, 5, 0, true);
@@ -198,9 +389,9 @@ int main(void)
     BmsFaultLog_Step(0, NULL, E0 + 2, 502, 0, true); /* one write a second */
     s = sum();
     assert(s.state == BMS_FAULT_LOG_IDLE && s.lastSeq == 2 && s.stored == 2 && s.pendingFaults == 0 && programs == 2);
-    rec = BmsFaultLog_Read(0); /* the second */
+    rec = at(0); /* the second */
     assert(inSlot(rec, 96) && rec->newFaults == 2 && rec->epoch == E0 + 1 - 101 && rec->cellMv[0] == 3900 && rec->periphFaults == 0x22);
-    rec = BmsFaultLog_Read(1);
+    rec = at(1);
     assert(inSlot(rec, 0) && rec->clearEpoch == 0); /* still active */
     assert(rec->seq == 1 && rec->epoch == E0 + 1 - 441 && rec->newFaults == 1 && rec->merged == 0);
     for (i = 0; i < 14; i++) assert(rec->cellMv[i] == (i == 5 ? 0 : 3300 + i));
@@ -222,15 +413,16 @@ int main(void)
     /* Tokens: with none left the next record waits for a refill. */
     BmsFaultLog_Step(0, NULL, E0 + 521, 521, 0, true);
     assert(sum().lastSeq == 3 && sum().tokens == BMS_FAULT_LOG_BOOT_TOKENS - 3u);
-    for (t = 522; t < 527; t++) logOne(1u << (t - 512), t, &r);
-    assert(sum().lastSeq == 8 && sum().tokens == 0);
-    BmsFaultLog_Step(1u << 3, NULL, E0 + 530, 530, 0, true); /* no reading yet: still logged */
-    assert(sum().state == BMS_FAULT_LOG_WAIT_SLOT && sum().lastSeq == 8);
+    for (t = 522; sum().tokens != 0; t++) logOne(1u << (10 + (t - 522) % 5), t, &r);
+    seq = sum().lastSeq;
+    assert(seq == BMS_FAULT_LOG_BOOT_TOKENS && t < 540);
+    BmsFaultLog_Step(1u << 3, NULL, E0 + 540, 540, 0, true); /* no reading yet: still logged */
+    assert(sum().state == BMS_FAULT_LOG_WAIT_SLOT && sum().lastSeq == seq);
     BmsFaultLog_Step(0, NULL, E0 + 1130, 1130, 0, true);
     s = sum();
-    assert(s.lastSeq == 9);
-    rec = BmsFaultLog_Read(0);
-    assert(rec->newFaults == 8 && rec->epoch == E0 + 530 && rec->format == (BMS_FAULT_LOG_FORMAT_FULL << 4));
+    assert(s.lastSeq == seq + 1);
+    rec = at(0);
+    assert(rec->newFaults == 8 && rec->epoch == E0 + 540 && rec->format == (BMS_FAULT_LOG_FORMAT_FULL << 4));
     assert(rec->cellMv[0] == BMS_FAULT_LOG_NO_CELL && rec->currentCa == BMS_FAULT_LOG_NO_CURRENT && rec->activeFaults == 0);
     assert(rec->afeState == BMS_AFE_ST_RECOVER && rec->lastError == BMS_AFE_ERR_NACK); /* why there is none */
     BmsFaultLog_Release();
@@ -245,17 +437,17 @@ int main(void)
             c.currentUnit = cases[i].unit; c.cc3Current = cases[i].raw;
             t = 1800 + i * 600;
             logOne(1u << 4, t, &c);
-            assert(BmsFaultLog_Read(0)->currentCa == cases[i].ca);
+            assert(at(0)->currentCa == cases[i].ca);
             BmsFaultLog_Release();
         }
         r.currentMode = false; /* voltage mode: always 0 A */
         logOne(1u << 4, 1800 + i++ * 600, &r);
-        assert(BmsFaultLog_Read(0)->currentCa == 0);
+        assert(at(0)->currentCa == 0);
         BmsFaultLog_Release();
         r.currentMode = true;
         r.currentsCycle = 0;
         logOne(1u << 4, 1800 + i * 600, &r);
-        assert(BmsFaultLog_Read(0)->currentCa == BMS_FAULT_LOG_NO_CURRENT);
+        assert(at(0)->currentCa == BMS_FAULT_LOG_NO_CURRENT);
         BmsFaultLog_Release();
         r.currentsCycle = 7;
     }
@@ -269,7 +461,7 @@ int main(void)
         BmsFaultLog_StepWithClear(bit, ~bit, &r, E0 + t, t, 0, true, 0);
         noted |= bit;
         if (sum().lastSeq != last) {
-            logged |= BmsFaultLog_Read(0)->newFaults;
+            logged |= at(0)->newFaults;
             BmsFaultLog_Release();
         }
     }
@@ -308,7 +500,7 @@ int main(void)
     BmsFaultLog_Step(0, NULL, E0 + 10, 70, 0, true);
     s = sum();
     assert(s.lastSeq == seq + 1 && s.status == 0 && s.state == BMS_FAULT_LOG_IDLE);
-    assert(BmsFaultLog_Read(0)->epoch == E0); /* rose at 60 */
+    assert(at(0)->epoch == E0); /* rose at 60 */
     BmsFaultLog_Release();
     i = s.stored;
     BmsFaultLog_Init(0);
@@ -333,7 +525,7 @@ int main(void)
     BmsFaultLog_Step(0, NULL, E0 + t, t, 0, true);
     s = sum();
     assert(s.lastSeq == DEPTH + 1 && s.stored == BMS_FAULT_LOG_MIN_KEPT + 1 && erases == before + 2);
-    assert(inSlot(BmsFaultLog_Read(0), 0)); /* back at slot 0 */
+    assert(inSlot(at(0), 0)); /* back at slot 0 */
     BmsFaultLog_Release();
     checkOrder(BMS_FAULT_LOG_MIN_KEPT + 1);
     BmsFaultLog_Init(0);
@@ -350,12 +542,12 @@ int main(void)
     assert(s.lastSeq == 170 && s.stored == 144 && programs - before == 144 && s.status == 0);
     for (i = 0; i < 144; i++) {
         uint32_t want = (i < 100) ? (170u - i) : (63u - (i - 100u));
-        rec = BmsFaultLog_Read((uint8_t)i);
+        rec = at((uint8_t)i);
         assert(rec && rec->seq == want);
         BmsFaultLog_Release();
     }
-    assert(BmsFaultLog_Read(144) == NULL);
-    rec = BmsFaultLog_Read(143);
+    assert(at(144) == NULL);
+    rec = at(143);
     assert(rec->seq == 20 && rec->format == (BMS_FAULT_LOG_FORMAT_V1 << 4));
     {
         const BmsFaultLog_V1Record *v1 = (const BmsFaultLog_V1Record *)(const void *)rec;
@@ -374,7 +566,7 @@ int main(void)
     /* New records continue the sequence; after one, old NVOCMP is not even read. */
     BmsFaultLog_Step(1u << 10, &r, E0 + 60, 60, 0, true);
     assert(sum().lastSeq == 171);
-    rec = BmsFaultLog_Read(0);
+    rec = at(0);
     assert(rec->format >> 4 == BMS_FAULT_LOG_FORMAT_FULL);
     BmsFaultLog_Release();
     nvReads = 0;
@@ -382,11 +574,11 @@ int main(void)
     assert(nvReads == 0 && sum().lastSeq == 171 && sum().stored == 145);
     for (i = 0; i < 145; i++) {
         uint32_t want = (i < 101) ? (171u - i) : (63u - (i - 101u));
-        rec = BmsFaultLog_Read((uint8_t)i);
+        rec = at((uint8_t)i);
         assert(rec && rec->seq == want);
         BmsFaultLog_Release();
     }
-    assert(BmsFaultLog_Read(145) == NULL);
+    assert(at(145) == NULL);
 
     /* New records push the old ones out a page at a time, never below MIN_KEPT once full. */
     for (t = 0; t < 200; t++) {
@@ -397,7 +589,7 @@ int main(void)
     }
     BmsFaultLog_Init(0);
     checkOrder(sum().stored);
-    assert(BmsFaultLog_Read((uint8_t)(sum().stored - 1))->format >> 4 == BMS_FAULT_LOG_FORMAT_FULL);
+    assert(at((uint8_t)(sum().stored - 1))->format >> 4 == BMS_FAULT_LOG_FORMAT_FULL);
     BmsFaultLog_Release();
 
     /* Power lost mid-write, then a reboot: the next record skips the torn slot. */
@@ -414,7 +606,7 @@ int main(void)
     BmsFaultLog_Step(1u << 3, &r2, E0 + 60, 60, 0, true);
     s = sum();
     assert(s.lastSeq == 2 && s.writeFailures == 0 && s.stored == 2);
-    assert(inSlot(BmsFaultLog_Read(0), 192));
+    assert(inSlot(at(0), 192));
     BmsFaultLog_Release();
     checkOrder(2);
 
@@ -493,7 +685,7 @@ int main(void)
         assert(sum().state == BMS_FAULT_LOG_WAIT_SLOT && sum().lastSeq == 5u);
         BmsFaultLog_StepWithClear(0u, 0u, NULL, E0 + 1141u, 1141u, 0u, true, 313u);
         assert(sum().lastSeq == 6u && sum().state == BMS_FAULT_LOG_IDLE && sum().pendingFaults == 0u);
-        rec = BmsFaultLog_Read(0);
+        rec = at(0);
         assert(rec && (rec->format >> 4) == BMS_FAULT_LOG_FORMAT_FULL && rec->seq == 6u &&
                rec->epoch == E0 + 60u && rec->clearEpoch == E0 + 960u && rec->newFaults == (1u << 4) &&
                rec->activeFaults == (1u << 4) && rec->cycleCount == 312u);
@@ -513,8 +705,8 @@ int main(void)
             memcpy(&flash[(6u + i) * 96u], &old, 96);
         }
         BmsFaultLog_Init(0u);
-        assert(sum().lastSeq == 8u && memcmp(BmsFaultLog_Read(0), &flash[7u * 96u], 96) == 0 &&
-               memcmp(BmsFaultLog_Read(1), &flash[6u * 96u], 96) == 0);
+        assert(sum().lastSeq == 8u && memcmp(at(0), &flash[7u * 96u], 96) == 0 &&
+               memcmp(at(1), &flash[6u * 96u], 96) == 0);
         BmsFaultLog_Release();
     }
 
@@ -525,8 +717,8 @@ int main(void)
     BmsFaultLog_Init(0);
     programs = closes = erases = 0;
     BmsFaultLog_Step(1u << 0, &r, E0 + 100, 100, 0, true);
-    assert(programs == 1 && closes == 0 && sum().tokens == 7);
-    rec = BmsFaultLog_Read(0);
+    assert(programs == 1 && closes == 0 && sum().tokens == BMS_FAULT_LOG_BOOT_TOKENS - 1u);
+    rec = at(0);
     assert(rec->epoch == E0 + 100 && rec->clearEpoch == 0 && rec->clearMaxMv == 0 && rec->clearMinMv == 0);
     BmsFaultLog_Release();
     /* The AFE and the firmware both see it: still the one record. */
@@ -537,8 +729,8 @@ int main(void)
     assert(closes == 0);
     BmsFaultLog_Step(0, NULL, E0 + 300, 300, 0, true);
     BmsFaultLog_Step(0, NULL, E0 + 301, 301, 0, true);
-    assert(programs == 1 && closes == 1 && erases == 0 && sum().tokens == 7 && sum().stored == 1 && sum().lastSeq == 1);
-    rec = BmsFaultLog_Read(0);
+    assert(programs == 1 && closes == 1 && erases == 0 && sum().tokens == BMS_FAULT_LOG_BOOT_TOKENS - 1u && sum().stored == 1 && sum().lastSeq == 1);
+    rec = at(0);
     assert(rec->seq == 1 && rec->epoch == E0 + 100 && rec->clearEpoch == E0 + 250 && rec->newFaults == 1);
     assert(rec->clearMaxMv == 3913 && rec->clearMinMv == 3900 && rec->cellMv[0] == 3300); /* cells then, and at the start */
     assert(rec->clearCrc == 0 && rec->format >> 4 == BMS_FAULT_LOG_FORMAT_FULL && rec->crc == BmsCrc16(rec, 94));
@@ -546,14 +738,14 @@ int main(void)
     /* The same after a reboot. A clear nobody waits for changes nothing. */
     BmsFaultLog_Init(0);
     BmsFaultLog_StepWithClear(0, 1u << 0, &r, E0 + 70, 70, 0, true, 0);
-    assert(BmsFaultLog_Read(0)->clearEpoch == E0 + 250 && programs == 1 && closes == 1);
+    assert(at(0)->clearEpoch == E0 + 250 && programs == 1 && closes == 1);
     BmsFaultLog_Release();
     /* Again: a new record. Two faults in one record: closed when the last one clears. */
     BmsFaultLog_Step((1u << 0) | (1u << 12), &r, E0 + 700, 700, 0, true);
     BmsFaultLog_StepWithClear(0, 1u << 0, &r, E0 + 710, 710, 0, true, 0);
     assert(sum().lastSeq == 2 && closes == 1);
     BmsFaultLog_StepWithClear(0, 1u << 12, &r, E0 + 730, 730, 0, true, 0);
-    assert(closes == 2 && BmsFaultLog_Read(0)->clearEpoch == E0 + 730);
+    assert(closes == 2 && at(0)->clearEpoch == E0 + 730);
     BmsFaultLog_Release();
     /* Start and clear while connected, twice: two whole records, each written once. */
     BmsFaultLog_Step(1u << 1, &r, E0 + 2000, 2000, 0, false);
@@ -562,47 +754,47 @@ int main(void)
     BmsFaultLog_Step(0, NULL, E0 + 2200, 2200, 0, true);
     BmsFaultLog_Step(0, NULL, E0 + 2210, 2210, 0, true);
     assert(programs == 4 && closes == 2 && sum().state == BMS_FAULT_LOG_IDLE);
-    rec = BmsFaultLog_Read(1);
+    rec = at(1);
     assert(rec->newFaults == 2 && rec->epoch == E0 + 2000 && rec->clearEpoch == E0 + 2010 && rec->merged == 0);
-    rec = BmsFaultLog_Read(0);
+    rec = at(0);
     assert(rec->newFaults == 16 && rec->epoch == E0 + 2100 && rec->clearEpoch == E0 + 2100);
     BmsFaultLog_Release();
     /* Active, then cleared and risen again within one step: the old one closes, a new one starts. */
     BmsFaultLog_Step(1u << 5, &r, E0 + 4000, 4000, 0, true);
     BmsFaultLog_StepWithClear(1u << 5, 1u << 5, &r, E0 + 4100, 4100, 0, true, 0);
     BmsFaultLog_Step(0, NULL, E0 + 4101, 4101, 0, true);
-    assert(sum().lastSeq == 6 && BmsFaultLog_Read(1)->clearEpoch == E0 + 4100);
-    assert(BmsFaultLog_Read(0)->epoch == E0 + 4100 && BmsFaultLog_Read(0)->clearEpoch == 0);
+    assert(sum().lastSeq == 6 && at(1)->clearEpoch == E0 + 4100);
+    assert(at(0)->epoch == E0 + 4100 && at(0)->clearEpoch == 0);
     BmsFaultLog_Release();
     /* Power lost while it is active: the start stays, "clear not recorded". A torn clear time reads the same. */
     BmsFaultLog_Init(0);
-    assert(sum().lastSeq == 6 && BmsFaultLog_Read(0)->clearEpoch == 0);
+    assert(sum().lastSeq == 6 && at(0)->clearEpoch == 0);
     BmsFaultLog_Release();
     BmsFaultLog_Step(1u << 2, &r, E0 + 100, 100, 0, true);
     tearProgram = 1;
     BmsFaultLog_StepWithClear(0, 1u << 2, &r, E0 + 110, 110, 0, true, 0);
     assert(sum().writeFailures == 1);
-    rec = BmsFaultLog_Read(0);
+    rec = at(0);
     assert(rec->seq == 7 && rec->clearEpoch == 0 && rec->clearMaxMv == 0 && rec->crc == BmsCrc16(rec, 94));
     BmsFaultLog_Release();
     BmsFaultLog_Init(0);
     assert(sum().lastSeq == 7 && sum().stored == 7);
 
     /* A fault there since boot is no transient: logged at 60 s, with the time and readings of when it rose. */
-    BmsFaultLog_Step(1u << 5, &r2, E0 + 5, 5, 0, true);
+    BmsFaultLog_Step(1u << 6, &r2, E0 + 5, 5, 0, true);
     BmsFaultLog_StepWithClear(1u << 0, 0, &r, E0 + 20, 20, 0, true, 0);
     BmsFaultLog_StepWithClear(0, 1u << 0, &r, E0 + 21, 21, 0, true, 0);
     assert(sum().lastSeq == 7);
     BmsFaultLog_Step(0, &r, E0 + 60, 60, 0, true);
-    rec = BmsFaultLog_Read(0);
-    assert(rec->seq == 8 && rec->newFaults == (1u << 5) && rec->epoch == E0 + 5 && rec->cellMv[0] == 3900);
+    rec = at(0);
+    assert(rec->seq == 8 && rec->newFaults == (1u << 6) && rec->epoch == E0 + 5 && rec->cellMv[0] == 3900);
     BmsFaultLog_Release();
 
     /* It stays active while the ring comes round over its record: the clear time goes nowhere else. */
     for (t = 1; t <= DEPTH + 5; t++) logOne(1u << 7, 60 + t * 600, &r);
     before = closes;
     t = 60 + (DEPTH + 10) * 600;
-    BmsFaultLog_StepWithClear(0, 1u << 5, &r, E0 + t, t, 0, true, 0);
+    BmsFaultLog_StepWithClear(0, 1u << 6, &r, E0 + t, t, 0, true, 0);
     assert(closes == before && sum().writeFailures == 0);
     checkOrder(sum().stored);
 
@@ -617,10 +809,12 @@ int main(void)
     for (t = 300; t < 320; t++) BmsFaultLog_Step(0, NULL, E0 + t, t, 0, true);
     assert(sum().stored == 8 && sum().state == BMS_FAULT_LOG_IDLE);
     for (i = 0; i < 8; i++) {
-        rec = BmsFaultLog_Read((uint8_t)(7 - i));
+        rec = at((uint8_t)(7 - i));
         assert(rec->epoch == E0 + 100 + 10 * i && rec->cellMv[0] == 3000 + 20 * i && rec->cycleCount == i);
         assert(rec->newFaults == ((i < 7) ? (1u << i) : 0x380u) && rec->merged == ((i < 7) ? 0 : 2));
         BmsFaultLog_Release();
     }
+    resets(&r);
+    randomResets(&r);
     return 0;
 }
