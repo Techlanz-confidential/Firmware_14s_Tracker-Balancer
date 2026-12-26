@@ -57,6 +57,7 @@ extern "C"
 #define BMS_CFG_NAME_LEN       (21u)
 #define BMS_CFG_BATTERY_ID_LEN (14u)
 #define BMS_CFG_PASSWORD_LEN   (11u)
+#define BMS_CFG_PASSWORD_DEFAULT "12345" /* 0x12 password while none of its own is stored */
 #define BMS_CFG_NAME_PREFIX    "Vouwl"
 #define BMS_CFG_CONFIRM_MS     (12000u)
 #define BMS_CFG_CONFIRM_HOLD_S (3u)
@@ -224,6 +225,9 @@ bool BmsConfig_Valid(const BmsConfig *c, const BmsThresholds *t);
 
 /** @brief The live record (read only). */
 const BmsConfig *BmsConfig_Live(void);
+
+/** @brief The password 0x12 asks for: the stored one, or BMS_CFG_PASSWORD_DEFAULT if none is. */
+const char *BmsConfig_Password(void);
 
 /** @brief Live, or the staged copy while editing/awaiting. */
 const BmsConfig *BmsConfig_View(bool staged);

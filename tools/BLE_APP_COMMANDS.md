@@ -93,7 +93,8 @@ Used for BLE firmware updates (`basic_ble_v2.bin`). Standard TI CC2340 MCUboot D
 4. **Exact Command Lengths:**
    - `0x13` (Clock Sync): **exact `9` bytes** (`0x13` + 8-byte `uint64`)
    - `0x19` (Stage Config Field): **exact `4 + dataLen` bytes** (`dataLen` `1..16`)
-   - All other commands (`0x10`, `0x11`, `0x12`, `0x14`, `0x15`, `0x16`, `0x17`, `0x18`, `0x1A`, `0x1B`, `0x1C`, `0x1D`): **exact `4` bytes**.
+   - `0x12` (Reset Defaults): **exact `4 + passwordLen` bytes** (`passwordLen` `0..10`)
+   - All other commands (`0x10`, `0x11`, `0x14`, `0x15`, `0x16`, `0x17`, `0x18`, `0x1A`, `0x1B`, `0x1C`, `0x1D`): **exact `4` bytes**.
 
 ### 3.4 Common Notification Header & ACK (`0xA6`) Format
 
@@ -333,7 +334,10 @@ The order above also applies to trims and protection bits. Check existing channe
 - **Set Field `0x11` (4 bytes):** `11 <fieldId> <valLo> <valHi>` (little-endian `int16`/`uint16`)
   - Example: Set `covTripMv` (ID `0`) to `4300 mV` (`0x10CC`) -> `11 00 CC 10`
   - Example: Set `packOvTrip10mV` (ID `18`) to `60.00 V` (`6000 = 0x1770`) -> `11 12 70 17`
-- **Reset All Defaults `0x12` (4 bytes):** `12 00 00 00`
+- **Reset All Defaults `0x12` (`4 + len` bytes):** `12 00 00 <len> <password in ASCII>`
+  - Default password **`12345`** (firmware 0.6.55 and later, while no other is stored): `12 00 00 05 31 32 33 34 35`. Firmware up to 0.6.54 without a stored password accepts any, also `12 00 00 00`.
+  - Wrong or missing password: `result = 8`. After 3 wrong tries `result = 9` for 60 s.
+  - **Set a password** (1..10 printable characters, configuration field `15`): `19 0F 00 <len> <password>`, then `1A 01 00 00` and SW1. For `1234`: `19 0F 00 04 31 32 33 34`. `19 0F 00 00` goes back to the default.
 - **Automatic Pack OV/UV Sync Rule:** Whenever the app edits cell OV/UV (`0`..`3`) or `cellMap` (`11`) via `0x11`, firmware automatically recalculates `packOvTrip10mV`, `packOvClear10mV`, `packUvTrip10mV`, and `packUvClear10mV` as `round(cellMv * activeCells / 10)`. Editing IDs `18`..`23` directly overrides Pack OV/UV independently.
 - **Confirmation Behavior:**
   - Accepted (`ACK result = 0`) only when BMS is in **Standby (`0`, not Storage)**. Otherwise returns `result = 7`.
@@ -484,7 +488,7 @@ Records written by firmware up to `0.6.47` stay on the board: `version 2` with `
 | `12..13` | `uint16` | `crc16`: CRC16 of live record |
 | `14..15` | `uint16` | `recordSize`: `156` |
 | `16` | `uint8` | `parts`: `10` |
-| `17` | `uint8` | `hasPassword`: `1` if set, `0` if empty |
+| `17` | `uint8` | `hasPassword`: `1` = `0x12` needs a password (always from firmware 0.6.55), `0` = none stored |
 | `18` | `uint8` | `shuntCalWritable`: `1` = calibration can be written, `0` = compiled out |
 | `19` | `uint8` | `cfgVersion`: `4` on `VWL_Curr_1` / `prod_currsense` |
 
@@ -494,6 +498,7 @@ Records written by firmware up to `0.6.47` stay on the board: `version 2` with `
    - **Numeric scalar / array item:** `index` = element index (`0` for scalar, `0..13` for `cellOffsetMv`, `0..5` for NTC arrays); `len` = `1`, `2`, or `4`; `data` = little endian.
    - **ASCII string (`chemistry`, `deviceName`, `batteryId`):** send up to `16` bytes per write. Start with `offset = 0` (clears buffer first). For `17..20`-byte names, follow with a second write at `offset = 16` for the remaining bytes + optional NUL. `deviceName` **must begin with `"Vouwl"`**.
    - **Idle timeout:** Editing state discards if no `0x19`/`0x1A` arrives within `60 s`.
+   - Fields that were written but not submitted are saved too when SW1 confirms thresholds staged with `0x11`/`0x12` (firmware 0.6.55).
 3. Send **Submit**: `1A 01 00 00` (or **Discard**: `1A 00 00 00`).
    - If ACK result `3`: validation failed; still in Editing so you can fix fields and re-submit.
    - If ACK result `0`: enters confirmation state (`editState = 2`).
@@ -529,7 +534,7 @@ Records written by firmware up to `0.6.47` stay on the board: `version 2` with `
 | `90..100` | `0` | `chemistry` | `char[11]` | `"SSB"` or `"LiPo"` (4.2 V cells), `"LiHV"` (4.35 V, default) or `"Custom"`; not case-sensitive, anything else counts as LiHV. Selects the SOC curve **and** the voltage-mode state detection (a custom curve full at 4.25 V or less uses the LiPo one) | Up to 10 ASCII chars |
 | `101..121` | `13` | `deviceName` | `char[21]` | BLE name (must start with `"Vouwl"`) | `5..20` ASCII chars |
 | `122..135` | `14` | `batteryId` | `char[14]` | Pack serial / ID | Up to 13 ASCII chars |
-| `136..146` | `15` | `password` | `char[11]` | **Read-only (`0`), cannot write** | Returns error `6` |
+| `136..146` | `15` | `password` | `char[11]` | Password for `0x12`. Always read as `0`, so it cannot be shown | Write only: 1..10 ASCII chars, see Section 5.2 |
 | `147` | `25` | `activeStartMv` | `uint8` | Active stage start spread, mV | `1..255`, `> activeStopMv` (default `120`) |
 | `148` | `26` | `activeStopMv` | `uint8` | Active -> Passive handoff, mV | `1..255`, `> passiveStopMv` (default `50`) |
 | `149` | `27` | `passiveStopMv` | `uint8` | Passive stage stop spread, and how far above the lowest cell a cell must be to bleed, mV. Under `5` counts as `5` | `1..255` (default `10`) |

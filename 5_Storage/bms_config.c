@@ -930,6 +930,11 @@ const BmsConfig *BmsConfig_Live(void)
     return &cfg_live;
 }
 
+const char *BmsConfig_Password(void)
+{
+    return (cfg_live.password[0] != '\0') ? cfg_live.password : BMS_CFG_PASSWORD_DEFAULT;
+}
+
 /**
  * @brief Select staged edit copy (if active) or live record for command 0x18 readback.
  *

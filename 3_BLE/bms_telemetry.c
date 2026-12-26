@@ -1362,11 +1362,6 @@ static bool BmsTlm_PasswordMatches(const char *pcStored, const uint8_t *pu8Input
         u8StoredLen++;
     }
 
-    if (u8StoredLen == 0u) /* no password stored */
-    {
-        return true;
-    }
-
     u8Diff = (uint8_t)(u8StoredLen ^ u8Len);
     for (u8Idx = 0u; u8Idx < BMS_TLM_PW_MAX_LEN; u8Idx++)
     {
@@ -1404,7 +1399,7 @@ static uint8_t BmsTlm_DefaultsCommand(const uint8_t *cmd, uint16_t len)
         return (uint8_t)BMS_CFG_ERR_STATE;
     }
 
-    if (BmsTlm_PasswordMatches(BmsConfig_Live()->password, &cmd[4], cmd[3]) == false)
+    if (BmsTlm_PasswordMatches(BmsConfig_Password(), &cmd[4], cmd[3]) == false)
     {
         bmsTlm_pwFails++;
         if (bmsTlm_pwFails >= BMS_TLM_PW_MAX_TRIES)
@@ -1897,7 +1892,7 @@ static void BmsTlm_BuildAckFrame(void)
         BmsTlm_Put16(&bmsTlm_dataValue[12], stCfg.crc);
         BmsTlm_Put16(&bmsTlm_dataValue[14], (uint16_t)sizeof(BmsConfig));
         bmsTlm_dataValue[16] = (uint8_t)BMS_TLM_CFG_PARTS;
-        bmsTlm_dataValue[17] = (BmsConfig_Live()->password[0] != '\0') ? 1u : 0u;
+        bmsTlm_dataValue[17] = 1u; /* 0x12 always needs a password: its own or the default */
         bmsTlm_dataValue[18] = (uint8_t)BMS_CFG_SHUNT_CAL_ENABLE;
         bmsTlm_dataValue[19] = (uint8_t)BMS_CFG_VERSION;
     }
@@ -2493,6 +2488,13 @@ void BmsTelemetry_ServiceConfig(uint32_t u32NowMs)
 #if BMS_PACK_GAIN_CAL_ENABLED
     BmsTlm_StepPackCal(u32Now, bConnected);
 #endif
+
+    /* The SW1 hold for staged thresholds is also the one for configuration fields written before it
+     * but not submitted (0x1A 01): without this they would be dropped without a word. */
+    if ((bConfirming == true) && (bmsTlm_thrPending == true))
+    {
+        (void)BmsConfig_Submit(&bmsTlm_pendingThr, u32Now); /* refused if nothing is being edited */
+    }
 
     /* Save at most one record per 100 ms tick so two NV writes never stall the BLE task together. */
     if (BmsConfig_Step(u32Now, bConfirming, bConnected) == true)

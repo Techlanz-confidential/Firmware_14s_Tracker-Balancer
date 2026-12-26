@@ -226,6 +226,25 @@ with tempfile.TemporaryDirectory() as tmp:
 
     @jobs.append
     def _():
+        # bms_telemetry.c needs the whole BLE stack: take the functions under test out of it.
+        source = (root / "3_BLE/bms_telemetry.c").read_text(encoding="utf-8")
+        part = re.findall(r"^#define BMS_TLM_(?:OK|ERR|PW|CMD_LEN|CFG_WINDOW)\w*[^\n]*\n", source, re.M)
+        for name in (r"static uint8_t BmsTlm_StageThresholds", r"static bool BmsTlm_PasswordMatches",
+                     r"static uint8_t BmsTlm_DefaultsCommand", r"void BmsTelemetry_ServiceConfig"):
+            part.append(re.search(rf"^{name}\([^;{{]*\)\n\{{.*?^\}}\n", source, re.M | re.S)[0])
+        folder = Path(tmp) / "password"
+        folder.mkdir()
+        (folder / "telemetry_part.h").write_text("".join(part), encoding="utf-8")
+        password = folder / "password.exe"
+        subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(folder), "-I", str(here),
+                        "-I", str(root), "-x", "c", str(here / "password.test"),
+                        str(root / "5_Storage/bms_config.c"), str(root / "5_Storage/bms_current_cal.c"),
+                        str(root / "5_Storage/bms_thresholds.c"), "-o", str(password)], check=True)
+        subprocess.run([password], check=True)
+        print("Threshold reset password tests passed")
+
+    @jobs.append
+    def _():
         timer = Path(tmp) / "telemetry_clock.exe"
         subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(here),
                         "-I", str(root), "-x", "c", str(here / "telemetry_clock.test"),

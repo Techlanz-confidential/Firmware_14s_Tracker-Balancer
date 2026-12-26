@@ -2968,6 +2968,7 @@ static void Afe_Absorb(void)
 
             switch (afe_seq)
             {
+                /*AFE SIDE To telemetry */
                 case 0u: /* Battery Status */
                     Afe_SetBatteryStatus(Afe_ConfirmStatus(Afe_U16(afe_rx)));
                     break;

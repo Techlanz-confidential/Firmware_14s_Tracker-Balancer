@@ -326,10 +326,12 @@ int main(void)
         assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && BmsConfig_Live()->capacityMah == 33000);
         assert(!BmsConfig_GetCustomOcv(readBack));
 
-        /* Password persistence and clearing via 19 0F 00 00. */
+        /* Password persistence and clearing via 19 0F 00 00. Without one of its own: the default. */
+        assert(BmsConfig_Live()->password[0] == '\0' && strcmp(BmsConfig_Password(), "12345") == 0);
         assert(text(BMS_CFG_F_PASSWORD, 0, "1234", t) == BMS_CFG_OK && BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
         assert(confirm(&t) && strcmp(BmsConfig_Live()->password, "1234") == 0);
         assert(BmsConfig_Load() == BMS_THRESHOLDS_FROM_NVM && strcmp(BmsConfig_Live()->password, "1234") == 0);
+        assert(strcmp(BmsConfig_Password(), "1234") == 0);
         /* A 14S record keeps the installed password; on the 12S board its pack defaults are translated. */
         unsigned newest = (present[1] && (!present[0] || (slot[1][4] > slot[0][4]))) ? 1u : 0u;
         BmsConfig legacy;

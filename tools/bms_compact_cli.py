@@ -33,7 +33,8 @@ ERRORS = {0: "none", 1: "NACK", 2: "timeout", 3: "bus", 4: "device id", 5: "no e
           7: "CONFIG_UPDATE", 8: "verify mismatch", 9: "sealed", 10: "driver"}
 SOURCES = {0: "none", 1: "NVM", 2: "defaults", 3: "defaults (NOT stored)"}
 RESULTS = {0: "ok", 1: "bad length", 2: "bad field id", 3: "out of range", 4: "NVM write failed", 5: "unknown command",
-           6: "disabled in this build", 7: "refused: the BMS is not in Standby"}
+           6: "disabled in this build", 7: "refused: the BMS is not in Standby",
+           8: "wrong or missing password", 9: "locked for 60 s after 3 wrong passwords"}
 
 
 def current_text(current_ma):
@@ -269,7 +270,8 @@ async def main():
     ap.add_argument("--mac")
     ap.add_argument("--read-thresholds", action="store_true")
     ap.add_argument("--set", nargs=2, type=int, metavar=("FIELD_ID", "VALUE"))
-    ap.add_argument("--defaults", action="store_true")
+    ap.add_argument("--defaults", action="store_true", help="reset the thresholds (needs the password)")
+    ap.add_argument("--password", default="12345", help="password for --defaults (firmware default 12345)")
     ap.add_argument("--find", action="store_true", help="find my battery: REG2 on + buzzer for 10 s (0x1D)")
     ap.add_argument("--seconds", type=float, default=0, help="stop after this long (0 = until Ctrl+C)")
     args = ap.parse_args()
@@ -314,7 +316,8 @@ async def main():
             fid, value = args.set
             await send_command(bytes([0x11, fid]) + struct.pack("<h" if value < 0 else "<H", value))
         if args.defaults:
-            await send_command(bytes([0x12, 0, 0, 0]))
+            secret = args.password.encode("ascii")
+            await send_command(bytes([0x12, 0, 0, len(secret)]) + secret)
         if args.find:
             await send_command(bytes([0x1D, 1, 0, 0]))
             print("Find my battery: REG2 on and buzzer for 10 s.", flush=True)
