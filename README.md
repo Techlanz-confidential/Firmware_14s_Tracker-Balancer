@@ -29,6 +29,6 @@ Start at [main()](1_Init/main_freertos.c), then follow [App_StackInitDoneHandler
 - **Persistent settings.** [5_Storage](5_Storage) groups protection thresholds, user configuration, usage counters, fault records, CRCs and NV layout. Start with [threshold loading](5_Storage/bms_thresholds.c) for boot behavior or [configuration](5_Storage/bms_config.c) for a setting changed over BLE.
 - **Faults and resets.** [7_Recovery/bms_recovery.c](7_Recovery/bms_recovery.c) handles the watchdog, retained reset record and deferred resets. [The fault log](5_Storage/bms_fault_log.c) stores battery fault history.
 - **TI stack internals.** CCS shows linked SDK sources under `8_TI_SDK`. The [CCS project file](.project) records their SDK locations. The project-owned [OSAL stack entry](1_Init/osal_icall_ble.c) is under startup.
-- **Board and build.** [SysConfig](basic_ble.syscfg) owns board pin and peripheral configuration. The [linker script](cc2340_freertos.cmd) owns memory placement. For the host regression suite, run `python tools/hosttest/run.py` from the project root.
+- **Board and build.** [SysConfig](IBIS_Trkr_Main.syscfg) owns board pin and peripheral configuration. The [linker script](cc2340_freertos.cmd) owns memory placement. For the host regression suite, run `python tools/hosttest/run.py` from the project root.
 
 The [architecture and debug guide](docs/BMS_FIRMWARE_ARCHITECTURE_AND_DEBUG_GUIDE.md) gives the longer call sequence, timing and telemetry field references.

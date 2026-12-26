@@ -19,7 +19,7 @@ python oad_updater.py
 
 ### Board & Pack Conditions
 1. **Bootloader + A/B App Already Flashed Once:**  
-   The BMS must already have MCUboot (`0x00000`) and a Dual-Image OAD application (`0x06000`) programmed via UniFlash/CCS (`Release/basic_ble.hex` or `Release/basic_ble_v1.bin`).
+   The BMS must already have MCUboot (`0x00000`) and a Dual-Image OAD application (`0x06000`) programmed via UniFlash/CCS (`Release/IBIS_Trkr_Main.hex` or `Release/IBIS_Trkr_Main_v1.bin`).
    From firmware 0.6.53 this has to be the bootloader with the key store (project `mcuboot_standalone`, not in this repository: `prebuilt/mcuboot_CC2340R53_GLDO_aws_keystore.hex`), see Section 7.
 2. **Disconnect Other BLE Clients:**  
    Close `bms_dashboard`, phone apps, or BLE scanners before starting `oad_updater.py`. The board must be advertising.
@@ -36,12 +36,12 @@ python oad_updater.py
 ## 2. Which Binary to Upload
 
 After a clean **Release** build in CCS, `Release/` contains:
-- `basic_ble_v1.bin` — the firmware version (e.g. `0.6.53`), for **initial wire flashing at `0x6000`**.
-- `basic_ble_v2.bin` — the same code with the next version (e.g. `0.6.54`), for **BLE OTA upload** via `oad_updater.py`.
+- `IBIS_Trkr_Main_v1.bin` — the firmware version (e.g. `0.6.53`), for **initial wire flashing at `0x6000`**.
+- `IBIS_Trkr_Main_v2.bin` — the same code with the next version (e.g. `0.6.54`), for **BLE OTA upload** via `oad_updater.py`.
 
 > **CCS signs both with TI's public sample key** (`root-ec-p256.pem`). Firmware 0.6.53 and later refuses such an image over BLE. Sign it with your own L2 private key first: set `OAD_SIGNING_KEY` to its `.pem` before starting `oad_updater.py`, or sign it with AWS KMS. Wire flashing works with either.
 
-> **Tip:** Make sure you build the branch you actually intend to deploy (12S: `VWL_12S_VTG_Prod`, 14S: `VWL_VTG_Prod` or `VWL_CURR_Prod`) before uploading `Release/basic_ble_v2.bin`.
+> **Tip:** Make sure you build the branch you actually intend to deploy (12S: `VWL_12S_VTG_Prod`, 14S: `VWL_VTG_Prod` or `VWL_CURR_Prod`) before uploading `Release/IBIS_Trkr_Main_v2.bin`.
 
 ---
 
@@ -55,7 +55,7 @@ After a clean **Release** build in CCS, `Release/` contains:
    Type the BMS Bluetooth MAC address in the **Device → MAC Address** box (from `bms_dashboard` or a BLE scan). *(The tool also falls back to scanning names containing `VOUWL`, `BMS`, or `OAD` if needed.)*
 3. **Select the Signed Firmware `.bin`:**
    - Click **Browse** in **Firmware Image** (defaults to `Release/`).
-   - Select `Release/basic_ble_v2.bin` (or your newer signed `.bin`).
+   - Select `Release/IBIS_Trkr_Main_v2.bin` (or your newer signed `.bin`).
    - Confirm the info line shows **`Magic: OK`**, the expected **`Version`**, and **`✔ Signed`**.
    - Leave **OAD Version (`Major.Minor.Rev`)** as auto-filled from the file header so the pre-signed signature stays intact.
 4. **Start the Transfer:**
@@ -73,7 +73,7 @@ After a clean **Release** build in CCS, `Release/` contains:
 ## 4. Releasing a Newer Version (Subsequent OTAs)
 
 If your board is already running `0.6.33` and you need to push a newer OTA:
-- **Recommended (CCS Release build):** Update `BMS_FW_VERSION_*` in `1_Init/bms_version.h` and `ble.mcubootSignVersion1` / `ble.mcubootSignVersion2` in `basic_ble.syscfg` (e.g. `0.6.34` / `0.6.35`), run a clean Release build, and flash `Release/basic_ble_v2.bin`.
+- **Recommended (CCS Release build):** Update `BMS_FW_VERSION_*` in `1_Init/bms_version.h` and `ble.mcubootSignVersion1` / `ble.mcubootSignVersion2` in `IBIS_Trkr_Main.syscfg` (e.g. `0.6.34` / `0.6.35`), run a clean Release build, and flash `Release/IBIS_Trkr_Main_v2.bin`.
 - **Note on NV data:** Config, thresholds, usage hours/cycles, and fault logs live in separate NV/flash regions (`0x76000+`) and **survive OTA updates** as long as storage layout versions match.
 
 ---

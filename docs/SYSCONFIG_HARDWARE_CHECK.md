@@ -1,6 +1,6 @@
 # SysConfig against the schematic
 
-Sources: tracker schematic screenshots (`Schematic_Png_Screenshots`, sheets "BQ76952", "MCU + CAN Bridge", "NTC & Shunt Interface", "I2C Conn. (Display PCB)", "Cell Voltage Conn."), CC2340R53 pinout as labelled on U5 (CC2340R53N0RKPR), `basic_ble.syscfg`, generated `Release/syscfg/ti_drivers_config.c`.
+Sources: tracker schematic screenshots (`Schematic_Png_Screenshots`, sheets "BQ76952", "MCU + CAN Bridge", "NTC & Shunt Interface", "I2C Conn. (Display PCB)", "Cell Voltage Conn."), CC2340R53 pinout as labelled on U5 (CC2340R53N0RKPR), `IBIS_Trkr_Main.syscfg`, generated `Release/syscfg/ti_drivers_config.c`.
 
 Current bench setup (user): the tracker's own MCU is bypassed; an **external CC2340R53 development board** (DC/DC inductor fitted) is wired to the BQ76952 using the tracker's pin assignments. The firmware has always been tested this way.
 
@@ -44,7 +44,7 @@ Board initialization sets the GPIO defaults. The indicator driver subsequently c
 | 18 DIO22 | R54 470 Ω ← UART_TX test point | XDS110 UART TX (MCU RX) | `CONFIG_GPIO_UART_RX_IDLE` | input, **pull-up** | UART idle level |
 | 23 DIO1 | not connected | header | — | TI default (no direction) | — |
 
-SOC display UART: `bmsSocDisplayUart` in `basic_ble.syscfg` must equal `BMS_SOC_DISPLAY_UART` in `6_SOC_Indicator/bms_features.h` (both enabled in 0.6.3). SysConfig generates `CONFIG_UART2_SOC` on DIO20 with a 64-byte TX ring. The driver sends one 50-byte 14S LOAD at 9600 baud, 8N2. A mismatch stops the build (`#error` in `bms_soc_display.c` either way).
+SOC display UART: `bmsSocDisplayUart` in `IBIS_Trkr_Main.syscfg` must equal `BMS_SOC_DISPLAY_UART` in `6_SOC_Indicator/bms_features.h` (both enabled in 0.6.3). SysConfig generates `CONFIG_UART2_SOC` on DIO20 with a 64-byte TX ring. The driver sends one 50-byte 14S LOAD at 9600 baud, 8N2. A mismatch stops the build (`#error` in `bms_soc_display.c` either way).
 
 **Hardware note (MOS_SW):** R19 pulls MOS_SW to **Cell1+**, not to the 3.3 V rail. With the MCU holding DIO23 at 3.3 V, a full cell (4.2 V) pushes about (4.2 − 3.3) / 100 kΩ ≈ 9 µA into the pin from cell 1 only (~80 mAh/year at 4.2 V, none below 3.3 V). Left undriven it would still be ~4 µA through the pin's protection diode. Worth a look by the hardware designer (e.g. R19 to +3.3V_uC).
 

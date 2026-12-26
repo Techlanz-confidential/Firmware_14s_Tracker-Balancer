@@ -9,6 +9,8 @@ import re
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
+# The CCS project name: CCS names every output file after it.
+NAME = ET.parse(ROOT / ".project").findtext("name")
 NON_OAD_BASE = 0x73000
 OAD_DUAL_IMAGE_BASE = 0x76000
 PAGE = 0x800
@@ -108,7 +110,7 @@ def main():
         flash_start = 0
         flash_size = nv_base
 
-    layout = (build / "basic_ble.map").read_text()
+    layout = (build / f"{NAME}.map").read_text()
     app_region = "APP_SLOT" if oad_dual else "FLASH"
     for name, start, size in ((app_region, flash_start, flash_size), ("NVS_SLOT", nv_base, PAGE * COUNT)):
         row = re.search(rf"^\s*{name}\s+([\da-fA-F]+)\s+([\da-fA-F]+)\s", layout, re.M)
@@ -127,7 +129,7 @@ def main():
         if not match or int(match[1], 16) != expected:
             raise ValueError(f"generated NVS {suffix} mismatch")
 
-    out = build / "basic_ble.out"
+    out = build / f"{NAME}.out"
     elf = out.read_bytes()
     if elf[:6] != bytes.fromhex("7f454c460101"):
         raise ValueError("expected little-endian ELF32")
@@ -148,7 +150,7 @@ def main():
     if log_base % PAGE or log_base < nv_base + COUNT * PAGE or log_end > KEY_STORE:
         raise ValueError(f"fault-log region {log_base:#x}..{log_end:#x} overlaps NV or the key store")
 
-    installed = check_image((build / "basic_ble.hex").read_text().splitlines(), flash_start, nv_base)
+    installed = check_image((build / f"{NAME}.hex").read_text().splitlines(), flash_start, nv_base)
     used, unused, msp = check_sram(genmap, layout, installed, flash_start)
     kept = re.search(r"^\.TI\.noinit\s+\*?\s*\d+\s+([\da-fA-F]+)\s+([\da-fA-F]+)\s+UNINITIALIZED", layout, re.M)
     if not kept or int(kept[1], 16) != KEPT_RAM or not int(kept[2], 16):

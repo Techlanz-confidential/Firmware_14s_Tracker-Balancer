@@ -80,7 +80,7 @@ The mobile app should locate the manufacturer record for company ID `0xFFFF`. It
 
 ### 3.2 TI Dual-Image OAD Service (`0xFFC0`)
 
-Used for BLE firmware updates (`basic_ble_v2.bin`). Standard TI CC2340 MCUboot Dual-Image OAD profile (`0xFFC0` service; slot size `0x38000`). In production, starting OAD requires pack state Standby/Sleep/Storage, `SOC >= 30%`, zero active AFE faults, and a higher version than the running image.
+Used for BLE firmware updates (`IBIS_Trkr_Main_v2.bin`). Standard TI CC2340 MCUboot Dual-Image OAD profile (`0xFFC0` service; slot size `0x38000`). In production, starting OAD requires pack state Standby/Sleep/Storage, `SOC >= 30%`, zero active AFE faults, and a higher version than the running image.
 
 ### 3.3 Mandatory Connection & Command Rules
 

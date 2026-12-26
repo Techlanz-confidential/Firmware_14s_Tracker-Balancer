@@ -3,7 +3,7 @@
  * @brief Everything that differs between the 12S and the 14S board. The rest of the code is shared.
  *
  * BMS_BOARD_CELLS is the one line that differs between the 12S and the 14S branches (next to the
- * device selected in the CCS project and in basic_ble.syscfg).
+ * device selected in the CCS project and in IBIS_Trkr_Main.syscfg).
  */
 #ifndef BMS_BOARD_H
 #define BMS_BOARD_H

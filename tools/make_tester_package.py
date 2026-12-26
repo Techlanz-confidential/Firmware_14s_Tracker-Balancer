@@ -15,8 +15,11 @@ import shutil
 import stat
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
+# The CCS project name: CCS names every output file after it.
+NAME = ET.parse(ROOT / ".project").findtext("name")
 DOCS = ["BMS_TESTER_HANDOVER_GUIDE.md", "BMS_FIRMWARE_ARCHITECTURE_AND_DEBUG_GUIDE.md",
         "BLE_COMMUNICATION_PROTOCOL.md", "BLE_AUDIT_REPORT.md", "MEMORY_AND_NVM_REPORT.md",
         "SYSCONFIG_HARDWARE_CHECK.md", "FIRMWARE_VALIDATION_REPORT.md", "TIMING.md"]
@@ -64,12 +67,12 @@ def main():
     if args.objcopy:
         check += ["--objcopy", args.objcopy]
     subprocess.run(check, check=True)
-    built = (ROOT / "Release" / "basic_ble.out").stat().st_mtime
+    built = (ROOT / "Release" / f"{NAME}.out").stat().st_mtime
     sources = [ROOT / f for f in git("ls-files").splitlines() if re.search(r"\.(c|h|cmd|syscfg)$", f)
                and not f.startswith("tools/")]
     newer = [str(f.relative_to(ROOT)) for f in sources if f.exists() and f.stat().st_mtime > built]
     if newer:
-        sys.exit("Release/basic_ble.out is older than: " + ", ".join(newer) + ". Rebuild first.")
+        sys.exit(f"Release/{NAME}.out is older than: " + ", ".join(newer) + ". Rebuild first.")
 
     version = (ROOT / "1_Init" / "bms_version.h").read_text()
     parts = [re.search(rf"BMS_FW_VERSION_{k}\s+\((\d+)u\)", version)[1] for k in ("MAJOR", "MINOR", "PATCH")]
@@ -83,13 +86,13 @@ def main():
         folder.mkdir(parents=True, exist_ok=True)
 
     hex_file, out_file = firmware / f"BMS_Firmware_{fw}.hex", firmware / f"BMS_Firmware_{fw}.out"
-    shutil.copy2(ROOT / "Release" / "basic_ble.hex", hex_file)
-    shutil.copy2(ROOT / "Release" / "basic_ble.out", out_file)
+    shutil.copy2(ROOT / "Release" / f"{NAME}.hex", hex_file)
+    shutil.copy2(ROOT / "Release" / f"{NAME}.out", out_file)
     (firmware / "Firmware_Version.txt").write_text(
         f"Firmware {fw}, telemetry protocol {protocol}\n"
         f"Git branch {git('rev-parse', '--abbrev-ref', 'HEAD')}, commit {git('rev-parse', 'HEAD')}\n"
         f"Target CC2340R52E0RKPR (CC2340R5, 36 KiB SRAM), SDK 9.23.00.27, TI Clang 5.1.1, Release\n"
-        f"Built {datetime.fromtimestamp((ROOT / 'Release' / 'basic_ble.out').stat().st_mtime, timezone.utc).isoformat()}\n"
+        f"Built {datetime.fromtimestamp(built, timezone.utc).isoformat()}\n"
         f"SHA-256 {hex_file.name}: {sha256(hex_file)}\n"
         f"SHA-256 {out_file.name}: {sha256(out_file)}\n"
         "HEX checked against the OUT and the NV reservation by tools/check_nvm_layout.py.\n")

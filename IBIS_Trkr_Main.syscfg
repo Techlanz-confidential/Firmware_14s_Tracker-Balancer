@@ -32,7 +32,7 @@
 // @cliArgs --board /ti/boards/LP_EM_CC2340R5 --rtos freertos
 
 /*
- *  basic_ble.syscfg
+ *  IBIS_Trkr_Main.syscfg
  *  CC2340R52E0RKPR uses the SDK CC2340R5 RKP target (36 KiB SRAM, 512 KiB flash).
  */
 

@@ -15,7 +15,7 @@
 #include <ti/drivers/Power.h>    /* Power_reset: PMCTLResetSystem, next boot reads PMCTL_RESET_SYSTEM */
 #include <ti/drivers/Watchdog.h> /* LPF3: LFCLK, runs in standby, cannot be stopped once open */
 #include <ti/drivers/dpl/HwiP.h>
-#include "ti_drivers_config.h" /* CONFIG_WATCHDOG0 (basic_ble.syscfg) */
+#include "ti_drivers_config.h" /* CONFIG_WATCHDOG0 (IBIS_Trkr_Main.syscfg) */
 
 #include "2_AFE_Layer/bms_core.h"   /* uptime for the record */
 #include "2_AFE_Layer/bq76952_sm.h" /* engine state: do not reset inside CONFIG_UPDATE */

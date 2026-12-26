@@ -4,12 +4,12 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "basic_ble",
+      "name": "IBIS_Trkr_Main",
       "type": "ccs-debug",
       "request": "launch",
       "projectInfo": {
-        "name": "basic_ble",
-        "resourceId": "/basic_ble"
+        "name": "IBIS_Trkr_Main",
+        "resourceId": "/IBIS_Trkr_Main"
       }
     }
   ]
