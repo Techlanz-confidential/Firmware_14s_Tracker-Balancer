@@ -850,7 +850,7 @@ int main(int argc, char **argv)
                         BmsAfe_SetCurrentMode(false);
                         step = 8u;
                     } else if (step == 8u && memory[0x9261] == 0x0Cu && r->configFlags == 3u) {
-                        assert(memory[0x9262] == 0x50u); /* die overtemperature: in voltage mode too */
+                        assert(memory[0x9262] == 0x40u); /* die overtemperature: in voltage mode too */
                         (void)BmsAfe_TakeFaultEdges(); (void)BmsAfe_TakeFaultClearEdges();
                         balSafetyB = 0x40u; from = r->cycles; step = 9u;
                     } else if (step == 9u && r->cycles > from + 24u) {
@@ -972,7 +972,7 @@ int main(int argc, char **argv)
                             assert(memory[0x92FA] == 0x0B && memory[0x92FB] == 0x0B);
                             assert(memory[0x9301] == 0x0B && memory[0x9302] == BMS_BOARD_PIN_DDSG && memory[0x92FE] == BMS_BOARD_PIN_TS2);
                             assert(memory[0x9307] == 255u); /* CC3 averages 0.77 s */
-                            assert(memory[0x9262] == 0x50u); /* HW OTC on TS1 (0x07), die OT */
+                            assert(memory[0x9262] == 0x40u); /* die OT only: no OTC, which takes a shorted TS1 for a hot one */
                             assert(memory[0x92A3] == 85u && memory[0x92A4] == 2u && memory[0x92A5] == 80u);
                             assert(memory[0x929A] == 60u && memory[0x929B] == expOt && memory[0x929C] == 55u);
                             assert(memory[0x92AF] == expRecov); /* global HW recovery time */

@@ -1,4 +1,4 @@
-# App changes for firmware 0.6.56 (protocol 11)
+# App changes for firmware 0.6.56 and 0.6.57 (protocol 11)
 
 For the Flutter developer. Full details: [BLE_APP_COMMANDS.md](BLE_APP_COMMANDS.md). The same app works with the voltage and the current build, 12S and 14S: nothing here depends on the build.
 
@@ -23,6 +23,7 @@ All numbers are little endian.
 | 6 | Buzzer on/off switch | `24 01 00 00` / `24 00 00 00` |
 | 7 | Shutdown voltage in the protection settings | `11 18 <lo> <hi>` |
 | 8 | Peripheral faults in their own list | none |
+| 9 | **Detect and recovery times for OT and UT (0.6.57)** in the protection settings | `11 19..1C <s> 00` |
 
 ---
 
@@ -181,9 +182,24 @@ FF FF FF FF FF FF FF FF 1C B4 4D 69 00 00 8A 62
 - If the undervoltage trip is lowered later, the shutdown voltage has to be lowered first.
 - **Warn the user:** below this voltage the board switches itself off and disappears from BLE until it is woken by hardware. The 14S board goes to Sleep instead.
 
+## 9. Detect and recovery times for over- and undertemperature (firmware 0.6.57)
+
+| ID | Setting | Write | Read: frame `0xB5` byte |
+|---|---|---|---|
+| 25 | Overtemperature detect time | `11 19 <s> 00` | `[16]` |
+| 26 | Overtemperature recovery time | `11 1A <s> 00` | `[17]` |
+| 27 | Undertemperature detect time | `11 1B <s> 00` | `[18]` |
+| 28 | Undertemperature recovery time | `11 1C <s> 00` | `[19]` |
+
+- Whole **seconds, 1 to 250**, default 10. ACK `3` = outside that range. In Standby, then hold SW1 for 3 s, as any other limit.
+- Written as `uint16`, but read as **one byte each**. All four `0` = older firmware: hide the settings.
+- The recovery *temperatures* stay IDs 8 and 10.
+- **Configuration field 29 (`otDelayMs`)** was the one delay for all of this. It is now only the delay of the "thermistor open or shorted" fault: rename it in the app.
+- After the update a board starts with its old field 29 value in all four.
+
 ## No change needed
 
-Clock sync `0x13`, configuration `0x18`/`0x19`/`0x1A`, password reset `0x12`, live cell and status frames, Find My Battery `0x1D`, storage mode, current calibration `0x23`, firmware update. All BMS faults that existed before keep their bit numbers.
+Clock sync `0x13`, configuration `0x18`/`0x19`/`0x1A` (take the record size from ACK `[14..15]` and the number of frames from `[16]`: now 172 bytes in 11), password reset `0x12`, live cell and status frames, Find My Battery `0x1D`, storage mode, current calibration `0x23`, firmware update. All BMS faults that existed before keep their bit numbers.
 
 ## Behaviour of the board the app may explain
 

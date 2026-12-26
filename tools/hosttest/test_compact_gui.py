@@ -90,7 +90,7 @@ try:
                     monitor.receive(None, struct.pack("<BB9H", 0xA4, 3, *values[:9]))
                     monitor.receive(None, struct.pack("<BB9H", 0xA5, 3, *values[9:18]))
                     if send_pack[0]:
-                        monitor.receive(None, struct.pack("<BB6H6x", 0xB5, 3, *values[18:24]))
+                        monitor.receive(None, struct.pack("<BB7H4B", 0xB5, 3, *values[18:25], *values[25:29]))
         monitor.client = Board()
         await monitor.settings_command(False)
         assert len(monitor.state["thr"]) == len(FIELDS)
@@ -108,8 +108,14 @@ try:
         # Protocol 10+ 0xB5 frame populates Pack OV/UV fields 18..23 cleanly.
         send_pack[0] = True
         values[18:24] = [5950, 5894, 3920, 4200, 6700, 6700]
+        values[24:29] = [2500, 0, 0, 0, 0]  # firmware 0.6.56 has no temperature times
+        await monitor.settings_command(False)
+        assert len(monitor.state["thr"]) == len(ALL_FIELDS) - 4
+        values[25:29] = [3, 40, 25, 7]
         await monitor.settings_command(False)
         assert len(monitor.state["thr"]) == len(ALL_FIELDS) and len(PACK_FIELDS) == 7
+        assert monitor.state["thr"]["shutdownMv"] == 2500 and ALL_FIELDS.index("otDetectS") == 25
+        assert [monitor.state["thr"][n] for n in ALL_FIELDS[25:]] == [3, 40, 25, 7]
         assert monitor.state["thr"]["packOvTrip10mV"] == 5950 and monitor.state["thr"]["packUvDelayMs"] == 6700
     asyncio.run(check_settings())
 finally:

@@ -24,7 +24,8 @@ CURRENT_THRESHOLD_FIELDS = ("occTrip10mA", "occDelayMs", "ocd1Trip10mA", "ocd1De
                             "ocd2Trip10mA", "ocd2DelayMs")
 PACK_VOLTAGE_THRESHOLD_FIELDS = ("packOvTrip10mV", "packOvClear10mV", "packUvTrip10mV",
                                  "packUvClear10mV", "packOvDelayMs", "packUvDelayMs", "shutdownMv")
-ALL_THRESHOLD_FIELDS = THRESHOLD_FIELDS + CURRENT_THRESHOLD_FIELDS + PACK_VOLTAGE_THRESHOLD_FIELDS
+TEMP_TIME_FIELDS = ("otDetectS", "otRecoveryS", "utDetectS", "utRecoveryS")  # ids 25..28, one byte each in 0xB5
+ALL_THRESHOLD_FIELDS = THRESHOLD_FIELDS + CURRENT_THRESHOLD_FIELDS + PACK_VOLTAGE_THRESHOLD_FIELDS + TEMP_TIME_FIELDS
 CMD_READ_THRESHOLDS = 0x10
 CMD_REG2 = 0x15
 CMD_FIND = 0x1D  # find-my-battery: 1 start (REG2 + buzzer, 10 s), 0 stop
@@ -304,6 +305,8 @@ def decode_thresholds(data: bytes) -> dict[str, int]:
         values.update(zip(CURRENT_THRESHOLD_FIELDS, extra))
     if len(data) >= 48:
         values.update(zip(PACK_VOLTAGE_THRESHOLD_FIELDS, struct.unpack_from("<7H" if len(data) >= 50 else "<6H", data, 36)))
+    if len(data) >= 54 and any(data[50:54]):  # 0: firmware up to 0.6.56, one common delay
+        values.update(zip(TEMP_TIME_FIELDS, data[50:54]))
     return values
 
 

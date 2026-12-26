@@ -453,7 +453,7 @@ static bool BmsTlm_CurrentMode(void)
 }
 
 /**
- * @brief Map protocol threshold ID (0..24) to its field inside @p t.
+ * @brief Map protocol threshold ID (0..28) to its field inside @p t.
  */
 static uint16_t *BmsTlm_Field(BmsThresholds *t, uint8_t id)
 {
@@ -504,6 +504,14 @@ static uint16_t *BmsTlm_Field(BmsThresholds *t, uint8_t id)
             return &t->packUvDelayMs;
         case 24u:
             return &t->shutdownMv;
+        case 25u: /* whole seconds */
+            return &t->otDetectS;
+        case 26u:
+            return &t->otRecoveryS;
+        case 27u:
+            return &t->utDetectS;
+        case 28u:
+            return &t->utRecoveryS;
         default: /* unknown id */
             return NULL;
     }
@@ -766,6 +774,14 @@ static void BmsTlm_BuildThresholds(uint8_t type, uint8_t *out)
         {
             BmsTlm_Put16(&out[2u + 2u * (id - first)], *field);
         }
+    }
+
+    if (type == BMS_TLM_FRAME_THR_C) /* [16..19] fields 25..28 in one byte each: 1..250 s, 0 in older firmware */
+    {
+        out[16] = (uint8_t)bmsTlm_thresholds.otDetectS;
+        out[17] = (uint8_t)bmsTlm_thresholds.otRecoveryS;
+        out[18] = (uint8_t)bmsTlm_thresholds.utDetectS;
+        out[19] = (uint8_t)bmsTlm_thresholds.utRecoveryS;
     }
 }
 
@@ -1817,7 +1833,7 @@ static void BmsTlm_ApplyStorage(bool bPushAfe)
         BmsAfe_SetPackGain(BmsConfig_PackGain(false));
 #endif
     }
-    BmsCore_SetTempDelay(pstCfg->otDelayMs); /* same delay for the NTC OT/UT cut-off */
+    BmsCore_SetTempDelay(pstCfg->otDelayMs); /* an open or shorted thermistor */
     BmsCore_SetRecoveryDelay(pstCfg->protRecoveryMs); /* exact COV/CUV software recovery delay */
     BmsCore_SetVoltageOffsets(pstCfg->cellOffsetMv, BMS_CFG_CELLS, pstCfg->packOffsetMv);
     BmsCore_SetNtcConfig(pstCfg->ntcOffsetC, BMS_CFG_NTCS, BmsConfig_NtcMask(pstCfg->ntcEnabledMask));

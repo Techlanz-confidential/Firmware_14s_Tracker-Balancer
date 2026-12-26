@@ -25,7 +25,8 @@ FIELDS = ["covTripMv", "covClearMv", "cuvTripMv", "cuvClearMv", "covDelayMs", "c
 CURRENT_FIELDS = ["occTrip10mA", "occDelayMs", "ocd1Trip10mA", "ocd1DelayMs", "ocd2Trip10mA", "ocd2DelayMs"]
 PACK_FIELDS = ["packOvTrip10mV", "packOvClear10mV", "packUvTrip10mV", "packUvClear10mV",
                "packOvDelayMs", "packUvDelayMs", "shutdownMv"]
-ALL_FIELDS = FIELDS + CURRENT_FIELDS + PACK_FIELDS
+TEMP_TIME_FIELDS = ["otDetectS", "otRecoveryS", "utDetectS", "utRecoveryS"]  # ids 25..28, one byte each in 0xB5
+ALL_FIELDS = FIELDS + CURRENT_FIELDS + PACK_FIELDS + TEMP_TIME_FIELDS
 SIGNED = {"otTripDc", "otClearDc", "utTripDc", "utClearDc"}
 STATES = {0: "IDLE", 1: "PROBE", 2: "CONFIG", 3: "VERIFY", 4: "RUN", 5: "RECOVER", 6: "BACKOFF", 7: "WAKE"}
 CHART_STATES = {0: "Standby", 2: "Discharge", 3: "Charge", 5: "Configuration confirmation",
@@ -254,6 +255,8 @@ def decode(frame, state):
             name = ALL_FIELDS[first + i]
             fmt = "<h" if name in SIGNED else "<H"
             state.setdefault("thr", {})[name] = struct.unpack_from(fmt, frame, 2 + 2 * i)[0]
+        if kind == 0xB5 and any(frame[16:20]):  # 0: firmware up to 0.6.56, one common delay
+            state["thr"].update(zip(TEMP_TIME_FIELDS, frame[16:20]))
         if (kind == 0xB5) or (kind == 0xA5 and state.get("thr_expected", 2) < 3):
             return "thresholds: " + ", ".join(f"{k}={v}" for k, v in state["thr"].items())
     elif kind == 0xA6:

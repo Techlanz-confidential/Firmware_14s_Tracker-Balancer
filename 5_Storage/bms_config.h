@@ -116,7 +116,7 @@ typedef struct
     uint8_t activeStopMv;
     uint8_t passiveStopMv;
     uint16_t protRecoveryMs; /* v3: BQ76952 0x92AF Protections:Recovery:Time (ms). */
-    uint16_t otDelayMs;      /* v3: BQ76952 0x929B Protections:OTC:Delay (ms).      */
+    uint16_t otDelayMs;      /* v3: delay of an open or shorted thermistor (ms).    */
     uint16_t covWarnMv;      /* v4: Cell overvoltage warning threshold (mV).          */
     uint16_t cuvWarnMv;      /* v4: Cell undervoltage warning threshold (mV).         */
     int16_t  otWarnDc;       /* v4: Overtemperature warning threshold (0.1 degC).     */

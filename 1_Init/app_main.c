@@ -210,7 +210,10 @@ static void App_TaskSocDisplay(uint32_t u32NowMs)
  */
 static void App_InitPersistentStorage(BmsThresholds *pstThresholds, BmsThresholds_Source *peSource)
 {
+    /* Load stored pack geometry, balancing deltas, and user config fields. */
+    (void)BmsConfig_Load();
     /* Restore OV/UV/temperature protection thresholds from NVM (or defaults). */
+    BmsThresholds_SetOldTempDelay(BmsConfig_Live()->otDelayMs);
     *peSource = BmsThresholds_Load(pstThresholds);
     /* Seed usage/epoch timer from the 48-bit CC2340 RTC and NVM checkpoint. */
     BmsUsage_Start(RTCGet48BitTime8Us());
@@ -223,8 +226,6 @@ static void App_InitPersistentStorage(BmsThresholds *pstThresholds, BmsThreshold
     BmsFaultLog_Init(BmsCore_UptimeSeconds());
     /* Flight logs disabled and commented out (re-enable when flight-summary algorithm lands). */
     /* BmsFlightLog_Init(); */
-    /* Load stored pack geometry, balancing deltas, and user config fields. */
-    (void)BmsConfig_Load();
     BmsCurrentCal_Load(); /* multi-point current calibration (buildMode 2) */
 }
 

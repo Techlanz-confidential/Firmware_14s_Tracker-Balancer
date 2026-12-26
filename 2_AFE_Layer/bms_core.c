@@ -187,7 +187,11 @@ static int16_t                BmsCore_s16OtTripDc  = 600;
 static int16_t                BmsCore_s16OtClearDc = 550;
 static int16_t                BmsCore_s16UtTripDc  = 0;
 static int16_t                BmsCore_s16UtClearDc = 50;
-static uint32_t               BmsCore_u32TempDelayTicks = 10000u / BMS_CORE_TICK_MS;
+static uint32_t               BmsCore_u32TempDelayTicks = 10000u / BMS_CORE_TICK_MS; /* open or shorted sensor */
+static uint32_t               BmsCore_u32OtDetectTicks   = 10u * BMS_CORE_TICKS_PER_SEC;
+static uint32_t               BmsCore_u32OtRecoveryTicks = 10u * BMS_CORE_TICKS_PER_SEC;
+static uint32_t               BmsCore_u32UtDetectTicks   = 10u * BMS_CORE_TICKS_PER_SEC;
+static uint32_t               BmsCore_u32UtRecoveryTicks = 10u * BMS_CORE_TICKS_PER_SEC;
 static volatile uint8_t       BmsCore_u8NtcOpen;      /* bit n: ntcDc[n] open circuit             */
 static volatile uint8_t       BmsCore_u8NtcShort;     /* bit n: ntcDc[n] short circuit            */
 static volatile uint8_t       BmsCore_u8NtcOver;      /* bit n: ntcDc[n] charge overtemperature   */
@@ -1445,6 +1449,20 @@ static uint8_t BmsCore_NtcTarget(uint8_t u8Now, int16_t s16Dc)
     return u8Free;
 }
 
+/** @brief How long a thermistor must ask for state @p u8Want before it leaves @p u8Now. */
+static uint32_t BmsCore_NtcDelay(uint8_t u8Now, uint8_t u8Want)
+{
+    if (u8Want == BMS_CORE_NTC_OVER)
+    {
+        return BmsCore_u32OtDetectTicks;
+    }
+    if (u8Want == BMS_CORE_NTC_UNDER)
+    {
+        return BmsCore_u32UtDetectTicks;
+    }
+    return (u8Now == BMS_CORE_NTC_OVER) ? BmsCore_u32OtRecoveryTicks : BmsCore_u32UtRecoveryTicks;
+}
+
 /**
  * @brief Step the charge over/undertemperature check on all six thermistors.
  *
@@ -1515,7 +1533,7 @@ static BMS_CORE_NOINLINE void BmsCore_StepNtc(const BmsAfe_Reading *pstReading, 
             BmsCore_au8NtcPending[u8Ch] = u8Want; /* start (or restart) the delay */
             BmsCore_au32NtcSince[u8Ch]  = u32Tick;
         }
-        if ((u32Tick - BmsCore_au32NtcSince[u8Ch]) >= BmsCore_u32TempDelayTicks)
+        if ((u32Tick - BmsCore_au32NtcSince[u8Ch]) >= BmsCore_NtcDelay(u8Now, u8Want))
         {
             u8Over  = (uint8_t)((u8Over & (uint8_t)~u8Bit) | ((u8Want == BMS_CORE_NTC_OVER) ? u8Bit : 0u));
             u8Under = (uint8_t)((u8Under & (uint8_t)~u8Bit) | ((u8Want == BMS_CORE_NTC_UNDER) ? u8Bit : 0u));
@@ -2902,7 +2920,7 @@ void BmsCore_GetChargeStatus(BmsCore_ChargeStatus *pstStatus)
 }
 
 /**
- * @brief Set the charge temperature window every thermistor is held to.
+ * @brief Set the charge temperature window every thermistor is held to, with its times.
  */
 void BmsCore_SetTempLimits(const BmsThresholds *pstThresholds)
 {
@@ -2918,11 +2936,15 @@ void BmsCore_SetTempLimits(const BmsThresholds *pstThresholds)
     BmsCore_s16OtClearDc = pstThresholds->otClearDc;
     BmsCore_s16UtTripDc  = pstThresholds->utTripDc;
     BmsCore_s16UtClearDc = pstThresholds->utClearDc;
+    BmsCore_u32OtDetectTicks   = (uint32_t)pstThresholds->otDetectS * BMS_CORE_TICKS_PER_SEC;
+    BmsCore_u32OtRecoveryTicks = (uint32_t)pstThresholds->otRecoveryS * BMS_CORE_TICKS_PER_SEC;
+    BmsCore_u32UtDetectTicks   = (uint32_t)pstThresholds->utDetectS * BMS_CORE_TICKS_PER_SEC;
+    BmsCore_u32UtRecoveryTicks = (uint32_t)pstThresholds->utRecoveryS * BMS_CORE_TICKS_PER_SEC;
     HwiP_restore(uKey);
 }
 
 /**
- * @brief Set how long a thermistor must stay past a trip or recovery limit.
+ * @brief Set how long a thermistor must read open or shorted (and valid again).
  */
 void BmsCore_SetTempDelay(uint16_t u16DelayMs)
 {

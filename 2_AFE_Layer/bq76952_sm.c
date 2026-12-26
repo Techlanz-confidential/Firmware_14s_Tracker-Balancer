@@ -200,7 +200,9 @@ extern void Test_ReleaseStandby(void);   /* host test: forced close released the
  * Here both end when the current is gone. Negative = discharging; the TRM gives mA. */
 #define AFE_OCC_RECOVERY   (500u)
 #define AFE_OCD_RECOVERY   ((uint16_t)-3000)
-#define AFE_PROT_B_BITS    (0x50u) /* OTC (charge overtemperature on TS1 0x07 only) | OTINT (AFE die) */
+/* OTINT (AFE die) only. Not OTC: it sees only TS1, takes a shorted TS1 for a hot one, and has one common
+ * recovery time. bms_core.c checks all six thermistors with their own detect and recovery times. */
+#define AFE_PROT_B_BITS    (0x40u)
 /* AFE die overtemperature, fixed: the TRM defaults, written so that they are read back too. */
 #define AFE_OTINT_TRIP_C   (85u)
 #define AFE_OTINT_DELAY_S  (2u)
@@ -353,7 +355,7 @@ static const Afe_Write afe_writes[] = {
     {AFE_DM_WAKE_CURRENT, 2u, AFE_FIXED, AFE_WAKE_CURRENT_MA},
     {AFE_DM_VCELL_MODE, 2u, AFE_CELL_MAP, 0u},                    /* used cells                   */
     {AFE_DM_PROT_A, 1u, AFE_PROT_A_BITS, 0u},                     /* COV, CUV; overcurrent with buildMode 2 */
-    {AFE_DM_PROT_B, 1u, AFE_FIXED, AFE_PROT_B_BITS},              /* OTC on TS1 (0x07) and die OT: alarms only, bms_core.c drives DIO23 */
+    {AFE_DM_PROT_B, 1u, AFE_FIXED, AFE_PROT_B_BITS},              /* die OT: an alarm only, bms_core.c drives DIO23 */
     {AFE_DM_PROT_C, 1u, AFE_FIXED, 0u},                           /* none                         */
     {AFE_DM_CUV_THRESHOLD, 1u, AFE_CUV_TRIP, 0u},                 /* user                         */
     {AFE_DM_CUV_DELAY, 2u, AFE_CUV_DELAY, 0u},                    /* user                         */

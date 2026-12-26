@@ -23,7 +23,7 @@ extern "C"
 #endif
 
 /** Bumped when BmsThresholds changes shape; older NVM records migrate, new fields at their defaults. */
-#define BMS_THRESHOLDS_VERSION (4u)
+#define BMS_THRESHOLDS_VERSION (5u)
 
 /** BQ76952 cell inputs used on this board. */
 #define BMS_THRESHOLDS_CELL_MAP BMS_BOARD_CELL_MAP
@@ -56,6 +56,10 @@ typedef struct
     uint16_t packOvDelayMs;    /**< Firmware Pack OV detection/recovery hold, ms (default 6700). */
     uint16_t packUvDelayMs;    /**< Firmware Pack UV detection/recovery hold, ms (default 6700). */
     uint16_t shutdownMv;       /**< The board switches itself off at this lowest cell; 0 = never. */
+    uint16_t otDetectS;        /**< Over the OT trip this long: overtemperature, s.             */
+    uint16_t otRecoveryS;      /**< At or under the OT recovery this long: cleared, s.          */
+    uint16_t utDetectS;        /**< Under the UT trip this long: undertemperature, s.           */
+    uint16_t utRecoveryS;      /**< At or over the UT recovery this long: cleared, s.           */
 } BmsThresholds;
 
 /** Where the thresholds in use came from. */
@@ -66,6 +70,13 @@ typedef enum
     BMS_THRESHOLDS_FROM_DEFAULTS = 2,        /**< No valid record; defaults loaded in RAM.   */
     BMS_THRESHOLDS_FROM_DEFAULTS_UNSAVED = 3 /**< No valid record; legacy write failure.    */
 } BmsThresholds_Source;
+
+/**
+ * @brief Before BmsThresholds_Load(): the one temperature delay of older firmware (config otDelayMs).
+ *
+ * A board that has no detect and recovery times of its own yet starts with it for all four.
+ */
+void BmsThresholds_SetOldTempDelay(uint16_t delayMs);
 
 /** @brief The defaults (the earlier firmware's values). */
 void BmsThresholds_Defaults(BmsThresholds *out);

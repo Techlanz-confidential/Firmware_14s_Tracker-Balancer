@@ -249,9 +249,11 @@ def test_commands_and_frames():
                                                    600, 550, 0, 50, 0xCFFF, 5950, 5894, 3920, 4200, 6700, 6700))
     assert len(thr_vtg_pack) == 19 and thr_vtg_pack["shutdownMv"] == 0  # older firmware sends 0 there
     assert thr_vtg_pack["packOvTrip10mV"] == 5950 and thr_vtg_pack["packUvDelayMs"] == 6700
-    thr_shutdown = p.decode_thresholds(struct.pack("<7H4hH12x7H4x", 4250, 4210, 2800, 3000, 6700, 6700, 4200,
-                                                   600, 550, 0, 50, 0xCFFF, 5950, 5894, 3920, 4200, 6700, 6700, 2500))
-    assert len(thr_shutdown) == 19 and thr_shutdown["shutdownMv"] == 2500
+    thr_shutdown = p.decode_thresholds(struct.pack("<7H4hH12x7H4B", 4250, 4210, 2800, 3000, 6700, 6700, 4200,
+                                                   600, 550, 0, 50, 0xCFFF, 5950, 5894, 3920, 4200, 6700, 6700, 2500, 3, 40, 25, 7))
+    assert len(thr_shutdown) == 23 and thr_shutdown["shutdownMv"] == 2500
+    assert [thr_shutdown[name] for name in p.TEMP_TIME_FIELDS] == [3, 40, 25, 7]
+    assert p.ALL_THRESHOLD_FIELDS[24:] == ("shutdownMv",) + p.TEMP_TIME_FIELDS  # the ids of 0x11
     thr_current = p.decode_thresholds(struct.pack("<7H4h7H", 4250, 4210, 2800, 3000, 250, 250, 4200, 600, 550, 0, 50, 0xCFFF,
                                                   3500, 33, 11000, 50, 16500, 7))
     assert len(thr_current) == 18 and thr_current["occTrip10mA"] == 3500 and thr_current["ocd2DelayMs"] == 7

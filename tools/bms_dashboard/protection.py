@@ -35,6 +35,10 @@ LABELS = {
     "packOvDelayMs": ("Pack overvoltage delay (FW)", "ms"),
     "packUvDelayMs": ("Pack undervoltage delay (FW)", "ms"),
     "shutdownMv": ("Shutdown voltage, lowest cell (0 = off)", "mV"),
+    "otDetectS": ("Overtemperature detect time", "s"),
+    "otRecoveryS": ("Overtemperature recovery time", "s"),
+    "utDetectS": ("Undertemperature detect time", "s"),
+    "utRecoveryS": ("Undertemperature recovery time", "s"),
 }
 
 
@@ -54,7 +58,7 @@ class ProtectionPanel(ttk.Frame):
         self.rowconfigure(0, weight=1)
 
         self.table = ttk.Treeview(self, columns=("field", "value", "unit"),
-                                  show="headings", selectmode="browse", height=19, style="Dark.Treeview")
+                                  show="headings", selectmode="browse", height=23, style="Dark.Treeview")
         for col, label, width in (("field", "Protection setting", 280), ("value", "Board value", 130),
                                   ("unit", "Unit", 100)):
             self.table.heading(col, text=label)
@@ -104,7 +108,7 @@ class ProtectionPanel(ttk.Frame):
         elif selection and self.values and not self.busy:
             msg = ("Overcurrent limits need Build mode 2 (Configuration page). Read the thresholds again after changing it."
                    if selection[0] in CURRENT_FIELDS
-                   else "Pack OV/UV thresholds require protocol 10+ firmware.")
+                   else "This firmware does not have this setting.")
             self.message.set(msg)
         self._controls()
 

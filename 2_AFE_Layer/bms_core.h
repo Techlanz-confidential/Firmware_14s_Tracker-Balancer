@@ -198,7 +198,7 @@ void BmsCore_GetChargeStatus(BmsCore_ChargeStatus *pstStatus);
 void BmsCore_SetTempLimits(const BmsThresholds *pstThresholds);
 
 /**
- * @brief Set how long a thermistor must stay past a trip or recovery limit (config otDelayMs).
+ * @brief Set how long a thermistor must read open or shorted before it counts (config otDelayMs).
  *
  * @param[in] u16DelayMs  Delay in milliseconds (0 = act on the first reading).
  */

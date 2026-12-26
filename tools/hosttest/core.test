@@ -347,14 +347,39 @@ int main(void)
         reading.ntcMeasured = true;
 
         /* Thresholds and delay from the app apply to all six. */
+        for (unsigned i = 0; i < 6; ++i) reading.ntcDc[i] = 250;
         reading.ntcDc[2] = 450;
         {
             BmsThresholds tt = t;
             tt.otTripDc = 450; tt.otClearDc = 400;
+            tt.otDetectS = 3u; tt.otRecoveryS = 40u; tt.utDetectS = 25u; tt.utRecoveryS = 7u;
             BmsCore_SetTempLimits(&tt);
+            BmsCore_SetTempDelay(2000u); /* only for open and shorted sensors now */
+            BmsCore_TakePackFaultEdges(); BmsCore_TakePackFaultClearEdges();
+#define WITHIN(s, before, after) do { cycle(); nowUs += (s) * 1000000u - 100000u; cycle(); assert(before); \
+                                     nowUs += 200000u; cycle(); assert(after); } while (0)
+            /* Four times of their own: overtemperature after 3 s, cleared after 40 s ... */
+            WITHIN(3u, mosHigh, !mosHigh);
+            assert(BmsCore_TakePackFaultEdges() == BMS_FAULT_OVERTEMP);
+            reading.ntcDc[2] = 400; WITHIN(40u, !mosHigh, mosHigh);
+            assert(BmsCore_TakePackFaultClearEdges() == BMS_FAULT_OVERTEMP);
+            /* ... undertemperature after 25 s, cleared after 7 s. */
+            reading.ntcDc[2] = -10; WITHIN(25u, mosHigh, !mosHigh);
+            assert(BmsCore_TakePackFaultEdges() == BMS_FAULT_UNDERTEMP);
+            reading.ntcDc[2] = 50; WITHIN(7u, !mosHigh, mosHigh);
+            assert(BmsCore_TakePackFaultClearEdges() == BMS_FAULT_UNDERTEMP);
+            /* From hot straight to cold: hot ends when cold is found. */
+            reading.ntcDc[2] = 450; WITHIN(3u, mosHigh, !mosHigh); (void)BmsCore_TakePackFaultEdges();
+            reading.ntcDc[2] = -10; WITHIN(25u, !mosHigh, !mosHigh);
+            assert(BmsCore_TakePackFaultEdges() == BMS_FAULT_UNDERTEMP && BmsCore_TakePackFaultClearEdges() == BMS_FAULT_OVERTEMP);
+            reading.ntcDc[2] = 250; WITHIN(7u, !mosHigh, mosHigh);
+            /* The open sensor keeps the delay of configuration field 29. */
+            (void)BmsCore_TakePackFaultEdges(); (void)BmsCore_TakePackFaultClearEdges();
+            reading.ntcDc[2] = BMS_AFE_NTC_OPEN_DC; WITHIN(2u, BmsCore_TakePackFaultEdges() == 0u, BmsCore_TakePackFaultEdges() == BMS_FAULT_NTC_LOST);
+            reading.ntcDc[2] = 250; WITHIN(2u, mosHigh, mosHigh); (void)BmsCore_TakePackFaultClearEdges();
+#undef WITHIN
         }
-        BmsCore_SetTempDelay(0u); cycle(); assert(!mosHigh);       /* no delay: first reading */
-        BmsCore_SetTempLimits(&t); cycle(); assert(mosHigh);       /* back under 55.0 C */
+        BmsCore_SetTempLimits(&t); cycle(); assert(mosHigh);
         BmsCore_SetTempDelay(10000u);
 
         /* The app cut-off is reported as its own cause. */

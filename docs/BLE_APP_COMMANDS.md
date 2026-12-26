@@ -313,7 +313,7 @@ Masks: BMS `0x000033FF`, status `0x0000C000`, peripheral `0x9F000000`, logged `0
 | `8` | `uint8` | `currentUnit` | `1`=0.1 mA, `2`=1 mA, `3`=10 mA, `4`=100 mA (`0`=unknown / not read yet). |
 | `9` | `uint8` | `chargeMosfetOn` | **`DIO23` level:** `1` = Charging Allowed (High), `0` = Charge Cut Off (Low). |
 | `10` | `uint8` | `cutReasons` | Bitmask of why `DIO23` is cut off (`0` = allowed):<br>- Bit `0` (`0x01`): Cell OV (`COV`/`COVL`)<br>- Bit `1` (`0x02`): Charge Overcurrent (`OCC`)<br>- Bit `2` (`0x04`): Any NTC over-temp trip<br>- Bit `3` (`0x08`): Any NTC under-temp trip<br>- Bit `4` (`0x10`): Manual App cut-off (`0x1B 00`)<br>- **Bit `5` (`0x20`): Firmware Pack OV (`POV`)**<br>- Bit `6` (`0x40`): Open cell wire found in Charge<br>- Bit `7` (`0x80`): No protection: start-up failure |
-| `11` | `uint8` | `ntcOpenMask` | Bit `n` (`0..5`) = thermistor `n` open (`<= -45.0 °C`). On an enabled sensor it sets fault bit `9` after `otDelayMs`. It does not cut charging. |
+| `11` | `uint8` | `ntcOpenMask` | Bit `n` (`0..5`) = thermistor `n` open (`<= -45.0 °C`). On an enabled sensor it sets fault bit `9` after `otDelayMs` (configuration field `29`). It does not cut charging. |
 | `12` | `uint8` | `ntcShortMask` | Bit `n` (`0..5`) = thermistor `n` shorted (`>= 140.0 °C`). As open. |
 | `13` | `uint8` | `ntcOverMask` | Bit `n` (`0..5`) = charge over-temp active on thermistor `n`. |
 | `14` | `uint8` | `ntcUnderMask` | Bit `n` (`0..5`) = charge under-temp active on thermistor `n`. |
@@ -344,7 +344,7 @@ Masks: BMS `0x000033FF`, status `0x0000C000`, peripheral `0x9F000000`, logged `0
   1. ACK `0xA6` (`cmd = 0x10`, `result = 0`): **`ACK[4]` = total threshold frames (`3` on Protocol 10+)**. *(Older Protocol `<= 9` sets `ACK[4] = 0` and sends 2 frames.)*
   2. Frame **`0xA4`** (`[2..19]` = field IDs `0..8`, 2 bytes each)
   3. Frame **`0xA5`** (`[2..19]` = field IDs `9..17`, 2 bytes each; with `buildMode = 1`, IDs `12..17` read `0`)
-  4. Frame **`0xB5`** (`[2..13]` = **Pack OV/UV field IDs `18..23`**, 2 bytes each, and `[14..15]` = **ID `24`, shutdown voltage** (firmware 0.6.56); `ACK[4] == 3` tells the app to expect `0xB5`)
+  4. Frame **`0xB5`** (`[2..13]` = **Pack OV/UV field IDs `18..23`**, 2 bytes each, and `[14..15]` = **ID `24`, shutdown voltage** (firmware 0.6.56), and `[16..19]` = **IDs `25..28`, one byte each** in seconds (firmware 0.6.57; `0` = older firmware); `ACK[4] == 3` tells the app to expect `0xB5`)
 - **App Parsing & Display:** Buffer the `0xA4`, `0xA5`, and `0xB5` payloads matching the same `setSeq` byte `[1]` as the ACK (`0xA4[2..19] + 0xA5[2..19] + 0xB5[2..13]` = `48 bytes`), unpack as signed/unsigned 16-bit values per the table below, and populate the **Protection Thresholds** screen.
 
 ### 5.2 Set One Protection Threshold — `0x11` & Reset Defaults — `0x12`
@@ -359,10 +359,10 @@ Masks: BMS `0x000033FF`, status `0x0000C000`, peripheral `0x9F000000`, logged `0
 - **Automatic Pack OV/UV Sync Rule:** Whenever the app edits cell OV/UV (`0`..`3`) or `cellMap` (`11`) via `0x11`, firmware automatically recalculates `packOvTrip10mV`, `packOvClear10mV`, `packUvTrip10mV`, and `packUvClear10mV` as `round(cellMv * activeCells / 10)`. Editing IDs `18`..`23` directly overrides Pack OV/UV independently.
 - **Confirmation Behavior:**
   - Accepted (`ACK result = 0`) only when BMS is in **Standby (`0`, not Storage)**. Otherwise returns `result = 7`.
-  - If validation fails across the whole 25-field set, returns `result = 3` and stages nothing.
+  - If validation fails across the whole 29-field set, returns `result = 3` and stages nothing.
   - **Production (`BMS_CFG_REQUIRE_SW1_CONFIRM = 1`):** Prompt the user to **hold physical button `SW1` for 3 s within 12 s**, then re-send `0x10` (`10 00 00 00`) after confirmation to verify the new values & `storedCrc == appliedCrc` in `0xA3`. *(In no-button test builds `SW1=0`, it auto-applies after ~1 s.)*
 
-#### Complete Protection Threshold Field Table (IDs `0..24`)
+#### Complete Protection Threshold Field Table (IDs `0..28`)
 
 | ID | Field Name | Type | Unit | Valid Range | Default | Scope / Build |
 |---|---|---|---|---|---|---|
@@ -391,6 +391,12 @@ Masks: BMS `0x000033FF`, status `0x0000C000`, peripheral `0x9F000000`, logged `0
 | **`22`** | **`packOvDelayMs`** | `uint16` | ms | `10..60000` | `6700` | **FW Pack OV trip & clear hold (both builds)** |
 | **`23`** | **`packUvDelayMs`** | `uint16` | ms | `10..60000` | `6700` | **FW Pack UV trip & clear hold (both builds)** |
 | **`24`** | **`shutdownMv`** | `uint16` | mV | `0` = off, or `2000..(cuvTrip - 50)` | `0` (off) | **The board switches itself off** when the lowest cell has been at or under this for 30 s at rest (firmware 0.6.56) |
+| **`25`** | **`otDetectS`** | `uint16` | s | `1..250` | `10` | Overtemperature must last this long to become a fault (firmware 0.6.57) |
+| **`26`** | **`otRecoveryS`** | `uint16` | s | `1..250` | `10` | At or under `otClearDc` this long: overtemperature is over (firmware 0.6.57) |
+| **`27`** | **`utDetectS`** | `uint16` | s | `1..250` | `10` | Undertemperature must last this long to become a fault (firmware 0.6.57) |
+| **`28`** | **`utRecoveryS`** | `uint16` | s | `1..250` | `10` | At or over `utClearDc` this long: undertemperature is over (firmware 0.6.57) |
+
+**Temperature times (IDs `25..28`).** Example, detect overtemperature after 5 s: `11 19 05 00`, then SW1. A board that never had them starts with the value of configuration field `29` (`otDelayMs`) in all four. The reset `0x12` sets 10 s.
 
 **Shutdown voltage (ID `24`).** Example, 2.50 V (`2500 = 0x09C4`): `11 18 C4 09`, then SW1. With it set, an undervoltage keeps the board awake (buzzer, advertising) until the lowest cell reaches it. Then the board stores everything and switches off its AFE and with it itself: **BLE is gone until the AFE is woken by hardware** (charger or wake pin). Never while charging or discharging, with an open cell wire, or in the first 5 minutes after a start. The 14S board cannot switch off (a thermistor is on the AFE's wake pin): there it goes to Sleep instead.
 
@@ -472,7 +478,7 @@ After `ACK[3] = 0` the BMS sends **3 frames `0xAC`**: `[2]` = low byte of `age`,
 | ACK Offset | Size | Meaning | Frame `0xAD` Offset | Size | Meaning |
 |---|---|---|---|---|---|
 | `4, 5, 6` | 3 B | FW `major`, `minor`, `patch` | `2..7` | `3 × uint16` | Adv published, refused, re-enabled |
-| `7` | `uint8` | Protocol version (`10`) | `8..11` | `4 × uint8` | Last adv err, attached, adv format (`5`), log depth (`125`) |
+| `7` | `uint8` | Protocol version (`11`) | `8..11` | `4 × uint8` | Last adv err, attached, adv format (`5`), `255` (log depth: Section 5.5) |
 | `8..9` | `uint16` | AFE Device ID (`0x7695`) | `12..14` | `uint16 + uint8` | Stalled-link drop count & last status (`0xFF`=none) |
 | `10..11` | `uint16` | Active `cellMap` (`0xCFFF` = 14S) | `15..18` | `4 × uint8` | Last self-reset: source, code, sub, minutes run |
 | `12..13` | `2 × uint8` | AFE config flags, REG12 config | `19` | `uint8` | Bit `7` (`0x80`) = diagnostics present, Bit `0` = WDT running; Bits `1..3` = bench flags (`0x02` dummy fault, `0x04` calibration, `0x08` GUI test controls) |
@@ -482,7 +488,7 @@ After `ACK[3] = 0` the BMS sends **3 frames `0xAC`**: `[2]` = low byte of `age`,
 ### 5.7 Device Configuration Record — `0x18`, `0x19`, `0x1A`
 
 #### Read Config & Status: `18 <what> 00 00`
-- `18 00 00 00`: Reads **live** 156-byte record (`ACK` + **10 × `0xAE`** frames, parts `0..9` at `0xAE[3]`, copying `0xAE[4..19]` and keeping first `156` bytes; password bytes `[136..146]` are always masked to `0`).
+- `18 00 00 00`: Reads **live** 172-byte record (`ACK` + **11 × `0xAE`** frames, parts `0..10` at `0xAE[3]`, copying `0xAE[4..19]` and keeping the first `172` bytes. Take both numbers from the ACK (`[14..15]`, `[16]`): older firmware sent 156 bytes in 10; password bytes `[136..146]` are always masked to `0`).
 - `18 01 00 00`: Reads **staged** record while editing.
 - `18 FF 00 00`: Reads **status in ACK only** (no `0xAE` frames).
 
@@ -494,11 +500,11 @@ After `ACK[3] = 0` the BMS sends **3 frames `0xAC`**: `[2]` = low byte of `age`,
 | `7` | `uint8` | `secondsLeft`: Remaining confirmation countdown (`0..12` s while state `2`) |
 | `8..11` | `uint32` | `sequence`: Live NVM generation number |
 | `12..13` | `uint16` | `crc16`: CRC16 of live record |
-| `14..15` | `uint16` | `recordSize`: `156` |
-| `16` | `uint8` | `parts`: `10` |
+| `14..15` | `uint16` | `recordSize`: `172` |
+| `16` | `uint8` | `parts`: `11` |
 | `17` | `uint8` | `hasPassword`: `1` = `0x12` needs a password (always from firmware 0.6.55), `0` = none stored |
 | `18` | `uint8` | `shuntCalWritable`: `1` = calibration can be written, `0` = compiled out |
-| `19` | `uint8` | `cfgVersion`: `4` on `VWL_Curr_1` / `prod_currsense` |
+| `19` | `uint8` | `cfgVersion`: `6` |
 
 #### Stage Field `0x19` & Commit/Discard `0x1A`
 1. Check `batteryState == 0` (Standby, not Storage): writes in any other state answer `7`.
@@ -514,7 +520,7 @@ After `ACK[3] = 0` the BMS sends **3 frames `0xAC`**: `[2]` = low byte of `age`,
    - Prompt the user to **hold physical button `SW1` for 3 s within 12 s** (`BMS_CFG_REQUIRE_SW1_CONFIRM = 1`). On the bench `1E 01 00 00` does the same (Section 7).
    - Poll `18 FF 00 00` every `~400 ms` until `ACK[4] == 0`, check `ACK[5] == 1` (Confirmed & saved), then re-read `18 00 00 00`.
 
-#### Complete 156-Byte Configuration Record Table (IDs `0..29`)
+#### Complete 172-Byte Configuration Record Table (IDs `0..39`)
 
 | Offset | Field ID | Name | Type | Unit / Meaning | Valid Range |
 |---|---|---|---|---|---|
@@ -547,7 +553,7 @@ After `ACK[3] = 0` the BMS sends **3 frames `0xAC`**: `[2]` = low byte of `age`,
 | `148` | `26` | `activeStopMv` | `uint8` | Active -> Passive handoff, mV | `1..255`, `> passiveStopMv` (default `50`) |
 | `149` | `27` | `passiveStopMv` | `uint8` | Passive stage stop spread, and how far above the lowest cell a cell must be to bleed, mV. Under `5` counts as `5` | `1..255` (default `10`) |
 | `150..151` | `28` | `protRecoveryMs` | `uint16` | AFE fault recovery time, ms (`1 s` steps) | `0..65000` (default `10000`) |
-| `152..153` | `29` | `otDelayMs` | `uint16` | NTC OT delay, ms (`1 s` steps) | `0..65000` (default `10000`) |
+| `152..153` | `29` | `otDelayMs` | `uint16` | Delay of the open or shorted thermistor fault, ms (`1 s` steps). **Up to firmware 0.6.56 also the OT and UT delay: now protection IDs `25..28`** | `0..65000` (default `10000`) |
 | `154..170` | `30..38` | warning limits and delays, flight log | | Not listed here; see `BmsConfig` in `5_Storage/bms_config.h` | |
 | `171` | `39` | `buildMode` | `uint8` | `1` = voltage, `2` = current (see below) | `1..2` (default `1`) |
 
@@ -674,7 +680,7 @@ Drains every cell above the storage voltage (field `9`, `storageMv`, default 380
 | **Scanner** | Adv `0xFFFF` Format `2/3/4` (`[0..17]`), Scan Response name | Filter `Vouwl*`; display Name, Product (`IBIS`/`Falcon`/`Merlin`), Build Variant, SOC %, Stack V, Current, Fault badge. |
 | **Dashboard / Live** | `0xA1`, `0xA2`, `0xAF`, `0xA7`, `0xA9`, `0xAA`, `0xAB`, `0xB1`, `0xB3`, `0xB4` | Display 14 Cell Voltages + Min/Max/Delta, Stack V, CC3 Pack Current, SOC %, State, Cycle Count, All 6 NTC Temps, Charge MOSFET (`DIO23`) + Cut Reason, Active Faults (including **POV / PUV**). Buttons: **Charge Allow/Cut (`0x1B`)**, **Display REG2 (`0x15`)**, **Find Battery (`0x1D`)**, **Buzzer on/off (`0x24`)**. |
 | **Faults & Logs** | `0x16 FF` summary, `0x16 <age>` (3 × `0xAC`), `0xAB[2..9]`, `0xAB[18..19]` | Auto-fetch when `0xAB[18..19]` changes. For each record: date, cycle, fault, pack state, cleared at, and only the readings of that fault. Show BMS and peripheral faults from `0xAB` as active faults, in two groups. Show banner if `summary.status & 0x04` (waiting for clock sync `0x13`). |
-| **Protections** | `0x10` (`0xA4` + `0xA5` + `0xB5`) | Edit cell OV/UV, delays, OT/UT, cellMap, **Pack OV/UV (`18..23`)**, **shutdown voltage (`24`)**, and (with `buildMode = 2`) OCC/OCD1/OCD2 (`12..17`) via `0x11` or Reset via `0x12` (Standby + `SW1` hold in production). |
+| **Protections** | `0x10` (`0xA4` + `0xA5` + `0xB5`) | Edit cell OV/UV, delays, OT/UT, cellMap, **Pack OV/UV (`18..23`)**, **shutdown voltage (`24`)**, **OT/UT detect and recovery times (`25..28`)**, and (with `buildMode = 2`) OCC/OCD1/OCD2 (`12..17`) via `0x11` or Reset via `0x12` (Standby + `SW1` hold in production). |
 | **Configuration** | `0x18`, `0xAE`, `0x19`, `0x1A`, `0x17`/`0xAD`, `0x1C` | Edit pack name/chemistry/balancing/storage/recovery timings (`0x19` + `0x1A 01` + `SW1` hold in production). Show Current Calibration card only if `0x18 ACK[18] == 1`. Reset cycle counter (`0x1C`). View FW/Protocol/CRC/Reset diagnostics (`0x17`/`0xAD`). |
 | **Firmware Update** | `0xFFC0` TI OAD Service | Check `batteryState` (`0`/`11`/`12`), `SOC >= 30%`, and zero active faults before uploading `.bin` in production. |
 
