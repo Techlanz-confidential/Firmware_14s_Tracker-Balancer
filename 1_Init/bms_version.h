@@ -32,7 +32,7 @@
 
 #define BMS_FW_VERSION_MAJOR (0u)
 #define BMS_FW_VERSION_MINOR (6u)
-#define BMS_FW_VERSION_PATCH (58u)
+#define BMS_FW_VERSION_PATCH (59u)
 
 /* Bumped whenever a frame or command layout in bms_telemetry.h changes.
  * 7: CC3-only currents (0xB4), find-my-battery command 0x1D, advertising format 3.
