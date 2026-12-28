@@ -217,15 +217,15 @@ with tempfile.TemporaryDirectory() as tmp:
 
     @per_build
     def _(build, define):
-        sources = [root / "4_Models/bms" / f"bms_{name}.c" for name in ("models", "chart", "ocv", "soc_current", "lipo")]
-        sources += sorted((root / "4_Models/generated/soc_v003").glob("*.c"))
+        sources = [root / "4_Models/bms/bms_models.c"]
+        sources += sorted((root / "4_Models/generated").glob("*/asw*.c"))
         test = here / ("models.test" if build == "voltage" else "models_current.test")
         models = Path(tmp) / f"models_{build}.exe"
         vectors = Path(tmp) / f"vectors_{build}.exe"
         for exe, source, flags in ((models, test, ["-DBMS_MODELS_DEBUG"]), (vectors, here / "model_vectors.test", [])):
             subprocess.run(["gcc", "-O1", "-std=c11", "-Wall", "-Wextra", define, *flags, "-I", str(root), "-x", "c",
                             str(source), *map(str, sources), "-lm", "-o", str(exe)], check=True)
-        commands = [[models], *([models, before] for before in ("near", "far", "none")), [vectors]]  # the SOC over a power cycle
+        commands = [[models], *([models, before] for before in ("near", "far", "none", "ports")), [vectors]]  # the SOC over a power cycle
         with ThreadPoolExecutor(3) as pool:
             runs = list(pool.map(lambda c: subprocess.run(c, capture_output=True, text=True), commands))
         for run in runs:
@@ -249,8 +249,8 @@ with tempfile.TemporaryDirectory() as tmp:
         # Every notification, command answer and advertising payload, on a fake BLE stack (hosttest/ble).
         frames = Path(tmp) / f"frames_{build}.exe"
         sources = ("3_BLE/bms_telemetry.c", "3_BLE/bms_advertise.c", "5_Storage/bms_config.c", "5_Storage/bms_thresholds.c",
-                   "5_Storage/bms_current_cal.c", "5_Storage/bms_fault_log.c", "5_Storage/bms_usage.c", "4_Models/bms/bms_ocv.c")
-        subprocess.run(["gcc", "-std=c11", "-Wall", "-Werror", "-DFREERTOS", define, "-I", str(here / "ble"), "-I", str(here),
+                   "5_Storage/bms_current_cal.c", "5_Storage/bms_fault_log.c", "5_Storage/bms_usage.c", "4_Models/generated/soc_v003/asw_batt_soc_vol_based_est_V003.c")
+        subprocess.run(["gcc", "-std=c11", "-Wall", "-Werror", "-DFREERTOS", "-DBMS_OCV_TEST_ONLY", define, "-I", str(here / "ble"), "-I", str(here),
                         "-I", str(root), "-x", "c", str(here / "ble/telemetry_frames.test"), *(str(root / f) for f in sources),
                         "-o", str(frames)], check=True)
         output = subprocess.run([frames], check=True, capture_output=True, text=True).stdout

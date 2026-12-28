@@ -1,5 +1,18 @@
 # 18. What changed, and how to go back
 
+## Explicit battery flow branch
+
+Checkpoint fa1bf83 is the previous branch. The new entry point is Battery_Process. BmsCore_OnCellsReady builds its named BatteryInput. See chapters 6, 8 and 9 for the input and output paths.
+
+- Chart input assignments and LiPo guards moved into V002.
+- OCV tables moved into V003, where both modes can use them. V001 owns current input conversion and integration.
+- The scheduler calls App_RunScheduledTasks directly. No function table is copied to RAM.
+- The fault ring holds FaultSample. The flash format and BLE payload are unchanged.
+
+Refresh the project and do a clean CCS build. The exported C files now compile directly. Old generated makefiles can refer to removed files. Do not restore the former source exclusions or include a .c file manually.
+
+## Prior migration
+
 Firmware 0.6.57 -> **0.6.58**, branch `refactor/unified-firmware`.
 
 ## What a user or the app notices
@@ -30,7 +43,7 @@ Everything else on the air, in flash and in the protections is the same.
 | Changed a lot | How |
 |---|---|
 | `4_Models/bms/bms_models.c` | one long function split into steps with one wrapper per estimator |
-| `4_Models/bms/bms_chart.c`, `stt_v002/...V002.h` | inputs may be constants of the build; no calculation touched |
+| `4_Models/bms/V002`, `stt_v002/...V002.h` | inputs may be constants of the build; no calculation touched |
 | `2_AFE_Layer/bq76952_sm.c`, `bms_core.c` | no run-time mode, one reading less, fault events read in place |
 | `1_Init/app_main.c` | task table; a task that cannot be registered now counts as a failed start |
 

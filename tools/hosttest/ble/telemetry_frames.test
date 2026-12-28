@@ -117,7 +117,7 @@ void BmsAfe_SetCurrentMode(bool on) { (void)on; }
 const BmsCore_FaultEvent *BmsCore_PeekFaultEvent(uint32_t *age)
 {
     if ((rose | fell) == 0u) return NULL;
-    memset(&event, 0, sizeof(event)); event.risen = rose; event.cleared = fell; event.have = true; event.reading = now; *age = 2u; return &event;
+    memset(&event, 0, sizeof(event)); event.risen = rose; event.cleared = fell; event.have = true; FaultSample_Copy(&event.reading, &now); *age = 2u; return &event;
 }
 void BmsCore_ReleaseFaultEvent(void) { rose = fell = 0u; }
 #endif

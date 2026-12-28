@@ -48,7 +48,6 @@ Used where one module must call another without knowing it:
 |---|---|---|---|---|
 | `cellsReady` argument of `BmsAfe_Step` | `bms_core.c` | AFE engine, after the cells | core SWI | yes |
 | `afe_wakeFn` | `BmsAfe_SetWakeFn(BmsCore_WakeSwi)` | AFE engine | interrupt, BLE task | yes, checked |
-| `app_tasks[].run`, `sched_tasks[].task` | `app_main.c` | scheduler | BLE task | no, refused |
 | `beforeReset` | `app_main.c` | recovery | BLE task | yes |
 | I2C `transferCallbackFxn` | `Afe_OpenDriver` | TI driver | interrupt | no |
 | GATT read and write | `bmsTlm_attrTbl` registration | BLE stack | BLE task | |
@@ -66,7 +65,7 @@ Used where one module must call another without knowing it:
 
 ### Why peek and release
 
-The fault event has 160 bytes. Until now it was copied out of the ring into a second static variable. Now the task looks at it in place:
+The 76-byte event owns a compact FaultSample. The task reads it in place.
 
 ```text
 core_faultEv:  [0] old   [1] newer  [2] -          head = 0, count = 2
@@ -109,12 +108,12 @@ _Static_assert(sizeof(BmsFaultLog_Record) == 48u, "record is 48 bytes (3 x 16 on
 |---|---|---|---|---|---|
 | `BmsAfe_Reading` | 144 | AFE engine, core | everybody | 100 ms / 2 s | 3 static copies, more on the stack |
 | `BmsModel_Result` | inside it | `bms_models.c` | everybody | with each reading | |
-| `BmsCore_FaultEvent` | 160 | core | fault log | when a fault rises or clears | ring of 3 |
+| `BmsCore_FaultEvent` | 76 | core | fault log | when a fault rises or clears | ring of 3 |
 | `BmsThresholds` | 58 | `bms_thresholds.c` | core, AFE | when changed | live, pending, staged, start-up |
 | `BmsConfig` | 172 | `bms_config.c` | nearly all | when changed | live and staged |
 | `BmsFaultLog_Record` | 48 | `bms_fault_log.c` | flash, `0xAC` | per fault | 14 waiting |
 | `BmsTlm_CmdItem` | 24 | GATT callback | BLE task | per command | queue of 16 |
-| `BmsSched_Task` | 12 | `app_main.c` | scheduler | | 8 |
+| Scheduler timing per slot | 7 | `app_main.c` | scheduler | each dispatch | 8 slots in three arrays |
 
 ## Critical sections
 

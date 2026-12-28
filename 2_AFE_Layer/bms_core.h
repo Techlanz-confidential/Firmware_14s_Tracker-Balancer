@@ -245,7 +245,7 @@ typedef struct
     uint32_t cleared;
     uint32_t tick; /**< 10 ms core tick of that cycle                     */
     bool have;     /**< reading is valid (a cycle completed since boot) */
-    BmsAfe_Reading reading;
+    FaultSample reading;
 } BmsCore_FaultEvent;
 
 /**

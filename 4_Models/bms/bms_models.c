@@ -1,69 +1,20 @@
-/**
- * @file  bms_models.c
- * @brief Interface between the battery measurements and the MATLAB models: the battery state chart
- *        (stt_v002) and the SOC estimator, voltage based (soc_v003) or coulomb counting (soc_current_v001).
- *        BMS_BUILD_MODE in 1_Init/bms_build_config.h picks the estimator; the other one is not in the image.
+/*
+ * Start here after BmsCore_OnCellsReady (core SWI, no BLE or RTOS calls).
  *
- * All detection and SOC tuning lives in the generated files (their HAND EDITS blocks). This file only checks
- * and converts the measurements, restarts the filters after a pause, and copies the results out.
+ * Battery_Process(input, result)
+ *   -> ReadConnectedCells: selected mV -> min/max in mV, mean in V
+ *   -> FilterCellMean: reject torn scans, then median of three means when awake
+ *   -> voltage LiPo:  guarded state chart -> voltage SOC -> restore slope
+ *   -> voltage LiHV:  voltage SOC -> sleep slope -> state chart
+ *   -> current:       current SOC with I*R correction -> state chart with actual A
+ *   -> PublishResult: write sample->model before the core publishes the reading
  *
- *   BmsCore: a cell reading is complete (100 ms awake, 2 s in Sleep), core SWI
- *                       |
- *               BmsModels_Step()
- *                       |
- *         Models_ReadCells(): every used cell 1..5500 mV?
- *              |                          |
- *              No                        Yes
- *              |                          |
- *      keep the last results     New pack, new curve or a pause?
- *      for 1 s, then not ready       | yes: restart the filters (and the SOC)
- *                                    |
- *              +---------------------+---------------------+
- *              | voltage build                             | current build
- *              |                                           |
- *      LiPo or LiHV cells?                          drop torn scans (Models_CleanScan)
- *        |              |                                  |
- *      BmsLipo_Step   Models_CleanScan              BmsSocCurrent_Step: Ah counted from
- *      (filter+chart)   |                           the current, corrected by the OCV
- *        |              |                                  |
- *      SOC from the OCV curve (soc_v003)                   |
- *        |              |                                  |
- *        |      Voltage_SleepSlope                         |
- *        |              |                                  |
- *        |         BmsChart_Step: Standby, Discharge, Charge, Sleep ...
- *        +--------------+-----------------------+----------+
- *                                               |
- *                      Models_Publish(): state, SOC, cycles, ready -> BmsModel_Result
- *                                               |
- *                   the published AFE reading -> telemetry, advertising, display, fault log
- *
- * Context: everything here runs in the core SWI, except the functions marked "BLE task", which only read
- * or write single variables that the SWI takes over at the next step.
+ * Each generated .c owns its input assignments and tuning. No generated state
+ * is accessed here. Estimator selection is compile-time, chemistry is runtime.
  */
 #include "bms_models.h"
 #include "bms_ocv.h"
-#include "bms_soc_current.h"
-#include "bms_lipo.h"
-#include "1_Init/bms_build_config.h"
-#include "../generated/soc_v003/asw_batt_soc_vol_based_est_V003.h" /* voltage SOC model and its state */
-#include <math.h>                                                  /* fabsf, fminf                    */
-#include <stddef.h>                                                /* NULL                            */
-
-/* Chart wrapper and generated chart symbols (defined in bms_chart.c). */
-extern void BmsChart_Step(uint16_t minMv, uint16_t maxMv, bool connected, uint16_t buttonSeconds);
-extern void BmsChart_Gap(void);
-extern void asw_batt_stt_machine_V002_initialize(void);
-extern real32_T rtVxx_bsw_batt_current; /* chart and coulomb counter input: A, + charging */
-
-/* Inputs of the voltage SOC model: the generated code only declares them. */
-real32_T rtVxx_bsw_batt_voltage;          /* filtered mean cell voltage, V                           */
-real32_T rtVxx_bsw_soc_steps = 1.0F;      /* time since the last reading, in steps of 0.1 s          */
-real32_T rtasw_batt_soc_volt_based_est_e; /* estimator enable (1.0 = run)                            */
-boolean_T rtVbx_asw_chem_lipo;            /* 4.2 V cells: the original detection (chart input, too)  */
-
-/*============================================================================*/
-/*                                CONSTANTS                                   */
-/*============================================================================*/
+#include <stddef.h>
 
 /* All times in 10 ms core ticks unless the name says otherwise. */
 #define CHART_STANDBY (0u)
@@ -71,16 +22,11 @@ boolean_T rtVbx_asw_chem_lipo;            /* 4.2 V cells: the original detection
 
 #define CELL_MAX_MV       (5500)    /* over this no cell voltage: the AFE's range ends at 5.5 V        */
 #define WARMUP_STEPS      (20u)     /* valid readings (2 s) before the SOC is trusted                  */
-#define SOC_RESTART_TICKS (180000u) /* a pause over 30 min restarts the voltage SOC from the OCV       */
 #define GAP_TICKS         (100u)    /* awake: a pause up to 1 s (AFE busy or a retry) is no gap        */
 #define INVALID_TICKS     (100u)    /* and the last results stay for 1 s of unusable readings          */
-#define LOW_POWER_TICKS   (100u)    /* a reading period this long is Sleep's slow poll                 */
 #define SPREAD_JUMP_MV    (80u)     /* cell spread jump of a scan torn by a charger pulse              */
 #define SPREAD_STREAK     (8u)      /* a wider spread is real after 0.8 s                              */
-#define SLEEP_WAKE_V      (0.008F)  /* Sleep: a change of 8 mV of the mean wakes the chart ...         */
-#define SLEEP_DRIFT_TICKS (6000.0F) /* ... within about a minute: a cell recovers slower               */
 #define BOOT_SOC_TRUST    (15)      /* %: a saved SOC this close to the model's is used at boot        */
-#define CHARGE_GAP_TICKS  (12000u)  /* coulomb counter: the charge of a pause up to 2 min counts, too  */
 #define CYCLE_SUMMING     (1u)      /* cycle_count chart: adding up                                    */
 #define CELL_IR_MAX_MOHM  (50u)     /* larger configured values are not a cell resistance              */
 #define CYCLE_SUM_VOLTAGE (50.0F)   /* the voltage chart's sum for a cycle: 0.25 per SOC % change       */
@@ -90,17 +36,11 @@ boolean_T rtVbx_asw_chem_lipo;            /* 4.2 V cells: the original detection
 /*                                  STATE                                     */
 /*============================================================================*/
 
-/** One checked scan of the cells. */
-typedef struct
-{
-    uint16_t minMv; /* lowest used cell   */
-    uint16_t maxMv; /* highest used cell  */
-    float meanV;    /* mean of used cells */
-} CellScan;
-
 /* Written by the BLE task, read by the SWI (single aligned writes). */
+#if BMS_CURRENT_SENSING
 static volatile uint16_t packCapacityMah = 22000u;
 static volatile uint16_t cellIrMohm;
+#endif
 static volatile uint32_t ocvEpoch; /* counts changes of the OCV curve                       */
 static volatile bool cycleClear;   /* the cycle count was reset over BLE                    */
 static BmsOcv_Curve activeCurve = BMS_OCV_LIHV;
@@ -119,7 +59,7 @@ static uint8_t warmup; /* readings since the last restart, saturates */
 static bool started;   /* generated models initialised               */
 
 /* Scan filter: the median of three means, and the last clean scan. */
-static float history[2];
+static float previousMean_V[2];
 static CellScan cleanScan;
 static uint16_t cleanSpreadMv;
 static uint8_t spreadStreak;
@@ -132,15 +72,7 @@ static uint32_t socGained;
 static uint32_t cycleBase = 1u; /* cycles before the model started to count               */
 static uint16_t cycleCarry;     /* progress to add once the cycle chart is summing        */
 
-/* Voltage build. */
-static bool lipoBased;     /* 4.2 V cells: bms_lipo.c                       */
-static float sleepAnchorV; /* the voltage Sleep began with, follows slowly  */
-
-/* Current build. */
-static float previousAmps; /* pack current of the previous reading */
-
 #ifdef BMS_MODELS_DEBUG
-extern uint8_t rtVnx_soccur_est_state;
 static uint8_t lastChargeExit;
 static uint32_t validSteps;
 #endif
@@ -205,8 +137,13 @@ void BmsModels_NotifyOcvUpdated(void)
 
 void BmsModels_SetPack(uint16_t capacityMah, uint16_t cellIrMilliOhm)
 {
+#if BMS_CURRENT_SENSING
     packCapacityMah = (capacityMah < MIN_CAPACITY_MAH) ? MIN_CAPACITY_MAH : capacityMah;
     cellIrMohm = (cellIrMilliOhm > CELL_IR_MAX_MOHM) ? 0u : cellIrMilliOhm;
+#else
+    (void)capacityMah;
+    (void)cellIrMilliOhm;
+#endif
 }
 
 /*============================================================================*/
@@ -217,7 +154,7 @@ void BmsModels_SetPack(uint16_t capacityMah, uint16_t cellIrMilliOhm)
  * @brief Check the used channels and find their minimum, maximum and mean.
  * @return false if a used cell reads 0 mV or less (open wire) or over 5.5 V: the scan must not reach the models.
  */
-static bool Models_ReadCells(const int16_t cells[16], uint16_t cellMap, CellScan *scan)
+static bool ReadConnectedCells(const int16_t cells[16], uint16_t cellMap, CellScan *scan)
 {
     uint32_t sumMv = 0u; /* 16 x 5500 fits */
     uint8_t count = 0u;
@@ -251,7 +188,7 @@ static bool Models_ReadCells(const int16_t cells[16], uint16_t cellMap, CellScan
 }
 
 /** @brief Unusable reading: the results stay ready for a second, then the warm-up starts again. */
-static void Models_Invalid(uint32_t tick, uint8_t wasReady, BmsModel_Result *result)
+static void HandleInvalidScan(uint32_t tick, uint8_t wasReady, BmsModel_Result *result)
 {
     if ((lastPeriod == 0u) || ((tick - lastTick) > INVALID_TICKS))
     {
@@ -264,13 +201,13 @@ static void Models_Invalid(uint32_t tick, uint8_t wasReady, BmsModel_Result *res
 }
 
 /** @brief Longest pause between two readings that does not restart the filters. */
-static uint32_t Models_GapLimit(uint32_t periodTicks)
+static uint32_t AllowedGapTicks(uint32_t periodTicks)
 {
     return ((2u * periodTicks) > GAP_TICKS) ? (2u * periodTicks) : GAP_TICKS;
 }
 
 /** @brief Middle of three values: drops a single outlier. */
-static float Models_Median(float a, float b, float c)
+static float MedianOfThree(float a, float b, float c)
 {
     if (a > b)
     {
@@ -289,7 +226,7 @@ static float Models_Median(float a, float b, float c)
  * cells by hundreds of mV. Example: a spread of 12 mV, then 312 mV: over 12 + 80, so the scan is replaced;
  * if it stays that wide for 8 scans (0.8 s) it is real and accepted.
  */
-static float Models_CleanScan(CellScan *scan)
+static float FilterCellMean(CellScan *scan)
 {
     uint16_t spreadMv = (uint16_t)(scan->maxMv - scan->minMv);
     float filtered;
@@ -306,148 +243,24 @@ static float Models_CleanScan(CellScan *scan)
         cleanScan = *scan;
     }
 
-    filtered = Models_Median(history[0], history[1], scan->meanV);
-    history[0] = history[1];
-    history[1] = scan->meanV;
+    filtered = MedianOfThree(previousMean_V[0], previousMean_V[1], scan->meanV);
+    previousMean_V[0] = previousMean_V[1];
+    previousMean_V[1] = scan->meanV;
 
     return filtered;
 }
 
 /** @brief Start the scan filter again at this scan. */
-static void Models_RestartFilters(const CellScan *scan)
+static void RestartScanFilter(const CellScan *scan)
 {
-    history[0] = scan->meanV;
-    history[1] = scan->meanV;
+    cleanScan = *scan;
+    previousMean_V[0] = scan->meanV;
+    previousMean_V[1] = scan->meanV;
     cleanSpreadMv = (uint16_t)(scan->maxMv - scan->minMv);
     spreadStreak = 0u;
     warmup = 0u;
     socBaseline = false;
 }
-
-/*============================================================================*/
-/*              VOLTAGE BUILD: wrappers around soc_v003                       */
-/*============================================================================*/
-
-/** @brief Choose the detection by chemistry; restart the SOC for a new pack or after a pause over 30 min. */
-static void Voltage_Begin(bool newSoc, uint32_t interval)
-{
-    lipoBased = BmsOcv_FullMv() <= BMS_OCV_LIPO_FULL_MAX_MV;
-    rtVbx_asw_chem_lipo = lipoBased;
-    if ((newSoc == true) || (interval > SOC_RESTART_TICKS))
-    {
-        rtDW_l.is_active_c3_asw_batt_soc_vol_b = 0U; /* its chart starts over from the OCV */
-    }
-}
-
-/** @brief Restart the model's voltage filter and slope, so that a pause does not look like a slope. */
-static void Voltage_Restart(bool newSoc, float meanV)
-{
-    BmsChart_Gap();
-    if (lipoBased == true) /* its chart comes before the SOC model: seed what it reads, too */
-    {
-        rtDW_l.UD_DSTATE_i = meanV;
-        rtDW_l.UD_DSTATE = meanV * 10.0F;
-        rtDW_l.Saturation = meanV;
-        rtDW_l.Integrator_DSTATE = meanV;
-        rtDW_l.Integrator_IC_LOADING = 0U;
-        rtDW_l.Integrator_PrevResetState = 0;
-        rtDW_l.Diff = 0.0F;
-        rtVxx_asw_filtered_voltage = meanV;
-        rtVxx_asw_filtered_voltage_deri = 0.0F;
-    }
-    else
-    {
-        rtDW_l.Integrator_IC_LOADING = 1U;
-    }
-    if ((lipoBased == false) || (newSoc == true))
-    {
-        rtM_j->Timing.TaskCounters.TID[1] = 0U;
-    }
-}
-
-/** @brief Run the model on the filtered mean cell voltage. */
-static void Voltage_StepSoc(float cellV, uint32_t intervalTicks, BmsSocCurrent_Out *out)
-{
-    rtVxx_bsw_batt_voltage = cellV;
-    rtasw_batt_soc_volt_based_est_e = 1.0F;
-    rtVxx_bsw_soc_steps = (float)intervalTicks * 0.1F; /* 10 ms ticks to 0.1 s steps */
-    asw_batt_soc_vol_based_est_V003_step();
-
-    out->socPercent = rtVnx_asw_soc_percent;
-    out->cycleState = rtDW_l.is_c1_asw_batt_soc_vol_based_es;
-    out->cycleCount = rtVxx_asw_cycle_count;
-    out->capacitySum = rtDW_l.Vxx_asw_capacity_sum;
-}
-
-static void Voltage_Seed(uint8_t socPercent)
-{
-    rtDW_l.soc_out = (float)socPercent;
-    rtDW_l.soc_hold_cont = BMS_SOC_HOLD_STEPS;
-    rtDW_l.UnitDelay_DSTATE = socPercent;
-    rtVnx_asw_soc_percent = socPercent;
-}
-
-/**
- * @brief LiHV: the slope the chart wakes on. In Sleep it is the change since Sleep began.
- *
- * Sleep polls every 2 s, too slow for the model's own slope. The anchor follows a slow recovery of the
- * cells (about a minute), so that only a real load or charger, 8 mV or more, wakes the chart. On the
- * first awake reading the step that ended Sleep counts as the start of that load or charge.
- */
-static void Voltage_SleepSlope(bool lowPower, bool wakeStep, float meanV, uint32_t intervalTicks)
-{
-    float moved;
-
-    if (wakeStep == true)
-    {
-        rtDW_l.slope_slow = sleepAnchorV;
-        rtDW_l.UD_DSTATE_i = sleepAnchorV; /* and as the drop of the load */
-    }
-    if (lowPower == false)
-    {
-        return;
-    }
-
-    moved = meanV - sleepAnchorV;
-    rtVxx_asw_filtered_voltage_deri = 0.0F;
-    if (fabsf(moved) >= SLEEP_WAKE_V)
-    {
-        rtVxx_asw_filtered_voltage_deri = moved;
-    }
-    else
-    {
-        sleepAnchorV += moved * fminf(1.0F, (float)intervalTicks / SLEEP_DRIFT_TICKS);
-    }
-}
-
-/*============================================================================*/
-/*              CURRENT BUILD: wrapper around soc_current_v001                */
-/*============================================================================*/
-
-/**
- * @brief Count the charge of this step and correct it by the OCV at rest.
- * @param gapTicks  The readings paused this long before this one (0: they did not). Nobody saw the current
- *                  meanwhile: the mean of before and after is counted for that time.
- */
-static void Current_StepSoc(float cellV, uint32_t intervalTicks, uint32_t gapTicks, BmsSocCurrent_Out *out)
-{
-    float amps = rtVxx_bsw_batt_current;
-
-    if (gapTicks != 0u)
-    {
-        rtVxx_bsw_batt_current = 0.5F * (previousAmps + amps);
-        intervalTicks = gapTicks;
-    }
-    /* mOhm to ohm, mAh to Ah */
-    BmsSocCurrent_Step(cellV - (amps * (float)cellIrMohm * 0.001F), (float)packCapacityMah * 0.001F, intervalTicks,
-                       out);
-    rtVxx_bsw_batt_current = amps; /* the state chart uses it next */
-    previousAmps = amps;
-}
-
-/*============================================================================*/
-/*                          SOC AND CYCLES, BOTH BUILDS                       */
-/*============================================================================*/
 
 /**
  * @brief After a power cycle go on from the SOC that was displayed before it.
@@ -455,7 +268,7 @@ static void Current_StepSoc(float cellV, uint32_t intervalTicks, uint32_t gapTic
  * The voltage of a pack that was just used says something else for a long time, and the display
  * would jump. If it differs by more than BOOT_SOC_TRUST the pack was charged or replaced meanwhile.
  */
-static void Models_SeedSoc(BmsSocCurrent_Out *soc)
+static void RestoreSavedSoc(SocOutput *soc)
 {
     int16_t apart = (int16_t)((int16_t)soc->socPercent - (int16_t)bootSoc);
 
@@ -464,14 +277,7 @@ static void Models_SeedSoc(BmsSocCurrent_Out *soc)
         return;
     }
 
-    if (BMS_CURRENT_SENSING)
-    {
-        BmsSocCurrent_Seed(bootSoc);
-    }
-    else
-    {
-        Voltage_Seed(bootSoc);
-    }
+    Soc_Seed(bootSoc);
     soc->socPercent = bootSoc;
 }
 
@@ -481,9 +287,13 @@ static void Models_SeedSoc(BmsSocCurrent_Out *soc)
  * The voltage chart counts a cycle at a sum of 50 (0.25 per SOC % change), the current model at
  * twice the pack capacity in Ah (all of it out and in again).
  */
-static void Models_StepCycleProgress(BmsSocCurrent_Out *soc)
+static void UpdateCycleProgress(SocOutput *soc)
 {
-    float full = BMS_CURRENT_SENSING ? ((float)packCapacityMah * 0.002F) : CYCLE_SUM_VOLTAGE;
+#if BMS_CURRENT_SENSING
+    const float full = (float)packCapacityMah * 0.002F; /* two passes through the pack, in Ah */
+#else
+    const float full = CYCLE_SUM_VOLTAGE;
+#endif
     float progress;
 
     if (cycleClear == true)
@@ -518,18 +328,11 @@ static void Models_StepCycleProgress(BmsSocCurrent_Out *soc)
     {
         return;
     }
-    if (BMS_CURRENT_SENSING)
-    {
-        BmsSocCurrent_SetCapacitySum(soc->capacitySum);
-    }
-    else
-    {
-        rtDW_l.Vxx_asw_capacity_sum = soc->capacitySum;
-    }
+    Soc_SetCapacitySum(soc->capacitySum);
 }
 
 /** @brief Copy this step's outputs into the reading the core is about to publish. */
-static void Models_Publish(const BmsSocCurrent_Out *soc, BmsModel_Result *result)
+static void PublishResult(const SocOutput *soc, BmsModel_Result *result)
 {
     uint32_t completed;
 
@@ -541,7 +344,7 @@ static void Models_Publish(const BmsSocCurrent_Out *soc, BmsModel_Result *result
     result->sampleValid = true;
     result->ready = (uint8_t)(warmup >= WARMUP_STEPS);
     result->socPercent = soc->socPercent;
-    result->batteryState = rtVnx_asw_batt_stt;
+    result->batteryState = BatteryState_Get();
     result->capacitySum = soc->capacitySum;
     result->cycleChartState = soc->cycleState;
 
@@ -564,34 +367,20 @@ static void Models_Publish(const BmsSocCurrent_Out *soc, BmsModel_Result *result
     result->cycleCount = (float)totalCycles;
 }
 
-/*============================================================================*/
-/*                                 THE STEP                                   */
-/*============================================================================*/
-
-void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, uint32_t periodTicks, int32_t currentMa,
-                    bool connected, uint16_t buttonSeconds, BmsModel_Result *result)
+/** One sample in, one result out. Only the core SWI advances the models. */
+void Battery_Process(const BatteryInput *input, BmsModel_Result *result)
 {
-    BmsSocCurrent_Out soc;
     CellScan scan;
-    float filtered;    /* mean cell voltage after the scan filter, V        */
-    uint32_t interval; /* ticks since the previous valid reading            */
-    uint32_t gap = 0u; /* a pause the coulomb counter bridges               */
-    uint8_t wasReady;  /* the results were ready until now                  */
-    bool lowPower = periodTicks >= LOW_POWER_TICKS;
-    bool newSoc;           /* a new pack or OCV curve: the SOC starts again     */
-    bool restart;          /* the filters start again on this reading           */
-    bool wakeStep = false; /* first awake reading after Sleep's poll            */
-#ifdef BMS_MODELS_DEBUG
-    uint8_t previousState;
-#endif
-
-    if (result == NULL)
+    SocOutput soc;
+    if ((input == NULL) || (result == NULL))
     {
         return;
     }
 
-    /* The counters are valid even when this reading is not. */
-    wasReady = result->ready;
+    const uint32_t tick = input->nowTicks;
+    const uint32_t periodTicks = input->periodTicks;
+    const bool slowPoll = periodTicks >= BATTERY_SLOW_PERIOD_TICKS;
+    const uint8_t wasReady = result->ready;
     result->socGained = socGained;
     result->cycleCount = (float)totalCycles;
     result->ready = 0u;
@@ -601,141 +390,110 @@ void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, ui
     result->lastChargeExit = lastChargeExit;
 #endif
 
-    if ((cells == NULL) || (cellMap == 0u)) /* no cells configured */
+    if ((input->channel_mV == NULL) || (input->connectedMask == 0u)) /* no cells configured */
     {
         warmup = 0u;
         return;
     }
-    if (Models_ReadCells(cells, cellMap, &scan) == false)
+    if (ReadConnectedCells(input->channel_mV, input->connectedMask, &scan) == false)
     {
-        Models_Invalid(tick, wasReady, result);
+        HandleInvalidScan(tick, wasReady, result);
         return;
     }
 
-    if (started == false)
+    if (!started)
     {
-        asw_batt_stt_machine_V002_initialize();
-        if (!BMS_CURRENT_SENSING)
-        {
-            asw_batt_soc_vol_based_est_V003_initialize();
-        }
+        BatteryState_Init();
+#if !BMS_CURRENT_SENSING
+        VoltageSoc_Init();
+#endif
         started = true;
     }
 
-    /* What changed since the previous reading? Unsigned subtraction also works when the tick wraps. */
-    interval = tick - lastTick;
-    newSoc = (lastPeriod == 0u) || (cellMap != lastMap) || (appliedOcvEpoch != ocvEpoch);
-    restart =
-        (newSoc == true) || (warmup == 0u) || (interval > Models_GapLimit(periodTicks)) || (periodTicks != lastPeriod);
+    /* Unsigned subtraction survives the tick counter wrapping. */
+    const uint32_t elapsed = tick - lastTick;
+    const bool newSoc = (lastPeriod == 0u) || (input->connectedMask != lastMap) || (appliedOcvEpoch != ocvEpoch);
+    const bool restart = newSoc || (warmup == 0u) || (elapsed > AllowedGapTicks(periodTicks)) || (periodTicks != lastPeriod);
+    const uint32_t stepTicks = restart ? periodTicks : elapsed;
     appliedOcvEpoch = ocvEpoch;
 
-    if (BMS_CURRENT_SENSING)
+#if !BMS_CURRENT_SENSING
+    const bool waking = restart && !slowPoll && (lastPeriod >= BATTERY_SLOW_PERIOD_TICKS) && !newSoc;
+#endif
+    if (restart)
     {
-        if (newSoc == true) /* the model counts from 1 again: carry what it had */
-        {
-            cycleBase = totalCycles;
-            cycleCarry = cycleProgress;
-        }
-    }
-    else
-    {
-        Voltage_Begin(newSoc, interval);
-    }
-
-    if (restart == true)
-    {
-        Models_RestartFilters(&scan);
-        if (BMS_CURRENT_SENSING)
-        {
-            BmsSocCurrent_Restart(newSoc);
-        }
-        else
-        {
-            wakeStep = (lowPower == false) && (lastPeriod >= LOW_POWER_TICKS) && (newSoc == false);
-            sleepAnchorV = (wakeStep == true) ? sleepAnchorV : scan.meanV;
-            Voltage_Restart(newSoc, scan.meanV);
-        }
+        RestartScanFilter(&scan);
     }
 
 #ifdef BMS_MODELS_DEBUG
-    result->intervalTicks = (lastPeriod == 0u) ? 0u : ((interval > UINT16_MAX) ? UINT16_MAX : (uint16_t)interval);
-    previousState = rtVnx_asw_batt_stt;
+    result->intervalTicks = (lastPeriod == 0u) ? 0u : ((elapsed > UINT16_MAX) ? UINT16_MAX : (uint16_t)elapsed);
+    const uint8_t previousState = BatteryState_Get();
 #endif
-    if (restart == true) /* the filters do not run across a gap; the coulomb counter does, up to 2 min */
-    {
-        gap = ((newSoc == false) && (interval <= CHARGE_GAP_TICKS)) ? interval : 0u;
-        interval = periodTicks;
-    }
     lastTick = tick;
     lastPeriod = periodTicks;
-    lastMap = cellMap;
+    lastMap = input->connectedMask;
 
-    if (BMS_CURRENT_SENSING)
-    {
-        rtVxx_bsw_batt_current = (float)currentMa * 0.001F; /* mA to A */
-        filtered = (lowPower == true) ? scan.meanV : Models_CleanScan(&scan);
-        Current_StepSoc(filtered, interval, gap, &soc);
-    }
-    else
-    {
-        if (lipoBased == true) /* filters its own way, and steps the chart before the SOC model */
-        {
-            filtered =
-                BmsLipo_Step(&scan.meanV, scan.minMv, scan.maxMv, periodTicks, restart, connected, buttonSeconds);
-        }
-        else if (lowPower == true) /* too slow for the model's 1 s filter: restart it on each reading */
-        {
-            filtered = scan.meanV;
-            rtDW_l.Integrator_IC_LOADING = 1U;
-            rtM_j->Timing.TaskCounters.TID[1] = 0U;
-        }
-        else
-        {
-            filtered = Models_CleanScan(&scan);
-        }
-        Voltage_StepSoc(filtered, interval, &soc);
-    }
-
-    if (newSoc == true)
-    {
-        Models_SeedSoc(&soc);
-    }
-    Models_StepCycleProgress(&soc);
-
-    if (!BMS_CURRENT_SENSING && (lipoBased == true))
-    {
-        BmsLipo_SocDone(periodTicks);
-    }
-    else
-    {
-        if (!BMS_CURRENT_SENSING)
-        {
-            Voltage_SleepSlope(lowPower, wakeStep, scan.meanV, interval);
-        }
-        BmsChart_Step(scan.minMv, scan.maxMv, connected, buttonSeconds);
-    }
-
-    Models_Publish(&soc, result);
-
-#ifdef BMS_MODELS_DEBUG
+    /* All builds share one scan history. The chart sees the accepted extrema.
+     * A rejected burst never changes the original sample used by protection. */
+    float filteredMean_V = slowPoll ? scan.meanV : FilterCellMean(&scan);
 #if BMS_CURRENT_SENSING
-    result->chartSlope = 0.0F;
-    result->chartVoltage100uV = (uint16_t)(filtered * 10000.0F + 0.5F);
-    result->estimatorState = rtVnx_soccur_est_state;
+    const float packCurrent_A = (float)input->packCurrent_mA * 0.001F;
+    if (newSoc)
+    {
+        cycleBase = totalCycles;
+        cycleCarry = cycleProgress;
+    }
+    if (restart)
+    {
+        CurrentSoc_Restart(newSoc);
+    }
+    const uint32_t gapTicks = (restart && !newSoc) ? elapsed : 0u;
+    CurrentSoc_Step(filteredMean_V, packCurrent_A, cellIrMohm, packCapacityMah, stepTicks, gapTicks, &soc);
 #else
-    result->chartSlope = rtVxx_asw_filtered_voltage_deri;
-    result->chartVoltage100uV = (uint16_t)(rtVxx_asw_filtered_voltage * 10000.0F + 0.5F);
-    result->estimatorState = rtVnx_asw_soc_est_state;
+    const bool useLiPo = VoltageSoc_Begin(newSoc, elapsed);
+    if (restart)
+    {
+        VoltageSoc_Restart(newSoc, scan.meanV, waking);
+    }
+    if (useLiPo)
+    {
+        /* LiPo uses the previous slope, so the state chart must run first. */
+        filteredMean_V = BatteryState_LiPoStep(&scan, filteredMean_V, input, restart);
+    }
+    VoltageSoc_Step(filteredMean_V, stepTicks, slowPoll, &soc);
 #endif
-    if ((previousState == CHART_CHARGE) && (rtVnx_asw_batt_stt == CHART_STANDBY))
+
+    if (newSoc)
+    {
+        RestoreSavedSoc(&soc);
+    }
+    UpdateCycleProgress(&soc);
+
+#if BMS_CURRENT_SENSING
+    BatteryState_Step(scan.minMv, scan.maxMv, input->bleConnected, input->buttonHeld_s, packCurrent_A);
+#else
+    if (useLiPo)
+    {
+        BatteryState_LiPoAfterSoc(periodTicks);
+    }
+    else
+    {
+        VoltageSoc_SleepSlope(slowPoll, waking, scan.meanV, stepTicks);
+        BatteryState_Step(scan.minMv, scan.maxMv, input->bleConnected, input->buttonHeld_s, 0.0F);
+    }
+#endif
+    PublishResult(&soc, result);
+#ifdef BMS_MODELS_DEBUG
+    Soc_ReadDebug(result, filteredMean_V);
+#if BMS_CURRENT_SENSING
+    result->integratedCurrent_A = soc.integratedCurrent_A;
+#endif
+    if ((previousState == CHART_CHARGE) && (result->batteryState == CHART_STANDBY))
     {
         lastChargeExit = (result->chartSlope < -0.0001F) ? 2u : 1u; /* fell, or went flat */
     }
     result->meanV = scan.meanV;
-    result->socInputV = filtered;
     result->steps = ++validSteps;
     result->lastChargeExit = lastChargeExit;
-#else
-    (void)filtered;
 #endif
 }

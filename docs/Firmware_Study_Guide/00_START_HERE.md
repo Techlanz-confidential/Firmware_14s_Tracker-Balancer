@@ -2,13 +2,30 @@
 
 This guide explains the IBIS tracker firmware from the reset to the last byte on the air. It assumes basic C. Every file name is a link into the source.
 
+## Follow one sample in the debugger
+
+Start in **BmsCore_OnCellsReady**, then step into **Battery_Process**. To see the slow services in execution order, open **App_RunScheduledTasks**.
+
+| Breakpoint | What to watch |
+|---|---|
+| [app_main.c line 329](../../1_Init/app_main.c#L329) | Direct calls in the BLE task. Each if checks its own period. |
+| [bq76952_sm.c line 2973](../../2_AFE_Layer/bq76952_sm.c#L2973) | Sixteen signed millivolt readings before software trims. |
+| [bms_core.c line 2614](../../2_AFE_Layer/bms_core.c#L2614) | The cell array after trims and conditional skew correction, the bit mask and the last available CC3 current. |
+| [bms_models.c line 438](../../4_Models/bms/bms_models.c#L438) | Compare scan.meanV before the filter with filteredMean_V after it. |
+| [asw_batt_soc_vol_based_est_V003.c line 924](../../4_Models/generated/soc_v003/asw_batt_soc_vol_based_est_V003.c#L924) | Voltage build. Read the actual mean cell voltage supplied to V003. |
+| [asw_batt_soc_current_based_est_V001.c line 719](../../4_Models/generated/soc_current_v001/asw_batt_soc_current_based_est_V001.c#L719) | Current build. Watch drop_V, the corrected voltage and the amperes assigned on the next line. |
+| [asw_batt_stt_machine_V002.c line 1039](../../4_Models/generated/stt_v002/asw_batt_stt_machine_V002.c#L1039) | Accepted cell extremes in volts, measured current, button and link state at V002. |
+| [bms_telemetry.c line 577](../../3_BLE/bms_telemetry.c#L577) | Compare reading->channelMv with displayFilter.outputMv before packing the BLE frame. |
+
+Optimized builds may inline functions or remove local variables. Use the host tests named ports in models.test and models_current.test to inspect a repeatable example.
+
 ## The firmware in five sentences
 
 1. A BQ76952 (the **AFE**, analog front end) measures the cells and thermistors. The CC2340R52 (the **MCU**) reads it over I2C.
-2. Every 10 ms a high priority software interrupt runs [bms_core.c](../../2_AFE_Layer/bms_core.c): it moves the I2C work on, and after each complete reading it checks all protections and updates state and SOC.
+2. Every 10 ms a high priority software interrupt runs [bms_core.c](../../2_AFE_Layer/bms_core.c): it moves the I2C work on, and the models run after the cell burst. The core checks protections on the published reading.
 3. Charging stops when the pin DIO23 goes Low. Only `BmsCore_ApplyCharge()` writes that pin.
-4. Everything slow (flash, Bluetooth, display, buzzer) runs in one FreeRTOS task, from one table: `app_tasks[]` in [app_main.c](../../1_Init/app_main.c).
-5. The interrupt may interrupt the task at any time, but never the other way round, so a slow Bluetooth transfer cannot delay a protection.
+4. Everything slow (flash, Bluetooth, display, buzzer) runs in one FreeRTOS task, through direct calls in `App_RunScheduledTasks()` in [app_main.c](../../1_Init/app_main.c).
+5. Core work can preempt the BLE task. Verify timing on the board under flash, interrupt and BLE load.
 
 ## In which order to read
 

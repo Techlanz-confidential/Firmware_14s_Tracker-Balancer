@@ -1,5 +1,9 @@
 # 16. Tests and what is still open
 
+On the explicit flow branch the host suite also checks the actual estimator input ports, current integration across a two-second gap, the three-scan display filter and a same-pass scheduler period change. The original model and BLE recordings are unchanged. TI Release builds and tools/check_nvm_layout.py passed for the 12S board in both modes. These were source builds in a clean staging directory with refreshed source lists, without signing or flashing. Board timing, runtime stack and heap use, 14S hardware, and OAD operation remain unverified.
+
+## Earlier validation record
+
 ## What the words mean
 
 | Word | Means |

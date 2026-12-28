@@ -17,7 +17,7 @@ A **hardware interrupt** stops whatever runs, does a few instructions and return
 
 ## The task table
 
-`app_tasks[]` in [app_main.c](../../1_Init/app_main.c). Order in the table is the order of execution when several are due.
+`App_RunScheduledTasks()` in [app_main.c](../../1_Init/app_main.c). The function directly calls each due service. The timer stores periods, enable flags and previous run times. Power synchronization runs before the BLE check so a changed period applies immediately.
 
 | Task | Period before | Period now | Trigger | Deadline | Execution time | Depends on | Reason |
 |---|---|---|---|---|---|---|---|
@@ -56,7 +56,7 @@ All other periods stay. A 1 ms or 5 ms base would add wake-ups without a task th
 | Cooperative | a task gives control back itself | the table in the BLE task |
 | Event driven | run when something happened | I2C completion, SW1, ALERT |
 | Rate monotonic | shorter period, higher priority | two levels: 10 ms SWI above the 100 ms task |
-| AUTOSAR runnables | periodic functions mapped to tasks, data copied in and out | `app_tasks[]`, and `core_snapshot` as the copied data |
+| AUTOSAR runnables | periodic functions mapped to tasks, data copied in and out | `App_RunScheduledTasks()`, and `core_snapshot` as the copied data |
 | Deadline monitoring | check that a function ends in time | not done, see below |
 | Watchdog supervision | feed only if all parts are alive | partly, see below |
 

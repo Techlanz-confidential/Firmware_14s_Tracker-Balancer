@@ -23,7 +23,7 @@ An `if` and not an `#if`: the unused branch is still compiled, so a typing error
 
 | File | What differs |
 |---|---|
-| `bms_models.c`, `bms_chart.c` | which estimator, which detection |
+| `bms_models.c`, `V002` | which estimator, which detection |
 | `bms_core.c` | overcurrent and sensor check |
 | `bq76952_sm.c` | OCC, OCD1, OCD2 enabled; CC3 read |
 | `bms_telemetry.c` | thresholds 12..17, current in `0xA7`, command `0x23` |

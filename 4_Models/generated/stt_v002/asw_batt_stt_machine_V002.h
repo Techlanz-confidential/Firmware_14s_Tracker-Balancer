@@ -31,10 +31,10 @@
 #define rtmSetErrorStatus(rtm, val)    ((rtm)->errorStatus = (val))
 #endif
 
-#define asw_batt_stt_machine_V002_M    (rtM_j)
+#define asw_batt_stt_machine_V002_M    (chartModel)
 
 /* Forward declaration for rtModel */
-typedef struct tag_RTM_j RT_MODEL_d;
+typedef struct ChartModelTag ChartModel;
 
 /* Block signals and states (default storage) for system '<Root>' */
 typedef struct {
@@ -61,15 +61,15 @@ typedef struct {
   uint8_T is_c3_asw_batt_stt_machine_V002;/* '<S1>/asw_batt_stt_machine' */
   uint8_T is_SLEEP;                    /* '<S1>/asw_batt_stt_machine' */
   boolean_T Vbx_asw_config_pending_flag;/* '<S1>/asw_batt_stt_machine' */
-} DW_l5;
+} ChartState;
 
 /* Real-time Model Data Structure */
-struct tag_RTM_j {
+struct ChartModelTag {
   const char_T * volatile errorStatus;
 };
 
 /* Block signals and states (default storage) */
-extern DW_l5 rtDW_l;
+extern ChartState chartState;
 
 /* Model entry point functions */
 extern void asw_batt_stt_machine_V002_initialize(void);
@@ -89,7 +89,7 @@ extern uint8_T rtVnx_asw_batt_stt;     /* '<Root>/Vnx_asw_batt_stt' */
 extern uint8_T rtVnx_asw_mode;         /* '<Root>/Vnx_asw_mode' */
 
 /* Data with Imported storage */
-/* HAND EDIT: bms_chart.c may define an input as a constant of the build (then there is no variable). */
+/* HAND EDIT: V002 may define an input as a constant of the build (then there is no variable). */
 #ifndef rtVxx_asw_load_sag
 extern real32_T rtVxx_asw_load_sag;    /* HAND EDIT: voltage drop of the present load, V */
 #endif
@@ -122,7 +122,7 @@ extern boolean_T rtasw_batt_stt_machine_enable;
                                       /* '<Root>/asw_batt_stt_machine_enable' */
 
 /* Real-time Model object */
-extern RT_MODEL_d *const rtM_j;
+extern ChartModel *const chartModel;
 
 /*-
  * The generated code includes comments that allow you to trace directly

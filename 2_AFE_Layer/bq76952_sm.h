@@ -238,6 +238,44 @@ typedef struct
     uint32_t currentsCycle; /**< Cycle these were read in, 0 = not yet.     */
 } BmsAfe_Reading;
 
+/* A fault event must outlive the next scan. Keep all quantities needed for
+ * simultaneous faults and the status at the edge, without retaining diagnostics,
+ * balancing state or SOC bookkeeping. This RAM object is never sent on BLE. */
+typedef struct
+{
+    uint32_t activeAfeFaults;
+    uint16_t batteryStatus;
+    uint16_t cellMap;
+    int16_t channelMv[BMS_AFE_CHANNELS];
+    int16_t ntcDc[BMS_AFE_NTC_COUNT];
+    int16_t dieTempDc;
+    int16_t cc3Current;
+    uint8_t currentUnit; /* zero when there has been no CC3 measurement */
+    uint8_t batteryState;
+    bool ntcMeasured;
+} FaultSample;
+
+/* Both pointers are required. Copy values, never pointers into the live scan. */
+static inline void FaultSample_Copy(FaultSample *out, const BmsAfe_Reading *sample)
+{
+    out->activeAfeFaults = sample->activeAfeFaults;
+    out->batteryStatus = sample->batteryStatus;
+    out->cellMap = sample->cellMap;
+    for (uint8_t i = 0u; i < BMS_AFE_CHANNELS; ++i)
+    {
+        out->channelMv[i] = sample->channelMv[i];
+    }
+    for (uint8_t i = 0u; i < BMS_AFE_NTC_COUNT; ++i)
+    {
+        out->ntcDc[i] = sample->ntcDc[i];
+    }
+    out->dieTempDc = sample->dieTempDc;
+    out->cc3Current = sample->cc3Current;
+    out->currentUnit = (sample->currentsCycle != 0u) ? sample->currentUnit : 0u;
+    out->ntcMeasured = sample->ntcMeasured;
+    out->batteryState = sample->storageActive ? 12u : sample->model.batteryState;
+}
+
 /**
  * @brief BLE task, once, before the BMS timer starts: open the I2C driver in
  *        callback mode and stage the thresholds to apply.

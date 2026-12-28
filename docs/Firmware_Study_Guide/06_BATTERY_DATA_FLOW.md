@@ -13,7 +13,7 @@ afe_work.channelMv[16]                   the reading being built
       |  BmsCore_OnCellsReady():
       |     BmsCore_ApplyCellOffsets()   offsets from the configuration
       |     BmsCore_CorrectSkew()        a hobby charger on the balance port shifts cells: undone, marked in skewMask
-      |     BmsModels_Step()             state and SOC go into afe_work.model
+      |     Battery_Process()             state and SOC go into afe_work.model
       |  ... stack, alarm, temperatures, status follow ...
       |  Afe_ScriptDone(): *afe_published = afe_work
       v
@@ -25,9 +25,11 @@ core_snapshot                            the published reading, static in bms_co
       +--> BmsCore_FreezeFaults()        a copy for the fault log, only when a fault rises or clears
       +--> BmsCore_GetReading(out)       a copy for the BLE task
                 |
-                +--> bmsTlm_reading      telemetry frames and advertising
+                +--> telemetrySample      telemetry frames and advertising
                 +--> local copies        display, OAD safety check
 ```
+
+At the cell callback the AFE has not yet run the later CC3 operation in this script. The model uses the latest available current. A later BLE frame can contain a newer CC3 value than the one used for that SOC calculation. On startup an absent current maps to zero for the model. The current age is available in 0xB4 byte 11.
 
 ## The other measurements
 
@@ -63,7 +65,7 @@ Bit n of the map stands for channel n+1. `(cellMap & (1u << channel)) != 0u` ask
 | `afe_work` | half filled during a cycle: nobody may see it |
 | `core_snapshot` | always complete; all protections look at the same moment |
 | `core_faultEv[3].reading` | the reading *of the fault*. The log task comes up to 300 ms later, when newer readings exist |
-| `bmsTlm_reading` | one set of frames must show one moment although it takes 500 ms to send |
+| `telemetrySample` | one set of frames must show one moment although it takes 500 ms to send |
 
 A fifth and a sixth copy (`afe_reading`, and one in the fault log service) existed before this refactoring. They held the same data as `core_snapshot` and `core_faultEv`, and are gone: 304 bytes less.
 

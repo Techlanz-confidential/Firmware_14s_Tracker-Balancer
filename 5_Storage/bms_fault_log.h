@@ -102,6 +102,14 @@ typedef enum
     BMS_FAULT_SNAP_AFE = 3      /**< afeDc: AFE chip overtemperature                      */
 } BmsFaultLog_Snap;
 
+typedef union
+{
+    uint16_t cellMv[BMS_FAULT_LOG_CELLS]; /**< Cell 1.., mV, BMS_FAULT_LOG_NO_CELL.     */
+    int32_t currentMa;                    /**< + charging, BMS_FAULT_LOG_NO_CURRENT.    */
+    int16_t ntcDc[BMS_AFE_NTC_COUNT];     /**< NTC1..NTC6, 0.1 degC (open <= -450).     */
+    int16_t afeDc;                        /**< AFE chip, 0.1 degC.                      */
+} FaultPayload;
+
 /** @brief One fault: 48 bytes, little endian, no padding, 3 x 16 on BLE. */
 typedef struct
 {
@@ -111,13 +119,7 @@ typedef struct
     uint8_t fault;  /**< 10 Which fault: its bit number in bms_faults.h.            */
     uint8_t info;   /**< 11 bits 7..4 BMS_FAULT_LOG_FORMAT, 3..0 pack state then.   */
 
-    union
-    {
-        uint16_t cellMv[BMS_FAULT_LOG_CELLS]; /**< Cell 1.., mV, BMS_FAULT_LOG_NO_CELL.     */
-        int32_t currentMa;                    /**< + charging, BMS_FAULT_LOG_NO_CURRENT.    */
-        int16_t ntcDc[BMS_AFE_NTC_COUNT];     /**< NTC1..NTC6, 0.1 degC (open <= -450).     */
-        int16_t afeDc;                        /**< AFE chip, 0.1 degC.                      */
-    } snap;                                   /**< 12 By BmsFaultLog_SnapOf(fault); the rest of the 28 bytes is 0. */
+    FaultPayload snap;                                   /**< 12 By BmsFaultLog_SnapOf(fault); the rest of the 28 bytes is 0. */
 
     uint32_t clearEpoch; /**< 40 Unix seconds when it had cleared, 0 not recorded.       */
     uint16_t clearCrc;   /**< 44 In flash: CRC16-CCITT over bytes 40..43. Read as 0.     */
@@ -167,7 +169,7 @@ void BmsFaultLog_Init(uint32_t nowS);
  * @param[in] mayWrite      false keeps flash untouched this step.
  * @param[in] cycleCount  Whole charge cycles now.
  */
-void BmsFaultLog_Step(uint32_t risen, uint32_t cleared, const BmsAfe_Reading *reading, uint64_t epochValue,
+void BmsFaultLog_Step(uint32_t risen, uint32_t cleared, const FaultSample *reading, uint64_t epochValue,
                       uint32_t nowS, bool mayWrite, uint32_t cycleCount);
 
 /** @brief Which readings a record of fault bit @p fault holds. */

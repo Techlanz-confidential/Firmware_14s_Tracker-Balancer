@@ -45,7 +45,7 @@ flowchart TD
     PS --> CN[Connection_start]
     CN --> RUN((runtime))
     RUN --> T10[ClockP 10 ms ISR → Core_Tick → SwiP post]
-    T10 --> SWI[Core_Swi: BmsAfe_Step → BmsModels_Step → seqlock publish]
+    T10 --> SWI[Core_Swi: BmsAfe_Step → Battery_Process → seqlock publish]
     RUN --> T333[ClockP 333 ms ISR → BmsTlm_ClockTick → invokeFunction]
     T333 --> SV[BLE task BmsTlm_Service: recovery/watchdog, NV, adv, one notification]
     RUN --> GE[GAP/GATT events → app_peripheral / BmsTlm_WriteAttr]
@@ -57,7 +57,7 @@ flowchart TD
 | Activity | Function (file) | Trigger | Context | Notes |
 |---|---|---|---|---|
 | 10 ms tick | `Core_Tick` (`bms_core.c`) | ClockP | interrupt | posts the SWI; one-shot waits in low power |
-| BMS work | `Core_Swi` → `BmsAfe_Step` (`bq76952_sm.c`) → `BmsModels_Step` (`bms_models.c`) → `BmsChart_Step` (`bms_chart.c`) | SWI (tick, I2C callback, GPIO) | SWI priority 0 | budget 1 ms; peak reported in 0xA7 |
+| BMS work | `Core_Swi` → `BmsAfe_Step` (`bq76952_sm.c`) → `Battery_Process` (`bms_models.c`) → `BatteryState_Step` (`asw_batt_stt_machine_V002.c`) | SWI (tick, I2C callback, GPIO) | SWI priority 0 | budget 1 ms; peak reported in 0xA7 |
 | Reading hand-off | `BmsCore_GetReading` (`bms_core.c`) | BLE task | task | seqlock, 8 retries |
 | BLE service | `BmsTlm_Service` (`bms_telemetry.c`) | ClockP 333 ms / 2 s → `BmsTlm_Dispatch` | BLE task | watchdog feed, deferred reset, I2C reopen, usage, fault log, config SW1 confirm, advertising, stalled-link guard, one frame |
 | Commands | `BmsTlm_WriteAttr` → queued → `BmsTlm_Command` | GATT write 0xFFF3 | BLE task | one at a time, answered by 0xA6 |
@@ -81,7 +81,7 @@ flowchart TD
 | Core | `2_AFE_Layer/bms_core.c/.h` | 10 ms ClockP, SWI, seqlock, SW1/ALERT, low power | `BmsCore_Start`, `Core_Swi`, `BmsCore_GetReading` | AFE engine, models | app_main, telemetry | GPIO in SysConfig |
 | AFE | `2_AFE_Layer/bq76952_sm.c/.h` | BQ76952 probe/config/verify/measure/REG2/low power, I2C recovery | `BmsAfe_Step`, `BmsAfe_Recover`, `BmsAfe_RequestConfig`, `BmsAfe_EngineState` | TI I2C | core SWI, telemetry | `CONFIG_I2C_BMS` |
 | Voltage / temperature | `bq76952_sm.c` | cell voltages (cell map), stack, six NTCs, die temp, safety status | measurement cycle ops | | | thresholds `cellMap` |
-| SOC / state | `4_Models/bms/bms_models.c`, `4_Models/bms/bms_chart.c`, `generated/` | MATLAB V003 SOC, V002 chart (generated code unmodified) | `BmsModels_Step`, `BmsChart_Step` | generated models | core SWI | |
+| SOC / state | `4_Models/bms/bms_models.c`, `4_Models/generated/stt_v002/asw_batt_stt_machine_V002.c`, `generated/` | MATLAB V003 SOC, V002 chart (hand-edited C exports) | `Battery_Process`, `BatteryState_Step` | generated models | core SWI | |
 | Protection settings | `5_Storage/bms_thresholds.c/.h` | thresholds record, validation, CRC, NV A/B | `Load`, `Save`, `Valid`, `Crc` | NV | app_main, telemetry | `bms_nv_layout.h` |
 | Faults | `5_Storage/bms_fault_log.c/.h` | 44-record NV fault log | `Note`, `Due`, `Write`, `Read` | NV | telemetry | |
 | Config | `5_Storage/bms_config.c/.h` | 152-byte device configuration, staging, SW1 confirm | `Load`, `Write`, `Submit`, `Step` | NV | telemetry | |
@@ -105,7 +105,7 @@ Balancing: not implemented (configuration fields only). Current: not measured (0
 | Dashboard shows wrong values | `tools/bms_dashboard/protocol.py`, `tools/bms_compact_cli.py` | `decode`, frame layouts | 1. Run `python tools/hosttest/test_dashboard.py` (C-to-Python layout cross-check). 2. Capture raw frames with `tools/bms_compact_cli.py`. 3. Compare with `bms_telemetry.h`. |
 | Cell voltage readings wrong | `2_AFE_Layer/bq76952_sm.c` | measurement ops, thresholds `cellMap` | 1. Cell map must be 0xCFFF for the 14S tracker wiring (VC13/VC14 unused). 2. 0 mV = open wire or unmapped channel. 3. Stack vs sum of cells. 4. AFE state/last error in 0xA3. |
 | Temperature readings wrong | `2_AFE_Layer/bq76952_sm.c` | NTC reads, 0xAA mask | 1. Order NTC1..NTC6 of the connector: TS1, DDSG (12S) or TS2 (14S), TS3, CFETOFF, DFETOFF, DCHG (`1_Init/bms_board.h`). 2. Channels over the configured NTC count read as disabled. 3. Open ≤ −45 °C, short ≥ 140 °C in the dashboard. |
-| SOC wrong | `4_Models/bms/bms_models.c` | `BmsModels_Step`, generated V003 | 1. "ready" needs 20 valid samples. 2. All 14 cells must be valid. 3. Generated code is never edited; inputs only. |
+| SOC wrong | `4_Models/bms/bms_models.c` | `Battery_Process`, generated V003 | 1. "ready" needs 20 valid samples. 2. All fitted cells must be valid. 3. See the hand edits and port assignments in the C exports. |
 | Protection fault triggers wrongly | `5_Storage/bms_thresholds.c`, `bq76952_sm.c` | `Valid`, config/verify, fault map | 1. Read thresholds (0x10). 2. Applied CRC = stored CRC (0xA3). 3. Safety status A/B/C (0xA3). 4. Fault log record. |
 | NVM data corrupted | `5_Storage/bms_thresholds.c`, `bms_config.c`, `bms_fault_log.c` | Load paths, CRC checks | 1. Source in 0xA3 [12] (NVM / defaults). 2. Fault log status bit0 (unreadable slot). 3. Flash with "necessary sectors" erase only (mass erase wipes NV). |
 | Device resets unexpectedly | `7_Recovery/bms_recovery.h` | record, 0xAD [15..18], 0xA8 PMCTL | 1. Dashboard "Last self-reset" (firmware decided, with reason) vs "Reset register" (watchdog, pin, power, debugger). 2. Watchdog = BLE task silent 20 s. 3. Stack assert cause table in the dashboard. |

@@ -2,6 +2,7 @@
 #define BMS_MODELS_H
 #include <stdbool.h>
 #include <stdint.h>
+#include "1_Init/bms_build_config.h"
 
 typedef struct
 {
@@ -25,7 +26,10 @@ typedef struct
     uint16_t intervalTicks; /* time between valid model steps, in 10 ms ticks */
     uint16_t chartVoltage100uV;
     float meanV;
-    float socInputV;
+    float socInputV; /* actual estimator port, after any I*R correction */
+#if BMS_CURRENT_SENSING
+    float integratedCurrent_A; /* current port before the chart receives instantaneous A */
+#endif
     float chartSlope;
     uint32_t steps; /* valid steps since boot */
 #endif
@@ -79,8 +83,65 @@ void BmsChart_SetAwake(bool hold);
  */
 void BmsModels_SetPack(uint16_t capacityMah, uint16_t cellIrMilliOhm);
 
-/** @param periodTicks 10 ms ticks between readings (10 awake, 200 in low power).
- *  @param currentMa   pack current, + charging; ignored by the voltage build. */
-void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, uint32_t periodTicks, int32_t currentMa,
-                    bool connected, uint16_t buttonSeconds, BmsModel_Result *result);
+/* One completed scan, borrowed for Battery_Process only. The core owns the
+ * 16 physical channels. Bits in connectedMask select the fitted cells.
+ * No input pointer escapes the SWI. The result lives in the caller's reading. */
+typedef struct
+{
+    const int16_t *channel_mV;
+    uint16_t connectedMask;
+    uint16_t buttonHeld_s;
+    uint32_t nowTicks;
+    uint32_t periodTicks;       /* 10 ms ticks: 10 awake, 200 in Sleep */
+    int32_t packCurrent_mA;     /* positive on charge, ignored in voltage mode */
+    bool bleConnected;
+} BatteryInput;
+
+void Battery_Process(const BatteryInput *input, BmsModel_Result *result);
+
+/* Internal interface between the three exported C models. No driver calls. */
+typedef struct
+{
+    uint16_t minMv;
+    uint16_t maxMv;
+    float meanV;
+} CellScan;
+
+typedef struct
+{
+    uint8_t socPercent;
+    uint8_t cycleState;
+    float cycleCount;
+    float capacitySum; /* Ah in current mode, chart units in voltage mode */
+#if defined(BMS_MODELS_DEBUG) && BMS_CURRENT_SENSING
+    float integratedCurrent_A;
+#endif
+} SocOutput;
+
+#define BATTERY_SLOW_PERIOD_TICKS (100u) /* 1 s or more between acquisitions */
+void BatteryState_Init(void);
+uint8_t BatteryState_Get(void);
+void BatteryState_Step(uint16_t minMv, uint16_t maxMv, bool connected, uint16_t buttonSeconds, float packCurrent_A);
+void BatteryState_ResetQuietTime(void);
+
+/* Only one estimator defines the common operations in each build. */
+void Soc_Seed(uint8_t socPercent);
+void Soc_SetCapacitySum(float sum);
+#ifdef BMS_MODELS_DEBUG
+void Soc_ReadDebug(BmsModel_Result *result, float filteredMean_V);
+#endif
+
+#if BMS_CURRENT_SENSING
+void CurrentSoc_Restart(bool newSoc);
+void CurrentSoc_Step(float filteredMean_V, float packCurrent_A, uint16_t resistance_mOhm,
+                     uint16_t capacity_mAh, uint32_t intervalTicks, uint32_t gapTicks, SocOutput *out);
+#else
+void VoltageSoc_Init(void);
+bool VoltageSoc_Begin(bool newSoc, uint32_t elapsedTicks);
+void VoltageSoc_Restart(bool newSoc, float meanV, bool waking);
+void VoltageSoc_Step(float filteredMean_V, uint32_t intervalTicks, bool slowPoll, SocOutput *out);
+void VoltageSoc_SleepSlope(bool lowPower, bool wakeStep, float meanV, uint32_t intervalTicks);
+float BatteryState_LiPoStep(const CellScan *scan, float filteredMean_V, const BatteryInput *input, bool restart);
+void BatteryState_LiPoAfterSoc(uint32_t periodTicks);
+#endif
 #endif

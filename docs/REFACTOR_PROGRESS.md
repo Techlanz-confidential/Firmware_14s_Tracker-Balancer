@@ -1,5 +1,7 @@
 # Refactoring progress
 
+Current branch update. See [the input trace](Firmware_Study_Guide/08_ALGORITHM_DATA_FLOW.md) and [updated memory figures](Firmware_Study_Guide/14_MEMORY_OPTIMIZATION.md). Both 12S modes were rebuilt. The following table is the earlier checkpoint.
+
 Branch `refactor/unified-firmware`, firmware 0.6.58. Details: [what changed](Firmware_Study_Guide/18_CHANGES_AND_MIGRATION.md), [tests](Firmware_Study_Guide/16_TEST_AND_VALIDATION_REPORT.md), [memory](Firmware_Study_Guide/14_MEMORY_OPTIMIZATION.md).
 
 | Phase | State |

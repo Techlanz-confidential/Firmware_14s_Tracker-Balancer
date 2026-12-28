@@ -13,7 +13,7 @@ static const uint16_t map12 = 0xC3FFu;
 static void feed(float mv, int32_t ma, bool conn, uint16_t button, uint32_t period)
 {
     for (unsigned i = 0; i < 16u; i++) cells[i] = ((map12 >> i) & 1u) ? (int16_t)(mv + 0.5F) : 0;
-    BmsModels_Step(cells, map12, t += period, period, ma, conn, button, &result);
+    Battery_Process(&(BatteryInput){cells,map12,button,t += period,period,ma,conn}, &result);
 }
 #define FEED(mv, ma) feed((mv), (ma), true, 0u, 10u)
 
@@ -30,7 +30,7 @@ static int bootTest(const char *what)
     for (i = 0; i < 12u; i++) c[vc[i]] = 3700;
     assert(BmsModels_ReadySoc() == 0xFFu);
     BmsModels_RestoreSoc(before);
-#define STEP(count) for (n = 0; n < (count); n++) BmsModels_Step(c, 0xC3FFu, at += 10u, 10u, 0, true, 0, &r)
+#define STEP(count) for (n = 0; n < (count); n++) Battery_Process(&(BatteryInput){c, 0xC3FFu, 0, at += 10u, 10u, 0, true}, &r)
     STEP(30u);
     assert(r.ready && BmsModels_ReadySoc() == r.socPercent);
     last = r.socPercent;
@@ -51,6 +51,29 @@ int main(int argc, char **argv)
     const float lipo111EndMv[] = {2815.60707F, 3602.26536F, 3792.43183F, 4116.17899F, 4200.0F};
     const float lipo111EndSoc[] = {0.224041075F, 43.2955055F, 64.3102112F, 99.6627731F, 100.0F};
 
+    if (argc > 1 && strcmp(argv[1], "ports") == 0)
+    {
+        /* Two fitted channels, one deliberately impossible unused channel.
+         * Check the actual exported ports, not just the rounded SOC. */
+        extern float rtVxx_bsw_batt_current, rtVxx_bsw_min_cell_volt, rtVxx_bsw_max_cell_volt;
+        int16_t channels[16] = {3780, 6000, 3820};
+        BatteryInput input = {.channel_mV = channels, .connectedMask = 5u, .nowTicks = 10u,
+                              .periodTicks = 10u, .packCurrent_mA = 2000, .bleConnected = true};
+        BmsModels_SetPack(22000u, 5u);
+        Battery_Process(&input, &result);
+        assert(result.sampleValid && fabsf(result.meanV - 3.8F) < 1e-5F);
+        assert(fabsf(rtVxx_bsw_min_cell_volt - 3.78F) < 1e-5F);
+        assert(fabsf(rtVxx_bsw_max_cell_volt - 3.82F) < 1e-5F);
+        assert(fabsf(result.socInputV - 3.79F) < 1e-5F);
+        assert(result.integratedCurrent_A == 2.0F);
+        input.nowTicks += 200u; /* bridge a 2 s gap, 2 A -> -4 A */
+        input.packCurrent_mA = -4000;
+        Battery_Process(&input, &result);
+        assert(fabsf(result.socInputV - 3.82F) < 1e-5F);
+        assert(result.integratedCurrent_A == -1.0F);
+        assert(rtVxx_bsw_batt_current == -4.0F);
+        return 0;
+    }
     if (argc > 1) return bootTest(argv[1]);
     /* OCV curves of every chemistry. */
     assert(BmsOcv_ActiveCurve() == BMS_OCV_LIHV);
@@ -112,16 +135,16 @@ int main(int argc, char **argv)
     feed(3800.0F, 0, true, 0u, 10u); assert(!BmsChart_InSleep());
     /* A pause of up to 1 s, or up to 1 s of unusable readings, does not take the SOC away; longer does. */
     for (n = 0; n < 30u; n++) FEED(3800.0F, 0);
-    BmsModels_Step(cells, map12, t += 21u, 10u, 0, true, 0, &result); assert(result.ready);
-    BmsModels_Step(cells, map12, t += 100u, 10u, 0, true, 0, &result); assert(result.ready);
+    Battery_Process(&(BatteryInput){cells,map12,0,t += 21u,10u,0,true}, &result); assert(result.ready);
+    Battery_Process(&(BatteryInput){cells,map12,0,t += 100u,10u,0,true}, &result); assert(result.ready);
     cells[0] = 0;
-    for (n = 0; n < 10u; n++) { BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result); assert(result.ready && !result.sampleValid); }
-    BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result);
+    for (n = 0; n < 10u; n++) { Battery_Process(&(BatteryInput){cells,map12,0,t += 10u,10u,0,true}, &result); assert(result.ready && !result.sampleValid); }
+    Battery_Process(&(BatteryInput){cells,map12,0,t += 10u,10u,0,true}, &result);
     assert(!result.sampleValid && !result.ready);
     /* One torn scan of a charger does not reach the SOC input. */
     for (n = 0; n < 50u; n++) FEED(3800.0F, 0);
     for (i = 0; i < 16; i++) if (cells[i] != 0) cells[i] = 3800;
-    cells[3] = 4300; BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result);
+    cells[3] = 4300; Battery_Process(&(BatteryInput){cells,map12,0,t += 10u,10u,0,true}, &result);
     assert(fabsf(result.meanV - 3.8F) < 1e-5F);
 
     BmsModels_SetChemistry("LiPo"); /* a new curve restarts the SOC, not the count */

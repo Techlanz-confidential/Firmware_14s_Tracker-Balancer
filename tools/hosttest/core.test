@@ -133,8 +133,13 @@ void BmsChart_SetPassiveBalancing(bool on) { chartPasBal = on; }
 static bool chartAwake; /* a BMS fault holds the chart out of Sleep */
 void BmsChart_SetAwake(bool on) { chartAwake = on; }
 static uint16_t lastChartBtn;
-void BmsModels_Step(const int16_t c[16], uint16_t m, uint32_t t, uint32_t p, int32_t ma, bool conn, uint16_t b, BmsModel_Result *r)
-{ (void)c; (void)ma; (void)m; (void)t; (void)conn; (void)r; modelPeriod = p; lastChartBtn = b; if (b > 0) chartSleep = false; }
+void Battery_Process(const BatteryInput *input, BmsModel_Result *result)
+{
+    (void)result;
+    modelPeriod = input->periodTicks;
+    lastChartBtn = input->buttonHeld_s;
+    if (lastChartBtn > 0) chartSleep = false;
+}
 
 /* One completed AFE cycle at the present time. */
 static void cycle(void) { cycleDone = true; swiFn(0, 0); }
@@ -973,7 +978,7 @@ int main(void)
     }
 
 #if (BMS_SW1_TEST_CMD_ENABLED == 1)
-    /* Software SW1 confirm: feeds 3 s ONLY to BmsModels_Step in Standby without incrementing presses/hold,
+    /* Software SW1 confirm: feeds 3 s ONLY to Battery_Process in Standby without incrementing presses/hold,
      * and clears once the chart leaves Standby (enters state 5). */
     {
         uint32_t basePresses = BmsCore_ButtonPresses(NULL);

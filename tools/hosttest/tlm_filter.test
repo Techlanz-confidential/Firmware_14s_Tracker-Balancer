@@ -1,4 +1,4 @@
-/* Telemetry-only 5-sample median cell filter (3_BLE/bms_tlm_filter.h). */
+/* Telemetry-only 3-sample median cell filter (3_BLE/bms_tlm_filter.h). */
 #include "3_BLE/bms_tlm_filter.h"
 #include <assert.h>
 #include <limits.h>
@@ -44,6 +44,23 @@ int main(void)
 
     BmsTlm_CellFilterInit(&f);
     assert(f.hasOutput == false && f.count == 0u);
+
+    /* A single scan, then integer average, then per-channel median.
+     * A new push must not overwrite a set already being sent. */
+    cells[0] = 3900;
+    BmsTlm_CellFilterPush(&f, 1u, 1u, cells);
+    BmsTlm_CellFilterLatch(&f, 1u);
+    assert(f.outputMv[0] == 3900);
+    cells[0] = 4101;
+    BmsTlm_CellFilterPush(&f, 2u, 1u, cells);
+    BmsTlm_CellFilterLatch(&f, 1u);
+    assert(f.outputMv[0] == 4000);
+    cells[0] = 3910;
+    BmsTlm_CellFilterPush(&f, 3u, 1u, cells);
+    assert(f.outputMv[0] == 4000);
+    BmsTlm_CellFilterLatch(&f, 1u);
+    assert(f.outputMv[0] == 3910);
+    BmsTlm_CellFilterInit(&f);
 
     /* Duplicate cycle or cycle 0 is ignored; first real sample populates immediately. */
     FillMap(cells, map14, 4150);
@@ -151,6 +168,6 @@ int main(void)
 
     BmsTlm_CellFilterInit(&f);
     assert(f.hasOutput == false && f.count == 0u);
-    printf("Telemetry 5-sample median filter tests passed\n");
+    printf("Telemetry 3-sample median filter tests passed\n");
     return 0;
 }

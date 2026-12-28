@@ -36,7 +36,7 @@
  *               v                                   v
  *      BmsCore_OnCellsReady()               BmsCore_ApplyPostCycleTrims()   offsets, NTC mask
  *        trims, charger skew                        |
- *        BmsModels_Step(): state, SOC       BmsCore_CheckCharge()           every fault, DIO23
+ *        Battery_Process(): state, SOC       BmsCore_CheckCharge()           every fault, DIO23
  *        BmsCore_EvalStorage()                      |
  *                                           BmsCore_UpdateAwakeHold()       a fault prevents Sleep
  *                                                   |
@@ -2489,23 +2489,29 @@ static void BmsCore_ApplyPostCycleTrims(BmsAfe_Reading *sample)
 }
 
 /**
- * @brief Complete a copy of the snapshot: the faults the core itself decides, and while no cycle
- *        completes the engine's state and error of now.
+ * @brief Merge hardware and software fault bits with the existing recovery overrides.
  */
-static void BmsCore_Compose(BmsAfe_Reading *out)
+static uint32_t BmsCore_ActiveFaults(const BmsAfe_Reading *sample)
 {
+    uint32_t active = sample->activeAfeFaults;
     uint32_t activeValue = core_packActiveMask | core_ntcActiveMask | core_swVoltActiveMask | core_currentActiveMask;
 
-    if (((out->safety[5] & BMS_CORE_AFE_SSC_COVL_BIT) == 0u) && (core_covRecov.recovered == true) &&
+    if (((sample->safety[5] & BMS_CORE_AFE_SSC_COVL_BIT) == 0u) && (core_covRecov.recovered == true) &&
         (core_covSw.active == false))
     {
-        out->activeAfeFaults &= ~BMS_FAULT_CELL_OV;
+        active &= ~BMS_FAULT_CELL_OV;
     }
     if ((core_cuvRecov.recovered == true) && (core_cuvSw.active == false))
     {
-        out->activeAfeFaults &= ~BMS_FAULT_CELL_UV;
+        active &= ~BMS_FAULT_CELL_UV;
     }
-    out->activeAfeFaults |= activeValue | (core_afeLost ? BMS_FAULT_AFE_LOST : 0u);
+    active |= activeValue | (core_afeLost ? BMS_FAULT_AFE_LOST : 0u);
+    return active;
+}
+
+static void BmsCore_Compose(BmsAfe_Reading *out)
+{
+    out->activeAfeFaults = BmsCore_ActiveFaults(out);
     out->latchedAfeFaults |= core_packLatchedMask;
     if ((core_tick - core_cycleTick) >= BMS_CORE_AFE_STALE_TICKS)
     {
@@ -2548,9 +2554,9 @@ static BMS_CORE_NOINLINE void BmsCore_FreezeFaults(void)
         ev->cleared = 0u;
         ev->tick = core_tick;
         ev->have = core_haveReading;
-        ev->reading = core_snapshot;
-        BmsCore_Compose(&ev->reading);
-        active = ev->reading.activeAfeFaults;
+        FaultSample_Copy(&ev->reading, &core_snapshot);
+        active = BmsCore_ActiveFaults(&core_snapshot);
+        ev->reading.activeAfeFaults = active;
     }
     else
     {
@@ -2575,6 +2581,9 @@ static BMS_CORE_NOINLINE void BmsCore_FreezeFaults(void)
 static void BmsCore_OnCellsReady(BmsAfe_Reading *sample, uint32_t tick)
 {
     uint32_t period = BmsAfe_LowPower() ? BMS_CORE_LP_PERIOD_TICKS : BMS_CORE_PERIOD_TICKS;
+    /* The AFE calls us immediately after the cell burst. CC3 is read later
+     * in the script, so this is the last available calibrated value, or 0
+     * before the first CC3 result. The two measurements need not be simultaneous. */
     int32_t currentMa = BmsCore_ChargeMa(sample);
     uint16_t chartButtonS = core_wakePending ? 1u : core_buttonSeconds;
 
@@ -2600,8 +2609,18 @@ static void BmsCore_OnCellsReady(BmsAfe_Reading *sample, uint32_t tick)
     }
 #endif
 
-    BmsModels_Step(sample->channelMv, sample->cellMap, tick, period, currentMa, core_connected, chartButtonS,
-                   &sample->model);
+    /* Follow these names to Battery_Process. No copy of the cell array.
+     * Charger skew and cell trims are already applied. BLE filtering is downstream. */
+    const BatteryInput input = {
+        .channel_mV = sample->channelMv,
+        .connectedMask = sample->cellMap,
+        .packCurrent_mA = BMS_CURRENT_SENSING ? currentMa : 0,
+        .nowTicks = tick,
+        .periodTicks = period,
+        .bleConnected = core_connected,
+        .buttonHeld_s = chartButtonS
+    };
+    Battery_Process(&input, &sample->model);
 #if (BMS_SW1_TEST_CMD_ENABLED == 1)
     if (sample->model.batteryState != BMS_CORE_CHART_STANDBY)
     {

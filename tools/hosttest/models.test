@@ -1,3 +1,4 @@
+#include <string.h>
 #include "4_Models/bms/bms_models.h"
 #include "4_Models/bms/bms_ocv.h"
 #include <math.h>
@@ -20,7 +21,7 @@ static int bootTest(const char *what)
     for (i = 0; i < 12u; i++) c[vc[i]] = 3700;
     assert(BmsModels_ReadySoc() == 0xFFu);
     BmsModels_RestoreSoc(before);
-#define STEP(count) for (n = 0; n < (count); n++) BmsModels_Step(c, 0xC3FFu, at += 10u, 10u, 0, true, 0, &r)
+#define STEP(count) for (n = 0; n < (count); n++) Battery_Process(&(BatteryInput){c, 0xC3FFu, 0, at += 10u, 10u, 0, true}, &r)
     STEP(30u);
     assert(r.ready && BmsModels_ReadySoc() == r.socPercent);
     last = r.socPercent;
@@ -38,6 +39,23 @@ int main(int argc, char **argv)
 {
     int16_t cells[16] = {0};
     BmsModel_Result result = {0};
+    if (argc > 1 && strcmp(argv[1], "ports") == 0)
+    {
+        /* Two fitted channels, one deliberately impossible unused channel.
+         * Check the actual exported ports, not just the rounded SOC. */
+        extern float rtVxx_bsw_batt_current, rtVxx_bsw_min_cell_volt, rtVxx_bsw_max_cell_volt;
+        int16_t channels[16] = {3780, 6000, 3820};
+        BatteryInput input = {.channel_mV = channels, .connectedMask = 5u, .nowTicks = 10u,
+                              .periodTicks = 10u, .packCurrent_mA = 2000, .bleConnected = true};
+        BmsModels_SetPack(22000u, 5u);
+        Battery_Process(&input, &result);
+        assert(result.sampleValid && fabsf(result.meanV - 3.8F) < 1e-5F);
+        assert(fabsf(rtVxx_bsw_min_cell_volt - 3.78F) < 1e-5F);
+        assert(fabsf(rtVxx_bsw_max_cell_volt - 3.82F) < 1e-5F);
+        assert(fabsf(result.socInputV - 3.8F) < 1e-5F);
+        assert(rtVxx_bsw_batt_current == 0.0F);
+        return 0;
+    }
     if (argc > 1) return bootTest(argv[1]);
     BmsModels_RestoreCycles(17, 0);
     unsigned i;
@@ -64,40 +82,40 @@ int main(int argc, char **argv)
         if ((0xcfffu & (1u << i)) != 0u) cells[i] = 3740;
     }
     for (i = 1; i <= 100; i++) {
-        BmsModels_Step(cells, 0xcfff, 10u*i, 10u, 0, true, 0, &result);
+        Battery_Process(&(BatteryInput){cells,0xcfff,0,10u*i,10u,0,true}, &result);
         assert(result.ready == (i >= 20));
         assert(result.socPercent <= 100);
     }
     assert(result.socPercent > 0 && result.estimatorState != 0);
     /* Ten simulated minutes at stable voltage, then a real link-state change. */
     for (; i <= 6000; i++) {
-        BmsModels_Step(cells, 0xcfff, 10u * i, 10u, 0, true, 0, &result);
+        Battery_Process(&(BatteryInput){cells,0xcfff,0,10u * i,10u,0,true}, &result);
         assert(result.batteryState == 0u && result.ready);
     }
-    BmsModels_Step(cells, 0xcfff, 60010, 10u, 0, false, 0, &result);
+    Battery_Process(&(BatteryInput){cells,0xcfff,0,60010,10u,0,false}, &result);
     assert(result.batteryState == 11u);
-    BmsModels_Step(cells, 0xcfff, 60020, 10u, 0, true, 0, &result);
+    Battery_Process(&(BatteryInput){cells,0xcfff,0,60020,10u,0,true}, &result);
     assert(result.batteryState == 0u);
-    for (i = 60030u; i <= 60300u; i += 10u) BmsModels_Step(cells, 0xcfff, i, 10u, 0, true, 0, &result);
+    for (i = 60030u; i <= 60300u; i += 10u) Battery_Process(&(BatteryInput){cells,0xcfff,0,i,10u,0,true}, &result);
     assert(result.ready);
     /* A pause of up to 1 s, or up to 1 s of unusable readings, does not take the SOC away (it did: at every
      * start of passive balancing, whose AFE command takes that long). */
     {
         uint8_t soc = result.socPercent;
         uint32_t at = 60300u;
-        for (i = 0; i < 6u; i++) { BmsModels_Step(cells, 0xcfff, at += 21u + 13u * i, 10u, 0, true, 0, &result); assert(result.ready && result.socPercent == soc); }
-        BmsModels_Step(cells, 0xcfff, at += 100u, 10u, 0, true, 0, &result); assert(result.ready && result.socPercent == soc);
+        for (i = 0; i < 6u; i++) { Battery_Process(&(BatteryInput){cells,0xcfff,0,at += 21u + 13u * i,10u,0,true}, &result); assert(result.ready && result.socPercent == soc); }
+        Battery_Process(&(BatteryInput){cells,0xcfff,0,at += 100u,10u,0,true}, &result); assert(result.ready && result.socPercent == soc);
         cells[0] = 0;
-        for (i = 0; i < 10u; i++) { BmsModels_Step(cells, 0xcfff, at += 10u, 10u, 0, true, 0, &result); assert(result.ready && !result.sampleValid && result.socPercent == soc); }
-        BmsModels_Step(cells, 0xcfff, at += 10u, 10u, 0, true, 0, &result); assert(!result.ready); /* longer: gone */
+        for (i = 0; i < 10u; i++) { Battery_Process(&(BatteryInput){cells,0xcfff,0,at += 10u,10u,0,true}, &result); assert(result.ready && !result.sampleValid && result.socPercent == soc); }
+        Battery_Process(&(BatteryInput){cells,0xcfff,0,at += 10u,10u,0,true}, &result); assert(!result.ready); /* longer: gone */
         cells[0] = 3740;
-        for (i = 0; i < 25u; i++) BmsModels_Step(cells, 0xcfff, at += 10u, 10u, 0, true, 0, &result);
+        for (i = 0; i < 25u; i++) Battery_Process(&(BatteryInput){cells,0xcfff,0,at += 10u,10u,0,true}, &result);
         assert(result.ready && at < 61500u);
     }
-    BmsModels_Step(cells, 0xcfff, 62000, 10u, 0, true, 0, &result);
+    Battery_Process(&(BatteryInput){cells,0xcfff,0,62000,10u,0,true}, &result);
     assert(!result.ready);
     cells[0] = 0;
-    BmsModels_Step(cells, 0xcfff, 62010, 10u, 0, true, 0, &result);
+    Battery_Process(&(BatteryInput){cells,0xcfff,0,62010,10u,0,true}, &result);
     assert(!result.ready);
 
     /* Sleep with the real chart: 120 s quiet and unconnected at 100 ms -> Sleep;
@@ -110,28 +128,28 @@ int main(int argc, char **argv)
         /* Earlier checks leave the chart elsewhere: allow its own way back to
          * STANDBY, then the 120 s (1200 steps) quiet timer. */
         for (n = 0; (n < 6000) && !BmsChart_InSleep(); n++) {
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, false, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,false}, &result);
         }
         assert(BmsChart_InSleep() && result.batteryState == 11 && n >= 1000 && n <= 1201);
         for (n = 0; n < 40; n++) {
-            BmsModels_Step(cells, 0xcfff, t += 500u, 500u, 0, false, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 500u,500u,0,false}, &result);
             assert(BmsChart_InSleep());
         }
         /* The debounced wake latch delivers one chart input even after release. */
-        BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, false, 1, &result);
+        Battery_Process(&(BatteryInput){cells,0xcfff,1,t += 10u,10u,0,false}, &result);
         assert(result.batteryState == 0 && !BmsChart_InSleep());
         /* Standby levelling (pas_bal_en) holds Standby past the 120 s timer, and the few-mV
          * step when two cells start bleeding is not a discharge. */
         BmsChart_SetPassiveBalancing(true);
         cells[1] = 3737; cells[3] = 3737;
         for (n = 0; n < 3000; n++) {
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, false, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,false}, &result);
             assert(result.batteryState == 0);
         }
         cells[1] = 3740; cells[3] = 3740;
         BmsChart_SetPassiveBalancing(false);
         for (n = 0; n < 6000 && !BmsChart_InSleep(); n++) {
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, false, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,false}, &result);
         }
         assert(BmsChart_InSleep());
         /* Realistic +-2 mV cell jitter across 30 two-second Sleep polls (crossing multiple V003
@@ -141,7 +159,7 @@ int main(int argc, char **argv)
             for (i = 0; i < 16; i++) {
                 if ((0xcfffu & (1u << i)) != 0u) cells[i] = v;
             }
-            BmsModels_Step(cells, 0xcfff, t += 200u, 200u, 0, false, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 200u,200u,0,false}, &result);
             assert(BmsChart_InSleep() && result.batteryState == 11);
         }
         for (i = 0; i < 16; i++) {
@@ -152,7 +170,7 @@ int main(int argc, char **argv)
             for (i = 0; i < 16; i++) {
                 if ((0xcfffu & (1u << i)) != 0u) cells[i] = (int16_t)mv;
             }
-            BmsModels_Step(cells, 0xcfff, t += 500u, 500u, 0, false, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 500u,500u,0,false}, &result);
         }
         assert(!BmsChart_InSleep() && n < 20);
     }
@@ -162,29 +180,29 @@ int main(int argc, char **argv)
         uint32_t t = 500000u;
         uint32_t steps = result.steps;
         for (i = 0; i < 16; i++) cells[i] = 3800;
-        BmsModels_Step(cells, 0xcfff, t, 10, 0, true, 0, &result);
-        BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+        Battery_Process(&(BatteryInput){cells,0xcfff,0,t,10,0,true}, &result);
+        Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10,10,0,true}, &result);
         for (i = 0; i < 16; i++) cells[i] = 3780;
-        BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+        Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10,10,0,true}, &result);
         assert(result.sampleValid && fabsf(result.meanV - 3.78F) < 1e-6F && fabsf(result.socInputV - 3.80F) < 1e-6F);
-        BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+        Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10,10,0,true}, &result);
         assert(fabsf(result.socInputV - 3.78F) < 1e-6F && result.intervalTicks == 10 && result.steps == steps + 4);
         cells[0] = 0;
-        BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+        Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10,10,0,true}, &result);
         assert(!result.sampleValid && result.steps == steps + 4);
         cells[0] = 3780;
-        BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+        Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10,10,0,true}, &result);
         assert(result.intervalTicks == 20);
         /* A ramp followed by steady voltage exercises the actual generated exit guard. */
         for (unsigned n = 0; n < 200; n++) {
             for (i = 0; i < 16; i++) cells[i] = (int16_t)(3780 + n / 2);
-            BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10,10,0,true}, &result);
         }
         assert(result.batteryState == 3);
         /* Flat in Charge: held while the 180 s window that saw the rise runs, left after the next. */
-        for (unsigned n = 0; n < 1500; n++) BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+        for (unsigned n = 0; n < 1500; n++) Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10,10,0,true}, &result);
         assert(result.batteryState == 3);
-        for (unsigned n = 0; n < 2400; n++) BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+        for (unsigned n = 0; n < 2400; n++) Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10,10,0,true}, &result);
         assert(result.batteryState == 0 && result.lastChargeExit == 1);
     }
     /* The V003 cycle count reaches the result: starts at 1, and sweeping the
@@ -201,7 +219,7 @@ int main(int argc, char **argv)
                 if (mv >= 4200 || mv <= 3000) dir = -dir;
             }
             for (i = 0; i < 16; i++) cells[i] = (int16_t)mv;
-            BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10,10,0,true}, &result);
         }
         assert(result.cycleCount >= before + 1.0F);
         assert(result.capacitySum >= 0.0F && result.capacitySum <= 50.25F);
@@ -218,7 +236,7 @@ int main(int argc, char **argv)
                 float count = result.cycleCount;
                 if ((n % 20u) == 0u) { mv += dir; if (mv >= 4200 || mv <= 3000) dir = -dir; }
                 for (i = 0; i < 16; i++) cells[i] = (int16_t)mv;
-                BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+                Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10,10,0,true}, &result);
                 if (result.socPercent != last) { steps++; last = result.socPercent; }
                 if (before == 0.0F) { before = result.cycleCount; continue; }
                 assert(result.cycleCount >= count);
@@ -230,15 +248,15 @@ int main(int argc, char **argv)
             for (unsigned n = 0; n < 40000u && BmsModels_CycleProgress() < 2000u; n++) {
                 if ((n % 20u) == 0u) { mv += dir; if (mv >= 4200 || mv <= 3000) dir = -dir; }
                 for (i = 0; i < 16; i++) cells[i] = (int16_t)mv;
-                BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+                Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10,10,0,true}, &result);
             }
             assert(BmsModels_CycleProgress() == 2000u && result.capacitySum == 5.0F);
             before = result.cycleCount;
             BmsModels_SetChemistry("lipo"); /* a new curve restarts the SOC, not the count */
-            for (unsigned n = 0; n < 50u; n++) BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+            for (unsigned n = 0; n < 50u; n++) Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10,10,0,true}, &result);
             assert(result.cycleCount == before);
             BmsModels_SetPack(30000u, 0u); BmsModels_SetChemistry("LiHV");
-            for (unsigned n = 0; n < 50u; n++) BmsModels_Step(cells, 0xcfff, t += 10, 10, 0, true, 0, &result);
+            for (unsigned n = 0; n < 50u; n++) Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10,10,0,true}, &result);
             assert(result.cycleCount == before);
         }
     }
@@ -251,16 +269,16 @@ int main(int argc, char **argv)
         }
         /* Reach STANDBY -> SLEEP (11), anchor baseline at 3800 mV across 2 s polls. */
         for (unsigned n = 0; n < 6000u && !BmsChart_InSleep(); n++) {
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, false, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,false}, &result);
         }
         assert(BmsChart_InSleep());
-        BmsModels_Step(cells, 0xcfff, t += 200u, 200u, 0, false, 0, &result);
+        Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 200u,200u,0,false}, &result);
         assert(BmsChart_InSleep());
         /* Connect load (-12 mV sag): wakes on the very first 2 s poll. */
         for (i = 0; i < 16; i++) {
             if ((0xcfffu & (1u << i)) != 0u) cells[i] = 3788;
         }
-        BmsModels_Step(cells, 0xcfff, t += 200u, 200u, 0, false, 0, &result);
+        Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 200u,200u,0,false}, &result);
         assert(!BmsChart_InSleep() && result.batteryState == 0u);
 
         /* Ramp into Charge (3), then inject 832 mV torn-scan spikes and a 1.0 s SkyRC pause. */
@@ -268,31 +286,31 @@ int main(int argc, char **argv)
             for (i = 0; i < 16; i++) {
                 if ((0xcfffu & (1u << i)) != 0u) cells[i] = (int16_t)(3800u + n / 2u);
             }
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
         }
         assert(result.batteryState == 3u);
         /* 2 consecutive 832 mV torn scans must be held and never drop Charge. */
         cells[0] = 3500;
         cells[1] = 4332;
-        BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
-        BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+        Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
+        Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
         assert(result.batteryState == 3u);
         /* Restore normal cells, then simulate a 1.0 s (-40 mV) SkyRC balance pause and resume. */
         for (i = 0; i < 16; i++) {
             if ((0xcfffu & (1u << i)) != 0u) cells[i] = 3899;
         }
-        BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+        Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
         for (unsigned n = 0; n < 10u; n++) {
             for (i = 0; i < 16; i++) {
                 if ((0xcfffu & (1u << i)) != 0u) cells[i] = 3859;
             }
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
             assert(result.batteryState == 3u);
         }
         for (i = 0; i < 16; i++) {
             if ((0xcfffu & (1u << i)) != 0u) cells[i] = 3905;
         }
-        BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+        Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
         assert(result.batteryState == 3u);
 
         /* CSV regression: +144 mV Cell-8 balance pulse spread and consecutive -1.5 mV
@@ -300,14 +318,14 @@ int main(int argc, char **argv)
         cells[6] = 3960;
         cells[7] = 3816;
         cells[8] = 3955;
-        BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
-        BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+        Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
+        Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
         assert(result.batteryState == 3u);
         for (i = 0; i < 16; i++) {
             if ((0xcfffu & (1u << i)) != 0u) cells[i] = 3903; /* -2 mV dip across pack */
         }
         for (unsigned n = 0; n < 40u; n++) {
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
             assert(result.batteryState == 3u);
         }
         /* Unplug charger (-40 mV sustained > 5.0 s): must leave Charge cleanly. */
@@ -315,7 +333,7 @@ int main(int argc, char **argv)
             if ((0xcfffu & (1u << i)) != 0u) cells[i] = 3860;
         }
         for (unsigned n = 0; n < 75u; n++) {
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
         }
         assert(result.batteryState == 0u);
     }
@@ -330,14 +348,14 @@ int main(int argc, char **argv)
 #define SET_NOISY(v) do { for (i = 0; i < 16; i++) { if ((0xcfffu & (1u << i)) != 0u) { \
             seed = seed * 1103515245u + 12345u; cells[i] = (int16_t)((v) + 0.5F + (float)((int)((seed >> 16) % 5u) - 2)); } } } while (0)
         SET_NOISY(mv);
-        for (n = 0; n < 400u; n++) { SET_NOISY(mv); BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result); }
+        for (n = 0; n < 400u; n++) { SET_NOISY(mv); Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result); }
         assert(result.batteryState == 0u);
         /* Load on: ~45 mV IR sag over 1 s, then the slow flat-region sag. */
-        for (n = 0; n < 10u; n++) { mv -= 4.5F; SET_NOISY(mv); BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result); }
+        for (n = 0; n < 10u; n++) { mv -= 4.5F; SET_NOISY(mv); Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result); }
         for (n = 0; n < 3000u; n++) {
             mv -= 0.043F;
             SET_NOISY(mv);
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
             if (n >= 60u) assert(result.batteryState == 2u);
         }
         /* Load off: rebound +60 mV with a 15 s time constant, watched for 3 minutes. */
@@ -345,7 +363,7 @@ int main(int argc, char **argv)
         for (n = 0; n < 1800u; n++) {
             mv = base + 60.0F * (1.0F - expf(-(float)n / 150.0F));
             SET_NOISY(mv);
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
             assert(result.batteryState != 3u);
             if ((firstStandby == 0u) && (result.batteryState == 0u)) firstStandby = n + 1u;
         }
@@ -354,18 +372,18 @@ int main(int argc, char **argv)
         for (n = 0, k = 0; n < 600u && result.batteryState != 3u; n++) {
             mv += 0.1F;
             SET_NOISY(mv);
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
             k = n + 1u;
         }
         assert(result.batteryState == 3u && k < 600u);
-        for (n = 0; n < 600u; n++) { mv += 0.1F; SET_NOISY(mv); BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result); }
+        for (n = 0; n < 600u; n++) { mv += 0.1F; SET_NOISY(mv); Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result); }
         assert(result.batteryState == 3u);
         /* Charger off: relaxation -40 mV, tau 10 s, watched for 2 minutes: never Discharge. */
         base = mv;
         for (n = 0; n < 1200u; n++) {
             mv = base - 40.0F * (1.0F - expf(-(float)n / 100.0F));
             SET_NOISY(mv);
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
             assert(result.batteryState != 2u);
         }
         assert(result.batteryState == 0u);
@@ -374,35 +392,35 @@ int main(int argc, char **argv)
          * +0.5 mV/s rise, then the plateau at ~0.03 mV/s with +-2 mV per-cell noise. The
          * chart's own 10 s "flat" exit dropped Charge with the charger still on; it must
          * now hold for 10 minutes. */
-        for (n = 0; n < 1200u; n++) { SET_NOISY(mv); BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result); }
+        for (n = 0; n < 1200u; n++) { SET_NOISY(mv); Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result); }
         assert(result.batteryState == 0u);
-        for (n = 0; n < 5u; n++) { mv += 6.2F; SET_NOISY(mv); BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result); }
-        for (n = 0; n < 300u; n++) { mv += 0.05F; SET_NOISY(mv); BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result); }
+        for (n = 0; n < 5u; n++) { mv += 6.2F; SET_NOISY(mv); Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result); }
+        for (n = 0; n < 300u; n++) { mv += 0.05F; SET_NOISY(mv); Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result); }
         assert(result.batteryState == 3u);
         for (n = 0; n < 6000u; n++) {
             mv += 0.003F;
             SET_NOISY(mv);
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
             assert(result.batteryState == 3u);
         }
         /* The charger holds a constant voltage (no rise, no drop): Charge ends within
          * two of the chart's 180 s windows, and never becomes Discharge. */
         for (n = 0, k = 0; n < 4000u && result.batteryState == 3u; n++) {
             SET_NOISY(mv);
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
             k = n + 1u;
         }
         assert(result.batteryState == 0u && k >= 100u && k <= 3700u);
         /* Charging again, then unplugged (-30 mV at once, relaxing): leaves Charge in seconds. */
-        for (n = 0; n < 5u; n++) { mv += 6.2F; SET_NOISY(mv); BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result); }
-        for (n = 0; n < 300u; n++) { mv += 0.05F; SET_NOISY(mv); BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result); }
-        for (n = 0; n < 1200u; n++) { mv += 0.003F; SET_NOISY(mv); BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result); }
+        for (n = 0; n < 5u; n++) { mv += 6.2F; SET_NOISY(mv); Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result); }
+        for (n = 0; n < 300u; n++) { mv += 0.05F; SET_NOISY(mv); Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result); }
+        for (n = 0; n < 1200u; n++) { mv += 0.003F; SET_NOISY(mv); Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result); }
         assert(result.batteryState == 3u);
         base = mv - 30.0F;
         for (n = 0, k = 0; n < 1200u; n++) {
             mv = base - 10.0F * (1.0F - expf(-(float)n / 100.0F));
             SET_NOISY(mv);
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
             assert(result.batteryState != 2u);
             if ((k == 0u) && (result.batteryState == 0u)) k = n + 1u;
         }
@@ -416,55 +434,55 @@ int main(int argc, char **argv)
         unsigned n;
         float mv = 3740.0F;
         for (i = 0; i < 16; i++) cells[i] = ((0xcfffu & (1u << i)) != 0u) ? 3740 : 0;
-        for (n = 0; n < 400u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+        for (n = 0; n < 400u; n++) Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
         assert(result.batteryState == 0u && result.ready);
         BmsChart_SetConfigRequest(true, false); /* SW1 required: nothing happens without it */
         for (n = 0; n < 50u; n++) {
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
             assert(result.batteryState == 0u);
         }
         BmsChart_SetConfigRequest(true, true); /* auto-confirm in Standby */
-        for (n = 0; n < 5u && result.batteryState != 5u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+        for (n = 0; n < 5u && result.batteryState != 5u; n++) Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
         assert(result.batteryState == 5u);
         BmsChart_SetConfigRequest(false, true); /* saved: nothing waits any more */
-        for (n = 0; n < 40u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+        for (n = 0; n < 40u; n++) Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
         assert(result.batteryState == 0u); /* the chart's 3 s window, then back to Standby */
         for (n = 0; n < 100u; n++) {
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
             assert(result.batteryState == 0u); /* no request: no confirmation */
         }
         /* Production (BMS_CFG_REQUIRE_SW1_CONFIRM 1): a 2 s SW1 hold is not enough, 3 s confirms. */
         BmsChart_SetConfigRequest(true, false);
         for (n = 0; n < 20u; n++) {
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 2, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,2,t += 10u,10u,0,true}, &result);
             assert(result.batteryState == 0u);
         }
-        for (n = 0; n < 5u && result.batteryState != 5u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 3, &result);
+        for (n = 0; n < 5u && result.batteryState != 5u; n++) Battery_Process(&(BatteryInput){cells,0xcfff,3,t += 10u,10u,0,true}, &result);
         assert(result.batteryState == 5u);
         BmsChart_SetConfigRequest(false, false); /* saved */
-        for (n = 0; n < 40u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+        for (n = 0; n < 40u; n++) Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
         assert(result.batteryState == 0u);
         /* ... and the hold only counts while connected (the change waits for the app). */
         BmsChart_SetConfigRequest(true, false);
         for (n = 0; n < 20u; n++) {
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, false, 3, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,3,t += 10u,10u,0,false}, &result);
             assert(result.batteryState != 5u);
         }
         BmsChart_SetConfigRequest(false, false);
-        for (n = 0; n < 400u && result.batteryState != 0u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+        for (n = 0; n < 400u && result.batteryState != 0u; n++) Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
         assert(result.batteryState == 0u);
         /* A load: Discharge. A change asked for now never reaches Configuration confirmation. */
         for (n = 0; n < 400u && result.batteryState != 2u; n++) {
             mv -= 0.1F;
             for (i = 0; i < 16; i++) if ((0xcfffu & (1u << i)) != 0u) cells[i] = (int16_t)(mv + 0.5F);
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
         }
         assert(result.batteryState == 2u);
         BmsChart_SetConfigRequest(true, true);
         for (n = 0; n < 300u; n++) {
             mv -= 0.1F;
             for (i = 0; i < 16; i++) if ((0xcfffu & (1u << i)) != 0u) cells[i] = (int16_t)(mv + 0.5F);
-            BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
             assert(result.batteryState == 2u);
         }
         BmsChart_SetConfigRequest(false, true); /* expired unsaved (bms_telemetry.c, 12 s) */
@@ -509,13 +527,13 @@ int main(int argc, char **argv)
         /* Runtime chemistry change triggers SOC OCV re-seed on next quiet standby step. */
         uint32_t t = 9500000u;
         for (i = 0; i < 16; i++) cells[i] = ((0xcfffu & (1u << i)) != 0u) ? 3300 : 0;
-        for (unsigned n = 0; n < 5u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+        for (unsigned n = 0; n < 5u; n++) Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
         BmsModels_SetChemistry("custom");
-        for (unsigned n = 0; n < 30u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+        for (unsigned n = 0; n < 30u; n++) Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
         assert(result.socPercent >= 48u && result.socPercent <= 52u);
 
         BmsModels_SetChemistry("lihv");
-        for (unsigned n = 0; n < 30u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+        for (unsigned n = 0; n < 30u; n++) Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
         assert(result.socPercent <= 10u);
 
         BmsModels_SetChemistry("LiPo");
@@ -523,13 +541,13 @@ int main(int argc, char **argv)
 
         /* Verify 4.170 V and 4.195 V stay at 99% (never jump early to 100%); 4.200 V reports 100%. */
         for (i = 0; i < 16; i++) cells[i] = ((0xcfffu & (1u << i)) != 0u) ? 4170 : 0;
-        for (unsigned n = 0; n < 30u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+        for (unsigned n = 0; n < 30u; n++) Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
         assert(result.socPercent == 99u);
         for (i = 0; i < 16; i++) cells[i] = ((0xcfffu & (1u << i)) != 0u) ? 4195 : 0;
-        for (unsigned n = 0; n < 30u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+        for (unsigned n = 0; n < 30u; n++) Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
         assert(result.socPercent == 99u);
         for (i = 0; i < 16; i++) cells[i] = ((0xcfffu & (1u << i)) != 0u) ? 4200 : 0;
-        for (unsigned n = 0; n < 30u; n++) BmsModels_Step(cells, 0xcfff, t += 10u, 10u, 0, true, 0, &result);
+        for (unsigned n = 0; n < 30u; n++) Battery_Process(&(BatteryInput){cells,0xcfff,0,t += 10u,10u,0,true}, &result);
         assert(result.socPercent == 100u);
 
         /* Post-discharge rebound (+50 mV, ~5% raw jump) & post-charge relaxation (-50 mV, ~5% raw drop)
@@ -540,18 +558,18 @@ int main(int argc, char **argv)
             uint16_t map12 = 0xC3FFu;
             BmsModels_SetChemistry("LiPo");
             for (i = 0; i < 16; i++) cells[i] = ((map12 & (1u << i)) != 0u) ? 3750 : 0;
-            for (unsigned n = 0; n < 700u; n++) BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result);
+            for (unsigned n = 0; n < 700u; n++) Battery_Process(&(BatteryInput){cells,map12,0,t += 10u,10u,0,true}, &result);
             assert(result.batteryState == 0u);
             /* Enter Discharge */
             for (unsigned n = 0; n < 10u; n++) {
                 mv -= 4.5F;
                 for (i = 0; i < 16; i++) if ((map12 & (1u << i)) != 0u) cells[i] = (int16_t)mv;
-                BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result);
+                Battery_Process(&(BatteryInput){cells,map12,0,t += 10u,10u,0,true}, &result);
             }
             for (unsigned n = 0; n < 100u; n++) {
                 mv -= 0.1F;
                 for (i = 0; i < 16; i++) if ((map12 & (1u << i)) != 0u) cells[i] = (int16_t)mv;
-                BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result);
+                Battery_Process(&(BatteryInput){cells,map12,0,t += 10u,10u,0,true}, &result);
             }
             assert(result.batteryState == 2u);
             uint8_t socUnderLoad = result.socPercent;
@@ -560,7 +578,7 @@ int main(int argc, char **argv)
             for (unsigned n = 0; n < 360u; n++) {
                 mv = base + 50.0F * (1.0F - expf(-(float)n / 30.0F));
                 for (i = 0; i < 16; i++) if ((map12 & (1u << i)) != 0u) cells[i] = (int16_t)mv;
-                BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result);
+                Battery_Process(&(BatteryInput){cells,map12,0,t += 10u,10u,0,true}, &result);
                 if (result.batteryState == 0u) break;
             }
             assert(result.batteryState == 0u);
@@ -570,18 +588,18 @@ int main(int argc, char **argv)
             for (unsigned n = 0; n < 200u; n++) {
                 mv = base + 50.0F;
                 for (i = 0; i < 16; i++) if ((map12 & (1u << i)) != 0u) cells[i] = (int16_t)mv;
-                BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result);
+                Battery_Process(&(BatteryInput){cells,map12,0,t += 10u,10u,0,true}, &result);
                 assert(result.socPercent <= socAtExit + 1u);
             }
             /* After the 10 min grace time it rises by 1 % a minute at most, to the settled OCV. */
-            for (unsigned n = 0; n < 5000u; n++) { BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result); assert(result.socPercent <= socAtExit + 1u); }
-            for (unsigned n = 0; n < 9000u; n++) BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result);
+            for (unsigned n = 0; n < 5000u; n++) { Battery_Process(&(BatteryInput){cells,map12,0,t += 10u,10u,0,true}, &result); assert(result.socPercent <= socAtExit + 1u); }
+            for (unsigned n = 0; n < 9000u; n++) Battery_Process(&(BatteryInput){cells,map12,0,t += 10u,10u,0,true}, &result);
             assert(fabsf((float)result.socPercent - BmsOcv_Percent((float)(int)mv / 1000.0F)) <= 1.0F);
             /* Enter Charge, then remove charger (-50 mV relaxation): must NOT drop suddenly. */
             for (unsigned n = 0; n < 200u; n++) {
                 mv += 0.2F;
                 for (i = 0; i < 16; i++) if ((map12 & (1u << i)) != 0u) cells[i] = (int16_t)mv;
-                BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result);
+                Battery_Process(&(BatteryInput){cells,map12,0,t += 10u,10u,0,true}, &result);
             }
             assert(result.batteryState == 3u);
             /* A larger relaxation: the end of the hold must not release the remaining
@@ -590,20 +608,20 @@ int main(int argc, char **argv)
             base = mv - 80.0F;
             for (unsigned n = 0; n < 100u; n++) {
                 for (i = 0; i < 16; i++) if ((map12 & (1u << i)) != 0u) cells[i] = (int16_t)base;
-                BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result);
+                Battery_Process(&(BatteryInput){cells,map12,0,t += 10u,10u,0,true}, &result);
                 if (result.batteryState == 0u) break;
             }
             assert(result.batteryState == 0u);
             socAtExit = result.socPercent;
             assert(socAtExit + 1u >= socOnCharger);
             for (unsigned n = 0; n < 200u; n++) {
-                BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result);
+                Battery_Process(&(BatteryInput){cells,map12,0,t += 10u,10u,0,true}, &result);
                 assert(result.socPercent + 1u >= socAtExit);
             }
             assert(result.socPercent == socAtExit);
             for (unsigned n = 0; n < 15000u; n++) {
                 uint8_t previous = result.socPercent;
-                BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result);
+                Battery_Process(&(BatteryInput){cells,map12,0,t += 10u,10u,0,true}, &result);
                 assert(result.socPercent + 1u >= previous);
                 if (n < 100u) assert(result.socPercent == socAtExit);
             }
@@ -620,7 +638,7 @@ int main(int argc, char **argv)
         int exits = 0;
 #define FEED(v, ma) do { for (i = 0; i < 16; i++) { cells[i] = 0; if ((map12 & (1u << i)) != 0u) { \
             seed = seed * 1103515245u + 12345u; cells[i] = (int16_t)((v) + 0.5F + (float)((int)((seed >> 16) % 5u) - 2)); } } \
-            BmsModels_Step(cells, map12, t += 10u, 10u, (ma), true, 0, &result); } while (0)
+            Battery_Process(&(BatteryInput){cells,map12,0,t += 10u,10u,(ma),true}, &result); } while (0)
         BmsModels_SetChemistry("LiHV");
         for (n = 0; n < 2500u; n++) FEED(mv, 0);
         assert(result.batteryState == 0u);
@@ -655,7 +673,7 @@ int main(int argc, char **argv)
             mv += 0.0008F;
             if ((n % 37u) == 0u) {
                 cells[3] = (int16_t)(mv + 300.0F); cells[4] = (int16_t)(mv - 260.0F);
-                BmsModels_Step(cells, map12, t += 10u, 10u, 0, true, 0, &result);
+                Battery_Process(&(BatteryInput){cells,map12,0,t += 10u,10u,0,true}, &result);
             } else FEED(mv, 0);
             assert(result.batteryState == 3u);
         }
@@ -684,11 +702,11 @@ int main(int argc, char **argv)
             }
         }
         /* A load that wakes the board from Sleep is Discharge within seconds. */
-        for (n = 0; n < 4000u && !BmsChart_InSleep(); n++) { FEED(4100.0F, 0); BmsModels_Step(cells, map12, t += 10u, 10u, 0, false, 0, &result); }
-        for (n = 0; n < 5u; n++) BmsModels_Step(cells, map12, t += 200u, 200u, 0, false, 0, &result);
+        for (n = 0; n < 4000u && !BmsChart_InSleep(); n++) { FEED(4100.0F, 0); Battery_Process(&(BatteryInput){cells,map12,0,t += 10u,10u,0,false}, &result); }
+        for (n = 0; n < 5u; n++) Battery_Process(&(BatteryInput){cells,map12,0,t += 200u,200u,0,false}, &result);
         assert(BmsChart_InSleep());
         for (i = 0; i < 16; i++) if (cells[i] != 0) cells[i] = 4040;
-        BmsModels_Step(cells, map12, t += 200u, 200u, 0, false, 0, &result);
+        Battery_Process(&(BatteryInput){cells,map12,0,t += 200u,200u,0,false}, &result);
         assert(result.batteryState == 0u);
         for (n = 0; n < 60u; n++) FEED(4040.0F, 0);
         assert(result.batteryState == 2u);
@@ -714,10 +732,10 @@ int main(int argc, char **argv)
             BmsModels_SetChemistry(chem[k].name);
             BmsModels_NotifyOcvUpdated();
 #define LFEED(v, conn) do { for (i = 0; i < 16u; i++) c[i] = (int16_t)((v) + 0.5F); \
-                            BmsModels_Step(c, 0xC3FFu, t += 10u, 10u, 0, (conn), 0, &result); } while (0)
+                            Battery_Process(&(BatteryInput){c,0xC3FFu,0,t += 10u,10u,0,(conn)}, &result); } while (0)
             for (n = 0; n < 6000u; n++) LFEED(mv, true); /* also ends what the case before left */
             assert(result.batteryState == 0u);
-            for (n = 0; n < 40u; n++) BmsModels_Step(c, 0xC3FFu, t += 10u, 10u, 0, true, 1, &result); /* SW1: the timer starts */
+            for (n = 0; n < 40u; n++) Battery_Process(&(BatteryInput){c,0xC3FFu,1,t += 10u,10u,0,true}, &result); /* SW1: the timer starts */
             for (n = 0; n < 1100u; n++) LFEED(mv, false);
             assert(result.batteryState == 0u);
             for (n = 0; n < 200u; n++) LFEED(mv, false);
@@ -762,7 +780,7 @@ int main(int argc, char **argv)
                 while (j + 2u < logs[g].count && p[j + 1u].s <= at) j++;
                 mv = p[j].mv + (p[j + 1u].mv - p[j].mv) * (at - p[j].s) / (p[j + 1u].s - p[j].s);
                 for (i = 0; i < 12u; i++) { seed = seed * 1103515245u + 12345u; c[vc[i]] = (int16_t)(mv + 0.5F + (float)((int)((seed >> 16) % 5u) - 2)); }
-                BmsModels_Step(c, 0xC3FFu, t += 10u, 10u, 0, true, 0, &result);
+                Battery_Process(&(BatteryInput){c,0xC3FFu,0,t += 10u,10u,0,true}, &result);
                 if (n < 9000u) { if (n > 8000u) assert(result.batteryState == 0u || logs[g].on == 0.0F); continue; }
                 if ((found < 0.0F) && (result.batteryState == logs[g].state)) found = at * k;
                 if ((found >= 0.0F) && (left < 0.0F) && (result.batteryState != logs[g].state)) left = at * k;
@@ -783,7 +801,7 @@ int main(int argc, char **argv)
             if (s > 0.0F && s < 500.0F) mv -= 60.0F * fminf(s, 1.0F);
             if (s > 200.0F && s < 350.0F) mv += 30.0F + 10.0F * (1.0F - expf(-(s - 200.0F) / 20.0F));
             for (i = 0; i < 12u; i++) { seed = seed * 1103515245u + 12345u; c[vc[i]] = (int16_t)(mv + 0.5F + (float)((int)((seed >> 16) % 5u) - 2)); }
-            BmsModels_Step(c, 0xC3FFu, t += 10u, 10u, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){c,0xC3FFu,0,t += 10u,10u,0,true}, &result);
             if (s > 20.0F && s < 500.0F) assert(result.batteryState == 2u);
             if (s > 565.0F) assert(result.batteryState == 0u);
         }
@@ -792,7 +810,7 @@ int main(int argc, char **argv)
             int16_t c[16] = {0};
             float mv = 3900.0F - ((n < 6000u) ? 0.0F : fminf((float)(n - 6000u) * 0.57F, 17.0F) + (float)(n - 6000u) * 0.02F);
             for (i = 0; i < 12u; i++) { seed = seed * 1103515245u + 12345u; c[vc[i]] = (int16_t)(mv + 0.5F + (float)((int)((seed >> 16) % 5u) - 2)); }
-            BmsModels_Step(c, 0xC3FFu, t += 10u, 10u, 0, true, 0, &result);
+            Battery_Process(&(BatteryInput){c,0xC3FFu,0,t += 10u,10u,0,true}, &result);
             if (n > 5500u && n < 6000u) assert(result.batteryState == 0u);
             if (n >= 6150u) assert(result.batteryState == 2u);
         }

@@ -51,7 +51,9 @@ static void step8(uint32_t risen, uint32_t cleared, const BmsAfe_Reading *r, uin
                   bool mayWrite, uint32_t cycles)
 {
     (void)none;
-    BmsFaultLog_Step(risen, cleared, r, epoch, t, mayWrite, cycles);
+    FaultSample frozen;
+    if (r != NULL) FaultSample_Copy(&frozen, r);
+    BmsFaultLog_Step(risen, cleared, r ? &frozen : NULL, epoch, t, mayWrite, cycles);
 }
 static void step6(uint32_t risen, const BmsAfe_Reading *r, uint64_t epoch, uint32_t t, uint8_t none, bool mayWrite)
 {

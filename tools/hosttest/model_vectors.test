@@ -41,7 +41,7 @@ static void mix(uint32_t v)
 static void step(uint32_t period, int32_t ma)
 {
     uint8_t now[4];
-    BmsModels_Step(cells, map, t, period, ma, linked, button, &r);
+    Battery_Process(&(BatteryInput){cells,map,button,t,period,ma,linked}, &r);
     now[0] = r.batteryState; now[1] = r.socPercent; now[2] = r.ready; now[3] = (uint8_t)r.cycleCount;
     if (memcmp(now, was, 4) != 0) {
         printf("%u state %u soc %u ready %u cycles %u\n", (unsigned)t, now[0], now[1], now[2], (unsigned)r.cycleCount);

@@ -2,8 +2,8 @@
  * @file  bms_scheduler.h
  * @brief Cooperative bare-metal task scheduler driven by the CC2340 internal 48-bit RTC.
  *
- * Non-BLE periodic tasks and BLE telemetry service tasks are registered in a static
- * task table and dispatched in BLE task context from a single RTC-backed ClockP wake
+ * App_RunScheduledTasks calls each service directly in app_main.c.
+ * The scheduler keeps only timing data. Services run in BLE task context from a single RTC-backed ClockP wake
  * timer. Time comparisons use wrap-safe unsigned modular arithmetic (Andrei Chichak,
  * embedded.fm "Scheduling Code on Bare Metal") so 32-bit millisecond and 48-bit RTC
  * rollovers never cause missed tasks or integer overflows.
@@ -46,57 +46,28 @@ extern "C"
 typedef enum
 {
     BMS_SCHED_STATE_UNINIT = 0u, /**< Not initialized yet.                    */
-    BMS_SCHED_STATE_READY,       /**< Initialized, task table accepts tasks.  */
+    BMS_SCHED_STATE_READY,       /**< Initialized, timing slots ready.  */
     BMS_SCHED_STATE_RUNNING      /**< Wake timer active and dispatching.      */
 } BmsSched_State;
 
-/** @brief Callback signature for cooperative bare-metal scheduler tasks. */
-typedef void (*BmsSched_TaskFn)(uint32_t nowMs);
-
-/** @brief Descriptor for one registered cooperative task slot (12 bytes packed). */
-typedef struct
-{
-    BmsSched_TaskFn task; /**< Task callback function pointer.            */
-    uint32_t lastRunMs;   /**< Timestamp of last execution (ms).          */
-    uint16_t periodMs;    /**< Execution period in ms (0 = every pass).   */
-    bool enabled;         /**< True when task is eligible for dispatch.   */
-} BmsSched_Task;
-
-/*============================================================================*/
-/*                                   API                                      */
-/*============================================================================*/
+/* App_RunScheduledTasks is the one direct call into app_main.c per dispatch.
+ * The period array is copied during initialization. Slot indices are fixed. */
+bool BmsSched_Init(uint64_t rtc8Us, const uint16_t *periodsMs, uint8_t count);
+uint8_t App_RunScheduledTasks(uint32_t nowMs);
+bool BmsSched_TaskDue(uint8_t taskId);
 
 /**
- * @brief Initialize the scheduler state and anchor the internal 48-bit RTC timebase.
+ * @brief Update the execution period of a scheduled task without overflow.
  *
- * @param[in] rtc8Us  Current 48-bit RTC counter value in 8 us ticks.
- */
-void BmsSched_Init(uint64_t rtc8Us);
-
-/**
- * @brief Register a cooperative task in the scheduler table.
- *
- * @param[in] task      Callback function invoked when the task period elapses.
- * @param[in] periodMs  Task period in milliseconds (0 runs on every dispatch).
- * @param[in] enabled     Initial enable state of the task.
- * @param[out] taskId   Optional output receiving the assigned task slot index.
- *
- * @return true if the task was registered; false on invalid arguments or full table.
- */
-bool BmsSched_RegisterTask(BmsSched_TaskFn task, uint32_t periodMs, bool enabled, uint8_t *taskId);
-
-/**
- * @brief Update the execution period of a registered task without overflow.
- *
- * @param[in] taskId     Task slot index returned by BmsSched_RegisterTask().
+ * @param[in] taskId     Index in the initial period array.
  * @param[in] periodMs  New execution period in milliseconds.
  */
 void BmsSched_SetTaskPeriod(uint8_t taskId, uint32_t periodMs);
 
 /**
- * @brief Enable or disable a registered task.
+ * @brief Enable or disable a scheduled task.
  *
- * @param[in] taskId  Task slot index returned by BmsSched_RegisterTask().
+ * @param[in] taskId  Index in the initial period array.
  * @param[in] enabled  True to enable, false to suspend.
  */
 void BmsSched_EnableTask(uint8_t taskId, bool enabled);
@@ -115,7 +86,7 @@ uint32_t BmsSched_UpdateTime(uint64_t rtc8Us);
  *
  * @param[in] rtc8Us  Current 48-bit RTC counter value in 8 us ticks.
  *
- * @return Number of task callbacks invoked during this pass.
+ * @return Number of services run during this pass.
  */
 uint8_t BmsSched_RunDue(uint64_t rtc8Us);
 

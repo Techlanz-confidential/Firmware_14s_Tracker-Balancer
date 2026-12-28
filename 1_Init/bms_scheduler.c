@@ -11,7 +11,7 @@
  *
  *   BmsSched_TimerIsr()                         BmsSched_DispatchInTask()
  *     dispatch still pending? -> nothing             |
- *     else post one call to the BLE task ----->  BmsSched_RunDue(): for each task in table order
+ *     else post one call to the BLE task ----->  BmsSched_RunDue() -> App_RunScheduledTasks()
  *                                                    now - lastRun >= period?  -> run it
  *                                                    |        lastRun += period (after a long pause: = now)
  *                                                BmsSched_NextWakeMs(): time to the next one, 20 ms .. 2 s
@@ -24,7 +24,6 @@
 #include "1_Init/bms_scheduler.h"
 
 #include <stddef.h>
-#include <string.h>
 
 #include <ti/devices/DeviceFamily.h>
 /* TI include path macro: the argument is a path, not a division. */
@@ -39,7 +38,10 @@
 /*============================================================================*/
 
 static BmsSched_State sched_state = BMS_SCHED_STATE_UNINIT;
-static BmsSched_Task sched_tasks[BMS_SCHED_MAX_TASKS];
+/* Only timing is mutable. The execution order is visible in app_main.c. */
+static uint32_t lastRunMs[BMS_SCHED_MAX_TASKS];
+static uint16_t taskPeriodMs[BMS_SCHED_MAX_TASKS];
+static bool taskEnabled[BMS_SCHED_MAX_TASKS];
 static uint8_t sched_taskCount;
 static uint64_t sched_rtcAnchor8Us;
 static uint8_t sched_rtcRem8Us;
@@ -149,84 +151,33 @@ static void BmsSched_TimerIsr(uintptr_t uArg)
     }
 }
 
-/**
- * @brief Advance a single task's last-run timestamp safely without catch-up storms.
- *
- * @param[in,out] task     Task entry to update.
- * @param[in]     elapsed  Elapsed milliseconds since last run.
- * @param[in]     nowMs    Current scheduler millisecond timestamp.
- */
-static void BmsSched_AdvanceTaskStamp(BmsSched_Task *task, uint32_t elapsed, uint32_t nowMs)
+/** Initialize once before starting the timer. All configured slots start enabled. */
+bool BmsSched_Init(uint64_t rtc8Us, const uint16_t *periodsMs, uint8_t count)
 {
-    uint32_t periodMs = (uint32_t)task->periodMs;
-
-    /* Re-anchor after long sleep/stalls (>= 2 periods) to avoid catch-up bursts. */
-    if ((periodMs == 0u) || (elapsed >= (2u * periodMs)))
+    if ((periodsMs == NULL) || (count == 0u) || (count > BMS_SCHED_MAX_TASKS) ||
+        (sched_state == BMS_SCHED_STATE_RUNNING))
     {
-        task->lastRunMs = nowMs;
-        return;
+        return false;
     }
-
-    /* Step forward by exact period to preserve long-term phase stability. */
-    task->lastRunMs += periodMs;
-}
-
-/*============================================================================*/
-/*                                   API                                      */
-/*============================================================================*/
-
-/**
- * @brief Initialize the scheduler state and anchor the internal 48-bit RTC timebase.
- */
-void BmsSched_Init(uint64_t rtc8Us)
-{
-    /* Clear all registered cooperative task descriptors and scheduling timestamps. */
-    (void)memset(sched_tasks, 0, sizeof(sched_tasks));
-    sched_taskCount = 0u;
-    /* Anchor modular 48-bit RTC delta tracker to current hardware tick. */
+    sched_taskCount = count;
+    for (uint8_t id = 0u; id < count; ++id)
+    {
+        lastRunMs[id] = 0u;
+        taskPeriodMs[id] = periodsMs[id];
+        taskEnabled[id] = true;
+    }
     sched_rtcAnchor8Us = rtc8Us & BMS_SCHED_RTC_MASK_48;
     sched_rtcRem8Us = 0u;
     sched_nowMs = 0u;
     sched_armedPeriodMs = 0u;
     sched_lowPower = false;
     sched_dispatchPending = false;
-    /* Transition scheduler into READY state so tasks can be registered. */
     sched_state = BMS_SCHED_STATE_READY;
-}
-
-/**
- * @brief Register a cooperative task in the scheduler table.
- */
-bool BmsSched_RegisterTask(BmsSched_TaskFn task, uint32_t periodMs, bool enabled, uint8_t *taskId)
-{
-    BmsSched_Task *entry;
-
-    /* Reject invalid state, NULL callback, or exhausted static task table. */
-    if ((sched_state == BMS_SCHED_STATE_UNINIT) || (task == NULL) || (sched_taskCount >= BMS_SCHED_MAX_TASKS))
-    {
-        return false;
-    }
-
-    /* Populate the next free slot and clamp 32-bit period into uint16_t range. */
-    entry = &sched_tasks[sched_taskCount];
-    entry->task = task;
-    entry->periodMs = (periodMs > UINT16_MAX) ? UINT16_MAX : (uint16_t)periodMs;
-    /* Offset initial stamp so periodic tasks start on schedule without immediate burst. */
-    entry->lastRunMs = sched_nowMs;
-    entry->enabled = enabled;
-
-    /* Return assigned slot ID if caller wants runtime period/enable updates (e.g. BLE task). */
-    if (taskId != NULL)
-    {
-        *taskId = sched_taskCount;
-    }
-
-    sched_taskCount++;
     return true;
 }
 
 /**
- * @brief Update the execution period of a registered task without overflow.
+ * @brief Update the execution period of a scheduled task without overflow.
  */
 void BmsSched_SetTaskPeriod(uint8_t taskId, uint32_t periodMs)
 {
@@ -235,11 +186,11 @@ void BmsSched_SetTaskPeriod(uint8_t taskId, uint32_t periodMs)
         return;
     }
 
-    sched_tasks[taskId].periodMs = (periodMs > UINT16_MAX) ? UINT16_MAX : (uint16_t)periodMs;
+    taskPeriodMs[taskId] = (periodMs > UINT16_MAX) ? UINT16_MAX : (uint16_t)periodMs;
 }
 
 /**
- * @brief Enable or disable a registered task.
+ * @brief Enable or disable a scheduled task.
  */
 void BmsSched_EnableTask(uint8_t taskId, bool enabled)
 {
@@ -248,7 +199,7 @@ void BmsSched_EnableTask(uint8_t taskId, bool enabled)
         return;
     }
 
-    sched_tasks[taskId].enabled = enabled;
+    taskEnabled[taskId] = enabled;
 }
 
 /**
@@ -270,52 +221,34 @@ uint32_t BmsSched_UpdateTime(uint64_t rtc8Us)
     return sched_nowMs;
 }
 
-/**
- * @brief Execute all enabled tasks whose period has elapsed at @p rtc8Us.
- */
+/** Check just before calling each service. Power sync can change the BLE
+ * period in this very pass. Do not compute a list of due services up front. */
+bool BmsSched_TaskDue(uint8_t id)
+{
+    if ((id >= sched_taskCount) || !taskEnabled[id])
+    {
+        return false;
+    }
+
+    const uint32_t elapsed = sched_nowMs - lastRunMs[id];
+    const uint32_t interval = taskPeriodMs[id];
+    if (elapsed < interval)
+    {
+        return false;
+    }
+
+    /* Stay in phase when slightly late. After a stall run once, never catch up in a burst. */
+    lastRunMs[id] = (elapsed >= 2u * interval) ? sched_nowMs : lastRunMs[id] + interval;
+    return true;
+}
+
 uint8_t BmsSched_RunDue(uint64_t rtc8Us)
 {
-    uint32_t nowMs;
-    uint8_t idx;
-    uint8_t ran = 0u;
-
     if (sched_state == BMS_SCHED_STATE_UNINIT)
     {
         return 0u;
     }
-
-    /* Advance millisecond clock once from the 48-bit RTC hardware reading. */
-    nowMs = BmsSched_UpdateTime(rtc8Us);
-
-    /* Walk registered slots in priority order and execute each task whose interval elapsed. */
-    for (idx = 0u; idx < sched_taskCount; idx++)
-    {
-        BmsSched_Task *task = &sched_tasks[idx];
-        uint32_t elapsedMs;
-
-        if ((task->enabled == false) || (task->task == NULL))
-        {
-            continue;
-        }
-
-        /* Unsigned subtraction handles 49.7-day uint32_t wrap safely. */
-        elapsedMs = nowMs - task->lastRunMs;
-        if ((task->periodMs != 0u) && (elapsedMs < (uint32_t)task->periodMs))
-        {
-            continue;
-        }
-
-        /* Stamp before running so task execution time does not skew future periods. */
-        BmsSched_AdvanceTaskStamp(task, elapsedMs, nowMs);
-        task->task(nowMs);
-
-        if (ran < UINT8_MAX)
-        {
-            ran++;
-        }
-    }
-
-    return ran;
+    return App_RunScheduledTasks(BmsSched_UpdateTime(rtc8Us));
 }
 
 /**
@@ -335,29 +268,28 @@ uint32_t BmsSched_NextWakeMs(bool lowPower)
     /* Scan every active task to find the smallest remaining milliseconds until next run. */
     for (idx = 0u; idx < sched_taskCount; idx++)
     {
-        const BmsSched_Task *task = &sched_tasks[idx];
         uint32_t elapsedMs;
         uint32_t remainMs;
 
-        if ((task->enabled == false) || (task->task == NULL))
+        if (!taskEnabled[idx])
         {
             continue;
         }
 
         /* Period 0 tasks run every pass, so clamp at minimum wake granularity. */
-        if (task->periodMs == 0u)
+        if (taskPeriodMs[idx] == 0u)
         {
             return BMS_SCHED_MIN_WAKE_MS;
         }
 
         /* If any enabled task is already overdue, schedule minimum wakeup immediately. */
-        elapsedMs = sched_nowMs - task->lastRunMs;
-        if (elapsedMs >= (uint32_t)task->periodMs)
+        elapsedMs = sched_nowMs - lastRunMs[idx];
+        if (elapsedMs >= (uint32_t)taskPeriodMs[idx])
         {
             return BMS_SCHED_MIN_WAKE_MS;
         }
 
-        remainMs = (uint32_t)task->periodMs - elapsedMs;
+        remainMs = (uint32_t)taskPeriodMs[idx] - elapsedMs;
         if (remainMs < bestMs)
         {
             bestMs = remainMs;
@@ -396,7 +328,7 @@ bool BmsSched_StartTimer(void)
         return false;
     }
 
-    /* Compute initial wakeup period across registered tasks and round up in ticks. */
+    /* Compute initial wakeup period across scheduled tasks and round up in ticks. */
     initialMs = BmsSched_NextWakeMs(sched_lowPower);
     ticks = ((initialMs * 1000u) + (tickUs - 1u)) / tickUs;
     if (ticks == 0u)

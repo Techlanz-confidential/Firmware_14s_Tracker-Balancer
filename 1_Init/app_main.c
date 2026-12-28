@@ -54,12 +54,12 @@ Target Device: cc23xx
  *     |-- 1 App_InitPersistentStorage  settings, thresholds, usage, fault log from flash
  *     |-- 2 App_InitNonBleHardware     AFE and protection (its own 10 ms clock), then the watchdog
  *     |-- 3 App_InitBleServices        GATT service, advertising, connection events, OAD
- *     +-- 4 App_InitScheduler          the table app_tasks[] below
+ *     +-- 4 App_InitScheduler          App_RunScheduledTasks below
  *
  * Protection starts before BLE, so a radio problem cannot delay it. After this, two things drive the firmware:
  *
  *   core SWI (bms_core.c), every 10 ms    AFE readings, protection, SOC and state models, balancing
- *   BLE task (app_tasks[]), every 100 ms  everything that may be slow: flash, BLE, display, buzzer
+ *   BLE task (App_RunScheduledTasks), every 100 ms  everything that may be slow: flash, BLE, display, buzzer
  *
  * The SWI interrupts the BLE task at any time. A blocked BLE task therefore delays no protection.
  */
@@ -99,7 +99,7 @@ extern void AssertHandler(uint8_t assertCause, uint8_t assertSubcause);
 /*============================================================================*/
 
 /* Task periods, ms. All are multiples of 100, so that one wake-up serves every task that is due. In low power
- * the scheduler wakes every 2 s and runs all of them. The table below holds one line per task. */
+ * the scheduler wakes every 2 s and runs all of them. The array below holds the initial periods. */
 #define PERIOD_FAST_MS    (100u)  /* I2C recovery and buzzer pattern, configuration, BLE frames */
 #define PERIOD_DISPLAY_MS (200u)  /* SOC display, find-my-battery, power mode                   */
 #define PERIOD_SERVICE_MS (300u)  /* watchdog feed and pending resets, fault log                */
@@ -297,43 +297,86 @@ static void App_InitNonBleHardware(const BmsThresholds *thresholds)
     BmsTelemetry_SetWatchdogActive(wdtActive);
 }
 
-/* Everything that runs periodically in the BLE task, in the order it runs when several are due. A task runs to
- * its end before the next one starts, so none of them may wait. The BLE frames must stay last: BmsTelemetry
- * changes the period of that entry in low power. */
-static const struct
+/* The timer only wakes the BLE task. These are cooperative services, not
+ * eight RTOS threads. Acquisition and cutoff stay in the independent core SWI. */
+enum
 {
-    BmsSched_TaskFn run;
-    uint16_t periodMs;
-} app_tasks[] = {
-    {App_TaskWatchdogAndRecovery, PERIOD_SERVICE_MS}, {App_TaskAfeRecovery, PERIOD_FAST_MS},
-    {App_TaskUsageAndClock, PERIOD_SECOND_MS},        {BmsTelemetry_ServiceFaultLog, PERIOD_SERVICE_MS},
-    {BmsTelemetry_ServiceConfig, PERIOD_FAST_MS},     {App_TaskSocDisplay, PERIOD_DISPLAY_MS},
-    {BmsTelemetry_SyncPowerMode, PERIOD_DISPLAY_MS},  {BmsTelemetry_ServiceBle, PERIOD_FAST_MS},
+    TASK_WATCHDOG,
+    TASK_AFE,
+    TASK_USAGE,
+    TASK_FAULT_LOG,
+    TASK_CONFIG,
+    TASK_DISPLAY,
+    TASK_POWER,
+    TASK_BLE,
+    APP_TASK_COUNT
+};
+_Static_assert(APP_TASK_COUNT <= BMS_SCHED_MAX_TASKS, "too many timer slots");
+
+static const uint16_t initialPeriodMs[APP_TASK_COUNT] = {
+    [TASK_WATCHDOG] = PERIOD_SERVICE_MS,
+    [TASK_AFE] = PERIOD_FAST_MS,
+    [TASK_USAGE] = PERIOD_SECOND_MS,
+    [TASK_FAULT_LOG] = PERIOD_SERVICE_MS,
+    [TASK_CONFIG] = PERIOD_FAST_MS,
+    [TASK_DISPLAY] = PERIOD_DISPLAY_MS,
+    [TASK_POWER] = PERIOD_DISPLAY_MS,
+    [TASK_BLE] = PERIOD_FAST_MS,
 };
 
-#define APP_TASK_COUNT ((uint8_t)(sizeof(app_tasks) / sizeof(app_tasks[0])))
+/* Read top to bottom. Each service runs at most once per pass.
+ * Power sync can change the BLE interval before the last check. */
+uint8_t App_RunScheduledTasks(uint32_t nowMs)
+{
+    uint8_t ran = 0u;
+    if (BmsSched_TaskDue(TASK_WATCHDOG))
+    {
+        App_TaskWatchdogAndRecovery(nowMs);
+        ran++;
+    }
+    if (BmsSched_TaskDue(TASK_AFE))
+    {
+        App_TaskAfeRecovery(nowMs);
+        ran++;
+    }
+    if (BmsSched_TaskDue(TASK_USAGE))
+    {
+        App_TaskUsageAndClock(nowMs);
+        ran++;
+    }
+    if (BmsSched_TaskDue(TASK_FAULT_LOG))
+    {
+        BmsTelemetry_ServiceFaultLog(nowMs);
+        ran++;
+    }
+    if (BmsSched_TaskDue(TASK_CONFIG))
+    {
+        BmsTelemetry_ServiceConfig(nowMs);
+        ran++;
+    }
+    if (BmsSched_TaskDue(TASK_DISPLAY))
+    {
+        App_TaskSocDisplay(nowMs);
+        ran++;
+    }
+    if (BmsSched_TaskDue(TASK_POWER))
+    {
+        BmsTelemetry_SyncPowerMode(nowMs);
+        ran++;
+    }
+    if (BmsSched_TaskDue(TASK_BLE))
+    {
+        BmsTelemetry_ServiceBle(nowMs);
+        ran++;
+    }
+    return ran;
+}
 
-_Static_assert(sizeof(app_tasks) / sizeof(app_tasks[0]) <= BMS_SCHED_MAX_TASKS, "scheduler table too small");
-
-/**
- * @brief Stage 4: fill the scheduler table and start its wake-up timer.
- *
- * If this fails nothing periodic would run, so the board resets, once (SystemRecovery_CanRetryStartup).
- */
 static void App_InitScheduler(void)
 {
-    bool started = true;
-    uint8_t taskId = 0u;
-    uint8_t i;
-
-    BmsSched_Init(RTCGet48BitTime8Us());
-    for (i = 0u; i < APP_TASK_COUNT; i++)
-    {
-        started = BmsSched_RegisterTask(app_tasks[i].run, app_tasks[i].periodMs, true, &taskId) && started;
-    }
-    BmsTelemetry_SetBleTaskId(taskId); /* the last one */
-
-    started = BmsSched_StartTimer() && started;
+    bool started = BmsSched_Init(RTCGet48BitTime8Us(), initialPeriodMs, APP_TASK_COUNT);
+    BmsTelemetry_SetBleTaskId(TASK_BLE);
+    started = started && BmsSched_StartTimer();
     if ((started == false) && (SystemRecovery_CanRetryStartup() == true))
     {
         SystemRecovery_RequestReset(true);
@@ -374,7 +417,7 @@ void App_StackInitDoneHandler(gapDeviceInitDoneEvent_t *deviceInitDoneData)
     App_InitNonBleHardware(&app_thresholds);
     /* Stage 3: Register GATT telemetry service, advertising, and GAP events. */
     App_InitBleServices(&app_thresholds, source);
-    /* Stage 4: Register cooperative RTC tasks and arm wakeup timer. */
+    /* Stage 4: Set the cooperative service periods and arm wakeup timer. */
     App_InitScheduler();
 }
 

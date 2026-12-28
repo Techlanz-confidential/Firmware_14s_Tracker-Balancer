@@ -13,7 +13,7 @@
  *        | rose                                               | cleared
  *   already in an open record?  -- yes --> nothing       waiting record: note the time
  *        | no                                             written record: clear time waits
- *   BmsFaultLog_Capture(): 48-byte record in flt_pend[]       |
+ *   BmsFaultLog_Capture(): RAM payload in flt_pend[]       |
  *   with only the readings of this kind of fault              |
  *        |                                                    |
  *        +-------------------------+--------------------------+
@@ -81,11 +81,17 @@ _Static_assert(BMS_FAULT_LOG_BOOT_TOKENS <= BMS_FAULT_LOG_BURST, "token bucket")
 /** @brief A captured record that is not in flash yet. */
 typedef struct
 {
-    BmsFaultLog_Record rec;
+    /* Sequence, epoch and CRC are only known when written. Do not reserve
+     * them in every queue slot. Keep all 14 entries and their original times. */
+    FaultPayload snap;
+    uint16_t cycle;
+    uint8_t fault;
+    uint8_t info;
     uint32_t riseS;  /* uptime when it rose     */
     uint32_t clearS; /* uptime when it cleared  */
     bool active;
 } BmsFaultLog_Pending;
+_Static_assert(sizeof(BmsFaultLog_Pending) <= 44u, "pending fault RAM budget");
 
 /** @brief A record in flash whose clear time is not written yet (seq 0: unused). */
 typedef struct
@@ -311,9 +317,9 @@ BmsFaultLog_Snap BmsFaultLog_SnapOf(uint8_t fault)
 }
 
 /** @brief Pack current in mA from CC3 in userA (currentUnit 1..4 = 0.1, 1, 10, 100 mA). */
-static int32_t BmsFaultLog_CurrentMa(const BmsAfe_Reading *reading)
+static int32_t BmsFaultLog_CurrentMa(const FaultSample *reading)
 {
-    if (!BMS_CURRENT_SENSING || (reading->currentsCycle == 0u))
+    if (!BMS_CURRENT_SENSING || (reading->currentUnit == 0u))
     {
         return BMS_FAULT_LOG_NO_CURRENT;
     }
@@ -334,7 +340,7 @@ static int32_t BmsFaultLog_CurrentMa(const BmsAfe_Reading *reading)
 }
 
 /** @brief The record of fault @p fault as it rises, with the readings that belong to it. */
-static void BmsFaultLog_Capture(BmsFaultLog_Record *rec, uint8_t fault, const BmsAfe_Reading *reading,
+static void BmsFaultLog_Capture(BmsFaultLog_Pending *rec, uint8_t fault, const FaultSample *reading,
                                 uint32_t cycleCount)
 {
     uint8_t state = BMS_FAULT_LOG_NO_STATE;
@@ -346,7 +352,7 @@ static void BmsFaultLog_Capture(BmsFaultLog_Record *rec, uint8_t fault, const Bm
     rec->cycle = (uint16_t)((cycleCount > UINT16_MAX) ? UINT16_MAX : cycleCount);
     if (reading != NULL)
     {
-        state = (reading->storageActive == true) ? 12u : reading->model.batteryState;
+        state = reading->batteryState;
     }
     rec->info = (uint8_t)((BMS_FAULT_LOG_FORMAT << 4) | (state & 0x0Fu));
 
@@ -507,7 +513,7 @@ static uint32_t BmsFaultLog_Tracked(void)
 
     for (idx = 0u; idx < flt_pending; idx++)
     {
-        bits |= flt_pend[idx].active ? FLT_BIT(flt_pend[idx].rec.fault) : 0u;
+        bits |= flt_pend[idx].active ? FLT_BIT(flt_pend[idx].fault) : 0u;
     }
     for (idx = 0u; idx < FLT_OPEN; idx++)
     {
@@ -517,7 +523,7 @@ static uint32_t BmsFaultLog_Tracked(void)
 }
 
 /** @brief New faults: a record for each. */
-static void BmsFaultLog_Rise(uint32_t edges, const BmsAfe_Reading *reading, uint32_t nowS, uint32_t cycleCount)
+static void BmsFaultLog_Rise(uint32_t edges, const FaultSample *reading, uint32_t nowS, uint32_t cycleCount)
 {
     uint8_t fault;
 
@@ -538,7 +544,7 @@ static void BmsFaultLog_Rise(uint32_t edges, const BmsAfe_Reading *reading, uint
             continue;
         }
         flt_pending++;
-        BmsFaultLog_Capture(&pend->rec, fault, reading, cycleCount);
+        BmsFaultLog_Capture(pend, fault, reading, cycleCount);
         pend->active = true;
         pend->riseS = nowS;
     }
@@ -553,7 +559,7 @@ static void BmsFaultLog_Clear(uint32_t edges, uint32_t nowS)
     {
         BmsFaultLog_Pending *pend = &flt_pend[idx];
 
-        if ((pend->active == true) && ((edges & FLT_BIT(pend->rec.fault)) != 0u))
+        if ((pend->active == true) && ((edges & FLT_BIT(pend->fault)) != 0u))
         {
             pend->active = false;
             pend->clearS = nowS;
@@ -666,7 +672,13 @@ static bool BmsFaultLog_CommitClear(uint64_t epoch, uint32_t nowS)
 static void BmsFaultLog_Commit(uint64_t epochValue, uint32_t nowS)
 {
     BmsFaultLog_Pending *pend = &flt_pend[0];
-    BmsFaultLog_Record *recPtr = &pend->rec;
+    /* BLE task only. Step refuses to commit while a reader holds flt_read.
+     * SaveNow ends a read-out before flushing. A failed write keeps pend intact. */
+    BmsFaultLog_Record *recPtr = &flt_read;
+    recPtr->snap = pend->snap;
+    recPtr->cycle = pend->cycle;
+    recPtr->fault = pend->fault;
+    recPtr->info = pend->info;
 
     recPtr->seq = flt_lastSeq + 1u;
     recPtr->epoch = BmsFaultLog_EpochAt(pend->riseS, epochValue, nowS);
@@ -747,7 +759,7 @@ void BmsFaultLog_Init(uint32_t nowS)
     BmsFaultLog_Resume();
 }
 
-void BmsFaultLog_Step(uint32_t risen, uint32_t cleared, const BmsAfe_Reading *reading, uint64_t epoch, uint32_t nowS,
+void BmsFaultLog_Step(uint32_t risen, uint32_t cleared, const FaultSample *reading, uint64_t epoch, uint32_t nowS,
                       bool mayWrite, uint32_t cycleCount)
 {
     uint32_t tracked;
@@ -909,7 +921,7 @@ void BmsFaultLog_GetSummary(BmsFaultLog_Summary *out)
 
     for (idx = 0u; idx < flt_pending; idx++)
     {
-        pending |= FLT_BIT(flt_pend[idx].rec.fault);
+        pending |= FLT_BIT(flt_pend[idx].fault);
     }
 
     out->lastSeq = flt_lastSeq;

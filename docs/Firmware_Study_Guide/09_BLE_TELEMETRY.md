@@ -19,9 +19,11 @@ File: [bms_telemetry.c](../../3_BLE/bms_telemetry.c). The view of the app, with 
 ```text
 BQ76952 0x14 -> afe_rx -> afe_work.channelMv[0] -> core_snapshot.channelMv[0]          chapter 6
      |
-BmsTlm_GetReading()              copy into bmsTlm_reading; an open cell becomes 0
+BmsTlm_GetReading()              copy into telemetrySample; an open cell becomes 0
      |
-BmsTlm_CellFilterPush()          median of the last scans, for the display only
+BmsTlm_CellFilterPush()          push a distinct scan into the three-entry history
+     |
+BmsTlm_CellFilterLatch()         freeze displayFilter.outputMv at slot zero
      |
 BmsTlm_BuildReading(0xA1)        BmsTlm_PackCells(): bytes [2..3], low byte first
      |
@@ -32,6 +34,12 @@ BmsTlm_Notify()                  GATT_bm_alloc() 20 bytes from the BLE heap, cop
 phone: decode() in tools/bms_dashboard/protocol.py
 ```
 
+**Which voltage is transmitted?** BMS_TLM_MEDIAN_FILTER_ENABLED is on. The window depth is BMS_TLM_FILTER_DEPTH, currently three. A cell with samples 3900, 4101, 3910 mV displays 3900 on the first sample, 4000 on the second (integer average), and 3910 on the third (median). Each fitted cell has its own history. Duplicate cycle IDs are ignored. A changed map or a backwards cycle counter resets history. If the filter is disabled or no matching output exists, the frame uses the latest telemetry copy.
+
+With an open-wire fault, the display copy may zero affected cells before filtering. The displayed zero can therefore lag the fault. No display value is written back to the model, the fault queue or the protection code.
+
+0xA1 and 0xA2 transmit displayCell_mV in connected-channel order. The last two bytes of 0xA1 instead carry packMv divided by 10. The default pack source is STACK with applicable pack trim. With PACK gain calibration enabled the source is the PACK pin. Neither is a sum of the displayed cells. In 0xAF bytes 8 through 11, stackMv is the independent stack reading in mV. The extrema use displayCell_mV when skew correction is active or a matching filter output and valid stats cycle exist. Otherwise they use the AFE extrema.
+
 ## Which frame comes next
 
 One frame every 100 ms. `BmsTlm_BuildNextStreamFrame()` takes the first line that applies:
@@ -39,26 +47,26 @@ One frame every 100 ms. `BmsTlm_BuildNextStreamFrame()` takes the first line tha
 1. A command waits: run it, answer `0xA6`.
 2. What a command asked for: `0xAE`, `0xB6`, `0xAD`, `0xAC`, `0xA4` `0xA5` `0xB5`.
 3. The slow pages, one after the other, after every fourth live set: `0xA8` `0xA9` `0xAA` `0xAB` `0xB1` `0xB3` `0xB4`.
-4. The live set: `0xA1` `0xA2` `0xA3` `0xAF` `0xA7`, all from the same reading, with the same number in byte 1.
+4. The live set: `0xA1` `0xA2` `0xA3` `0xAF` `0xA7`, sharing the set number in byte 1. Filtered cells are latched at slot zero. Status and pack fields can refresh between notifications.
 
 So the cells arrive about every 0.5 s and the slow pages about every 2.7 s. While the AFE is being configured, 3 and 4 pause for at most 4 s.
 
 ## Frames
 
-All numbers are little endian. `r` is `bmsTlm_reading`, a copy of `core_snapshot`. Byte 0 is the frame type, byte 1 the set number `bmsTlm_setSeq`.
+All numbers are little endian. `r` is `telemetrySample`, a copy of `core_snapshot`. Byte 0 is the frame type, byte 1 the set number `bmsTlm_setSeq`.
 
 ### `0xA1` cells 1..8
 
 | Bytes | Field | Type, unit | Source | Not available |
 |---|---|---|---|---|
-| 2..17 | cells 1..8 | u16 mV | `r->channelMv` in the order of `cellMap`, median filtered | 0 |
+| 2..17 | cells 1..8 | u16 mV | `displayCell_mV` in the order of `cellMap` | 0 |
 | 18..19 | pack voltage | u16 10 mV | `r->packMv` (the stack voltage) | |
 
 ### `0xA2` cells 9..14 and status words
 
 | Bytes | Field | Type, unit | Source |
 |---|---|---|---|
-| 2..13 | cells 9..14 | u16 mV | `r->channelMv` |
+| 2..13 | cells 9..14 | u16 mV | `displayCell_mV` |
 | 14..15 | AFE chip temperature | i16 0.1 degC | `r->dieTempDc` |
 | 16..17 | Battery Status | bits | `r->batteryStatus`, AFE `0x12` |
 | 18..19 | Alarm Status | bits | `r->alarmStatus`, AFE `0x62` |

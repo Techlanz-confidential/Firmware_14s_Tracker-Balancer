@@ -1,6 +1,6 @@
 /**
  * @file  bms_tlm_filter.h
- * @brief Telemetry-only 5-sample per-cell median filter for BLE streaming frames (0xA1/0xA2/0xAF).
+ * @brief Telemetry-only 3-sample per-cell median filter for BLE streaming frames (0xA1/0xA2/0xAF).
  *
  * Filters only the BLE telemetry display stream so short external charger/balancer PWM
  * pulses (e.g. 50-70 mV adjacent-lead skew) do not cause transient delta-V jumps in live

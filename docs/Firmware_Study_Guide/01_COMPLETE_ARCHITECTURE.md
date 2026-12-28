@@ -27,7 +27,7 @@ DIO23 High allows charging, Low stops it. **This board has no switch for the dis
                       App_StackInitDoneHandler()  1_Init/app_main.c
                                    |
          +-------------------------+----------------------------------+
-         | core SWI: 10 ms tick, I2C done, SW1, ALERT                 | BLE task: app_tasks[], every 100 ms
+         | core SWI: 10 ms tick, I2C done, SW1, ALERT                 | BLE task: App_RunScheduledTasks(), every 100 ms
          | highest priority, never waits                              | may be slow
          v                                                            v
    2_AFE_Layer/bms_core.c                                       3_BLE        frames, commands, advertising, OAD
@@ -53,7 +53,7 @@ One owner for each decision, so that there is one place to look:
 | Standby, Charge, Discharge, Sleep, Configuration | the generated chart [stt_v002](../../4_Models/generated/stt_v002) | |
 | Storage | `BmsCore_EvalStorage()`; the chart's own Storage is parked | |
 | SOC, cycles | the generated estimator, wrapped in [bms_models.c](../../4_Models/bms/bms_models.c) | |
-| SOC curve and chemistry | [bms_ocv.c](../../4_Models/bms/bms_ocv.c) | |
+| SOC curve and chemistry | [V003 shared OCV](../../4_Models/generated/soc_v003/asw_batt_soc_vol_based_est_V003.c) | |
 | Which cells bleed | `BmsCore_UpdateBalanceSm()`; the engine checks again before it writes | |
 | Limits | `BmsThresholds`, stored by [bms_thresholds.c](../../5_Storage/bms_thresholds.c) | |
 | REG2 for the display | [bms_soc_display.c](../../6_SOC_Indicator/bms_soc_display.c) asks, the AFE engine switches | |

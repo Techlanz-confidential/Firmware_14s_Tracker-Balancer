@@ -15,6 +15,20 @@
  * Validation result: Not run
  */
 
+/* IBIS HAND EDIT. Preserve this integration when replacing the Simulink export. */
+#include "../../bms/bms_models.h"
+#if BMS_CURRENT_SENSING
+/*
+ * CurrentSoc_Step(filtered mean, pack current, resistance, capacity, time)
+ *   -> subtract I*R per cell using the latest measured current
+ *   -> integrate measured A (average across a short gap) in V001_step
+ *   -> publish SocOutput. BatteryState_Step gets instantaneous A separately.
+ *
+ * Only the selected estimator is compiled, so the ports need no aliases.
+ */
+#define CHARGE_GAP_TICKS (12000u) /* integrate a gap of at most 120 s, ticks of 10 ms */
+#define CUR_REST_TIME_S (1800.0F) /* 30 min for OCV correction */
+#define CUR_REST_DELTA_V (0.0012F) /* 1.2 mV stability criterion */
 #include "asw_batt_soc_current_based_est_V001.h"
 #include "rtwtypes.h"
 #include "../../bms/bms_ocv.h"
@@ -125,7 +139,7 @@ void asw_batt_soc_current_based_est_V001_step(void)
   real32_T rtb_abs_voltage;
   boolean_T guard1;
   boolean_T rtb_Compare_i;
-  boolean_T rtb_LogicalOperator;
+  boolean_T rtb_LogicalOperator = false; /* default until the filter sub-rate runs */
   boolean_T rtb_OR1;
   boolean_T rtb_full;
 
@@ -209,7 +223,7 @@ void asw_batt_soc_current_based_est_V001_step(void)
 
       /* Outport: '<Root>/Vnx_asw_soc_est_state' */
       rtVnx_asw_soc_est_state = 1U;
-      rtDW_l.del_v_thr = 0.0012F;
+      rtDW_l.del_v_thr = CUR_REST_DELTA_V;
 
       /* Outputs for Function Call SubSystem: '<S12>/socfromocv' */
       socfromocv(rtVxx_bsw_batt_voltage, &rtDW_l.soc);
@@ -221,11 +235,11 @@ void asw_batt_soc_current_based_est_V001_step(void)
        case IN_ACTIVE_STATE:
         /* Outport: '<Root>/Vnx_asw_soc_est_state' */
         rtVnx_asw_soc_est_state = 3U;
-        if ((rtb_abs_voltage < rtDW_l.del_v_thr) && (rtDW_l.count < 1800.0F)) {
+        if ((rtb_abs_voltage < rtDW_l.del_v_thr) && (rtDW_l.count < CUR_REST_TIME_S)) {
           rtDW_l.soc = rtDW_l.ocv_soc;
           guard1 = true;
         } else if ((rtb_abs_voltage <= rtDW_l.del_v_thr) && (rtDW_l.count >=
-                    1800.0F)) {
+                    CUR_REST_TIME_S)) {
           rtDW_l.count = 0.0F;
           rtDW_l.soc = rtDW_l.ocv_soc;
           rtDW_l.is_c3_asw_batt_soc_current_base = IN_REST_STATE;
@@ -661,7 +675,7 @@ void asw_batt_soc_current_based_est_V001_initialize(void)
   rtDW_l.Coulomb_Counter_IC_LOADING = 1U;
 
   /* SystemInitialize for Chart: '<S1>/ocv_based_soc' */
-  rtDW_l.del_v_thr = 0.0012F;
+  rtDW_l.del_v_thr = CUR_REST_DELTA_V;
 
   /* End of SystemInitialize for SubSystem: '<Root>/asw_batt_soc_current_based_est_100ms' */
 }
@@ -671,3 +685,82 @@ void asw_batt_soc_current_based_est_V001_initialize(void)
  *
  * [EOF]
  */
+
+/* IBIS model inputs and BSW interface. */
+real32_T rtVxx_bsw_batt_voltage;          /* mean cell voltage less the I x R drop, V */
+real32_T rtVxx_bsw_batt_capacity_cycleco; /* Ah                                       */
+real32_T rtVxx_bsw_batt_capacity_soc_est; /* Ah                                       */
+real32_T rtVxx_bsw_step_scale;            /* step length, 1.0 = 0.1 s                 */
+real32_T rtasw_batt_soc_current_based_es; /* always enabled                           */
+
+void CurrentSoc_Restart(bool newSoc)
+{
+    if (newSoc == true) /* start again from the OCV */
+    {
+        rtDW_l = (DW_l5){0};
+        asw_batt_soc_current_based_est_V001_initialize();
+    }
+
+    rtDW_l.Integrator_IC_LOADING      = 1U; /* voltage filter and slope start here  */
+    rtM_j->Timing.TaskCounters.TID[1] = 0U;
+}
+
+void CurrentSoc_Step(float filteredMean_V, float packCurrent_A, uint16_t resistance_mOhm,
+                     uint16_t capacity_mAh, uint32_t intervalTicks, uint32_t gapTicks, SocOutput *out)
+{
+    static float previousCurrent_A;
+    const float capacityAh = (float)capacity_mAh * 0.001F;
+    const float drop_V = packCurrent_A * (float)resistance_mOhm * 0.001F;
+    const bool bridgeGap = (gapTicks != 0u) && (gapTicks <= CHARGE_GAP_TICKS);
+    const uint32_t stepTicks = bridgeGap ? gapTicks : intervalTicks;
+
+    /* Actual Simulink inputs. Positive A means charge. Use the latest A for I*R
+     * even when the integrated current spans two samples. */
+    rtVxx_bsw_batt_voltage = filteredMean_V - drop_V;
+    rtVxx_bsw_batt_current = bridgeGap ? 0.5F * (previousCurrent_A + packCurrent_A) : packCurrent_A;
+    previousCurrent_A = packCurrent_A;
+    rtVxx_bsw_batt_capacity_cycleco = capacityAh;
+    rtVxx_bsw_batt_capacity_soc_est = capacityAh;
+    rtVxx_bsw_step_scale            = (float)stepTicks * 0.1F; /* 10 ms ticks to 0.1 s steps */
+    rtasw_batt_soc_current_based_es = 1.0F;
+#ifdef BMS_MODELS_DEBUG
+    out->integratedCurrent_A = rtVxx_bsw_batt_current;
+#endif
+    asw_batt_soc_current_based_est_V001_step();
+
+    out->socPercent     = rtVnx_asw_soc_percent;
+    out->cycleState     = rtDW_l.is_c1_asw_batt_soc_current_base;
+    out->cycleCount     = rtVxx_asw_cycle_count;
+    out->capacitySum    = rtDW_l.Vxx_asw_capacity_sum;
+}
+
+void Soc_Seed(uint8_t socPercent)
+{
+    rtDW_l.Coulomb_Counter        = (real32_T)socPercent;
+    rtDW_l.Coulomb_Counter_DSTATE = (real32_T)socPercent;
+    rtDW_l.Integrator             = (real32_T)socPercent;
+    rtDW_l.Integrator_DSTATE_k    = (real32_T)socPercent;
+    rtVnx_asw_soc_percent         = socPercent;
+    rtDW_l.UnitDelay_DSTATE       = socPercent;
+
+    /* Not rested yet, as far as known: the OCV correction needs its 30 min first. */
+    rtDW_l.is_c3_asw_batt_soc_current_base = IN_ACTIVE_STATE;
+    rtDW_l.count                           = 0.0F;
+    rtVnx_asw_soc_est_state                = 3U;
+}
+
+void Soc_SetCapacitySum(float ah)
+{
+    rtDW_l.Vxx_asw_capacity_sum = ah;
+}
+
+#ifdef BMS_MODELS_DEBUG
+void Soc_ReadDebug(BmsModel_Result *result, float filteredMean_V)
+{
+    result->socInputV = rtVxx_bsw_batt_voltage;
+    result->chartSlope = 0.0F;
+    result->chartVoltage100uV = (uint16_t)(filteredMean_V * 10000.0F + 0.5F);
+    result->estimatorState = rtVnx_asw_soc_est_state;
+}
+#endif
+#endif /* current estimator */

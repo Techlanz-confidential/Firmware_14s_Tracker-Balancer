@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "docs/Firmware_Study_Guide"
 NAME = ET.parse(ROOT / ".project").findtext("name")
-FOLDERS = ("1_Init", "2_AFE_Layer", "3_BLE", "4_Models/bms", "5_Storage", "6_SOC_Indicator", "7_Recovery")
+FOLDERS = ("1_Init", "2_AFE_Layer", "3_BLE", "4_Models/bms", "4_Models/generated", "5_Storage", "6_SOC_Indicator", "7_Recovery")
 SKIP = {"osal_icall_ble.c", "bms_flight_log.c", "bms_flight_log.h"}  # TI's file; switched off
 KEYWORDS = {"if", "for", "while", "switch", "return", "sizeof", "defined", "do", "else", "case"}
 TOKENS = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S)
@@ -115,7 +115,7 @@ def link(rel, line=None):
 
 
 def load():
-    files = [p for d in FOLDERS for p in sorted((ROOT / d).rglob("*.[ch]")) if p.name not in SKIP]
+    files = [p for d in FOLDERS for p in sorted((ROOT / d).rglob("*.[ch]")) if p.name not in SKIP and ("generated" not in p.parts or p.suffix == ".c")]
     return [Source(p) for p in files]
 
 
@@ -227,7 +227,7 @@ def write_functions(sources, calls, where, owner):
     for name, targets in calls.items():
         for t in targets:
             called[t].add(name)
-    for folder, title in (("4_Models/generated", "generated model"), ("8_TI_SDK", "TI OAD service")):
+    for folder, title in (("8_TI_SDK", "TI OAD service"),):
         for path in (ROOT / folder).rglob("*.c"):
             text = TOKENS.sub(blank, path.read_text(encoding="utf-8", errors="replace"))
             for t in set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", text)) & set(owner):

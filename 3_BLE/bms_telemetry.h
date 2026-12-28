@@ -78,7 +78,7 @@ uint8_t BmsTelemetry_Start(const BmsThresholds *thresholds, BmsThresholds_Source
 /**
  * @brief Store the scheduler slot ID assigned to BmsTelemetry_ServiceBle().
  *
- * @param[in] taskId  Scheduler slot ID returned by BmsSched_RegisterTask().
+ * @param[in] taskId  Fixed TASK_BLE slot in app_main.c.
  */
 void BmsTelemetry_SetBleTaskId(uint8_t taskId);
 

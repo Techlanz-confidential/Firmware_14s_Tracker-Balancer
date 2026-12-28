@@ -68,10 +68,12 @@ int main(void)
     memset(flash, 0xFF, sizeof(flash));
     r.cc3Current = -2500;
     BmsFaultLog_Init(0);
-    BmsFaultLog_Step(0x80001341u, 0u, &r, 0, 60, 1, 312u);   /* captured, clock not set; bits 9 and 31 never */
-    for (i = 0; i < 4; i++) BmsFaultLog_Step(0u, 0u, &r, 1700000123ull + i, 70 + i, 1, 313u); /* written, one a second */
-    BmsFaultLog_Step(0u, 0x80001341u, &r, 1700000200ull, 147, 1, 313u); /* all gone */
-    for (i = 0; i < 4; i++) BmsFaultLog_Step(0u, 0u, &r, 1700000201ull + i, 148 + i, 1, 313u);
+    FaultSample frozen;
+    FaultSample_Copy(&frozen, &r);
+    BmsFaultLog_Step(0x80001341u, 0u, &frozen, 0, 60, 1, 312u);   /* captured, clock not set; bits 9 and 31 never */
+    for (i = 0; i < 4; i++) BmsFaultLog_Step(0u, 0u, &frozen, 1700000123ull + i, 70 + i, 1, 313u); /* written, one a second */
+    BmsFaultLog_Step(0u, 0x80001341u, &frozen, 1700000200ull, 147, 1, 313u); /* all gone */
+    for (i = 0; i < 4; i++) BmsFaultLog_Step(0u, 0u, &frozen, 1700000201ull + i, 148 + i, 1, 313u);
     for (unsigned age = 4; age-- > 0;) for (i = 0; i < 48; i++) printf("%02x", ((const unsigned char *)BmsFaultLog_Read((uint16_t)age))[i]);
     printf("\n");
     r.cc3Current = 2500;
