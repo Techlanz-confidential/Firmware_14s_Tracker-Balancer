@@ -32,7 +32,7 @@
 #define BMS_BUILD_CURRENT (2u)
 
 #ifndef BMS_BUILD_MODE
-#define BMS_BUILD_MODE BMS_BUILD_VOLTAGE /* <-- the variant */
+#define BMS_BUILD_MODE BMS_BUILD_CURRENT /* <-- the variant */
 #endif
 
 #if (BMS_BUILD_MODE != BMS_BUILD_VOLTAGE) && (BMS_BUILD_MODE != BMS_BUILD_CURRENT)
