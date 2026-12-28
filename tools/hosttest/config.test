@@ -113,8 +113,8 @@ int main(void)
     assert(BmsConfig_Write(BMS_CFG_FIELD_COUNT, 0, four, 1, t) == BMS_CFG_ERR_ID);
     assert(put16(BMS_CFG_F_CAPACITY, 0, 499, t) == BMS_CFG_ERR_RANGE);
     assert(BmsConfig_Write(BMS_CFG_F_CAPACITY, 0, four, 1, t) == BMS_CFG_ERR_LENGTH);
-    assert(put16(BMS_CFG_F_CELL_OFFSET, 14, 1, t) == BMS_CFG_ERR_ID);
-    assert(put16(BMS_CFG_F_CELL_OFFSET, 13, (uint16_t)-11, t) == BMS_CFG_ERR_RANGE);
+    assert(put16(BMS_CFG_F_NTC_R25, 6, 10000, t) == BMS_CFG_ERR_ID);
+    assert(put16(BMS_CFG_F_CELL_OFFSET, 0, 1, t) == BMS_CFG_ERR_DISABLED);
 #if (BMS_CFG_SHUNT_CAL_ENABLE == 1)
     assert(put16(BMS_CFG_F_SHUNT, 0, 1300, t) == BMS_CFG_OK);
     assert(BmsConfig_Write(BMS_CFG_F_CAL_CLAMP, 0, (const uint8_t *)&calClamp, 4, t) == BMS_CFG_OK);
@@ -155,7 +155,9 @@ int main(void)
     assert(put16(BMS_CFG_F_PUV_WARN, 0, 4340, t) == BMS_CFG_OK);
     assert(put16(BMS_CFG_F_WARN_DETECT, 0, 1500, t) == BMS_CFG_OK);
     assert(put16(BMS_CFG_F_WARN_RECOVERY, 0, 3000, t) == BMS_CFG_OK);
-    assert(put16(BMS_CFG_F_CELL_OFFSET, 3, (uint16_t)-7, t) == BMS_CFG_OK);
+    assert(put16(BMS_CFG_F_CELL_OFFSET, 3, (uint16_t)-7, t) == BMS_CFG_ERR_DISABLED);
+    assert(put16(BMS_CFG_F_PACK_OFFSET, 0, (uint16_t)5, t) == BMS_CFG_ERR_DISABLED);
+    { uint8_t off = 2u; assert(BmsConfig_Write(BMS_CFG_F_NTC_OFFSET, 0, &off, 1, t) == BMS_CFG_ERR_DISABLED); }
     assert(strcmp(BmsConfig_View(true)->deviceName, "VouwlPack-0042") == 0);
     assert(strcmp(BmsConfig_Live()->deviceName, "VouwlBatt") == 0);
     assert(BmsConfig_Submit(&thr, t) == BMS_CFG_OK);
@@ -169,7 +171,7 @@ int main(void)
     assert(confirm(&t) && writes == 1);
     BmsConfig_GetStatus(&st, t);
     assert(st.state == BMS_CFG_IDLE && st.result == BMS_CFG_R_CONFIRMED && st.sequence == 1);
-    assert(BmsConfig_Live()->capacityMah == 42000 && BmsConfig_Live()->cellOffsetMv[3] == -7 &&
+    assert(BmsConfig_Live()->capacityMah == 42000 && BmsConfig_Live()->cellOffsetMv[3] == 0 &&
            BmsConfig_Live()->protRecoveryMs == 12000 && BmsConfig_Live()->otDelayMs == 15000 &&
            BmsConfig_Live()->covWarnMv == 4230 && BmsConfig_Live()->cuvWarnMv == 3100 &&
            BmsConfig_Live()->otWarnDc == 520 && BmsConfig_Live()->utWarnDc == -20 &&
@@ -390,7 +392,7 @@ int main(void)
         BmsConfig before = *BmsConfig_Live();
         uint16_t curve[BMS_CFG_CUSTOM_OCV_POINTS];
         assert(BmsConfig_PackGain(false) == 0u && BmsConfig_PackGain(true) == 0u);
-        assert(put16(BMS_CFG_F_PACK_OFFSET, 0, 7, t) == BMS_CFG_OK);
+        assert(put16(BMS_CFG_F_PACK_OFFSET, 0, 7, t) == BMS_CFG_ERR_DISABLED);
         assert(BmsConfig_StagePackGain(33950u, t) == BMS_CFG_OK);
         assert(BmsConfig_PackGain(false) == 0u && BmsConfig_PackGain(true) == 33950u);
         assert(BmsConfig_View(true)->packOffsetMv == 0); /* folded into the gain */

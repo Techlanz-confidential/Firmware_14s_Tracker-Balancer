@@ -33,6 +33,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "1_Init/bms_build_config.h"
 #include "bms_thresholds.h"
 #include "6_SOC_Indicator/bms_features.h"
 
@@ -42,7 +43,7 @@ extern "C"
 #endif
 
 #ifndef BMS_CFG_SHUNT_CAL_ENABLE
-#define BMS_CFG_SHUNT_CAL_ENABLE (1) /* 1: calibration writable; 0: read-only, stored shunt still applied */
+#define BMS_CFG_SHUNT_CAL_ENABLE BMS_CURRENT_SENSING /* 1: current build only; 0: disabled in voltage build */
 #endif
 
 #ifndef BMS_CFG_REQUIRE_SW1_CONFIRM

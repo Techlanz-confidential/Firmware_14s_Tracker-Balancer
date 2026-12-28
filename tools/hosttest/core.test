@@ -1193,11 +1193,10 @@ int main(void)
         BmsCore_SetVoltageOffsets(offs, 14u, 9);
         cycle();
         assert(BmsCore_GetReading(&out));
-        assert(out.channelMv[0] == 3703 && out.channelMv[1] == 3695 &&
+        assert(out.channelMv[0] == 3700 && out.channelMv[1] == 3700 &&
                out.channelMv[12] == 0 && out.channelMv[13] == 0 &&
-               out.channelMv[14] == 3704 && out.channelMv[15] == 3708);
-        assert(out.afeMinCellMv == 3695 && out.afeMaxCellMv == 3708);
-        assert(out.packMv == 51809u);
+               out.channelMv[14] == 3700 && out.channelMv[15] == 3700);
+        assert(out.packMv == 51800u);
         BmsCore_SetVoltageOffsets(NULL, 0u, 0);
     }
     /* Runtime NTC offset and enable mask: disabled pin becomes open, enabled real pins apply C trims
@@ -1220,9 +1219,9 @@ int main(void)
         cycle();
         assert(BmsCore_GetReading(&out));
         assert(reading.ntcDc[0] == 250); /* raw sensor value preserved across cycles */
-        assert(out.ntcDc[0] == 280 && out.ntcDc[1] == 230 &&
-               out.ntcDc[2] == BMS_AFE_NTC_OPEN_DC && out.ntcDc[3] == 300 &&
-               out.ntcDc[4] == BMS_AFE_NTC_OPEN_DC && out.ntcDc[5] == (BMS_AFE_NTC_OPEN_DC + 1));
+        assert(out.ntcDc[0] == 250 && out.ntcDc[1] == 250 &&
+               out.ntcDc[2] == BMS_AFE_NTC_OPEN_DC && out.ntcDc[3] == 250 &&
+               out.ntcDc[4] == BMS_AFE_NTC_OPEN_DC && out.ntcDc[5] == -300);
         {
             BmsCore_ChargeStatus cs;
             BmsCore_GetChargeStatus(&cs);

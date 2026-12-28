@@ -316,9 +316,7 @@ static volatile uint8_t core_warnMask;
 static volatile bool core_activeFault;
 
 /* Runtime cell and pack voltage trims from BmsConfig (SWI reads, BLE task writes under IRQ lock). */
-static int16_t core_cellOffsetMv[BMS_AFE_CHANNELS];
-static int16_t core_packOffsetMv;
-static int8_t core_ntcOffsetC[BMS_AFE_NTC_COUNT];
+/* Voltage and NTC trim calibration removed; only ntcEnabledMask is kept. */
 static uint8_t core_ntcEnabledMask = BMS_AFE_NTC_ALL_MASK;
 
 /* Storage and cell-balancing state machine variables. */
@@ -2329,58 +2327,10 @@ static uint16_t BmsCore_CorrectSkew(int16_t *mv, uint16_t map)
 }
 
 /**
- * @brief Apply calibrated logical per-cell trims (mV) at cell-burst completion.
- *
- * Maps logical cells 0..11 across populated cellMap bits (skipping unpopulated VC11..14
- * BMS_BOARD_CELL_MAP) before skew correction and models run.
- */
-static void BmsCore_ApplyCellOffsets(BmsAfe_Reading *sample)
-{
-    int16_t cellOff[BMS_AFE_CHANNELS];
-    uintptr_t key;
-    uint8_t ch;
-    uint8_t cell = 0u;
-
-    if ((sample == NULL) || (sample->cellMap == 0u))
-    {
-        return;
-    }
-
-    key = HwiP_disable();
-    (void)memcpy(cellOff, core_cellOffsetMv, sizeof(cellOff));
-    HwiP_restore(key);
-
-    for (ch = 0u; ch < BMS_AFE_CHANNELS; ch++)
-    {
-        if ((sample->cellMap & (uint16_t)(1u << ch)) == 0u)
-        {
-            continue;
-        }
-
-        if ((cell < BMS_AFE_CHANNELS) && (cellOff[cell] != 0) && (sample->channelMv[ch] > 0))
-        {
-            int32_t adj = (int32_t)sample->channelMv[ch] + (int32_t)cellOff[cell];
-            if (adj < 0)
-            {
-                adj = 0;
-            }
-            else if (adj > INT16_MAX)
-            {
-                adj = INT16_MAX;
-            }
-            sample->channelMv[ch] = (int16_t)adj;
-        }
-
-        cell++;
-    }
-}
-
-/**
- * @brief Apply runtime NTC enable mask and per-sensor degC trims to measured AFE thermistors.
+ * @brief Apply runtime NTC enable mask to measured AFE thermistors (no trim offsets).
  */
 static void BmsCore_ApplyNtcConfig(BmsAfe_Reading *sample)
 {
-    int8_t offsetC[BMS_AFE_NTC_COUNT];
     uint8_t mask;
     uintptr_t key;
     uint8_t ch;
@@ -2391,100 +2341,23 @@ static void BmsCore_ApplyNtcConfig(BmsAfe_Reading *sample)
     }
 
     key = HwiP_disable();
-    (void)memcpy(offsetC, core_ntcOffsetC, sizeof(offsetC));
     mask = core_ntcEnabledMask;
     HwiP_restore(key);
 
     for (ch = 0u; ch < BMS_AFE_NTC_COUNT; ch++)
     {
-        int32_t dc;
-
         if ((mask & (uint8_t)(1u << ch)) == 0u)
         {
             sample->ntcDc[ch] = BMS_AFE_NTC_OPEN_DC;
-            continue;
         }
-
-        if ((sample->ntcDc[ch] <= BMS_AFE_NTC_OPEN_DC) || (sample->ntcDc[ch] >= BMS_AFE_NTC_SHORT_DC) ||
-            (offsetC[ch] == 0))
-        {
-            continue;
-        }
-
-        dc = (int32_t)sample->ntcDc[ch] + ((int32_t)offsetC[ch] * 10);
-        if (dc <= BMS_AFE_NTC_OPEN_DC)
-        {
-            dc = BMS_AFE_NTC_OPEN_DC + 1;
-        }
-        else if (dc >= BMS_AFE_NTC_SHORT_DC)
-        {
-            dc = BMS_AFE_NTC_SHORT_DC - 1;
-        }
-        sample->ntcDc[ch] = (int16_t)dc;
     }
 }
 
 /**
- * @brief Apply pack trim, cell stats recomputation, and NTC trims on completed cycles.
- *
- * Runs on BmsCore's private published copy (never mutating bq76952_sm's persistent afe_work
- * buffer across slow-read skips, so packMv and ntcDc never get overwritten or 10x-summed).
+ * @brief Apply NTC enable mask on completed cycles (voltage and NTC trims removed).
  */
 static void BmsCore_ApplyPostCycleTrims(BmsAfe_Reading *sample)
 {
-    int16_t cellOff[BMS_AFE_CHANNELS];
-    int16_t packOff;
-    uintptr_t key;
-    uint8_t ch;
-    uint8_t cell = 0u;
-    bool anyCellOff = false;
-    int32_t maxValue = INT16_MIN;
-    int32_t minValue = INT16_MAX;
-
-    if (sample == NULL)
-    {
-        return;
-    }
-
-    if (sample->cellMap != 0u)
-    {
-        key = HwiP_disable();
-        (void)memcpy(cellOff, core_cellOffsetMv, sizeof(cellOff));
-        packOff = core_packOffsetMv;
-        HwiP_restore(key);
-
-        for (ch = 0u; ch < BMS_AFE_CHANNELS; ch++)
-        {
-            if ((sample->cellMap & (uint16_t)(1u << ch)) == 0u)
-            {
-                continue;
-            }
-
-            if ((cell < BMS_AFE_CHANNELS) && (cellOff[cell] != 0))
-            {
-                anyCellOff = true;
-            }
-
-            {
-                int32_t mv = (int32_t)sample->channelMv[ch];
-                maxValue = (mv > maxValue) ? mv : maxValue;
-                minValue = (mv < minValue) ? mv : minValue;
-            }
-            cell++;
-        }
-
-        if ((anyCellOff == true) && (cell > 0u))
-        {
-            sample->afeMaxCellMv = (int16_t)maxValue;
-            sample->afeMinCellMv = (int16_t)minValue;
-        }
-
-        if (sample->packMv >= BMS_CORE_PACK_MIN_MV)
-        {
-            sample->packMv = (uint32_t)((int32_t)sample->packMv + packOff);
-        }
-    }
-
     BmsCore_ApplyNtcConfig(sample);
 }
 
@@ -2587,7 +2460,7 @@ static void BmsCore_OnCellsReady(BmsAfe_Reading *sample, uint32_t tick)
     int32_t currentMa = BmsCore_ChargeMa(sample);
     uint16_t chartButtonS = core_wakePending ? 1u : core_buttonSeconds;
 
-    BmsCore_ApplyCellOffsets(sample);
+    /* Voltage trim offsets removed. */
     sample->skewMask =
         ((currentMa >= BMS_CORE_SKEW_CHARGE_MA) || (core_snapshot.model.batteryState == BMS_CORE_CHART_CHARGE))
             ? BmsCore_CorrectSkew(sample->channelMv, sample->cellMap)
@@ -2847,43 +2720,24 @@ void BmsCore_SetStorage(uint32_t minutes, uint16_t targetMv, uint16_t floorMv)
 }
 
 /**
- * @brief Store per-cell and pack voltage trims atomically for application in SWI cycles.
+ * @brief Voltage trim offsets removed (no-op, kept for API compatibility).
  */
 void BmsCore_SetVoltageOffsets(const int16_t *cellOffsetsMv, uint8_t count, int16_t packOffsetMv)
 {
-    uint8_t copy = (count <= BMS_AFE_CHANNELS) ? count : BMS_AFE_CHANNELS;
-    uintptr_t key = HwiP_disable();
-    uint8_t i;
-
-    for (i = 0u; i < copy; i++)
-    {
-        core_cellOffsetMv[i] = (cellOffsetsMv != NULL) ? cellOffsetsMv[i] : 0;
-    }
-    for (; i < BMS_AFE_CHANNELS; i++)
-    {
-        core_cellOffsetMv[i] = 0;
-    }
-    core_packOffsetMv = packOffsetMv;
-    HwiP_restore(key);
+    (void)cellOffsetsMv;
+    (void)count;
+    (void)packOffsetMv;
 }
 
 /**
- * @brief Store per-thermistor offsets and enable mask atomically for SWI application.
+ * @brief Store thermistor enable mask atomically (NTC trim offsets removed).
  */
 void BmsCore_SetNtcConfig(const int8_t *offsetC, uint8_t count, uint8_t enabledMask)
 {
-    uint8_t copy = (count <= BMS_AFE_NTC_COUNT) ? count : BMS_AFE_NTC_COUNT;
     uintptr_t key = HwiP_disable();
-    uint8_t i;
 
-    for (i = 0u; i < copy; i++)
-    {
-        core_ntcOffsetC[i] = (offsetC != NULL) ? offsetC[i] : 0;
-    }
-    for (; i < BMS_AFE_NTC_COUNT; i++)
-    {
-        core_ntcOffsetC[i] = 0;
-    }
+    (void)offsetC;
+    (void)count;
     core_ntcEnabledMask = (uint8_t)(enabledMask & BMS_AFE_NTC_ALL_MASK);
     HwiP_restore(key);
     BmsAfe_SetNtcMask(core_ntcEnabledMask);

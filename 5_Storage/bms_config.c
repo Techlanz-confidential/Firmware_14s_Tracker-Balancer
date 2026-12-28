@@ -191,13 +191,13 @@ static const Cfg_FieldInfo cfg_fields[BMS_CFG_FIELD_COUNT] = {
     F(deviceName, CFG_STR, BMS_CFG_NAME_LEN, 0u, 0, 0),
     F(batteryId, CFG_STR, BMS_CFG_BATTERY_ID_LEN, 0u, 0, 0),
     F(password, CFG_STR, BMS_CFG_PASSWORD_LEN, 0u, 0, 0),
-    F(cellOffsetMv, CFG_I16, BMS_CFG_CELLS, 0u, -CFG_CELL_OFFSET_MV, CFG_CELL_OFFSET_MV),
-    F(packOffsetMv, CFG_I16, 1u, 0u, -CFG_PACK_OFFSET_MV, CFG_PACK_OFFSET_MV),
+    F(cellOffsetMv, CFG_I16, BMS_CFG_CELLS, CFG_ROFF, -CFG_CELL_OFFSET_MV, CFG_CELL_OFFSET_MV),
+    F(packOffsetMv, CFG_I16, 1u, CFG_ROFF, -CFG_PACK_OFFSET_MV, CFG_PACK_OFFSET_MV),
     F(shuntUohmX10, CFG_U16, 1u, CFG_SHUNT_FLAGS, CFG_SHUNT_MIN, CFG_SHUNT_MAX),
     F(currentCalClampMa, CFG_I32, 1u, CFG_SHUNT_FLAGS, 1, INT32_MAX),
     F(currentCalAfeMa, CFG_I32, 1u, CFG_SHUNT_FLAGS, 1, INT32_MAX),
     F(ntcNominalR, CFG_U16, BMS_CFG_NTCS, 0u, CFG_NTC_R25_MIN, CFG_NTC_R25_MAX),
-    F(ntcOffsetC, CFG_I8, BMS_CFG_NTCS, 0u, -CFG_NTC_OFFSET_C, CFG_NTC_OFFSET_C),
+    F(ntcOffsetC, CFG_I8, BMS_CFG_NTCS, CFG_ROFF, -CFG_NTC_OFFSET_C, CFG_NTC_OFFSET_C),
     F(ntcEnabledMask, CFG_U8, 1u, 0u, 0, BMS_CFG_NTCS), /* Stored count, including legacy zero. */
     F(cellIrMilliOhm, CFG_U16, 1u, 0u, 0, 0xFFFF),
     F(activeStartMv, CFG_U8, 1u, 0u, 1, 255),
@@ -626,6 +626,10 @@ static bool Cfg_SlotOk(Cfg_Slot *slot)
     /* The algorithm is fixed by the build. A record saved by the other build (or by a firmware that could
      * switch) keeps every other field; only this one shows what the board really runs now. */
     slot->values.buildMode = (uint8_t)BMS_BUILD_MODE;
+    /* Voltage and NTC trim calibration removed; zero any legacy stored trims in RAM. */
+    (void)memset(slot->values.cellOffsetMv, 0, sizeof(slot->values.cellOffsetMv));
+    slot->values.packOffsetMv = 0;
+    (void)memset(slot->values.ntcOffsetC, 0, sizeof(slot->values.ntcOffsetC));
 
     if (((slot->packGain != 0u) && (slot->version != CFG_SLOT_VERSION)) || (slot->customPad != 0u) ||
         (slot->customOcvValid > 1u))
