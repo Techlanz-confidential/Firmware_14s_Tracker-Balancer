@@ -27,6 +27,24 @@ if features.BMS_SW1_TEST_CMD_ENABLED:
 STALE_FRAME_S = 5.0
 STALE_CYCLES_S = 8.0  # Normally ~1.7 s between HEALTH pages, ~3.7 s across slow pages + retries.
 MAX_EVENTS = 300
+FREERTOS_HEAP_BYTES = 0x3900  # 14,592 B (configTOTAL_HEAP_SIZE in FreeRTOSConfig.h)
+
+
+def heap_text(body: p.Memory) -> tuple[str, str]:
+    """Format FreeRTOS heap usage and watermark from frame 0xA8."""
+    if body.heap_free == 0 and body.heap_min_free == 0 and body.heap_allocs == 0:
+        return "not reported", "text"
+    total = FREERTOS_HEAP_BYTES
+    if body.heap_free <= total and body.heap_min_free <= total:
+        used = total - body.heap_free
+        peak = total - body.heap_min_free
+        text = (f"used {used:,} B (peak {peak:,} B) / {total:,} B\n"
+                f"free {body.heap_free:,} B (min {body.heap_min_free:,} B) · "
+                f"largest {body.heap_largest_block:,} B · {body.heap_free_blocks} blk · {body.heap_allocs} allocs")
+    else:
+        text = (f"free {body.heap_free:,} B (min {body.heap_min_free:,} B)\n"
+                f"largest {body.heap_largest_block:,} B · {body.heap_free_blocks} blk · {body.heap_allocs} allocs")
+    return text, "warn" if body.heap_min_free < 1024 else "text"
 
 def uptime_text(seconds: int) -> str:
     hours, rest = divmod(int(seconds), 3600)
@@ -300,10 +318,11 @@ class Dashboard:
             [
                 "Telemetry", "AFE engine", "AFE measuring", "I2C driver reopened", "Failed AFE transactions",
                 "Notification failures", "Disconnects", "Stalled-link drops", "MCU uptime", "Reset register",
-                "Last self-reset", "Watchdog", "Fault log storage",
+                "Last self-reset", "Watchdog", "Fault log storage", "Heap (FreeRTOS)",
             ],
-            multiline=("AFE engine", "Disconnects", "Stalled-link drops", "Fault log storage"),
-            mono=("I2C driver reopened", "Failed AFE transactions", "Notification failures", "MCU uptime"),
+            multiline=("AFE engine", "Disconnects", "Stalled-link drops", "Fault log storage", "Heap (FreeRTOS)"),
+            mono=("I2C driver reopened", "Failed AFE transactions", "Notification failures", "MCU uptime",
+                  "Heap (FreeRTOS)"),
         )
 
         for column in range(2):
@@ -651,6 +670,7 @@ class Dashboard:
             self.recovery.set("Reset register", f"{p.reset_register_text(body.reset_reason)}"
                               f" (0x{body.reset_reason:08X})",
                               "warn" if (body.reset_reason & 0xF7) == 0x36 else "text")  # watchdog
+            self.recovery.set("Heap (FreeRTOS)", *heap_text(body))
         elif isinstance(body, p.AdvertisingStats):
             self.advertising = body
             tone = "warn" if body.refused else "text"
@@ -751,7 +771,7 @@ class Dashboard:
         if self.capture is None:
             return
         values = {} if device is not None else self.capture.snapshot(
-            self.live, (self.status, self.peripheral, self.fault_map, self.advertising))
+            self.live, (self.status, self.memory, self.peripheral, self.fault_map, self.advertising))
         try:
             self.capture.write(self.address if device is None else device, event, values, details, frame)
         except OSError as exc:
