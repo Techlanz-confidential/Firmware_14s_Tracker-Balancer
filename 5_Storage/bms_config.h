@@ -49,20 +49,20 @@ extern "C"
 #define BMS_CFG_REQUIRE_SW1_CONFIRM (1) /* 0: chart confirms in Standby itself; 1: needs a 3 s SW1 hold */
 #endif
 
-#define BMS_CFG_VERSION        (6u)
-#define BMS_CFG_CELLS          (14u) /* Wire array size kept at 14 for 172 B BmsConfig compatibility. */
-#define BMS_CFG_DEFAULT_CELLS  BMS_BOARD_CELLS /* the cells of this board (bms_board.h) */
-#define BMS_CFG_NTCS           (6u)
-#define BMS_CFG_CHEMISTRY_LEN  (11u) /* buffers include the terminator */
-#define BMS_CFG_NAME_LEN       (21u)
-#define BMS_CFG_BATTERY_ID_LEN (14u)
-#define BMS_CFG_PASSWORD_LEN   (11u)
+#define BMS_CFG_VERSION          (6u)
+#define BMS_CFG_CELLS            (14u)           /* Wire array size kept at 14 for 172 B BmsConfig compatibility. */
+#define BMS_CFG_DEFAULT_CELLS    BMS_BOARD_CELLS /* the cells of this board (bms_board.h) */
+#define BMS_CFG_NTCS             (6u)
+#define BMS_CFG_CHEMISTRY_LEN    (11u) /* buffers include the terminator */
+#define BMS_CFG_NAME_LEN         (21u)
+#define BMS_CFG_BATTERY_ID_LEN   (14u)
+#define BMS_CFG_PASSWORD_LEN     (11u)
 #define BMS_CFG_PASSWORD_DEFAULT "12345" /* 0x12 password while none of its own is stored */
-#define BMS_CFG_NAME_PREFIX    "Vouwl"
-#define BMS_CFG_CONFIRM_MS     (12000u)
-#define BMS_CFG_CONFIRM_HOLD_S (3u)
-#define BMS_CFG_EDIT_IDLE_MS   (60000u)
-#define BMS_CFG_WRITE_MAX      (16u) /* data bytes in one field write */
+#define BMS_CFG_NAME_PREFIX      "Vouwl"
+#define BMS_CFG_CONFIRM_MS       (12000u)
+#define BMS_CFG_CONFIRM_HOLD_S   (3u)
+#define BMS_CFG_EDIT_IDLE_MS     (60000u)
+#define BMS_CFG_WRITE_MAX        (16u) /* data bytes in one field write */
 
 /* Field 23 stores the number of fitted sensors in connector order. Only telemetry
  * and the protection engine use a bit mask. A legacy count of zero stays off. */
@@ -112,21 +112,21 @@ typedef struct
     /* NUL-terminated pack identifier. */
     char batteryId[BMS_CFG_BATTERY_ID_LEN];
     char password[BMS_CFG_PASSWORD_LEN]; /**< Never sent over BLE.               */
-    uint8_t activeStartMv;  /* v2 thresholds use three previously reserved bytes. */
+    uint8_t activeStartMv;               /* v2 thresholds use three previously reserved bytes. */
     uint8_t activeStopMv;
     uint8_t passiveStopMv;
-    uint16_t protRecoveryMs; /* v3: BQ76952 0x92AF Protections:Recovery:Time (ms). */
-    uint16_t otDelayMs;      /* v3: delay of an open or shorted thermistor (ms).    */
-    uint16_t covWarnMv;      /* v4: Cell overvoltage warning threshold (mV).          */
-    uint16_t cuvWarnMv;      /* v4: Cell undervoltage warning threshold (mV).         */
-    int16_t  otWarnDc;       /* v4: Overtemperature warning threshold (0.1 degC).     */
-    int16_t  utWarnDc;       /* v4: Undertemperature warning threshold (0.1 degC).    */
-    uint16_t povWarn10mV;    /* v4: Pack overvoltage warning threshold (10 mV).       */
-    uint16_t puvWarn10mV;    /* v4: Pack undervoltage warning threshold (10 mV).      */
-    uint16_t warnDetectMs;   /* v5: BMS warning detection debounce time (ms).         */
-    uint16_t warnRecoveryMs; /* v5: BMS warning recovery debounce time (ms).          */
-    uint8_t flightLogEnabled;/* v6 (field 38, offset 170): 0 = off (default), 1 = on. */
-    uint8_t buildMode;       /* v6 (field 39, offset 171): 1 = voltage, 2 = current.  */
+    uint16_t protRecoveryMs;  /* v3: BQ76952 0x92AF Protections:Recovery:Time (ms). */
+    uint16_t otDelayMs;       /* v3: delay of an open or shorted thermistor (ms).    */
+    uint16_t covWarnMv;       /* v4: Cell overvoltage warning threshold (mV).          */
+    uint16_t cuvWarnMv;       /* v4: Cell undervoltage warning threshold (mV).         */
+    int16_t otWarnDc;         /* v4: Overtemperature warning threshold (0.1 degC).     */
+    int16_t utWarnDc;         /* v4: Undertemperature warning threshold (0.1 degC).    */
+    uint16_t povWarn10mV;     /* v4: Pack overvoltage warning threshold (10 mV).       */
+    uint16_t puvWarn10mV;     /* v4: Pack undervoltage warning threshold (10 mV).      */
+    uint16_t warnDetectMs;    /* v5: BMS warning detection debounce time (ms).         */
+    uint16_t warnRecoveryMs;  /* v5: BMS warning recovery debounce time (ms).          */
+    uint8_t flightLogEnabled; /* v6 (field 38, offset 170): 0 = off (default), 1 = on. */
+    uint8_t buildMode;        /* v6 (field 39, offset 171): always BMS_BUILD_MODE.     */
 } BmsConfig;
 
 /** Field ids for BLE writes (command 0x19) and the GUI. */

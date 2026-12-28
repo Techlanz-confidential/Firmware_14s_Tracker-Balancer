@@ -13,10 +13,10 @@ The same mobile application supports both hardware build families (`VWL_Curr_1` 
 | Area | Production Firmware (`VWL_Curr_1` / `VWL_Vtg_1`) | Bench / Test Build Overrides (NOT in default Production) |
 |---|---|---|
 | **Protocol version (`0x17` ACK `[7]`)** | `11` | `10`: firmware up to 0.6.55 (old fault map and 96-byte fault records). Earlier firmware reported `6`–`9` (no `0xB5` Pack OV/UV or Format 4 Product ID). |
-| **Algorithm in use (Adv `[16]`)** | Set at run time by config field `39` `buildMode`: `1` = voltage (default), `2` = current: coulomb counting, overcurrent limits (threshold IDs `12..17`), calibration. | The same firmware does both. |
+| **Algorithm in use (Adv `[16]`)** | Fixed by the firmware build: `1` = voltage, `2` = current: coulomb counting, overcurrent limits (threshold IDs `12..17`), calibration. Config field `39` `buildMode` reports the same number. | Two firmware files, one for each (since 0.6.58). |
 | **Product ID (Adv `[17]`)** | `1` = `IBIS`, `2` = `Falcon`, `3` = `Merlin` (selected at compile time via `BMS_PRODUCT_ID`) | Older Format 3 (`17` B) omitted `[17]`; Format 2 (`16` B) omitted `[16..17]`. |
 | **Threshold & Config confirmation (`0x11`, `0x12`, `0x1A 01`)** | **`BMS_CFG_REQUIRE_SW1_CONFIRM = 1` (Default):** Accepted only in Standby (`batteryState == 0`, not Storage). After `0x11`, `0x12`, or `0x1A 01`, the user must **hold physical button `SW1` for 3 s within 12 s** while in Standby to save to NVM and apply. | No-button test builds compiled with `BMS_CFG_REQUIRE_SW1_CONFIRM = 0` confirm automatically ~1 s after staging in Standby without holding `SW1`. |
-| **Current calibration (Config fields `18..20`, command `0x23`)** | Writable when `0x18` ACK `[18] = 1`. The current is measured only with `buildMode = 2`. | The stored calibration stays in use when calibration is compiled out. |
+| **Current calibration (Config fields `18..20`, command `0x23`)** | Writable when `0x18` ACK `[18] = 1`. The current is measured only by the current build (`buildMode` reads `2`). | The stored calibration stays in use when calibration is compiled out. |
 | **OAD safety & version gates (`0xFFC0`)** | **`OAD_ENFORCE_BMS_SAFETY_GATE = 1`:** Requires Standby (`0`), Sleep (`11`), or Storage (`12`), `SOC >= 30%`, and zero active AFE faults (if AFE samples are valid).<br>**`OAD_ENFORCE_VERSION_GATE = 1`:** Rejects same-version or older image versions. | Engineering OAD test builds compiled with those gates set to `0` accept OAD in any pack state/SOC/version. |
 | **Bench test commands (`0x1E 01`, `0x1E 02`)** | Present while `BMS_SW1_TEST_CMD_ENABLED` is `1` (Section 7); otherwise ACK `5`. | — |
 
@@ -86,7 +86,7 @@ Used for BLE firmware updates (`IBIS_Trkr_Main_v2.bin`). Standard TI CC2340 MCUb
 
 1. **One Central Only:** The BMS accepts 1 BLE connection at a time.
 2. **Startup Sequence After Connect:**
-   1. Discover services (`0xFFF0`) and **enable notifications (CCCD)** on `0xFFF4`. Live frames begin arriving immediately every `~333 ms`.
+   1. Discover services (`0xFFF0`) and **enable notifications (CCCD)** on `0xFFF4`. Live frames begin arriving immediately every `~100 ms`.
    2. Wait for or accept an ATT MTU (20-byte telemetry works on default MTU `23`; OAD uses larger MTU up to `255`).
    3. **Immediately send Clock Sync `0x13`** with current UTC Unix seconds so any fault logs can be committed to flash.
    4. Send `0x17` (Device Info), `0x10` (Read Thresholds), `0x18 00` (Read Live Config), and `0x16 FF` (Check Fault Log Summary).
@@ -117,7 +117,7 @@ Every 20-byte frame on `0xFFF4` starts with:
 
 ## 4. Live Streamed Telemetry Frames (`0xFFF4`, No Command Needed)
 
-Once notifications on `0xFFF4` are enabled, the BMS streams frames at `~3` frames/sec (`333 ms`):
+Once notifications on `0xFFF4` are enabled, the BMS streams frames at `~10` frames/sec (`100 ms`):
 - **Regular Set (every ~1.7 s):** `0xA1` -> `0xA2` -> `0xA3` -> `0xAF` -> `0xA7`
 - **Slow Diagnostic Cycle (inserted after every 4 health frames):** `0xA8` -> `0xA9` -> `0xAA` -> `0xAB` -> `0xB1` -> `0xB3` -> `0xB4`
 
@@ -555,15 +555,15 @@ After `ACK[3] = 0` the BMS sends **3 frames `0xAC`**: `[2]` = low byte of `age`,
 | `150..151` | `28` | `protRecoveryMs` | `uint16` | AFE fault recovery time, ms (`1 s` steps) | `0..65000` (default `10000`) |
 | `152..153` | `29` | `otDelayMs` | `uint16` | Delay of the open or shorted thermistor fault, ms (`1 s` steps). **Up to firmware 0.6.56 also the OT and UT delay: now protection IDs `25..28`** | `0..65000` (default `10000`) |
 | `154..170` | `30..38` | warning limits and delays, flight log | | Not listed here; see `BmsConfig` in `5_Storage/bms_config.h` | |
-| `171` | `39` | `buildMode` | `uint8` | `1` = voltage, `2` = current (see below) | `1..2` (default `1`) |
+| `171` | `39` | `buildMode` | `uint8` | `1` = voltage build, `2` = current build (see below). Read only since 0.6.58 | the value of the firmware |
 
 #### Current mode and overcurrent protection (`buildMode`, field `39`)
 
-`19 27 00 01 02`, then `1A 01 00 00` and `SW1`, switches the board to current mode; `...01` back to voltage mode. It needs no other firmware, and a restart keeps it.
+Since firmware 0.6.58 the algorithm is chosen when the firmware is built, and the field only reports it. Writing the value the board already has is accepted and changes nothing; the other value is answered with a range error. To change the algorithm, install the other firmware file: all settings, thresholds, calibration and logs stay.
 
-With `buildMode = 2`:
+With the current build (`buildMode` reads `2`):
 - State from the measured current, SOC by coulomb counting, `0xA7`/`0xB3`/`0xB4`/advertising carry the current.
-- **Threshold IDs `12..17` work** (Section 5.2). Read the thresholds again after the change. In voltage mode they read `0` and a write answers `2`.
+- **Threshold IDs `12..17` work** (Section 5.2). In the voltage build they read `0` and a write answers `2`.
 - **Charge overcurrent** (`occTrip10mA`, fault bit `2`) cuts `DIO23` for at least 30 s, then tries again.
 - **Discharge overcurrent** (`ocd1Trip10mA`, fault bit `3`) is reported and logged. This board cannot disconnect the load.
 - The AFE trips by itself after the set delay, but only in 2 mV steps, rounded up: 18 A at 110 µΩ, never under 36 A. The exact limit is checked in firmware once a second and needs two readings. The AFE keeps a discharge fault until the discharge falls under about 3 A.

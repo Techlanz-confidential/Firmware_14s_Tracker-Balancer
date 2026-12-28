@@ -374,10 +374,4 @@ bmsUartRx.mode = "Input";
 bmsUartRx.pull = "Pull Up";
 bmsUartRx.gpioPin.$assign = "DIO22_A9";
 
-/* Hardware watchdog (bms_recovery.c): LFCLK, keeps running in standby, cannot
- * be stopped once opened. Fed by every BLE task service pass (333 ms, 2 s in
- * low power); 20 s without one resets the MCU. Stalled while a debugger halts. */
-const bmsWatchdog = scripting.addModule("/ti/drivers/Watchdog", {}, false);
-const bmsWatchdog1 = bmsWatchdog.addInstance();
-bmsWatchdog1.$name = "CONFIG_WATCHDOG0";
-bmsWatchdog1.period = 20000;
+/* 7_Recovery/watchdog.c owns the CC2340 watchdog directly through CKMD. */

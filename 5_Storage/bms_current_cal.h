@@ -1,6 +1,6 @@
 /**
  * @file  bms_current_cal.h
- * @brief Multi-point current calibration (buildMode 2, BLE command 0x23).
+ * @brief Multi-point current calibration (current build, BLE command 0x23).
  *
  * Up to 10 points, each what the BMS showed and what a clamp meter showed at the same moment
  * (+ charging, - discharging). The fit gives one shunt value, which sets the AFE gain, and a

@@ -1,14 +1,26 @@
 /**
  * @file  bms_advertise.c
  * @brief Pack summary in the advertising data (see bms_advertise.h).
+ *
+ *   BmsAdv_Service() (BLE task, while no phone is connected)
+ *        |
+ *   Sleep or awake changed? --> Adv_ApplyInterval(): 100 ms awake, 5 s in Sleep
+ *        |
+ *   name changed? ------------> Adv_PublishName(): scan response
+ *        |
+ *   due (rate limit)? --------> BmsAdv_Encode(): reading -> 20 byte payload
+ *                                    |
+ *                               GapAdv_prepareLoadByHandle() -> GapAdv_loadByHandle()
+ *                                    |
+ *                               refused again and again: BmsAdv_Healthy() is false -> controlled reset
  */
 #include "bms_advertise.h"
 
 #include <string.h> /* memcpy, memset, memcmp, strlen */
 
 #include "ti/ble/stack_util/icall/app/icall_ble_api.h" /* GapAdv_* through ICall */
-#include "2_AFE_Layer/bms_core.h"                     /* BmsCore_ButtonFlag             */
-#include "1_Init/bms_version.h"                       /* BMS_BUILD_VARIANT              */
+#include "2_AFE_Layer/bms_core.h"                      /* BmsCore_ButtonFlag             */
+#include "1_Init/bms_version.h"                        /* BMS_BUILD_MODE, BMS_PRODUCT_ID */
 
 /*============================================================================*/
 /*                                 LAYOUT                                     */
@@ -44,10 +56,10 @@
 #define ADV_ABORT_LOAD() GapAdv_abortLoad()
 #endif
 
-#define ADV_BUTTON_FLAG   (0x80u)   /* byte 16: SW1 pressed (wkButtonFlag)        */
+#define ADV_BUTTON_FLAG (0x80u) /* byte 16: SW1 pressed (wkButtonFlag)        */
 
 _Static_assert(ADV_HEADER_LEN + ADV_MANUF_LEN == BMS_ADV_DATA_LEN, "advertising data length"); /* 7 + 24 = 31 */
-_Static_assert(BMS_BUILD_VARIANT <= 0xFFu, "build variant is one byte");
+_Static_assert(BMS_BUILD_MODE <= 0xFFu, "build variant is one byte");
 _Static_assert((BMS_PRODUCT_ID >= BMS_PRODUCT_IBIS) && (BMS_PRODUCT_ID <= BMS_PRODUCT_MERLIN),
                "product ID must be IBIS (1), Falcon (2), or Merlin (3)");
 _Static_assert(BMS_ADV_DATA_LEN <= 31u, "legacy advertising data is 31 bytes at most");
@@ -128,7 +140,8 @@ static uint8_t Adv_Degrees(int16_t dc)
  * @param[in]  periphFaults  Combined peripheral + AFE transport fault byte.
  * @param[in]  capacityMah   Configured pack capacity in mAh (encoded as capacityMah / 10 in bytes 18..19).
  */
-void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, uint8_t periphFaults, uint16_t capacityMah)
+void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, uint8_t periphFaults,
+                   uint16_t capacityMah)
 {
     uint8_t channel;           /* AFE channel / NTC pin index       */
     uint8_t flags = 0u;        /* byte 1 bits 7..4                  */
@@ -139,14 +152,14 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
 
     /* 20-byte payload (bms_advertise.h), little endian. Defaults first: */
     (void)memset(out, 0, BMS_ADV_PAYLOAD_LEN);
-    out[0] = BMS_ADV_FORMAT_VERSION;             /* [0] format 5                          */
-    out[2] = ADV_SOC_UNKNOWN;                    /* [2] SOC unknown until ready           */
-    Adv_Put16(&out[5], 0u);                      /* [5..6] voltage mode: always 0 A       */
-    out[7] = ADV_TEMP_UNKNOWN;                   /* [7] coldest NTC unknown               */
-    out[8] = ADV_TEMP_UNKNOWN;                   /* [8] hottest NTC unknown               */
-    out[15] = periphFaults;                      /* [15] peripheral fault byte (0xAA[15]) */
-    out[16] = (uint8_t)BMS_BUILD_VARIANT;        /* [16] 1 voltage, 2 current (below)     */
-    out[17] = (uint8_t)BMS_PRODUCT_ID;           /* [17] 1 IBIS, 2 Falcon, 3 Merlin       */
+    out[0] = BMS_ADV_FORMAT_VERSION;                    /* [0] format 5                          */
+    out[2] = ADV_SOC_UNKNOWN;                           /* [2] SOC unknown until ready           */
+    Adv_Put16(&out[5], 0u);                             /* [5..6] voltage mode: always 0 A       */
+    out[7] = ADV_TEMP_UNKNOWN;                          /* [7] coldest NTC unknown               */
+    out[8] = ADV_TEMP_UNKNOWN;                          /* [8] hottest NTC unknown               */
+    out[15] = periphFaults;                             /* [15] peripheral fault byte (0xAA[15]) */
+    out[16] = (uint8_t)BMS_BUILD_MODE;                  /* [16] 1 voltage, 2 current             */
+    out[17] = (uint8_t)BMS_PRODUCT_ID;                  /* [17] 1 IBIS, 2 Falcon, 3 Merlin       */
     Adv_Put16(&out[18], (uint16_t)(capacityMah / 10u)); /* [18..19] capacity in mAh / 10   */
     adv_button = BmsCore_ButtonFlag();
 
@@ -158,34 +171,32 @@ void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, ui
         return;
     }
 
-    flags = ADV_FLAG_MEASURED;                                                       /* bit 7 */
-    flags |= ((r->activeAfeFaults & BMS_FAULT_MASK_BMS) != 0u) ? ADV_FLAG_FAULT : 0u;    /* bit 4 */
-    flags |= (r->reg2Live == (uint8_t)BMS_AFE_REG2_LIVE_ON) ? ADV_FLAG_REG2_ON : 0u; /* bit 5 */
-    flags |= (r->state != (uint8_t)BMS_AFE_ST_RUN) ? ADV_FLAG_AFE_DOWN : 0u;         /* bit 6 */
+    flags = ADV_FLAG_MEASURED;                                                        /* bit 7 */
+    flags |= ((r->activeAfeFaults & BMS_FAULT_MASK_BMS) != 0u) ? ADV_FLAG_FAULT : 0u; /* bit 4 */
+    flags |= (r->reg2Live == (uint8_t)BMS_AFE_REG2_LIVE_ON) ? ADV_FLAG_REG2_ON : 0u;  /* bit 5 */
+    flags |= (r->state != (uint8_t)BMS_AFE_ST_RUN) ? ADV_FLAG_AFE_DOWN : 0u;          /* bit 6 */
     /* [1] chart state (0..14, else 15) in bits 3..0, flags in bits 7..4 */
-    out[1] =
-        (uint8_t)((r->storageActive ? 12u : (r->model.batteryState < ADV_STATE_UNKNOWN) ? r->model.batteryState : ADV_STATE_UNKNOWN) | flags);
+    out[1] = (uint8_t)((r->storageActive                              ? 12u
+                        : (r->model.batteryState < ADV_STATE_UNKNOWN) ? r->model.batteryState
+                                                                      : ADV_STATE_UNKNOWN) |
+                       flags);
     /* [2] SOC 0..100 once the estimator has 20 valid readings */
     out[2] = ((r->model.ready != 0u) && (r->model.socPercent <= 100u)) ? r->model.socPercent : ADV_SOC_UNKNOWN;
     /* [3..4] pack (stack) voltage in 10 mV: 16 bits reach 655 V */
     Adv_Put16(&out[3], (uint16_t)(((r->packMv / 10u) > 0xFFFFu) ? 0xFFFFu : (r->packMv / 10u)));
 
-    if (r->currentsCycle != 0u) /* the algorithm in use is known: buildMode, not the factory default */
+    if (BMS_CURRENT_SENSING)
     {
-        out[16] = (uint8_t)((r->currentMode == true) ? BMS_BUILD_VARIANT_CURRENT : BMS_BUILD_VARIANT_VOLTAGE);
-    }
-    if (r->currentMode == true) /* configuration buildMode 2 */
-    {
-        out[16] = (uint8_t)BMS_BUILD_VARIANT_CURRENT;
-        Adv_Put16(&out[5], ADV_CURRENT_NONE);
+        Adv_Put16(&out[5], ADV_CURRENT_NONE); /* until the first current reading */
     }
     out[16] |= (adv_button == true) ? ADV_BUTTON_FLAG : 0u;
     /* [5..6] pack current (CC3) in signed 10 mA units once read (leave 0x8000 if not yet or unscaled). */
-    if ((r->currentMode == true) && (r->currentsCycle != 0u) && (r->currentUnit >= 1u) && (r->currentUnit <= 4u))
+    if (BMS_CURRENT_SENSING && (r->currentsCycle != 0u) && (r->currentUnit >= 1u) && (r->currentUnit <= 4u))
     {
-        static const int32_t scale10mA_mul[4] = { 1, 1, 1, 10 };
-        static const int32_t scale10mA_div[4] = { 100, 10, 1, 1 };
-        int32_t i10mA = ((int32_t)r->cc3Current * scale10mA_mul[r->currentUnit - 1u]) / scale10mA_div[r->currentUnit - 1u];
+        static const int32_t scale10mA_mul[4] = {1, 1, 1, 10};
+        static const int32_t scale10mA_div[4] = {100, 10, 1, 1};
+        int32_t i10mA =
+            ((int32_t)r->cc3Current * scale10mA_mul[r->currentUnit - 1u]) / scale10mA_div[r->currentUnit - 1u];
 
         if (i10mA > INT16_MAX)
         {
@@ -339,7 +350,7 @@ static void Adv_Publish(void)
     if (Adv_LoadAndFinish(prepared, GAP_ADV_DATA_TYPE_ADV, BMS_ADV_DATA_LEN, adv_live) == true)
     {
         adv_loadedOnce = true; /* our buffer is now the set's data */
-        adv_dirty      = false;
+        adv_dirty = false;
     }
     else
     {
@@ -361,7 +372,7 @@ static bool Adv_PublishName(void)
         0x02u, GAP_ADTYPE_POWER_LEVEL, 0x00u, 0x05u, GAP_ADTYPE_PERIPHERAL_CONN_INTERVAL_RANGE, 40u, 0u, 64u, 0u,
     };
     bStatus_t prepared;                         /* prepare result (was advertising on?) */
-    uint8_t   length = (uint8_t)strlen(adv_name); /* 1..20 (checked in BmsAdv_SetName)    */
+    uint8_t length = (uint8_t)strlen(adv_name); /* 1..20 (checked in BmsAdv_SetName)    */
 
     if (Adv_Prepare(&prepared) == false)
     {
@@ -533,7 +544,7 @@ void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, uint16_t capa
         return;
     }
 
-    /* Rate limit, failed attempts included: 2 s awake, 5 s (one reading) in low power. A press goes out at once. */
+    /* Rate limit, failed attempts included: 2 s awake, 5 s in low power. A press goes out at once. */
     if ((adv_tried == true) && ((adv_button == true) || (BmsCore_ButtonFlag() == false)) &&
         ((uint32_t)(nowMs - adv_lastMs) < ((adv_slowApplied == true) ? BMS_ADV_SLOW_PERIOD_MS : BMS_ADV_MIN_PERIOD_MS)))
     {

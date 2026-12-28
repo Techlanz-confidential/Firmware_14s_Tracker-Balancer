@@ -1,4 +1,5 @@
 /* Advertising payload encoding and the prepare/load protocol (gap_advertiser.h). */
+#include "1_Init/bms_build_config.h"
 #include <assert.h>
 #include <string.h>
 #include "3_BLE/bms_advertise.h"
@@ -110,7 +111,7 @@ int main(void)
     BmsAdv_Encode(p, NULL, 0x21, 22000u);
     assert(p[0] == 5 && p[1] == 0x4F && p[2] == 0xFF && p[5] == 0x00 && p[6] == 0x00);
     assert(p[7] == 0x80 && p[8] == 0x80 && p[9] == 0 && p[12] == 0 && p[13] == 0 && p[15] == 0x21);
-    assert(p[16] == BMS_BUILD_VARIANT); /* voltage build */
+    assert(p[16] == BMS_BUILD_MODE);
     assert(p[17] == BMS_PRODUCT_ID && p[17] >= BMS_PRODUCT_IBIS && p[17] <= BMS_PRODUCT_MERLIN);
     assert(p[18] == 0x98 && p[19] == 0x08);
 
@@ -127,12 +128,13 @@ int main(void)
     BmsAdv_Encode(p, &r, 0, 30000u);
     assert(p[7] == 0x80 && p[8] == 0x80);                        /* none real: unknown */
     r = reading();
-    r.currentsCycle = 1u; /* voltage mode in use, whatever the factory default is */
+    r.currentsCycle = 1u;
     BmsAdv_Encode(p, &r, 0, 30000u);
     assert((p[9] | (p[10] << 8)) == 3299 && (p[11] | (p[12] << 8)) == 3410); /* used cells only */
-    assert(p[16] == 1u && p[17] == BMS_PRODUCT_ID && p[18] == 0xB8 && p[19] == 0x0B);
+    assert(p[16] == BMS_BUILD_MODE && p[17] == BMS_PRODUCT_ID && p[18] == 0xB8 && p[19] == 0x0B);
 
-    /* Pack current [5..6], signed 10 mA: always 0 in voltage mode; CC3 scaled in current mode. */
+    /* Pack current [5..6], signed 10 mA: always 0 in the voltage build; CC3 scaled in the current build. */
+#if !BMS_CURRENT_SENSING
     r.currentUnit = 2u; r.cc3Current = -1234;                     /* 1 mA userA: -1.234 A */
     BmsAdv_Encode(p, &r, 0, 30000u);
     assert(p[5] == 0x00 && p[6] == 0x00);                         /* voltage build: hardcoded 0 */
@@ -142,7 +144,8 @@ int main(void)
     r.currentUnit = 0u;
     BmsAdv_Encode(p, &r, 0, 30000u);
     assert(p[5] == 0x00 && p[6] == 0x00);
-    r.currentUnit = 2u; r.currentsCycle = 0u; r.currentMode = true; /* buildMode 2 */
+#else
+    r.currentUnit = 2u; r.cc3Current = -1234; r.currentsCycle = 0u;
     BmsAdv_Encode(p, &r, 0, 30000u);
     assert(p[16] == 2u);
     assert(p[5] == 0x00 && p[6] == 0x80);                         /* DASTATUS5 not read yet */
@@ -152,7 +155,7 @@ int main(void)
     r.currentUnit = 0u;
     BmsAdv_Encode(p, &r, 0, 30000u);
     assert(p[5] == 0x00 && p[6] == 0x80);                         /* scale unknown (sealed) */
-    r.currentMode = false;
+#endif
     r.currentsCycle = 0u; r.cc3Current = 0;
 
     r.activeAfeFaults = (1u << 14) | (1u << 15);                 /* sealed and POR: states */
@@ -168,12 +171,12 @@ int main(void)
         assert(((p[1] & 0x10) != 0) == ((BMS_FAULT_MASK_BMS >> b) & 1u) && (p[13] | (p[14] << 8)) == (1 << b));
     }
     button = true; /* wkButtonFlag: bit 7 of the algorithm byte, with and without a reading */
-    BmsAdv_Encode(p, &r, 0, 30000u); assert(p[16] == (0x80u | BMS_BUILD_VARIANT));
-    r.currentsCycle = 1u; r.currentMode = true; BmsAdv_Encode(p, &r, 0, 30000u); assert(p[16] == 0x82u);
-    r.currentsCycle = 0u; r.currentMode = false;
-    BmsAdv_Encode(p, NULL, 0, 30000u); assert(p[16] == (0x80u | BMS_BUILD_VARIANT) && p[1] == 0x4F);
+    BmsAdv_Encode(p, &r, 0, 30000u); assert(p[16] == (0x80u | BMS_BUILD_MODE));
+    r.currentsCycle = 1u; BmsAdv_Encode(p, &r, 0, 30000u); assert(p[16] == (0x80u | BMS_BUILD_MODE));
+    r.currentsCycle = 0u;
+    BmsAdv_Encode(p, NULL, 0, 30000u); assert(p[16] == (0x80u | BMS_BUILD_MODE) && p[1] == 0x4F);
     button = false;
-    BmsAdv_Encode(p, &r, 0, 30000u); assert(p[16] == BMS_BUILD_VARIANT);
+    BmsAdv_Encode(p, &r, 0, 30000u); assert(p[16] == BMS_BUILD_MODE);
     r.activeAfeFaults |= 1u << 1;
     r.reg2Live = BMS_AFE_REG2_LIVE_ON;
     r.state = BMS_AFE_ST_BACKOFF;
@@ -193,7 +196,7 @@ int main(void)
     assert(prepares == 1 && loads == 1 && advertising && loaded);
     assert(loaded[0] == 2 && loaded[1] == 1 && loaded[2] == 6 && loaded[3] == 3 && loaded[4] == 2);
     assert(loaded[5] == 0xF0 && loaded[6] == 0xFF && loaded[7] == 23 && loaded[8] == 0xFF);
-    assert(loaded[9] == 0xFF && loaded[10] == 0xFF && loaded[11] == 5 && loaded[27] == BMS_BUILD_VARIANT && loaded[28] == BMS_PRODUCT_ID);
+    assert(loaded[9] == 0xFF && loaded[10] == 0xFF && loaded[11] == 5 && loaded[27] == BMS_BUILD_MODE && loaded[28] == BMS_PRODUCT_ID);
     assert(loaded[29] == 0xB8 && loaded[30] == 0x0B);
 
     /* Changed: not before 2 s after the last publish. */

@@ -1,0 +1,300 @@
+/*
+ * The whole BLE protocol, byte for byte: the real telemetry, configuration, threshold, calibration, usage and
+ * fault log code on a fake GATT stack, AFE and core. Prints every notification, command answer and advertising
+ * payload. vectors/ble_voltage.txt and ble_current.txt were recorded with the original firmware (REFERENCE_*
+ * below); run.py compares today's output with them. Only the firmware version (VV in the recordings) may differ.
+ * One recorded line was corrected: with the current algorithm the original advertised 1 (voltage, its factory
+ * default) until the first reading; the current build says 2 from the start.
+ */
+#include "2_AFE_Layer/bms_core.h"
+#include "3_BLE/bms_telemetry.h"
+#include "3_BLE/bms_advertise.h"
+#include "4_Models/bms/bms_models.h"
+#include "5_Storage/bms_config.h"
+#include "5_Storage/bms_current_cal.h"
+#include "5_Storage/bms_fault_log.h"
+#include "5_Storage/bms_flash.h"
+#include "5_Storage/bms_thresholds.h"
+#include "5_Storage/bms_usage.h"
+#include "6_SOC_Indicator/bms_buzzer.h"
+#include "6_SOC_Indicator/bms_soc_display.h"
+#include "6_SOC_Indicator/bms_find.h"
+#include "ti/ble/app_util/framework/bleapputil_api.h"
+#include "ti/common/nv/nvintf.h"
+#include <ti/common/nv/nvocmp.h>
+#include "FreeRTOS.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#ifndef REFERENCE_MODE
+#include "1_Init/bms_build_config.h"
+#define CURRENT_MODE (BMS_BUILD_MODE == BMS_BUILD_CURRENT)
+#else
+#define CURRENT_MODE (REFERENCE_MODE == 2)
+#endif
+
+/* ------------------------------------------------------------------ the clock */
+static uint32_t ms = 5000u;
+uint64_t RTCGet48BitTime8Us(void) { return (uint64_t)ms * 125u; }
+uint32_t BmsCore_UptimeMs(void) { return ms; }
+uint32_t BmsCore_UptimeSeconds(void) { return ms / 1000u; }
+
+/* ------------------------------------------------------------------ flash and NV */
+static uint8_t logFlash[BMS_FLASH_LOG_SIZE];
+const uint8_t *BmsFlash_LogPtr(uint32_t off) { return &logFlash[off]; }
+bool BmsFlash_LogErase(uint32_t off) { memset(&logFlash[off], 0xFF, BMS_FLASH_PAGE); return true; }
+bool BmsFlash_LogProgram(uint32_t off, const void *src, uint32_t len) { memcpy(&logFlash[off], src, len); return true; }
+static struct { bool have; uint8_t data[256]; } nv[64];
+int osal_snv_read(unsigned id, osalSnvLen_t n, void *out)
+{
+    if (!nv[id - 0x80u].have) return NVINTF_NOTFOUND;
+    memcpy(out, nv[id - 0x80u].data, n); return SUCCESS;
+}
+int osal_snv_write(unsigned id, osalSnvLen_t n, void *in) { nv[id - 0x80u].have = true; memcpy(nv[id - 0x80u].data, in, n); return SUCCESS; }
+
+static uint8_t nvRead(NVINTF_itemID_t id, uint16_t off, uint16_t n, void *out) { (void)off; return (uint8_t)osal_snv_read(0x80u + 32u + (id.itemID + id.subID) % 32u, (osalSnvLen_t)n, out); }
+static uint8_t nvWrite(NVINTF_itemID_t id, uint16_t n, void *in) { return (uint8_t)osal_snv_write(0x80u + 32u + (id.itemID + id.subID) % 32u, (osalSnvLen_t)n, in); }
+void NVOCMP_loadApiPtrsMin(NVINTF_nvFuncts_t *f) { f->readItem = nvRead; f->writeItem = nvWrite; }
+
+/* ------------------------------------------------------------------ GATT */
+uint8_t attDeviceName[31];
+const uint8_t primaryServiceUUID[2] = {0, 0x28}, characterUUID[2] = {3, 0x28}, clientCharCfgUUID[2] = {2, 0x29};
+static gattAttribute_t *table; static uint16_t tableCount; static const gattServiceCBs_t *cbs;
+static uint8_t links; static uint8_t buffer[20]; static unsigned refuse;
+void *GATT_bm_alloc(uint16_t h, uint8_t op, uint16_t size, uint16_t *got) { (void)h; (void)op; assert(size == 20u); *got = size; return buffer; }
+void GATT_bm_free(gattMsg_t *m, uint8_t op) { (void)m; (void)op; }
+bStatus_t GATT_Notification(uint16_t h, attHandleValueNoti_t *p, uint8_t auth)
+{
+    unsigned i;
+    (void)h; assert(!auth && p->len == 20u && p->handle == 104u);
+    if (refuse != 0u) { refuse--; printf("refused %02X\n", p->pValue[0]); return bleNoResources; }
+    printf("%7u ", (unsigned)ms);
+    for (i = 0; i < 20u; i++) printf("%02X", p->pValue[i]);
+    printf("\n");
+    return SUCCESS;
+}
+void GATTServApp_InitCharCfg(uint16_t h, gattCharCfg_t *t) { t->connHandle = h; t->value = 0; }
+bStatus_t GATTServApp_ProcessCCCWriteReq(uint16_t h, gattAttribute_t *a, uint8_t *v, uint16_t n, uint16_t o, uint16_t ok)
+{
+    gattCharCfg_t *t = *(gattCharCfg_t **)a->pValue;
+    (void)o; (void)ok; assert(n == 2u); t->connHandle = h; t->value = v[0]; return SUCCESS;
+}
+bStatus_t GATTServApp_RegisterService(gattAttribute_t *t, uint16_t n, uint8_t k, const gattServiceCBs_t *c)
+{
+    uint16_t i; (void)k; table = t; tableCount = n; cbs = c;
+    for (i = 0; i < n; i++) t[i].handle = (uint16_t)(100u + i);
+    return SUCCESS;
+}
+bStatus_t GGS_SetParameter(uint8_t p, uint8_t n, void *v) { (void)p; (void)n; printf("name %s\n", (char *)v); return SUCCESS; }
+uint8_t linkDB_NumActive(void) { return links; }
+bStatus_t HCI_EXT_DisconnectImmedCmd(uint16_t h) { (void)h; printf("local disconnect\n"); return SUCCESS; }
+bStatus_t BLEAppUtil_disconnect(uint16_t h) { (void)h; printf("disconnect\n"); return SUCCESS; }
+unsigned char BLEAppUtil_invokeFunctionNoData(void (*cb)(char *)) { (void)cb; return SUCCESS; }
+void vPortGetHeapStats(HeapStats_t *s) { memset(s, 0, sizeof(*s)); s->xAvailableHeapSpaceInBytes = 3000; s->xMinimumEverFreeBytesRemaining = 1234; s->xSizeOfLargestFreeBlockInBytes = 2222; s->xNumberOfFreeBlocks = 5; s->xNumberOfSuccessfulAllocations = 777; }
+
+/* advertising */
+static void hex(const char *what, const uint8_t *p, unsigned n) { printf("%s ", what); while (n--) printf("%02X", *p++); printf("\n"); }
+bStatus_t GapAdv_prepareLoadByHandle(uint8_t h, int f) { (void)h; (void)f; return SUCCESS; }
+bStatus_t GapAdv_loadByHandle(uint8_t h, int type, uint16_t n, uint8_t *p) { (void)h; hex(type ? "scan" : "adv", p, n); return SUCCESS; }
+bStatus_t GapAdv_abortLoad(void) { return SUCCESS; }
+bStatus_t GapAdv_enable(uint8_t h, int o, uint16_t d) { (void)h; (void)o; (void)d; return SUCCESS; }
+bStatus_t GapAdv_disable(uint8_t h) { (void)h; return SUCCESS; }
+bStatus_t GapAdv_setParam(uint8_t h, int id, void *v) { (void)h; (void)id; (void)v; return SUCCESS; }
+
+/* ------------------------------------------------------------------ core, AFE, models */
+static BmsAfe_Reading now; static bool haveReading, lowPower;
+static uint32_t rose, fell; static BmsCore_FaultEvent event;
+bool BmsCore_GetReading(BmsAfe_Reading *out) { if (haveReading) *out = now; return haveReading; }
+#ifdef REFERENCE_MODE
+bool BmsCore_TakeFaultEvent(BmsCore_FaultEvent *out, uint32_t *age)
+{
+    if ((rose | fell) == 0u) return false;
+    memset(out, 0, sizeof(*out)); out->u32Risen = rose; out->u32Cleared = fell; out->bHave = true; out->stReading = now; *age = 2u; rose = fell = 0u; return true;
+}
+void BmsAfe_SetCurrentMode(bool on) { (void)on; }
+#else
+const BmsCore_FaultEvent *BmsCore_PeekFaultEvent(uint32_t *age)
+{
+    if ((rose | fell) == 0u) return NULL;
+    memset(&event, 0, sizeof(event)); event.risen = rose; event.cleared = fell; event.have = true; event.reading = now; *age = 2u; return &event;
+}
+void BmsCore_ReleaseFaultEvent(void) { rose = fell = 0u; }
+#endif
+uint16_t BmsCore_ButtonSeconds(void) { return 1u; }
+uint32_t BmsCore_ButtonPresses(uint32_t *last) { if (last) *last = 4321u; return 7u; }
+bool BmsCore_LowPower(void) { return lowPower; }
+uint32_t BmsCore_Waits(void) { return 11u; }
+uint32_t BmsCore_AlertEdges(void) { return 12u; }
+void BmsCore_SetConnected(bool c) { printf("core connected %u\n", c); }
+bool BmsCore_IsRunning(void) { return true; }
+#define SET(...) do { printf("set " __VA_ARGS__); printf("\n"); } while (0)
+void BmsCore_SetBalanceThresholds(uint8_t a, uint8_t b, uint8_t c) { SET("balance %u %u %u", a, b, c); }
+void BmsCore_SetLevelling(uint16_t a, uint16_t b) { SET("levelling %u %u", a, b); }
+void BmsCore_SetStorage(uint32_t m, uint16_t t, uint16_t f) { SET("storage %u %u %u", (unsigned)m, t, f); }
+static bool charge = true;
+void BmsCore_RequestCharge(bool on) { charge = on; SET("charge %u", on); }
+bool BmsCore_ChargeHigh(void) { return charge; }
+void BmsCore_GetChargeStatus(BmsCore_ChargeStatus *s) { memset(s, 0, sizeof(*s)); s->cutReasons = charge ? 0u : BMS_CORE_CUT_APP; }
+void BmsCore_SetTempLimits(const BmsThresholds *t) { SET("temp %d %d %d %d", t->otTripDc, t->otClearDc, t->utTripDc, t->utClearDc); }
+void BmsCore_SetTempDelay(uint16_t d) { SET("temp delay %u", d); }
+void BmsCore_SetRecoveryDelay(uint16_t d) { SET("recovery %u", d); }
+void BmsCore_SetPackLimits(const BmsThresholds *t) { SET("pack %u %u", t->packOvTrip10mV, t->packUvTrip10mV); }
+void BmsCore_SetWarnLimits(uint16_t a, uint16_t b, int16_t c, int16_t d, uint16_t e, uint16_t f, uint16_t g, uint16_t h) { SET("warn %u %u %d %d %u %u %u %u", a, b, c, d, e, f, g, h); }
+bool BmsCore_HasActiveFault(void) { return false; }
+uint8_t BmsCore_WarningMask(void) { return 0x05u; }
+bool BmsCore_ButtonFlag(void) { return false; }
+void BmsCore_SetVoltageOffsets(const int16_t *c, uint8_t n, int16_t p) { SET("offsets %d %u %d", c[0], n, p); }
+void BmsCore_SetNtcConfig(const int8_t *o, uint8_t n, uint8_t m) { SET("ntc %d %u %02X", o[0], n, m); }
+uint16_t BmsCore_BalanceMask(void) { return 0x0009u; }
+uint8_t BmsCore_NtcEnabledMask(void) { return 0x3Fu; }
+BmsCore_StorageAnswer BmsCore_RequestStorage(bool on) { SET("storage command %u", on); return BMS_CORE_STORAGE_OK; }
+uint16_t BmsCore_StorageTarget(void) { return 3800u; }
+static uint8_t window = 1u;
+uint8_t BmsCore_ConfigWindowState(void) { return window; }
+bool BmsCore_TriggerSw1Confirm(void) { SET("sw1"); return true; }
+uint8_t BmsAfe_EngineState(void) { return BMS_AFE_ST_RUN; }
+uint8_t BmsAfe_LastError(void) { return 0u; }
+void BmsAfe_LiveStatus(BmsAfe_Reading *out) { memset(out, 0, sizeof(*out)); out->state = 3u; out->lastError = 5u; out->busRecoveries = 2u; }
+uint8_t BmsAfe_FaultBits(void) { return 0x20u; }
+void BmsAfe_RequestConfig(const BmsThresholds *t) { SET("afe config %04X", BmsThresholds_Crc(t)); }
+void BmsAfe_SetTiming(uint16_t r, uint16_t o) { SET("afe timing %u %u", r, o); }
+void BmsAfe_SetShunt(uint16_t s) { SET("afe shunt %u", s); }
+bool BmsAfe_BalanceConfirmed(uint16_t *m) { *m = 0x0009u; return true; }
+uint16_t BmsAfe_ShuntUohm(void) { return 110u; }
+void BmsAfe_RequestReg2(bool on) { SET("reg2 %u", on); }
+BmsAfe_Reg2Live BmsAfe_Reg2State(void) { return BMS_AFE_REG2_LIVE_OFF; }
+BmsAfe_Reg2Outcome BmsAfe_Reg2Result(void) { return BMS_AFE_REG2_SWITCHED_OFF; }
+void BmsModels_SetChemistry(const char *c) { SET("chemistry %s", c); }
+void BmsModels_NotifyOcvUpdated(void) { SET("ocv"); }
+#ifdef REFERENCE_MODE
+void BmsModels_SetPack(bool cur, uint16_t mah, uint16_t ir) { assert(cur == CURRENT_MODE || !haveReading); SET("pack %u %u", mah, ir); }
+#else
+void BmsModels_SetPack(uint16_t mah, uint16_t ir) { SET("pack %u %u", mah, ir); }
+#endif
+uint32_t BmsModels_TotalCycles(void) { return 17u; }
+uint16_t BmsModels_CycleProgress(void) { return 1234u; }
+void BmsModels_ClearCycleProgress(void) { SET("cycles cleared"); }
+uint8_t BmsModels_ReadySoc(void) { return 57u; }
+static bool wantConfirm;
+void BmsChart_SetConfigRequest(bool request, bool automatic) { (void)automatic; if (request != wantConfirm) { wantConfirm = request; SET("confirm request %u", request); } }
+
+/* ------------------------------------------------------------------ the rest */
+void BmsSched_SetTaskPeriod(uint8_t id, uint32_t p) { SET("task %u every %u ms", id, (unsigned)p); }
+void BmsSched_SetLowPower(bool on) { SET("low power %u", on); }
+static bool buzzer = true, find;
+void BmsBuzzer_StopFind(void) {}
+void BmsBuzzer_SetEnabled(bool on) { buzzer = on; SET("buzzer %u", on); }
+bool BmsBuzzer_Enabled(void) { return buzzer; }
+void BmsFind_Start(BmsFind_Source s, uint32_t t) { (void)t; find = true; SET("find %u", s); }
+void BmsFind_Stop(uint32_t t) { (void)t; find = false; SET("find off"); }
+bool BmsFind_Active(void) { return find; }
+uint8_t BmsFind_LastSource(void) { return 1u; }
+void BmsSocDisplay_RequestPower(bool on, uint32_t t) { (void)t; SET("display power %u", on); }
+bool BmsSocDisplay_TriggerTest(uint32_t t) { (void)t; SET("display test"); return true; }
+uint32_t BmsSocDisplay_Sent(void) { return 21u; }
+uint32_t BmsSocDisplay_Failed(void) { return 3u; }
+uint32_t SystemRecovery_GetTimeMs(void) { return ms; }
+bool SystemRecovery_LinkWedged(bool c, uint32_t s, uint8_t n) { return c && s >= 70000u && n >= 3u; }
+void SystemRecovery_RequestReset(bool startup) { SET("reset request %u", startup); }
+#ifdef REFERENCE_MODE
+#include "7_Recovery/system_recovery.h"
+#endif
+
+/* ------------------------------------------------------------------ the script */
+static void pass(unsigned n) /* what the scheduler does every 100 ms, the fault log every third time */
+{
+    while (n-- > 0u) {
+        ms += 100u; now.cycles++;
+        if (ms % 300u == 0u) BmsTelemetry_ServiceFaultLog(ms);
+        if (ms % 1000u == 0u) BmsUsage_Update(RTCGet48BitTime8Us(), 17u, 1234u);
+        BmsTelemetry_ServiceConfig(ms);
+        BmsTelemetry_SyncPowerMode(ms);
+        BmsTelemetry_ServiceBle(ms);
+    }
+}
+
+static void write(const uint8_t *data, uint16_t len)
+{
+    uint8_t copy[24];
+    memcpy(copy, data, len); hex(">", copy, len);
+    printf("att %02X\n", cbs->pfnWriteAttrCB(1u, &table[2], copy, len, 0u, 0u));
+}
+#define CMD(...) do { const uint8_t c_[] = {__VA_ARGS__}; write(c_, sizeof(c_)); pass(3); } while (0)
+
+static void link(bool on)
+{
+    uint8_t notify[2] = {1u, 0u};
+    if (on) { links = 1u; BmsTelemetry_LinkUp(); (void)cbs->pfnWriteAttrCB(1u, &table[5], notify, 2u, 0u, 0u); }
+    else { links = 0u; BmsTelemetry_LinkTerminated(1u, 0x13u); }
+}
+
+int main(void)
+{
+    static BmsThresholds thresholds;
+    BmsThresholds_Source source;
+    unsigned i;
+
+    memset(logFlash, 0xFF, sizeof(logFlash));
+    { /* a stored record; the original firmware chose the algorithm by its field 39 */
+        BmsConfig_Answer a;
+        uint8_t mode = CURRENT_MODE ? 2u : 1u;
+        uint32_t t = 0u;
+        BmsThresholds_Defaults(&thresholds); (void)BmsConfig_Load();
+        a = BmsConfig_Write(39u, 0u, &mode, 1u, t); assert(a == BMS_CFG_OK);
+        a = BmsConfig_Submit(&thresholds, t); assert(a == BMS_CFG_OK);
+        for (i = 0; i < 50u && !BmsConfig_Step(t += 100u, true, true); i++) {}
+        assert(BmsConfig_Live()->buildMode == mode);
+    }
+    (void)BmsConfig_Load(); source = BmsThresholds_Load(&thresholds);
+    BmsUsage_Start(RTCGet48BitTime8Us()); BmsFaultLog_Init(0u); BmsCurrentCal_Load();
+    assert(BmsTelemetry_Start(&thresholds, source) == SUCCESS);
+    BmsTelemetry_SetBleTaskId(7u); BmsTelemetry_SetWatchdogActive(true); BmsAdv_Attach(0u);
+    for (i = 0; i < tableCount; i++) printf("attribute %u uuid %02X%02X permit %u\n", i, table[i].type.uuid[1], table[i].type.uuid[0], table[i].permissions);
+
+    printf("-- advertising, no reading yet\n"); BmsAdv_RefreshNow(NULL, 0u, 22000u, ms); pass(25);
+    printf("-- connected, no reading yet\n"); link(true); pass(30);
+
+    now.cellMap = 0xC3FFu; for (i = 0; i < 16u; i++) now.channelMv[i] = ((now.cellMap >> i) & 1u) ? (int16_t)(3700 + 7 * (int)i) : 0;
+    now.stackMv = 44912u; now.packMv = 44900u; now.dieTempDc = 312; now.batteryStatus = 0x0180u; now.alarmStatus = 0xF800u; now.state = BMS_AFE_ST_RUN;
+    now.configFlags = 3u; now.appliedCrc = BmsThresholds_Crc(&thresholds); now.ntcMeasured = true;
+    for (i = 0; i < 6u; i++) now.ntcDc[i] = (int16_t)(251 + 10 * (int)i);
+    now.ntcDc[4] = -73;
+    now.afeMaxCellMv = 3805; now.afeMinCellMv = 3700; now.cellStatsCycle = 1u; now.currentUnit = 3u; now.currentsCycle = 1u;
+    now.cc3Current = CURRENT_MODE ? -4321 : 0; now.cc3Counts = CURRENT_MODE ? -123456 : 0;
+#ifdef REFERENCE_MODE
+    now.currentMode = CURRENT_MODE;
+#endif
+    now.model.ready = 1u; now.model.sampleValid = true; now.model.socPercent = 57u; now.model.batteryState = 0u; now.model.cycleCount = 17.0F;
+    now.model.capacitySum = 3.75F; now.model.socGained = 12u; now.model.cycleChartState = 1u;
+    haveReading = true;
+    printf("-- streaming\n"); pass(140);
+    printf("-- a refused notification\n"); refuse = 2u; pass(8);
+
+    printf("-- commands\n");
+    CMD(0x13, 0x15, 0xCD, 0x5B, 0x07, 0, 0, 0, 0); CMD(0x14, 0, 0, 0); CMD(0x17, 0, 0, 0); pass(4);
+    CMD(0x10, 0, 0, 0); pass(4);
+    for (i = 0; i < 30u; i++) CMD(0x11, (uint8_t)i, 0x10, 0x0E); /* every threshold: 3600, in or out of range */
+    window = 2u; pass(4); window = 1u; pass(3); CMD(0x10, 0, 0, 0); pass(4);
+    CMD(0x12, 0, 0, 0); CMD(0x12, '1', '2', '3', '4', '5'); window = 2u; pass(4); window = 1u; pass(3);
+    CMD(0x15, 1, 0, 0); CMD(0x15, 0, 0, 0); CMD(0x16, 0xFF, 0, 0); CMD(0x16, 0, 0, 0); pass(4);
+    CMD(0x18, 0, 0, 0); pass(14); CMD(0x18, 0xFF, 0, 0);
+    CMD(0x19, 0, 0, 2, 0xF0, 0x55); CMD(0x19, 11, 0, 1, 14); CMD(0x19, 39, 0, 1, CURRENT_MODE ? 2 : 1); CMD(0x18, 1, 0, 0); pass(14);
+    CMD(0x1A, 1, 0, 0); window = 2u; pass(4); window = 1u; pass(3); CMD(0x1A, 0, 0, 0);
+    CMD(0x1B, 0, 0, 0); CMD(0x1B, 1, 0, 0); CMD(0x1C, 'A', 'R', 'M'); CMD(0x1C, 'R', 'S', 'T'); CMD(0x1D, 1, 0, 0); CMD(0x1D, 0, 0, 0);
+    CMD(0x1E, 1, 0, 0); CMD(0x1E, 2, 0, 0); CMD(0x1E, 3, 1, 0); CMD(0x20, 0x10, 0, 0); pass(4); CMD(0x21, 0, 0, 0); CMD(0x21, 0xFF, 0, 0); CMD(0x22, 0, 0, 0);
+    CMD(0x23, 0, 0, 0); CMD(0x23, 1, 0, 0, 0xE8, 3, 0xF2, 3); CMD(0x23, 1, 1, 0, 0xD0, 7, 0xE4, 7); CMD(0x23, 2, 2, 0); window = 2u; CMD(0x1A, 1, 0, 0); pass(4); window = 1u; CMD(0x23, 0, 0, 0); CMD(0x23, 4, 0, 0); CMD(0x23, 3, 0, 0);
+    CMD(0x24, 0, 0, 0); CMD(0x24, 1, 0, 0); CMD(0x25, 0, 0, 0); CMD(0x10, 0, 0); CMD(0x0F, 1, 2, 3);
+    window = 0u; CMD(0x11, 0, 0x04, 0x10); CMD(0x19, 0, 0, 2, 0xF0, 0x55); window = 1u;
+
+    printf("-- faults\n");
+    for (i = 0; i < 14u; i++) { now.activeAfeFaults = 1u << i; now.latchedAfeFaults |= 1u << i; rose = 1u << i; pass(25); fell = 1u << i; now.activeAfeFaults = 0u; pass(4); }
+    now.activeAfeFaults = 1u << 13; now.channelMv[3] = 900; pass(30); now.activeAfeFaults = 0u; now.channelMv[3] = 3721;
+    CMD(0x16, 0xFF, 0, 0);
+    for (i = 0; i < 14u; i++) { CMD(0x16, (uint8_t)i, 0, 1); pass(3); }
+    now.ntcDc[0] = -600; now.ntcDc[1] = 1500; now.safety[1] = 0x0Cu; now.safety[5] = 0x10u; now.state = BMS_AFE_ST_BACKOFF; now.lastError = 6u; now.readsFailed = 9u; now.busRecoveries = 200u; pass(60);
+
+    printf("-- disconnected\n"); link(false); pass(25); lowPower = true; pass(25); now.model.ready = 0u; pass(25);
+    printf("-- stalled link\n"); lowPower = false; link(true); refuse = 100000u; pass(900);
+    return 0;
+}

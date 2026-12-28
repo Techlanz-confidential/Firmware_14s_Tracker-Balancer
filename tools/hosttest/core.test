@@ -1,4 +1,5 @@
 /* bms_core.c clock planning: 10 ms tick awake, one-shot to the next reading in low power. */
+#include "1_Init/bms_build_config.h"
 #include <assert.h>
 #include <string.h>
 #include "2_AFE_Layer/bms_core.h"
@@ -90,9 +91,9 @@ static uint8_t ntcMask;
 void BmsAfe_RequestBalance(uint16_t mask) { balanceMask = mask; }
 void BmsAfe_SetNtcMask(uint8_t mask) { ntcMask = mask; }
 bool BmsAfe_PassiveOff(void) { return true; }
-bool BmsAfe_Open(uint_least8_t i, const BmsThresholds *t) { (void)i; (void)t; return true; }
+static BmsAfe_Reading *published; /* the core's snapshot */
+bool BmsAfe_Open(uint_least8_t i, const BmsThresholds *t, BmsAfe_Reading *out) { (void)i; (void)t; published = out; return true; }
 void BmsAfe_SetWakeFn(void (*f)(void)) { (void)f; }
-const BmsAfe_Reading *BmsAfe_Latest(void) { return &reading; }
 uint8_t BmsAfe_EngineState(void) { return afeState; }
 static uint8_t afeError;
 uint8_t BmsAfe_LastError(void) { return afeError; }
@@ -103,7 +104,7 @@ void BmsAfe_SetLowPower(bool on) { lowPowerReq = on; lpRequests++; }
 uint32_t BmsAfe_IdleTicks(uint32_t tick) { return (nextWork > tick) ? nextWork - tick : 0u; }
 bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady)
 {
-    if (cycleDone) { cycleDone = false; cellsReady(&reading, tick); return true; }
+    if (cycleDone) { cycleDone = false; cellsReady(&reading, tick); *published = reading; return true; }
     return false;
 }
 static uint32_t afeRise, afeClear;
@@ -111,10 +112,18 @@ uint32_t BmsAfe_TakeFaultEdges(void) { uint32_t e = afeRise; afeRise = 0u; retur
 uint32_t BmsAfe_TakeFaultClearEdges(void) { uint32_t e = afeClear; afeClear = 0u; return e; }
 /* The edges of all fault events since the last call. */
 static uint32_t evRisen, evCleared;
+static bool BmsCore_TakeFaultEvent(BmsCore_FaultEvent *out, uint32_t *age)
+{
+    const BmsCore_FaultEvent *ev = BmsCore_PeekFaultEvent(age);
+    if (ev == NULL) return false;
+    *out = *ev;
+    BmsCore_ReleaseFaultEvent();
+    return true;
+}
 static void drainEvents(void)
 {
     static BmsCore_FaultEvent ev; uint32_t age;
-    while (BmsCore_TakeFaultEvent(&ev, &age)) { evRisen |= ev.u32Risen; evCleared |= ev.u32Cleared; }
+    while (BmsCore_TakeFaultEvent(&ev, &age)) { evRisen |= ev.risen; evCleared |= ev.cleared; }
 }
 static uint32_t BmsCore_TakePackFaultEdges(void) { uint32_t e; drainEvents(); e = evRisen; evRisen = 0u; return e; }
 static uint32_t BmsCore_TakePackFaultClearEdges(void) { uint32_t e; drainEvents(); e = evCleared; evCleared = 0u; return e; }
@@ -263,17 +272,17 @@ int main(void)
         reading.channelMv[0] = 3833; reading.batteryStatus = 0x3333; afeClear = 1u << 8;
         reading.activeAfeFaults = 0u; cycle();                                        /* the end */
         reading.channelMv[0] = 3999; nowUs += 1000000; cycle();
-        assert(BmsCore_TakeFaultEvent(&ev, &age) && ev.u32Risen == (1u << 8) && ev.u32Cleared == 0u && ev.bHave);
-        assert(ev.stReading.channelMv[0] == 3822 && ev.stReading.batteryStatus == 0x2222 && age == 3u);
-        assert(ev.stReading.activeAfeFaults & (1u << 8));
-        assert(BmsCore_TakeFaultEvent(&ev, &age) && ev.u32Risen == 0u && ev.u32Cleared == (1u << 8));
-        assert(ev.stReading.channelMv[0] == 3833 && ev.stReading.batteryStatus == 0x3333 && age == 1u);
+        assert(BmsCore_TakeFaultEvent(&ev, &age) && ev.risen == (1u << 8) && ev.cleared == 0u && ev.have);
+        assert(ev.reading.channelMv[0] == 3822 && ev.reading.batteryStatus == 0x2222 && age == 3u);
+        assert(ev.reading.activeAfeFaults & (1u << 8));
+        assert(BmsCore_TakeFaultEvent(&ev, &age) && ev.risen == 0u && ev.cleared == (1u << 8));
+        assert(ev.reading.channelMv[0] == 3833 && ev.reading.batteryStatus == 0x3333 && age == 1u);
         assert(!BmsCore_TakeFaultEvent(&ev, &age));
         /* A blocked task: nothing is lost, the oldest readings stay. */
         for (int16_t n = 0; n < 5; n++) { reading.channelMv[0] = (int16_t)(3700 + n); afeRise = 1u << (8 + n); cycle(); }
         for (uint32_t n = 0; n < 3u; n++) {
-            assert(BmsCore_TakeFaultEvent(&ev, &age) && ev.stReading.channelMv[0] == (int16_t)(3700 + n));
-            assert(ev.u32Risen == ((n < 2u) ? (1u << (8 + n)) : ((1u << 10) | (1u << 11) | (1u << 12))));
+            assert(BmsCore_TakeFaultEvent(&ev, &age) && ev.reading.channelMv[0] == (int16_t)(3700 + n));
+            assert(ev.risen == ((n < 2u) ? (1u << (8 + n)) : ((1u << 10) | (1u << 11) | (1u << 12))));
         }
         assert(!BmsCore_TakeFaultEvent(&ev, &age));
         reading.channelMv[0] = old; reading.batteryStatus = oldPack; cycle();
@@ -392,7 +401,7 @@ int main(void)
     }
     reading.activeAfeFaults = 0;
 
-    /* Overcurrent from CC3 (10 mA units, + charging), buildMode 2 only; one reading a second. */
+    /* Overcurrent from CC3 (10 mA units, + charging), current build only; one reading a second. */
     {
         BmsCore_ChargeStatus cs;
         BmsAfe_Reading seen;
@@ -404,10 +413,9 @@ int main(void)
         BmsCore_TakePackFaultEdges(); BmsCore_TakePackFaultClearEdges();
         reading.currentUnit = 3u; reading.currentsCycle = 1u;
 
-        reading.currentMode = false; /* voltage mode: whatever the numbers say, nothing trips */
+#if !BMS_CURRENT_SENSING /* voltage build: whatever the numbers say, nothing trips */
         AMPS(100); AMPS(100); AMPS(-200); AMPS(-200); assert(mosHigh && BmsCore_TakePackFaultEdges() == 0u);
-
-        reading.currentMode = true;
+#else
         AMPS(19.9); AMPS(19.9); AMPS(19.9); assert(mosHigh);
         AMPS(25); assert(mosHigh);                      /* one reading over is not enough ... */
         for (int i = 0; i < 9; i++) { nowUs += 100000; cycle(); }
@@ -438,9 +446,8 @@ int main(void)
         for (int i = 0; i < 31; i++) AMPS(0);
         assert(mosHigh);
 
-        /* Back to voltage mode with a fault active: it goes. */
-        AMPS(25); AMPS(25); assert(!mosHigh);
-        reading.currentMode = false; cycle(); assert(mosHigh);
+#endif
+        (void)seen; (void)cs;
         reading.currentsCycle = 0u; reading.currentUnit = 0u; reading.cc3Current = 0;
         BmsCore_SetPackLimits(&t); BmsCore_SetRecoveryDelay(10000u);
         BmsCore_TakePackFaultEdges(); BmsCore_TakePackFaultClearEdges();
@@ -956,7 +963,7 @@ int main(void)
         }
         /* Without a shunt (voltage mode) the Charge state alone enables the correction. */
         reading.currentsCycle = 0u; reading.cc3Current = 0;
-        reading.model.batteryState = 3u;
+        reading.model.batteryState = 3u; cycle(); /* the state published by the cycle before counts */
         for (c = 0; c < 14; ++c) reading.channelMv[ch[c]] = scans[0][c];
         cycle();
         assert(reading.skewMask == masks[0]);
@@ -972,15 +979,15 @@ int main(void)
         uint32_t basePresses = BmsCore_ButtonPresses(NULL);
         reading.model.batteryState = 0u; /* Standby */
         reading.model.sampleValid = true;
-        BmsCore_SetConnected(true);
+        BmsCore_SetConnected(true); cycle();
         assert(BmsCore_TriggerSw1Confirm());
         cycle();
         assert(lastChartBtn == 3u && BmsCore_ButtonSeconds() == 0u);
         assert(BmsCore_ButtonPresses(NULL) == basePresses);
         reading.model.batteryState = 5u; /* Configuration confirmation reached */
-        cycle();
+        cycle(); cycle();
         assert(lastChartBtn == 0u);
-        reading.model.batteryState = 2u; /* Refused in Discharge */
+        reading.model.batteryState = 2u; cycle(); /* Refused in Discharge */
         assert(!BmsCore_TriggerSw1Confirm());
         reading.model.batteryState = 0u;
     }
@@ -1577,7 +1584,8 @@ int main(void)
         (void)BmsCore_TakePackFaultEdges(); (void)BmsCore_TakePackFaultClearEdges();
     }
 
-    /* Current sensor (buildMode 2). */
+    /* Current sensor (current build). */
+#if BMS_CURRENT_SENSING
     {
         BmsAfe_Reading seen;
         int32_t base = 3700;
@@ -1585,7 +1593,7 @@ int main(void)
         for (unsigned c = 0; c < 16u; ++c) reading.channelMv[c] = ((BMS_BOARD_CELL_MAP >> c) & 1u) ? (int16_t)(mv) : 0; \
         reading.packMv = (uint32_t)(mv) * BMS_BOARD_CELLS; cycle(); } while (0)
 #define FAULTY() (BmsCore_GetReading(&seen) && (seen.activeAfeFaults & BMS_FAULT_SENSOR) != 0u)
-        reading.currentMode = true; reading.currentUnit = 3u;
+        reading.currentUnit = 3u;
         BmsThresholds wide = t; wide.occTrip10mA = 32700u; wide.ocd1Trip10mA = 32700u; wide.ocd2Trip10mA = 32700u;
         BmsCore_SetPackLimits(&wide);
         for (int i = 0; i < 100; i++) SEC(5, base);
@@ -1609,8 +1617,8 @@ int main(void)
         for (int i = 0; i < 4000; i++) SEC(0, 3600); assert(!FAULTY() && !chartAwake);
         /* A charge it does not see, after a rest. */
         for (int i = 0; i < 1200 && !FAULTY(); i++) SEC(0, 3600 + i / 3); assert(FAULTY() && mosHigh);
-        reading.currentMode = false; cycle(); assert(!FAULTY()); /* voltage mode has no sensor */
-        reading.currentMode = true;
+        for (int i = 0; i < 3; i++) SEC(5, 4000);
+        assert(!FAULTY()); /* real currents again end it */
         /* The recorded LiHV charges and discharges (12S pack). With the real current: never a fault.
          * With a dead sensor: every long one is found. */
         for (unsigned l = 0; l < sizeof(sensorLogs) / sizeof(sensorLogs[0]); l++) {
@@ -1634,9 +1642,12 @@ int main(void)
         }
 #undef SEC
 #undef FAULTY
-        reading.currentMode = false; reading.currentsCycle = 0u; reading.currentUnit = 0u; reading.cc3Current = 0;
+        reading.currentsCycle = 0u; reading.currentUnit = 0u; reading.cc3Current = 0;
         BmsCore_SetPackLimits(&t); cycle();
     }
+#else
+    (void)sensorLogs;
+#endif
 
     /* The button flag for the advertising: at once, while SW1 is held, and for 5 s. */
     {

@@ -1,0 +1,174 @@
+/*
+ * Replays fixed inputs through the battery models and prints every event: state changes, SOC changes,
+ * readiness and cycle counts, each with its 10 ms tick. Compiled for one build at a time.
+ *
+ * vectors/voltage.txt and vectors/current.txt were recorded with the original implementations, before the
+ * two projects became one (REFERENCE_* below). run.py compares today's output with them, line by line.
+ */
+#include "4_Models/bms/bms_models.h"
+#include "4_Models/bms/bms_ocv.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef REFERENCE_RUNTIME_MODE /* the original main project: the mode was an argument */
+#define SET_PACK(mah, ir) BmsModels_SetPack(REFERENCE_RUNTIME_MODE == 2, (mah), (ir))
+#else
+#define SET_PACK(mah, ir) BmsModels_SetPack((mah), (ir))
+#endif
+
+static BmsModel_Result r;
+static int16_t  cells[16];
+static uint16_t map = 0xC3FFu;
+static uint32_t t = 1000u;
+static bool     linked = true;
+static uint16_t button;
+static uint32_t seed = 12345u;
+static uint32_t check = 2166136261u; /* of every output of every step, not only the events */
+static uint8_t  was[4];
+
+static uint32_t noise(uint32_t range) /* the same numbers on every PC */
+{
+    seed = seed * 1103515245u + 12345u;
+    return (seed >> 16) % range;
+}
+
+static void mix(uint32_t v)
+{
+    check = (check ^ v) * 16777619u;
+}
+
+static void step(uint32_t period, int32_t ma)
+{
+    uint8_t now[4];
+    BmsModels_Step(cells, map, t, period, ma, linked, button, &r);
+    now[0] = r.batteryState; now[1] = r.socPercent; now[2] = r.ready; now[3] = (uint8_t)r.cycleCount;
+    if (memcmp(now, was, 4) != 0) {
+        printf("%u state %u soc %u ready %u cycles %u\n", (unsigned)t, now[0], now[1], now[2], (unsigned)r.cycleCount);
+        memcpy(was, now, 4);
+    }
+    mix(now[0] | ((uint32_t)now[1] << 8) | ((uint32_t)now[2] << 16) | ((uint32_t)r.sampleValid << 24));
+    mix((uint32_t)(r.capacitySum * 1000.0F)); mix(r.socGained); mix(r.cycleChartState); mix(BmsModels_CycleProgress());
+}
+
+/* n steps at mv (0.01 mV units, slope per step), each cell with its own offset and noise */
+static void run(uint32_t n, uint32_t period, int32_t *mv100, int32_t slope100, int32_t ma, uint32_t noiseMv)
+{
+    while (n-- > 0u) {
+        unsigned i;
+        *mv100 += slope100;
+        for (i = 0; i < 16u; i++) {
+            int32_t mv = (*mv100 / 100) + (int32_t)(i % 3u) - 1 + (noiseMv ? (int32_t)noise(2u * noiseMv + 1u) - (int32_t)noiseMv : 0);
+            cells[i] = ((map >> i) & 1u) ? (int16_t)mv : 0;
+        }
+        t += period;
+        step(period, ma);
+    }
+}
+
+static void section(const char *what, const char *chem, uint16_t m)
+{
+    printf("[%s %s %04X] check %08X\n", what, chem, m, (unsigned)check);
+}
+
+static void flight(const char *chem, uint16_t m, int32_t full100, int32_t capacity, uint16_t ir)
+{
+    int32_t v = full100 - 45000;
+    int32_t c1 = capacity;          /* 1C, mA */
+    unsigned i;
+    map = m; linked = true;
+    BmsModels_SetChemistry(chem);
+    SET_PACK((uint16_t)capacity, ir);
+    section("rest", chem, m);       run(600u, 10u, &v, 0, 15, 1u);
+    section("charge", chem, m);     v += 1500; run(9000u, 10u, &v, 4, c1, 1u);
+    section("cv", chem, m);         run(4000u, 10u, &v, 0, c1 / 30, 1u);
+    section("relax", chem, m);      v -= 1200; run(3000u, 10u, &v, -1, 5, 1u);
+    section("load", chem, m);       v -= 9000; run(6000u, 10u, &v, -5, -3 * c1, 2u);
+    section("throttle", chem, m);   v += 3000; run(2000u, 10u, &v, -1, -c1, 2u);
+    section("landing", chem, m);    v += 5000; run(4000u, 10u, &v, 1, 0, 1u);
+    section("pulses", chem, m);     /* a charger pulse tears single scans */
+    for (i = 0; i < 40u; i++) { run(9u, 10u, &v, 6, c1 / 2, 1u); cells[2] = (int16_t)(cells[2] + 300); t += 10u; step(10u, c1 / 2); }
+    section("stale", chem, m);      /* readings missing for exactly 1 s, 1.01 s, ... 2 min, 30 min and 10 ms more */
+    { static const uint32_t gaps[] = {90u, 91u, 110u, 9000u, 11990u, 11991u, 18000u, 179990u, 179991u};
+      for (i = 0; i < 9u; i++) { t += gaps[i]; run(200u, 10u, &v, 0, -c1 / 4, 1u); } }
+    section("invalid", chem, m);    /* an open wire, then a spike, for 5 and for 15 scans */
+    for (i = 0; i < 20u; i++) { cells[1] = (i < 5u) ? 0 : 6000; t += 10u; step(10u, 0); }
+    run(100u, 10u, &v, 0, 0, 1u);
+    section("sleep", chem, m);      linked = false; run(2000u, 10u, &v, 0, 0, 0u);
+    run(200u, 500u, &v, 0, 0, 1u); run(60u, 200u, &v, 0, 0, 1u);
+    section("wake", chem, m);       v -= 1500; run(3u, 500u, &v, 0, -c1, 0u); run(700u, 10u, &v, -4, -c1, 1u);
+    section("button", chem, m);     run(3000u, 10u, &v, 0, 0, 0u); button = 4u; run(5u, 500u, &v, 0, 0, 0u); button = 0u;
+    linked = true; run(100u, 10u, &v, 0, 0, 0u);
+    section("config", chem, m);     BmsChart_SetConfigRequest(true, true); run(100u, 10u, &v, 0, 0, 0u);
+    BmsChart_SetConfigRequest(false, false); run(400u, 10u, &v, 0, 0, 0u);
+    section("awake", chem, m);      linked = false; BmsChart_SetAwake(true); run(2000u, 10u, &v, 0, 0, 0u);
+    BmsChart_SetAwake(false); BmsChart_SetPassiveBalancing(true); run(500u, 10u, &v, 0, 0, 0u);
+    BmsChart_SetPassiveBalancing(false); linked = true;
+}
+
+/* A slope or a current just below, at and above each limit, one step before, at and after each time. */
+static void limits(const char *chem)
+{
+    static const int32_t slope[] = {1, 2, 3, 4, 5, 6, 7, 10, 12, 100, 101}; /* 0.01 mV per 0.1 s */
+    static const int32_t ma[]    = {99, 100, 101, 199, 200, 201, 500};
+    static const uint32_t n[]    = {14u, 15u, 16u, 29u, 30u, 31u, 40u, 99u, 100u, 101u, 299u, 300u, 301u};
+    unsigned i, k;
+    int s;
+    map = 0xC3FFu; linked = true;
+    BmsModels_SetChemistry(chem);
+    SET_PACK(22000u, 0u);
+    for (s = -1; s <= 1; s += 2) {
+        for (i = 0; i < sizeof(slope) / sizeof(slope[0]); i++) {
+            int32_t v = 380000;
+            printf("[slope %s %d]\n", chem, (int)(s * slope[i]));
+            run(700u, 10u, &v, 0, 0, 0u); run(400u, 10u, &v, s * slope[i], 0, 0u); run(900u, 10u, &v, 0, 0, 0u);
+        }
+        for (i = 0; i < sizeof(ma) / sizeof(ma[0]); i++) {
+            for (k = 0; k < sizeof(n) / sizeof(n[0]); k++) {
+                int32_t v = 380000;
+                printf("[current %s %d for %u]\n", chem, (int)(s * ma[i]), (unsigned)n[k]);
+                run(35u, 10u, &v, 0, 0, 0u); run(n[k], 10u, &v, 0, s * ma[i], 0u);
+                run(29u, 10u, &v, 0, s * 99, 0u); run(5u, 10u, &v, 0, s * 101, 0u); run(31u, 10u, &v, 0, 0, 0u);
+            }
+        }
+    }
+}
+
+static void curve(const char *chem)
+{
+    unsigned mv, last = 999u;
+    uint32_t sum = 2166136261u;
+    BmsModels_SetChemistry(chem);
+    printf("[curve %s] full at %u mV\n", chem, BmsOcv_FullMv());
+    for (mv = 25000u; mv <= 46000u; mv++) { /* 0.1 mV */
+        float p = BmsOcv_Percent((float)mv / 10000.0F);
+        unsigned c = (unsigned)(p + 0.5F);
+        sum = (sum ^ (uint32_t)(p * 10000.0F)) * 16777619u;
+        if (c != last) { printf("%u.%u mV %u %% (%.3f)\n", mv / 10u, mv % 10u, c, (double)p); last = c; }
+    }
+    printf("curve check %08X\n", (unsigned)sum);
+}
+
+int main(void)
+{
+    uint16_t custom[BMS_OCV_CUSTOM_POINTS];
+    unsigned i;
+    BmsModels_RestoreCycles(17u, 9000u);
+    curve("LiPo"); curve("SSB"); curve("LiHV"); curve("something"); /* unknown falls back to LiHV */
+    flight("LiHV", 0xC3FFu, 435000, 22000, 0u);
+    flight("SSB", 0xC3FFu, 420000, 30000, 2u);
+    flight("LiPo", 0xCFFFu, 420000, 30000, 0u);
+    flight("LiHV", 0xCFFFu, 435000, 22000, 2u);
+    for (i = 0; i < BMS_OCV_CUSTOM_POINTS; i++) custom[i] = (uint16_t)(3000u + 60u * i); /* full at 4200 */
+    if (!BmsOcv_SetCustom(custom)) return 1;
+    BmsModels_NotifyOcvUpdated();
+    curve("Custom");
+    flight("Custom", 0x0007u, 420000, 5000, 0u); /* 3 cells: what the 14S board can be set to */
+    for (i = 0; i < BMS_OCV_CUSTOM_POINTS; i++) custom[i] = (uint16_t)(3000u + 66u * i); /* 4320 */
+    if (!BmsOcv_SetCustom(custom)) return 1;
+    BmsModels_NotifyOcvUpdated();
+    flight("Custom", 0xFFFFu, 432000, 10000, 0u); /* 16 cells */
+    limits("LiHV"); limits("LiPo");
+    printf("end check %08X\n", (unsigned)check);
+    return 0;
+}

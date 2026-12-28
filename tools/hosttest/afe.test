@@ -1,5 +1,6 @@
 /* Drive the production sequencer via its public entry points. Each scenario
  * runs in a fresh process, as it would on a freshly booted board. */
+#include "1_Init/bms_build_config.h"
 #include "2_AFE_Layer/bq76952_sm.h"
 #include "1_Init/bms_version.h"
 #include "6_SOC_Indicator/bms_features.h"
@@ -11,6 +12,7 @@
 #include <assert.h>
 #include <string.h>
 
+static BmsAfe_Reading published; /* where the engine stores each completed cycle */
 static I2C_Params driver;
 static I2C_Transaction *pending;
 #define UNUSED_INPUTS ((uint16_t)~BMS_BOARD_CELL_MAP)
@@ -560,12 +562,12 @@ static int otpRun(BmsThresholds *thresholds)
     bool late = mode("otp_late") || mode("otp_burn_late"); /* refused first, then the bench supply is cycled */
     battery = mode("otp_unsealed") ? 0x8204 : mode("otp_sealed") ? 0x8304 : 0x8104;
     if (!mode("otp_nopor") && !late) battery |= 0x0008; /* fresh AFE power-up */
-    assert(BmsAfe_Open(0, thresholds));
+    assert(BmsAfe_Open(0, thresholds, &published));
     for (uint32_t tick = 0; tick < 20000; tick++) {
         nowTick = tick;
         for (unsigned wake = 0; wake < 24; wake++) {
             if (BmsAfe_Step(tick, cellsReady)) {
-                const BmsAfe_Reading *r = BmsAfe_Latest();
+                const BmsAfe_Reading *r = &published;
                 BmsAfe_GetOtpReport(&rep);
                 /* Measuring starts only once the run is over (the cycle that sees a
                  * power-cycled AFE is still published as the re-run starts). */
@@ -628,16 +630,16 @@ int main(int argc, char **argv)
     assert(strncmp(scenario, "otp", 3) == 0); /* provisioning builds run only these */
     return otpRun(&thresholds);
 #endif
-    assert(BmsAfe_Open(0, &thresholds));
+    assert(BmsAfe_Open(0, &thresholds, &published));
     /* Saved NV timing arriving after BmsAfe_Open (App_InitBleServices after App_InitNonBleHardware)
      * must rebuild before the first CONFIG pass and also apply if changed later while running. */
     if (mode("overcurrent")) BmsCurrentCal_Load();
-    if (mode("timing")) { BmsAfe_SetTiming(5000u, 7000u); BmsAfe_SetShunt(900u); BmsAfe_SetCurrentMode(true); }
+    if (mode("timing")) { BmsAfe_SetTiming(5000u, 7000u); BmsAfe_SetShunt(900u); }
     for (tick = 0; tick < 15000; tick++) {
         nowTick = tick;
         for (wake = 0; wake < 24; wake++) {
             if (BmsAfe_Step(tick, cellsReady)) {
-                const BmsAfe_Reading *r = BmsAfe_Latest();
+                const BmsAfe_Reading *r = &published;
                 if (mode("balance")) {
 #if BMS_PASSIVE_BALANCER_ENABLED
                     static uint8_t step; static uint32_t at; static unsigned n;
@@ -802,15 +804,15 @@ int main(int argc, char **argv)
                     static uint8_t step;
                     static uint32_t from;
                     const uint32_t oc = (1u << 2) | (1u << 3);
-                    if (step == 0u && r->configFlags == 3u) { /* voltage mode: overcurrent off, whatever the AFE says */
+                    if (!BMS_CURRENT_SENSING && step == 0u && r->configFlags == 3u) { /* overcurrent off, whatever the AFE says */
                         assert(memory[0x9261] == 0x0Cu);
                         balSafetyA = 0x70u; from = r->cycles; step = 1u;
-                    } else if (step == 1u && r->cycles > from + 24u) {
+                    } else if (!BMS_CURRENT_SENSING && step == 1u && r->cycles > from + 24u) {
                         assert((r->safety[1] & 0x70u) == 0u && (r->activeAfeFaults & oc) == 0u && r->cc3Current == 0); /* not enabled: not believed */
-                        balSafetyA = 0u; (void)BmsAfe_TakeFaultEdges();
-                        BmsAfe_SetCurrentMode(true); /* the switch alone reconfigures the AFE */
-                        step = 2u;
-                    } else if (step == 2u && configEntries == 2u && r->configFlags == 3u) {
+                        balSafetyA = 0u;
+                        step = 8u;
+                    } else if (BMS_CURRENT_SENSING && step == 0u && configEntries == 1u && r->configFlags == 3u) {
+                        (void)BmsAfe_TakeFaultEdges();
                         assert(memory[0x9261] == 0x7Cu); /* COV CUV OCC OCD1 OCD2, no SCD */
                         assert(memory[0x9280] == 2u && memory[0x9281] == 125u);   /* 35 A x 110 uOhm = 3.85 -> 4 mV, 419 ms */
                         assert(memory[0x9282] == 7u && memory[0x9283] == 125u);   /* 110 A = 12.1 -> 14 mV */
@@ -847,10 +849,10 @@ int main(int argc, char **argv)
                         assert(r->configFlags == 3u);
                         assert(r->cc3Current == BmsCurrentCal_Apply(-2801, thresholds.fullChargeMv) && r->cc3Current < -2850);
                         assert(r->cc3Counts == -104900);
-                        BmsAfe_SetCurrentMode(false);
                         step = 8u;
-                    } else if (step == 8u && memory[0x9261] == 0x0Cu && r->configFlags == 3u) {
-                        assert(memory[0x9262] == 0x40u); /* die overtemperature: in voltage mode too */
+                    } else if (step == 8u && r->configFlags == 3u) {
+                        assert(memory[0x9261] == (BMS_CURRENT_SENSING ? 0x7Cu : 0x0Cu));
+                        assert(memory[0x9262] == 0x40u); /* die overtemperature: in both builds */
                         (void)BmsAfe_TakeFaultEdges(); (void)BmsAfe_TakeFaultClearEdges();
                         balSafetyB = 0x40u; from = r->cycles; step = 9u;
                     } else if (step == 9u && r->cycles > from + 24u) {
@@ -1000,10 +1002,10 @@ int main(int argc, char **argv)
                         assert(r->cellStatsCycle != 0 && r->cellStatsCycle <= r->cycles);
                         /* Stack and PACK in user units: 1 mV after DA Configuration is read, the 10 mV default when sealed. */
                         assert(r->afeMaxCellMv == 3745 && r->afeMinCellMv == 3730);
-                        /* Same block: CC3 only in current mode (buildMode 2), else 0. */
+                        /* Same block: CC3 only in the current build, else 0. */
                         assert(r->currentsCycle == r->cellStatsCycle);
-                        if (mode("timing")) assert(r->currentMode && r->cc3Current == -2801 && r->cc3Counts == -104900);
-                        else assert(!r->currentMode && r->cc3Current == 0 && r->cc3Counts == 0);
+                        if (!BMS_CURRENT_SENSING) assert(r->cc3Current == 0 && r->cc3Counts == 0);
+                        else if (!mode("sealed")) assert(r->cc3Current == -2801 && r->cc3Counts == -104900);
                         assert(r->stackMv == (mode("sealed") ? 521590u : 52159u));
                         assert(r->packMv == (BMS_PACK_GAIN_CAL_ENABLED ? 52101u : r->stackMv)); /* the PACK pin reads 52.101 V */
                         /* Shared bus: waits and lost arbitrations are not failures. */

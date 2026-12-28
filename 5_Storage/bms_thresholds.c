@@ -2,6 +2,16 @@
  * @file  bms_thresholds.c
  * @brief Protection thresholds: defaults, range checks and the NVM record.
  * @see   bms_thresholds.h
+ *
+ *   BmsThresholds_Load()                         BmsThresholds_Save(t)
+ *        |                                            |
+ *   ReadSlot(A), ReadSlot(B)                     BmsThresholds_Valid(t)? -- no --> refused, nothing changes
+ *        | CRC ok, version 2..6                       | yes
+ *   the higher sequence number wins              write the older slot with sequence + 1
+ *        | none                                       |
+ *   ReadLegacy() (first firmware: one slot)      read it back: identical? -- no --> NVM error, the
+ *        | none                                       | yes                        other slot stays
+ *   BmsThresholds_Defaults()                     in use after the next start, too
  */
 #include "bms_thresholds.h"
 #include "bms_crc.h"

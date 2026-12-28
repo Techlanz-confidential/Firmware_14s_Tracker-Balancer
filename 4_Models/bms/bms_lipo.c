@@ -4,8 +4,19 @@
  *
  * The guards here are those of that branch, unchanged. They condition the voltage and the slope
  * for the original MATLAB conditions of the chart, which the generated files keep beside the
- * LiHV ones (HAND EDITS, rtVbx_asw_chem_lipo). Used in voltage mode only: with buildMode 2 the
- * chart follows the current, whatever the chemistry.
+ * LiHV ones (HAND EDITS, rtVbx_asw_chem_lipo). Used by the voltage build only: in the
+ * current build the chart follows the current, whatever the chemistry.
+ *
+ *   BmsLipo_Step() (voltage build, 4.2 V cells)
+ *        |
+ *   Lipo_FilterVoltage(): drop torn scans, median of three, bridge short charger pauses
+ *        |
+ *   Lipo_GuardSlope(): hide from the chart what is no charge or load
+ *        |   Charge: a dip under 3 mV for up to 5 s, a flat minute that still rises 1 mV
+ *        |   Discharge: a rise under 2 s, flat for under 15 s
+ *        |   60 s after Discharge: the rebound;  25 s after Charge: the relaxation
+ *        |
+ *   BmsChart_Step() with the guarded slope --> the slope of the SOC model is put back afterwards
  */
 #include "bms_lipo.h"
 
@@ -49,16 +60,16 @@ static float median(float a, float b, float c)
 #define LIPO_CHG_HOLD_STEPS   (50u)     /* bridge charger/balance pauses up to 5.0 s        */
 #define LIPO_SLEEP_WAKE_STEPV (0.010F)  /* 10 mV shift in Sleep triggers fast wake          */
 
-static bool     bCleanBase;
-static uint16_t u16CleanSpreadMv;
-static float    fCleanMeanV;
-static uint16_t u16CleanMinMv;
-static uint16_t u16CleanMaxMv;
-static uint8_t  u8SpreadStreak;
-static float    fChargeFilterV;
-static uint8_t  u8ChargeDropHold;
-static bool     bSleepAnchor;
-static float    fSleepAnchorV;
+static bool cleanBase;
+static uint16_t cleanSpreadMv;
+static float cleanMeanV;
+static uint16_t cleanMinMv;
+static uint16_t cleanMaxMv;
+static uint8_t spreadStreak;
+static float chargeFilterV;
+static uint8_t chargeDropHold;
+static bool sleepAnchor;
+static float sleepAnchorV;
 
 /*
  * Voltage-only direction guards around the V002 chart (the chart is not
@@ -86,41 +97,41 @@ static float    fSleepAnchorV;
  *      a charger removed drops far more and still exits at once. Above
  *      4.19 V the chart's own CV termination decides flat stretches.
  */
-#define LIPO_DSG_RISE_STEPS   (20u)      /* 2 s of rise before leaving Discharge        */
-#define LIPO_DSG_FLAT_STEPS   (150u)     /* 15 s flat hold (+10 s chart exit = 25 s)    */
-#define LIPO_DSG_HOLD_SLOPE   (-0.0002F) /* V/s: resets the chart's exit counter only   */
-#define LIPO_DSG_REBOUND_STEPS (600u)    /* 60 s: no Charge from post-load rebound      */
-#define LIPO_CHG_RELAX_STEPS  (250u)     /* 25 s: no Discharge from post-charge relaxing */
-#define LIPO_CHG_FLAT_STEPS   (600u)     /* 60 s window for a slow charge to rise ...   */
-#define LIPO_CHG_RISE_V       (0.001F)   /* ... 1 mV (0.017 mV/s) in filtered voltage   */
-#define LIPO_CHG_HOLD_SLOPE   (0.0002F)  /* V/s: resets the chart's exit counter only   */
-#define LIPO_CHG_CV_V         (4.19F)    /* the chart's own CV-termination voltage      */
-#define LIPO_CHG_DIP_V        (0.003F)   /* a fall under 3 mV from the peak is a dip ... */
-#define LIPO_CHG_FALL_STEPS   (50u)      /* ... held for at most 5 s                     */
+#define LIPO_DSG_RISE_STEPS    (20u)      /* 2 s of rise before leaving Discharge        */
+#define LIPO_DSG_FLAT_STEPS    (150u)     /* 15 s flat hold (+10 s chart exit = 25 s)    */
+#define LIPO_DSG_HOLD_SLOPE    (-0.0002F) /* V/s: resets the chart's exit counter only   */
+#define LIPO_DSG_REBOUND_STEPS (600u)     /* 60 s: no Charge from post-load rebound      */
+#define LIPO_CHG_RELAX_STEPS   (250u)     /* 25 s: no Discharge from post-charge relaxing */
+#define LIPO_CHG_FLAT_STEPS    (600u)     /* 60 s window for a slow charge to rise ...   */
+#define LIPO_CHG_RISE_V        (0.001F)   /* ... 1 mV (0.017 mV/s) in filtered voltage   */
+#define LIPO_CHG_HOLD_SLOPE    (0.0002F)  /* V/s: resets the chart's exit counter only   */
+#define LIPO_CHG_CV_V          (4.19F)    /* the chart's own CV-termination voltage      */
+#define LIPO_CHG_DIP_V         (0.003F)   /* a fall under 3 mV from the peak is a dip ... */
+#define LIPO_CHG_FALL_STEPS    (50u)      /* ... held for at most 5 s                     */
 
-static uint8_t  u8DsgRiseSteps;    /* consecutive rising readings while in Discharge   */
-static uint8_t  u8DsgFlatSteps;    /* consecutive flat readings while in Discharge     */
-static uint16_t u16ChgFlatSteps;   /* flat readings in Charge since the last 1 mV rise */
-static float    fChgAnchorV;       /* filtered voltage at the last rise in Charge      */
-static float    fChgPeakV;         /* highest filtered voltage in this Charge          */
-static uint8_t  u8ChgFallSteps;    /* consecutive held falling readings in Charge      */
-static uint16_t u16ReboundSteps;   /* readings left in the post-discharge guard        */
-static uint16_t u16RelaxSteps;     /* readings left in the post-charge guard           */
+static uint8_t dsgRiseSteps;  /* consecutive rising readings while in Discharge   */
+static uint8_t dsgFlatSteps;  /* consecutive flat readings while in Discharge     */
+static uint16_t chgFlatSteps; /* flat readings in Charge since the last 1 mV rise */
+static float chgAnchorV;      /* filtered voltage at the last rise in Charge      */
+static float chgPeakV;        /* highest filtered voltage in this Charge          */
+static uint8_t chgFallSteps;  /* consecutive held falling readings in Charge      */
+static uint16_t reboundSteps; /* readings left in the post-discharge guard        */
+static uint16_t relaxSteps;   /* readings left in the post-charge guard           */
 /* The SOC model's own slope output. It publishes rtVxx_asw_filtered_voltage_deri
  * only on its 1 s sub-rate and the chart reads the held value in between, so the
  * guarded value is written just for the chart step and the model's value is put
  * back afterwards: the guard never reads its own output. */
-static float    fModelSlope;
+static float modelSlope;
 
 /**
  * @brief Restart the Charge guard at the present filtered voltage (outside Charge, or after a re-seed).
  */
 static void Lipo_ResetChargeGuard(void)
 {
-    u16ChgFlatSteps = 0u;
-    u8ChgFallSteps  = 0u;
-    fChgAnchorV     = rtVxx_asw_filtered_voltage;
-    fChgPeakV       = rtVxx_asw_filtered_voltage;
+    chgFlatSteps = 0u;
+    chgFallSteps = 0u;
+    chgAnchorV = rtVxx_asw_filtered_voltage;
+    chgPeakV = rtVxx_asw_filtered_voltage;
 }
 
 /**
@@ -134,48 +145,48 @@ static void Lipo_ResetChargeGuard(void)
  *   even through noise); a later 1 mV rise restarts the hold.
  * - Above 4.19 V the chart's own CV termination decides flat stretches.
  *
- * @param[in] fSlope  The model's slope for this step, V/s.
+ * @param[in] slope  The model's slope for this step, V/s.
  *
  * @return The slope the chart sees this step.
  */
-static float Lipo_GuardCharge(float fSlope)
+static float Lipo_GuardCharge(float slope)
 {
-    float fV   = rtVxx_asw_filtered_voltage;
-    float fOut = fSlope;
+    float v = rtVxx_asw_filtered_voltage;
+    float out = slope;
 
-    fChgPeakV = (fV > fChgPeakV) ? fV : fChgPeakV;
+    chgPeakV = (v > chgPeakV) ? v : chgPeakV;
 
-    if (fSlope < -0.0005F) /* the chart would leave at once */
+    if (slope < -0.0005F) /* the chart would leave at once */
     {
-        if (((fChgPeakV - fV) < LIPO_CHG_DIP_V) && (u8ChgFallSteps < LIPO_CHG_FALL_STEPS))
+        if (((chgPeakV - v) < LIPO_CHG_DIP_V) && (chgFallSteps < LIPO_CHG_FALL_STEPS))
         {
-            u8ChgFallSteps++;
-            fOut = LIPO_CHG_HOLD_SLOPE;
+            chgFallSteps++;
+            out = LIPO_CHG_HOLD_SLOPE;
         }
 
-        return fOut;
+        return out;
     }
 
-    u8ChgFallSteps = 0u;
+    chgFallSteps = 0u;
 
-    if ((fV >= (fChgAnchorV + LIPO_CHG_RISE_V)) || (fV > LIPO_CHG_CV_V))
+    if ((v >= (chgAnchorV + LIPO_CHG_RISE_V)) || (v > LIPO_CHG_CV_V))
     {
-        u16ChgFlatSteps = 0u; /* 1 mV up within the window, or in CV: the chart decides */
-        fChgAnchorV     = fV;
+        chgFlatSteps = 0u; /* 1 mV up within the window, or in CV: the chart decides */
+        chgAnchorV = v;
     }
-    else if (u16ChgFlatSteps < LIPO_CHG_FLAT_STEPS)
+    else if (chgFlatSteps < LIPO_CHG_FLAT_STEPS)
     {
-        u16ChgFlatSteps++; /* no 1 mV rise yet: hold while the window runs */
-        fOut = (fSlope < LIPO_CHG_HOLD_SLOPE) ? LIPO_CHG_HOLD_SLOPE : fSlope;
+        chgFlatSteps++; /* no 1 mV rise yet: hold while the window runs */
+        out = (slope < LIPO_CHG_HOLD_SLOPE) ? LIPO_CHG_HOLD_SLOPE : slope;
     }
     else
     {
         /* A minute with no 1 mV rise: not charging. A noisy positive slope would keep
          * resetting the chart's 10 s flat counter, so it sees at most a flat slope. */
-        fOut = (fSlope > 0.0F) ? 0.0F : fSlope;
+        out = (slope > 0.0F) ? 0.0F : slope;
     }
 
-    return fOut;
+    return out;
 }
 
 /**
@@ -183,21 +194,21 @@ static float Lipo_GuardCharge(float fSlope)
  *
  * SWI context only, like all model state here. Awake cadence only: Sleep keeps its own wake logic.
  *
- * @param[in] u32PeriodTicks  Reading cadence (10 awake).
- * @param[in] bReseeded       True after a gap or rate switch: all guards restart.
+ * @param[in] periodTicks  Reading cadence (10 awake).
+ * @param[in] reseeded       True after a gap or rate switch: all guards restart.
  *
- * @return true if the chart input was replaced (the caller restores fModelSlope after the chart step).
+ * @return true if the chart input was replaced (the caller restores modelSlope after the chart step).
  */
-static bool Lipo_GuardSlope(uint32_t u32PeriodTicks, bool bReseeded)
+static bool Lipo_GuardSlope(uint32_t periodTicks, bool reseeded)
 {
-    float fSlope = fModelSlope;
+    float slope = modelSlope;
 
-    if ((bReseeded == true) || (u32PeriodTicks >= 100u))
+    if ((reseeded == true) || (periodTicks >= 100u))
     {
-        u8DsgRiseSteps  = 0u;
-        u8DsgFlatSteps  = 0u;
-        u16ReboundSteps = 0u;
-        u16RelaxSteps   = 0u;
+        dsgRiseSteps = 0u;
+        dsgFlatSteps = 0u;
+        reboundSteps = 0u;
+        relaxSteps = 0u;
         Lipo_ResetChargeGuard();
 
         return false; /* Sleep cadence keeps its own wake logic; a re-seed starts flat */
@@ -205,7 +216,7 @@ static bool Lipo_GuardSlope(uint32_t u32PeriodTicks, bool bReseeded)
 
     if (rtVnx_asw_batt_stt == 3u) /* CHARGE */
     {
-        fSlope = Lipo_GuardCharge(fSlope);
+        slope = Lipo_GuardCharge(slope);
     }
     else
     {
@@ -214,60 +225,60 @@ static bool Lipo_GuardSlope(uint32_t u32PeriodTicks, bool bReseeded)
 
     if (rtVnx_asw_batt_stt == 2u) /* DISCHARGE */
     {
-        if (fSlope > 0.0005F) /* the chart would leave at once */
+        if (slope > 0.0005F) /* the chart would leave at once */
         {
-            u8DsgFlatSteps = 0u;
-            if (u8DsgRiseSteps < LIPO_DSG_RISE_STEPS)
+            dsgFlatSteps = 0u;
+            if (dsgRiseSteps < LIPO_DSG_RISE_STEPS)
             {
-                u8DsgRiseSteps++;
-                fSlope = LIPO_DSG_HOLD_SLOPE;
+                dsgRiseSteps++;
+                slope = LIPO_DSG_HOLD_SLOPE;
             }
         }
-        else if (fSlope > -0.0001F) /* the chart's exit counter would count */
+        else if (slope > -0.0001F) /* the chart's exit counter would count */
         {
-            u8DsgRiseSteps = 0u;
-            if (u8DsgFlatSteps < LIPO_DSG_FLAT_STEPS)
+            dsgRiseSteps = 0u;
+            if (dsgFlatSteps < LIPO_DSG_FLAT_STEPS)
             {
-                u8DsgFlatSteps++;
-                fSlope = LIPO_DSG_HOLD_SLOPE;
+                dsgFlatSteps++;
+                slope = LIPO_DSG_HOLD_SLOPE;
             }
         }
         else /* clearly falling: discharge confirmed */
         {
-            u8DsgRiseSteps = 0u;
-            u8DsgFlatSteps = 0u;
+            dsgRiseSteps = 0u;
+            dsgFlatSteps = 0u;
         }
     }
     else
     {
-        u8DsgRiseSteps = 0u;
-        u8DsgFlatSteps = 0u;
+        dsgRiseSteps = 0u;
+        dsgFlatSteps = 0u;
 
         if (rtVnx_asw_batt_stt == 0u) /* STANDBY: the guards after a load or a charge */
         {
-            if ((u16ReboundSteps > 0u) && (fSlope > 0.0F))
+            if ((reboundSteps > 0u) && (slope > 0.0F))
             {
-                fSlope = 0.0F; /* rebound after a load is not charging */
+                slope = 0.0F; /* rebound after a load is not charging */
             }
 
-            if ((u16RelaxSteps > 0u) && (fSlope < 0.0F))
+            if ((relaxSteps > 0u) && (slope < 0.0F))
             {
-                fSlope = 0.0F; /* relaxation after a charge is not a load */
+                slope = 0.0F; /* relaxation after a charge is not a load */
             }
         }
     }
 
-    if (u16ReboundSteps > 0u)
+    if (reboundSteps > 0u)
     {
-        u16ReboundSteps--;
+        reboundSteps--;
     }
 
-    if (u16RelaxSteps > 0u)
+    if (relaxSteps > 0u)
     {
-        u16RelaxSteps--;
+        relaxSteps--;
     }
 
-    rtVxx_asw_filtered_voltage_deri = fSlope; /* this chart step only */
+    rtVxx_asw_filtered_voltage_deri = slope; /* this chart step only */
 
     return true;
 }
@@ -275,147 +286,144 @@ static bool Lipo_GuardSlope(uint32_t u32PeriodTicks, bool bReseeded)
 /**
  * @brief Guard against charger-pulse torn AFE scans, apply charge pause hold, and accelerate Sleep wake.
  *
- * @param[in,out] pfMean          Pack-mean single-cell voltage (V); replaced with clean hold on torn scans.
- * @param[in,out] pu16MinMv       Lowest cell voltage (mV) passed to V002 chart.
- * @param[in,out] pu16MaxMv       Highest cell voltage (mV) passed to V002 chart.
- * @param[in]     u32PeriodTicks  Active cadence in 10 ms ticks (10 = awake, 200/500 = Sleep).
- * @param[in]     bReseeded       True if models were re-seeded on this step.
+ * @param[in,out] mean          Pack-mean single-cell voltage (V); replaced with clean hold on torn scans.
+ * @param[in,out] minMv       Lowest cell voltage (mV) passed to V002 chart.
+ * @param[in,out] maxMv       Highest cell voltage (mV) passed to V002 chart.
+ * @param[in]     periodTicks  Active cadence in 10 ms ticks (10 = awake, 200/500 = Sleep).
+ * @param[in]     reseeded       True if models were re-seeded on this step.
  *
  * @return Conditioned cell mean voltage (V) fed into V003 SOC/slope estimator.
  */
-static float Lipo_FilterVoltage(float *pfMean, uint16_t *pu16MinMv, uint16_t *pu16MaxMv,
-                                     uint32_t u32PeriodTicks, bool bReseeded)
+static float Lipo_FilterVoltage(float *mean, uint16_t *minMv, uint16_t *maxMv, uint32_t periodTicks, bool reseeded)
 {
-    uint16_t u16SpreadMv = (uint16_t)(*pu16MaxMv - *pu16MinMv);
-    float    fFiltered;
+    uint16_t spreadMv = (uint16_t)(*maxMv - *minMv);
+    float filtered;
 
-    if (bReseeded == true)
+    if (reseeded == true)
     {
         /* Reset torn-scan, charge-hold, and Sleep baseline trackers after gaps or rate switches. */
-        bCleanBase       = false;
-        u8SpreadStreak   = 0u;
-        u8ChargeDropHold = 0u;
-        fChargeFilterV   = *pfMean;
-        bSleepAnchor     = false;
+        cleanBase = false;
+        spreadStreak = 0u;
+        chargeDropHold = 0u;
+        chargeFilterV = *mean;
+        sleepAnchor = false;
     }
 
-    if (u32PeriodTicks < 100u)
+    if (periodTicks < 100u)
     {
         /* Awake mode (100 ms): reject isolated scans whose spread suddenly jumps >= 150 mV (SkyRC pulse skew). */
-        if ((bCleanBase == true) &&
-            (u16SpreadMv > (uint16_t)(u16CleanSpreadMv + LIPO_SPREAD_JUMP_MV)) &&
-            (u8SpreadStreak < LIPO_SPREAD_STREAK))
+        if ((cleanBase == true) && (spreadMv > (uint16_t)(cleanSpreadMv + LIPO_SPREAD_JUMP_MV)) &&
+            (spreadStreak < LIPO_SPREAD_STREAK))
         {
-            u8SpreadStreak++;
-            *pfMean    = fCleanMeanV;
-            *pu16MinMv = u16CleanMinMv;
-            *pu16MaxMv = u16CleanMaxMv;
+            spreadStreak++;
+            *mean = cleanMeanV;
+            *minMv = cleanMinMv;
+            *maxMv = cleanMaxMv;
         }
         else
         {
-            bCleanBase       = true;
-            u16CleanSpreadMv = u16SpreadMv;
-            fCleanMeanV      = *pfMean;
-            u16CleanMinMv    = *pu16MinMv;
-            u16CleanMaxMv    = *pu16MaxMv;
-            u8SpreadStreak   = 0u;
+            cleanBase = true;
+            cleanSpreadMv = spreadMv;
+            cleanMeanV = *mean;
+            cleanMinMv = *minMv;
+            cleanMaxMv = *maxMv;
+            spreadStreak = 0u;
         }
 
-        bSleepAnchor = false;
-        fFiltered    = median(history[0], history[1], *pfMean);
-        history[0]   = history[1];
-        history[1]   = *pfMean;
+        sleepAnchor = false;
+        filtered = median(history[0], history[1], *mean);
+        history[0] = history[1];
+        history[1] = *mean;
 
         if (rtVnx_asw_batt_stt == 3u)
         {
             /* While charging, ride through transient SkyRC PWM/balance pauses up to 5.0 s
              * so torn-scan dips > 0.3 mV never trip V002's zero-debounce -0.5 mV/s cutoff. */
-            if ((fFiltered < (fChargeFilterV - LIPO_CHG_DROP_V)) &&
-                (u8ChargeDropHold < LIPO_CHG_HOLD_STEPS))
+            if ((filtered < (chargeFilterV - LIPO_CHG_DROP_V)) && (chargeDropHold < LIPO_CHG_HOLD_STEPS))
             {
-                u8ChargeDropHold++;
-                fFiltered = fChargeFilterV;
+                chargeDropHold++;
+                filtered = chargeFilterV;
             }
             else
             {
-                u8ChargeDropHold = 0u;
-                fChargeFilterV   = fFiltered;
+                chargeDropHold = 0u;
+                chargeFilterV = filtered;
             }
         }
         else
         {
-            u8ChargeDropHold = 0u;
-            fChargeFilterV   = fFiltered;
+            chargeDropHold = 0u;
+            chargeFilterV = filtered;
         }
 
-        return fFiltered;
+        return filtered;
     }
 
     /* Low-power Sleep mode: bypass 3-sample median lag and wake immediately on >= 10 mV shift
      * instead of waiting up to 10 slow polls for V003's TID[1] derivative timer. */
-    u8ChargeDropHold = 0u;
-    history[0]       = *pfMean;
-    history[1]       = *pfMean;
-    fChargeFilterV   = *pfMean;
+    chargeDropHold = 0u;
+    history[0] = *mean;
+    history[1] = *mean;
+    chargeFilterV = *mean;
 
-    if (bSleepAnchor == false)
+    if (sleepAnchor == false)
     {
-        fSleepAnchorV = *pfMean;
-        bSleepAnchor  = true;
+        sleepAnchorV = *mean;
+        sleepAnchor = true;
         rtVxx_asw_filtered_voltage_deri = 0.0F;
     }
     else if (((rtVnx_asw_batt_stt == 11u) || (rtVnx_asw_batt_stt == 12u)) &&
-             (fabsf(*pfMean - fSleepAnchorV) >= LIPO_SLEEP_WAKE_STEPV))
+             (fabsf(*mean - sleepAnchorV) >= LIPO_SLEEP_WAKE_STEPV))
     {
-        rtVxx_asw_filtered_voltage_deri = *pfMean - fSleepAnchorV;
+        rtVxx_asw_filtered_voltage_deri = *mean - sleepAnchorV;
     }
     else
     {
         rtVxx_asw_filtered_voltage_deri = 0.0F;
     }
 
-    return *pfMean;
+    return *mean;
 }
 
-float BmsLipo_Step(float *pfMean, uint16_t u16MinMv, uint16_t u16MaxMv, uint32_t u32PeriodTicks, bool bReseeded,
-                   bool bConnected, uint16_t u16ButtonS)
+float BmsLipo_Step(float *mean, uint16_t minMv, uint16_t maxMv, uint32_t periodTicks, bool reseeded, bool connected,
+                   uint16_t buttonS)
 {
-    uint8_t u8Previous = rtVnx_asw_batt_stt;
-    float   fFiltered;
-    bool    bGuarded;
+    uint8_t previous = rtVnx_asw_batt_stt;
+    float filtered;
+    bool guarded;
 
-    if (bReseeded == true)
+    if (reseeded == true)
     {
-        history[0]  = *pfMean;
-        history[1]  = *pfMean;
-        fModelSlope = 0.0F;
+        history[0] = *mean;
+        history[1] = *mean;
+        modelSlope = 0.0F;
     }
-    fFiltered = Lipo_FilterVoltage(pfMean, &u16MinMv, &u16MaxMv, u32PeriodTicks, bReseeded);
-    bGuarded  = Lipo_GuardSlope(u32PeriodTicks, bReseeded);
-    BmsChart_Step(u16MinMv, u16MaxMv, bConnected, u16ButtonS);
-    if (bGuarded == true)
+    filtered = Lipo_FilterVoltage(mean, &minMv, &maxMv, periodTicks, reseeded);
+    guarded = Lipo_GuardSlope(periodTicks, reseeded);
+    BmsChart_Step(minMv, maxMv, connected, buttonS);
+    if (guarded == true)
     {
-        rtVxx_asw_filtered_voltage_deri = fModelSlope; /* the model's value again, as it published it */
-    }
-
-    if ((u8Previous == 3u) && (rtVnx_asw_batt_stt == 0u))
-    {
-        u16RelaxSteps = (u32PeriodTicks < 100u) ? LIPO_CHG_RELAX_STEPS : 0u; /* relaxation guard */
-    }
-    if ((u8Previous == 2u) && (rtVnx_asw_batt_stt == 0u))
-    {
-        u16ReboundSteps = (u32PeriodTicks < 100u) ? LIPO_DSG_REBOUND_STEPS : 0u; /* rebound guard */
+        rtVxx_asw_filtered_voltage_deri = modelSlope; /* the model's value again, as it published it */
     }
 
-    return fFiltered;
+    if ((previous == 3u) && (rtVnx_asw_batt_stt == 0u))
+    {
+        relaxSteps = (periodTicks < 100u) ? LIPO_CHG_RELAX_STEPS : 0u; /* relaxation guard */
+    }
+    if ((previous == 2u) && (rtVnx_asw_batt_stt == 0u))
+    {
+        reboundSteps = (periodTicks < 100u) ? LIPO_DSG_REBOUND_STEPS : 0u; /* rebound guard */
+    }
+
+    return filtered;
 }
 
-void BmsLipo_SocDone(uint32_t u32PeriodTicks)
+void BmsLipo_SocDone(uint32_t periodTicks)
 {
-    if (u32PeriodTicks >= 100u)
+    if (periodTicks >= 100u)
     {
         /* Keep the 1 s difference from kicking the chart out of Sleep (> 0.5 mV). */
         rtVxx_asw_filtered_voltage_deri = 0.0F;
     }
-    fModelSlope = rtVxx_asw_filtered_voltage_deri; /* its slope (new on its 1 s rate) */
+    modelSlope = rtVxx_asw_filtered_voltage_deri; /* its slope (new on its 1 s rate) */
 }

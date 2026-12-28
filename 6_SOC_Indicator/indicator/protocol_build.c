@@ -1,6 +1,14 @@
 /**
  * @file    protocol_build.c
  * @brief   Reference builder for the BMS to indicator protocol, version 5.
+ *
+ *   protocol_build_load(): one LOAD message, protocol version 5
+ *
+ *   | header 4 bytes | values | cells, 2 bytes each | CRC-8 |      14 cells: 50 bytes, 12 cells: 46 bytes
+ *
+ *   The CRC-8 (polynomial 0x07, start 0) covers everything before it. The indicator drops a message with a
+ *   wrong CRC, length or version without an answer. docs/PROTOCOL.md describes version 7, which the BMS
+ *   does not send yet.
  */
 
 #include "protocol_build.h"

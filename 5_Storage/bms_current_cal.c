@@ -2,6 +2,19 @@
  * @file  bms_current_cal.c
  * @brief Multi-point current calibration: fit, correction table and its NV record.
  * @see   bms_current_cal.h
+ *
+ *   0x23 1  BmsCurrentCal_SetPoint() x n   what the BMS and the meter read, at up to 10 currents
+ *                  |
+ *   0x23 2  BmsCurrentCal_Fit()            best shunt value, then a table of what is left over
+ *                  |                       (a point far off the others is named and refused)
+ *   0x1A 1  confirmed with the configuration -> BmsCurrentCal_Commit(): table to NV
+ *                  |
+ *   every current reading: BmsCurrentCal_Apply(raw) = the line between the two nearest points
+ *
+ *   Example: points (raw 10.00 A, real 10.70 A) and (raw 20.00 A, real 20.90 A).
+ *            raw 15.00 A lies halfway: 10.70 + 0.5 x (20.90 - 10.70) = 15.80 A
+ *
+ *   The table belongs to one shunt value. With another one it is not used. Current build only.
  */
 #include "bms_current_cal.h"
 

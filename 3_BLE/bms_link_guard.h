@@ -7,7 +7,7 @@
  * ends by itself. Supervision timeout does not fire, because the central is
  * still there. Nothing in the firmware dropped such a link.
  *
- * Policy, from bms_telemetry.c's 333 ms service pass:
+ * Policy, from bms_telemetry.c's 100 ms service pass:
  *   - A subscribed link with no notification accepted for BMS_LINK_STALE_MS
  *     (30 refused frames in a row) is stale.
  *   - First request: GAP_TerminateLinkReq (a normal terminate, sent to the
@@ -15,11 +15,11 @@
  *   - Still stale BMS_LINK_RETRY_MS later: HCI_EXT_DisconnectImmedCmd (the
  *     link ends locally at once; the central times out by itself). Repeated
  *     every BMS_LINK_RETRY_MS while the link stays stale.
- * No MCU reset here: bms_recovery.h decides that (BmsRecovery_LinkWedged),
+ * No MCU reset here: SystemRecovery_LinkWedged() in system_recovery.c checks this,
  * only after the terminate and two local disconnects failed to end the link.
  *
  * Header only, so the policy is host-tested without the BLE stack and the
- * CCS project needs no new source file (same pattern as bms_telemetry_clock.h).
+ * CCS project needs no new source file.
  */
 #ifndef BMS_LINK_GUARD_H
 #define BMS_LINK_GUARD_H

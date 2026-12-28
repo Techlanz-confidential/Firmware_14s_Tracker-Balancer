@@ -7,7 +7,7 @@ enum
 {
     /* Keep every customer ID stable across upgrades. The first ID is the legacy record. */
     BMS_NV_THRESHOLD_V1 = BLE_NVID_CUST_START,
-    /* Hourly whole-second checkpoint; time synchronization is RAM-only. */
+    /* Usage, cycles and SOC, every 2 min; time synchronization is RAM-only. */
     BMS_NV_USAGE,
     /* Alternate complete threshold records so an interrupted save leaves an older copy. */
     BMS_NV_THRESHOLDS_A,

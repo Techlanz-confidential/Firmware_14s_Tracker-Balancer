@@ -109,11 +109,11 @@ typedef struct
     uint8_t reg12Before;    /**< REG12 Config as found.                                */
     uint8_t reg0After;      /**< Read back after the RAM write.                        */
     uint8_t reg12After;
-    uint8_t check[3];       /**< OTP_WR_CHECK response bytes 0..2.                     */
-    uint8_t write[3];       /**< OTP_WRITE response bytes 0..2 (burn only).            */
-    uint8_t exitOk;         /**< CONFIG_UPDATE left (1) after entering it.             */
-    uint8_t liveSent;       /**< REG12_CONTROL 0xCD sent: REG1 on now from the AFE.    */
-    uint8_t writeSent;      /**< OTP_WRITE was sent (burn image only).                 */
+    uint8_t check[3];  /**< OTP_WR_CHECK response bytes 0..2.                     */
+    uint8_t write[3];  /**< OTP_WRITE response bytes 0..2 (burn only).            */
+    uint8_t exitOk;    /**< CONFIG_UPDATE left (1) after entering it.             */
+    uint8_t liveSent;  /**< REG12_CONTROL 0xCD sent: REG1 on now from the AFE.    */
+    uint8_t writeSent; /**< OTP_WRITE was sent (burn image only).                 */
 } BmsAfe_OtpReport;
 
 /** Result of the last REG2 request, sent in telemetry. */
@@ -200,14 +200,13 @@ typedef struct
     uint16_t batteryStatus;              /**< Battery Status (0x12).                 */
     uint16_t alarmStatus;                /**< Alarm Status (0x62).                   */
     uint32_t stackMv;                    /**< Stack voltage (0x34), mV, untrimmed.   */
-    uint32_t packMv;                     /**< Pack voltage reported and protected, mV: the stack (0x34) with the pack trim. */
-    uint8_t safety[6];                   /**< Safety Alert/Status A, B, C (0x02..07). */
-    int16_t ntcDc[6];                    /* NTC1..NTC6 (bms_board.h) */
+    uint32_t packMv;   /**< Pack voltage reported and protected, mV: the stack (0x34) with the pack trim. */
+    uint8_t safety[6]; /**< Safety Alert/Status A, B, C (0x02..07). */
+    int16_t ntcDc[6];  /* NTC1..NTC6 (bms_board.h) */
     bool ntcMeasured;
-    bool currentMode; /* CC3 is reported (buildMode 2); otherwise the current reads 0 */
-    bool storageActive; /* application storage mode, separate from MATLAB state */
+    bool storageActive;  /* application storage mode, separate from MATLAB state */
     uint8_t currentUnit; /* userA scale: 0 unknown, 1..4 = 0.1, 1, 10, 100 mA */
-    int16_t dieTempDc; /**< Internal temperature, 0.1 degC.        */
+    int16_t dieTempDc;   /**< Internal temperature, 0.1 degC.        */
     uint32_t activeAfeFaults;
     uint32_t latchedAfeFaults;
     uint32_t faultSampleCycle;
@@ -223,11 +222,11 @@ typedef struct
     uint8_t reg2Live;      /**< BmsAfe_Reg2Live.                       */
     uint8_t reg12Config;   /**< REG12 Config (0x9236) as last read.    */
     uint8_t reg12Sent;     /**< Last REG12_CONTROL byte sent, 0 = none. */
-    /* DASTATUS5 (0x0075, TRM Table 4-5), read on slow cycles (1 s awake, 5 s
+    /* DASTATUS5 (0x0075, TRM Table 4-5), read on slow cycles (1 s awake, 2 s
      * in low power). Max/min cover the inputs enabled in Vcell Mode, so they
      * match the board's cells only when configFlags shows VERIFIED. */
-    int16_t afeMaxCellMv;   /**< Max Cell Voltage, mV (AFE).                 */
-    int16_t afeMinCellMv;   /**< Min Cell Voltage, mV (AFE).                 */
+    int16_t afeMaxCellMv;    /**< Max Cell Voltage, mV (AFE).                 */
+    int16_t afeMinCellMv;    /**< Min Cell Voltage, mV (AFE).                 */
     uint32_t cellStatsCycle; /**< Cycle these were read in, 0 = not yet.     */
     /* The pack current, from the same DASTATUS5 block (TRM 4.3, 4.6, Table 4-5):
      * CC3 (average of CC3 Samples CC2 conversions, the steadiest of the three
@@ -242,21 +241,20 @@ typedef struct
 /**
  * @brief BLE task, once, before the BMS timer starts: open the I2C driver in
  *        callback mode and stage the thresholds to apply.
+ * @param[out] published  Where every completed measurement cycle is stored. It belongs to the caller (the core's
+ *                        snapshot), lives for ever, and is written only inside BmsAfe_Step(). Never NULL.
  * @return false if the driver will not open (the engine retries via Recover).
  */
-bool BmsAfe_Open(uint_least8_t i2cIndex, const BmsThresholds *thresholds);
+bool BmsAfe_Open(uint_least8_t i2cIndex, const BmsThresholds *thresholds, BmsAfe_Reading *published);
 
 typedef void (*BmsAfe_CellsReady)(BmsAfe_Reading *cycle, uint32_t tick);
 
 /**
  * @brief Advance in the BMS SWI. cellsReady runs once after a successful 16-cell burst.
  * @param tick 10 ms ticks since start.
- * @return true when a measurement cycle has just completed (read BmsAfe_Latest).
+ * @return true when a measurement cycle has just completed and is stored in @p published of BmsAfe_Open().
  */
 bool BmsAfe_Step(uint32_t tick, BmsAfe_CellsReady cellsReady);
-
-/** @brief The reading as of the last completed cycle (SWI or core sequence-checked reader). */
-const BmsAfe_Reading *BmsAfe_Latest(void);
 
 /** @brief BLE task: true while the engine waits for the I2C driver to be reopened. */
 bool BmsAfe_NeedsRecovery(void);
@@ -312,12 +310,9 @@ BmsAfe_PackCal BmsAfe_PackCalResult(uint16_t refMv, uint16_t *gain, uint16_t *co
 
 /**
  * @brief Cells the AFE itself reports as balancing (CB_ACTIVE_CELLS read back after each write).
- * @return false until it has answered since bleeding started (then @p pu16Mask is 0).
+ * @return false until it has answered since bleeding started (then @p maskPtr is 0).
  */
-bool BmsAfe_BalanceConfirmed(uint16_t *pu16Mask);
-
-/** @brief BLE task: true reports the CC3 current (buildMode 2), false reads it as 0. */
-void BmsAfe_SetCurrentMode(bool currentMode);
+bool BmsAfe_BalanceConfirmed(uint16_t *maskPtr);
 
 /** @brief Return effective shunt in whole micro-ohms used by the active AFE gain settings. */
 uint16_t BmsAfe_ShuntUohm(void);
@@ -339,7 +334,7 @@ BmsAfe_Reg2Live BmsAfe_Reg2State(void);
 /** Outcome of the last completed/attempted REG2 command (BMS_AFE_REG2_*). */
 BmsAfe_Reg2Outcome BmsAfe_Reg2Result(void);
 /** Configure the 6-bit mask of enabled NTC channels checked for balancing eligibility. */
-void BmsAfe_SetNtcMask(uint8_t u8EnabledMask);
+void BmsAfe_SetNtcMask(uint8_t enabledMask);
 
 /**
  * @brief BLE task: fault-map bits that rose since the last call, cleared as they are taken.
@@ -354,8 +349,8 @@ uint32_t BmsAfe_TakeFaultClearEdges(void);
 /**
  * @brief BLE task: low power on/off (state chart in Sleep). On: the AFE is
  *        allowed into its SLEEP mode (SLEEP_ENABLE, 24..41 uA; it keeps
- *        measuring every 5 s and leaves SLEEP by itself on a fault or a
- *        charger) and the engine reads everything every 5 s instead of
+ *        measuring every 2 s and leaves SLEEP by itself on a fault or a
+ *        charger) and the engine reads everything every 2 s instead of
  *        100 ms. Off: SLEEP_DISABLE, 100 ms again. Taken at the next cycle.
  */
 /* Requested populated VC mask, produced in the core SWI. */

@@ -1,5 +1,7 @@
 # Firmware timing and memory
 
+> Written for older firmware: some names, periods and sizes have changed since 0.6.58. The current description is the [study guide](Firmware_Study_Guide/00_START_HERE.md).
+
 A TI ClockP periodic timer increments the 10 ms tick and posts one SWI. I2C completion also posts that SWI. At 100 kHz a register read clocks two address bytes, a register index and the payload at nine clocks per byte. A 32-byte cell read takes approximately 3.15 ms on the wire before clock stretching and START/STOP overhead. The driver returns while the transfer is pending.
 
 | Path | Budget or calculated time | How to verify |

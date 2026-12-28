@@ -6,6 +6,16 @@
  * Time base: the RTC's 48-bit counter in 8 us units (RTCGet48BitTime8Us),
  * which keeps running in standby, so whole seconds are counted exactly
  * whatever the BLE task's timer period is.
+ *
+ *   BmsUsage_Update() (BLE task, every second)
+ *        |
+ *   elapsed = RTC now - RTC last time      in 8 us ticks; whole seconds are taken, the rest is kept
+ *        |
+ *   powered time += elapsed, Unix clock += elapsed (if the app has set it)
+ *        |
+ *   a new cycle, 2 min over, or BmsUsage_SaveSoon()?
+ *        | yes                                | no: done
+ *   BmsUsage_Checkpoint(): seconds, cycles, cycle progress and SOC with a CRC to NV, read back
  */
 #include "bms_usage.h"
 #include <string.h>

@@ -24,7 +24,7 @@
  *   [11..12] highest used cell, mV
  *   [13..14] active faults, bits 0..15 of the fault map (bms_faults.h)
  *   [15]     peripheral fault byte (as telemetry 0xAA[15])
- *   [16]     bits 6..0 algorithm in use (configuration buildMode): 1 voltage, 2 current
+ *   [16]     bits 6..0 algorithm (BMS_BUILD_MODE): 1 voltage, 2 current
  *            bit 7 wkButtonFlag: SW1 is held or was pressed in the last 5 s
  *   [17]     product ID (bms_version.h BMS_PRODUCT_ID): 1 IBIS, 2 Falcon, 3 Merlin
  *   [18..19] capacity in mAh / 10, uint16 little endian (e.g. 22000 mAh -> 2200 = 0x0898 -> 0x98, 0x08)
@@ -57,7 +57,7 @@ extern "C"
 #define BMS_ADV_NAME_MAX       (20u)
 #define BMS_ADV_INTERVAL_FAST  (160u)  /* x 0.625 ms = 100 ms, as SysConfig advParams1 */
 #define BMS_ADV_INTERVAL_SLOW  (8000u) /* 5 s: a phone may need several of these to find the board */
-/* Slow: payload at most once per 5 s AFE reading, so a phone scanning many packs sees fresh data. */
+/* Slow: payload at most once per 5 s, so a phone scanning many packs sees fresh data. */
 #define BMS_ADV_SLOW_PERIOD_MS (5000u)
 
 typedef struct
@@ -71,7 +71,8 @@ typedef struct
 } BmsAdv_Stats;
 
 /** @brief Pure: the 20-byte payload for @p r (NULL: no reading yet). */
-void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, uint8_t periphFaults, uint16_t capacityMah);
+void BmsAdv_Encode(uint8_t out[BMS_ADV_PAYLOAD_LEN], const BmsAfe_Reading *r, uint8_t periphFaults,
+                   uint16_t capacityMah);
 
 /** @brief BLE task, after the advertising set is created. */
 void BmsAdv_Attach(uint8_t advHandle);
@@ -80,7 +81,8 @@ void BmsAdv_Attach(uint8_t advHandle);
  * @brief BLE task, periodically: publish the payload if it changed.
  * @param connected true while any central is connected (nothing is done).
  */
-void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, uint16_t capacityMah, bool connected, uint32_t nowMs);
+void BmsAdv_Service(const BmsAfe_Reading *r, uint8_t periphFaults, uint16_t capacityMah, bool connected,
+                    uint32_t nowMs);
 
 /**
  * @brief BLE task, on link termination before re-enabling advertising: immediately load fast interval,

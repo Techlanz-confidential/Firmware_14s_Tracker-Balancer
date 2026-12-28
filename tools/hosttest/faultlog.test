@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include "1_Init/bms_build_config.h"
 #include "5_Storage/bms_fault_log.h"
 #include "5_Storage/bms_crc.h"
 #include "5_Storage/bms_flash.h"
@@ -80,7 +81,6 @@ static BmsAfe_Reading reading(int16_t base)
     r.dieTempDc = 315; r.state = 4; r.lastError = 2;
     r.reg2Live = BMS_AFE_REG2_LIVE_ON;
     r.cc3Current = -12345; r.currentUnit = 2; r.currentsCycle = 7; /* -12.345 A in mA */
-    r.currentMode = true;
     return r;
 }
 
@@ -364,7 +364,7 @@ int main(void)
         memcpy(raw, rec, 48);
         assert(rec->fault == bits[i] && rec->epoch == E0 + 1000 && (rec->info & 15) == 12 && rec->cycle == 65535u);
         switch (BmsFaultLog_SnapOf(rec->fault)) {
-            case BMS_FAULT_SNAP_CURRENT: assert((0x4Cu >> bits[i]) & 1u); assert(rec->snap.currentMa == -12345); used = 4; break;
+            case BMS_FAULT_SNAP_CURRENT: assert((0x4Cu >> bits[i]) & 1u); assert(rec->snap.currentMa == (BMS_CURRENT_SENSING ? -12345 : BMS_FAULT_LOG_NO_CURRENT)); used = 4; break;
             case BMS_FAULT_SNAP_TEMP: assert((0x1080u >> bits[i]) & 1u); assert(memcmp(rec->snap.ntcDc, r.ntcDc, 12) == 0); used = 12; break;
             case BMS_FAULT_SNAP_AFE: assert(bits[i] == 8); assert(rec->snap.afeDc == 315); used = 2; break;
             default: assert((0x2033u >> bits[i]) & 1u); assert(rec->snap.cellMv[0] == 3300); used = 28; break;

@@ -283,7 +283,7 @@ SECTIONS
     .sysmem         :   > SRAM
     .stack          :   > SRAM (HIGH)
     .nonretenvar    :   > SRAM
-    /* .TI.noinit is neither zeroed nor loaded at boot: bms_recovery.c keeps the reason for a
+    /* .TI.noinit is neither zeroed nor loaded at boot: system_recovery.c keeps the clock over a
      * deliberate reset and the board clock here (checked by magic + check word). The bootloader
      * runs in between and uses 0x20000000..0x20002721 and its stack from 0x20008000. A fixed
      * address between them, so that the next firmware finds it there after an OTA update

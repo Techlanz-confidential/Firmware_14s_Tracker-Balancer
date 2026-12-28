@@ -3,7 +3,7 @@
  * @brief BMS GATT service (0xFFF0) and the compact telemetry format (protocol v6).
  *
  * BLE application task only. Notifications on 0xFFF4, 20 bytes each (one
- * link-layer packet at 27-byte PDUs), one frame every 333 ms in rotation:
+ * link-layer packet at 27-byte PDUs), one frame every 100 ms in rotation:
  *
  *  [0] frame type, [1] set sequence (same for the frames of one set)
  *  0xA1 CELLS_A   : [2..17] cells 1..8 uint16 mV, [18..19] stack uint16 10 mV
@@ -60,41 +60,41 @@ extern "C"
 /**
  * @brief Record a GAP link termination reason for telemetry frame 0xA8.
  *
- * @param[in] u16Handle  GAP connection handle that disconnected.
- * @param[in] u8Reason   HCI/GAP disconnect reason byte.
+ * @param[in] handle  GAP connection handle that disconnected.
+ * @param[in] reason   HCI/GAP disconnect reason byte.
  */
-void BmsTelemetry_LinkTerminated(uint16_t u16Handle, uint8_t u8Reason);
+void BmsTelemetry_LinkTerminated(uint16_t handle, uint8_t reason);
 
 /**
  * @brief Register the BMS GATT service (0xFFF0) and apply initial telemetry state.
  *
- * @param[in] pstThresholds  Loaded protection thresholds.
- * @param[in] eSource        Origin of @p pstThresholds (NVM or defaults).
+ * @param[in] thresholds  Loaded protection thresholds.
+ * @param[in] source        Origin of @p thresholds (NVM or defaults).
  *
  * @return SUCCESS or a TI BLE stack status code.
  */
-uint8_t BmsTelemetry_Start(const BmsThresholds *pstThresholds, BmsThresholds_Source eSource);
+uint8_t BmsTelemetry_Start(const BmsThresholds *thresholds, BmsThresholds_Source source);
 
 /**
  * @brief Store the scheduler slot ID assigned to BmsTelemetry_ServiceBle().
  *
- * @param[in] u8TaskId  Scheduler slot ID returned by BmsSched_RegisterTask().
+ * @param[in] taskId  Scheduler slot ID returned by BmsSched_RegisterTask().
  */
-void BmsTelemetry_SetBleTaskId(uint8_t u8TaskId);
+void BmsTelemetry_SetBleTaskId(uint8_t taskId);
 
 /**
  * @brief Record whether the hardware watchdog opened successfully for frame 0xAD.
  *
- * @param[in] bActive  True if CONFIG_WATCHDOG0 is running.
+ * @param[in] active  True if CONFIG_WATCHDOG0 is running.
  */
-void BmsTelemetry_SetWatchdogActive(bool bActive);
+void BmsTelemetry_SetWatchdogActive(bool active);
 
 /**
  * @brief Scheduler task: synchronize advertising and wake cadence with low-power state.
  *
- * @param[in] u32NowMs  Current scheduler millisecond timestamp.
+ * @param[in] nowMs  Current scheduler millisecond timestamp.
  */
-void BmsTelemetry_SyncPowerMode(uint32_t u32NowMs);
+void BmsTelemetry_SyncPowerMode(uint32_t nowMs);
 
 /**
  * @brief BLE task, GAP link established: leave the low-power scheduler and
@@ -105,9 +105,9 @@ void BmsTelemetry_LinkUp(void);
 /**
  * @brief Scheduler task: drain AFE fault edges and persist logs after 60 s startup delay.
  *
- * @param[in] u32NowMs  Current scheduler millisecond timestamp.
+ * @param[in] nowMs  Current scheduler millisecond timestamp.
  */
-void BmsTelemetry_ServiceFaultLog(uint32_t u32NowMs);
+void BmsTelemetry_ServiceFaultLog(uint32_t nowMs);
 
 /**
  * @brief A deliberate reset follows: write the faults that still wait (BLE task).
@@ -117,23 +117,23 @@ void BmsTelemetry_SaveBeforeReset(void);
 /**
  * @brief Scheduler task: step SW1 configuration confirmation and apply live updates.
  *
- * @param[in] u32NowMs  Current scheduler millisecond timestamp.
+ * @param[in] nowMs  Current scheduler millisecond timestamp.
  */
-void BmsTelemetry_ServiceConfig(uint32_t u32NowMs);
+void BmsTelemetry_ServiceConfig(uint32_t nowMs);
 
 /**
  * @brief Record an active or latched BLE / radio fault bit into peripheral faults (0xAA[15]).
  *
- * @param[in] bActive  True to assert active bit 2 and latch bit 6; false to clear active bit only.
+ * @param[in] active  True to assert active bit 2 and latch bit 6; false to clear active bit only.
  */
-void BmsTelemetry_ReportRadioFault(bool bActive);
+void BmsTelemetry_ReportRadioFault(bool active);
 
 /**
  * @brief Scheduler task: update advertising, link guard, and GATT telemetry streaming.
  *
- * @param[in] u32NowMs  Current scheduler millisecond timestamp.
+ * @param[in] nowMs  Current scheduler millisecond timestamp.
  */
-void BmsTelemetry_ServiceBle(uint32_t u32NowMs);
+void BmsTelemetry_ServiceBle(uint32_t nowMs);
 
 #ifdef __cplusplus
 }

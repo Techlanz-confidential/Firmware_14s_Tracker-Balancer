@@ -1,0 +1,65 @@
+/* Exercise the real service with fake hardware and a wrapping millisecond clock. */
+#include <assert.h>
+#include <stddef.h>
+#include <setjmp.h>
+#include "driverlib/pmctl.h"
+#include "7_Recovery/watchdog.h"
+#include "7_Recovery/system_recovery.h"
+#include "2_AFE_Layer/bq76952_sm.h"
+
+static uint32_t now;
+static uint8_t state;
+static unsigned starts, feeds, saves, resets;
+static jmp_buf reboot;
+
+void Watchdog_Init(void) { starts++; }
+void Watchdog_Feed(void) { feeds++; }
+uint64_t RTCGet48BitTime8Us(void) { return (uint64_t)now * 125u; }
+uint32_t PMCTLGetResetReason(void) { return PMCTL_RESET_SYSTEM; }
+uint8_t BmsAfe_EngineState(void) { return state; }
+static void save(void) { assert(resets == 0); saves++; }
+void Power_reset(void)
+{
+    assert(saves == 1);
+    resets++;
+    longjmp(reboot, 1);
+}
+
+int main(int argc, char **argv)
+{
+    (void)argv;
+    SystemRecovery_Process(NULL);
+    assert(feeds == 0);
+    assert(SystemRecovery_StartWatchdog());
+    assert(SystemRecovery_StartWatchdog());
+    assert(starts == 1);
+    SystemRecovery_Process(save);
+    assert(feeds == 1 && saves == 0);
+
+    now = UINT32_MAX - 100u;
+    SystemRecovery_RequestReset(argc == 1);
+    now += 200u;
+    SystemRecovery_RequestReset(argc != 1);
+    state = BMS_AFE_ST_CONFIG;
+    SystemRecovery_Process(save);
+    state = BMS_AFE_ST_VERIFY;
+    SystemRecovery_Process(save);
+    now += 29799u;
+    state = BMS_AFE_ST_BACKOFF;
+    SystemRecovery_Process(save);
+    assert(feeds == 4 && saves == 0 && resets == 0);
+    if (argc == 1) now++;
+    else state = BMS_AFE_ST_RUN;
+    SystemRecovery_SaveClock(1700000000u);
+    if (setjmp(reboot) == 0) {
+        SystemRecovery_Process(save);
+        assert(0 && "reset expected");
+    }
+    assert(feeds == 5 && resets == 1);
+    SystemRecovery_Init();
+    assert(SystemRecovery_CanRetryStartup() == (argc != 1));
+    assert(SystemRecovery_GetSavedClock() == 1700000000u);
+    SystemRecovery_Init();
+    assert(SystemRecovery_CanRetryStartup());
+    return 0;
+}

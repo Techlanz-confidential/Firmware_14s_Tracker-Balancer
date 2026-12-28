@@ -1,6 +1,15 @@
-/* Reset policy (7_Recovery/bms_recovery.h) with the stalled-link guard (3_BLE/bms_link_guard.h). */
+/* Reset policy (7_Recovery/system_recovery.h) with the stalled-link guard (3_BLE/bms_link_guard.h). */
 #include "3_BLE/bms_link_guard.h"
-#include "7_Recovery/bms_recovery.h"
+/* Include the implementation only in this test to inspect private retained bytes. */
+#include "7_Recovery/system_recovery.c"
+#include <stdlib.h>
+static uint32_t resetStatus;
+uint32_t PMCTLGetResetReason(void) { return resetStatus; }
+uint64_t RTCGet48BitTime8Us(void) { return 0; }
+void Watchdog_Init(void) {}
+void Watchdog_Feed(void) {}
+uint8_t BmsAfe_EngineState(void) { return BMS_AFE_ST_RUN; }
+void Power_reset(void) { abort(); }
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -35,7 +44,7 @@ static uint32_t WedgeAt(uint32_t limit, uint32_t linkEndsAt)
             BmsLinkGuard_Result(&g, 0x00u); /* the stack accepts the request but nothing happens */
         }
 
-        if (BmsRecovery_LinkWedged(connected, BmsLinkGuard_StaleMs(&g, now), g.tries) == true)
+        if (SystemRecovery_LinkWedged(connected, BmsLinkGuard_StaleMs(&g, now), g.tries) == true)
         {
             return (uint32_t)(now - start);
         }
@@ -46,73 +55,58 @@ static uint32_t WedgeAt(uint32_t limit, uint32_t linkEndsAt)
 
 int main(void)
 {
-    BmsRecovery_Record r;
-    BmsRecovery_Record copy;
     uint32_t at;
 
-    /* Record: trusted only after a system reset, with intact magic and check. */
-    BmsRecovery_Fill(&r, BMS_RECOVERY_LINK_WEDGED, 4u, 0x3Au, 125u);
-    assert(r.uptimeMin == 2u);
-    assert(BmsRecovery_Valid(&r, true) == true);
-    assert(BmsRecovery_Valid(&r, false) == false); /* power-on, pin, watchdog, debugger */
-    copy = r;
-    copy.code ^= 1u;
-    assert(BmsRecovery_Valid(&copy, true) == false);
-    copy = r;
-    copy.sub ^= 0x80u;
-    assert(BmsRecovery_Valid(&copy, true) == false);
-    copy = r;
-    copy.source = BMS_RECOVERY_STACK_ASSERT;
-    assert(BmsRecovery_Valid(&copy, true) == false);
-    copy = r;
-    copy.magic = 0u;
-    assert(BmsRecovery_Valid(&copy, true) == false);
-    BmsRecovery_Fill(&r, BMS_RECOVERY_NONE, 0u, 0u, 0u);
-    assert(BmsRecovery_Valid(&r, true) == false); /* "no reason" is never a reason */
-    memset(&r, 0xA5, sizeof(r));                    /* RAM noise after power-on */
-    assert(BmsRecovery_Valid(&r, true) == false);
-    BmsRecovery_Fill(&r, BMS_RECOVERY_STACK_ASSERT, 0x06u, 0u, 1000000u);
-    assert(r.uptimeMin == 255u && BmsRecovery_Valid(&r, true) == true);
+    resetStatus = PMCTL_RESET_WATCHDOG;
+    SystemRecovery_SaveClock(1700000000u);
+    SystemRecovery_Init();
+    assert(SystemRecovery_GetSavedClock() == 1700000020u);
+    SystemRecovery_Init(); /* A second reboot must not replay an old timestamp. */
+    assert(SystemRecovery_GetSavedClock() == 0u);
+    resetStatus = PMCTL_RESET_SYSTEM;
+    SystemRecovery_SaveClock((uint64_t)UINT32_MAX + 1u);
+    SystemRecovery_Init();
+    assert(SystemRecovery_GetSavedClock() == 0u);
+    resetStatus = PMCTL_RSTSTA_RESETSRC_SYSRESET | PMCTL_RSTSTA_SYSSRC_SWDRSTEV;
+    SystemRecovery_SaveClock(1700000000u);
+    SystemRecovery_Init();
+    assert(SystemRecovery_GetSavedClock() == 0u);
 
     /* Board clock: kept over a reset that keeps the RAM, never guessed after the others. */
     {
-        BmsRecovery_Clock c, bad;
+        SavedClock c, bad;
 
-        BmsRecovery_FillClock(&c, 1700000000u);
-        assert(BmsRecovery_ClockAfter(&c, true, false) == 1700000000u);
-        assert(BmsRecovery_ClockAfter(&c, true, true) == 1700000020u); /* the watchdog waited 20 s */
-        assert(BmsRecovery_ClockAfter(&c, false, false) == 0u);        /* power-on, pin, debugger  */
+        fillClock(&c, 1700000000u);
+        assert(clockAfter(&c, true, false) == 1700000000u);
+        assert(clockAfter(&c, true, true) == 1700000020u); /* the watchdog waited 20 s */
+        assert(clockAfter(&c, false, false) == 0u);        /* power-on, pin, debugger  */
         for (unsigned bit = 0; bit < 8u * sizeof(c); bit++)
         {
             bad = c;
             ((unsigned char *)&bad)[bit / 8u] ^= (unsigned char)(1u << (bit % 8u));
-            assert(BmsRecovery_ClockAfter(&bad, true, false) == 0u);
+            assert(clockAfter(&bad, true, false) == 0u);
         }
-        BmsRecovery_FillClock(&c, 0u); /* never synced: stays so */
-        assert(BmsRecovery_ClockAfter(&c, true, false) == 0u);
+        fillClock(&c, 0u); /* never synced: stays so */
+        assert(clockAfter(&c, true, false) == 0u);
         memset(&c, 0xA5, sizeof(c));
-        assert(BmsRecovery_ClockAfter(&c, true, false) == 0u);
+        assert(clockAfter(&c, true, false) == 0u);
     }
 
     /* Start-up failure: one retry, never a loop. */
-    BmsRecovery_Fill(&r, BMS_RECOVERY_NONE, 0u, 0u, 0u);
-    r.source = BMS_RECOVERY_NONE;
-    assert(BmsRecovery_StartupMayReset(&r) == true);
-    r.source = BMS_RECOVERY_STACK_ASSERT;
-    assert(BmsRecovery_StartupMayReset(&r) == true);
-    r.source = BMS_RECOVERY_STARTUP;
-    assert(BmsRecovery_StartupMayReset(&r) == false);
+    assert(canRetry(false, STARTUP_RETRY_MARKER));
+    assert(canRetry(true, 0u));
+    assert(!canRetry(true, STARTUP_RETRY_MARKER));
 
     /* Deferred reset: waits for the AFE to leave CONFIG_UPDATE, at most 30 s. */
-    assert(BmsRecovery_DeferDone(false, 0u) == true);
-    assert(BmsRecovery_DeferDone(true, 29999u) == false);
-    assert(BmsRecovery_DeferDone(true, 30000u) == true);
+    assert(deferDone(false, 0u) == true);
+    assert(deferDone(true, 29999u) == false);
+    assert(deferDone(true, 30000u) == true);
 
     /* Wedged link: never before 70 s of refusals (literal), then once tried. */
-    assert(BmsRecovery_LinkWedged(true, 69999u, 10u) == false);
-    assert(BmsRecovery_LinkWedged(true, 70000u, 2u) == false); /* terminate + one drop only */
-    assert(BmsRecovery_LinkWedged(false, 600000u, 50u) == false); /* the link did end */
-    assert(BmsRecovery_LinkWedged(true, 70000u, 3u) == true);
+    assert(SystemRecovery_LinkWedged(true, 69999u, 10u) == false);
+    assert(SystemRecovery_LinkWedged(true, 70000u, 2u) == false); /* terminate + one drop only */
+    assert(SystemRecovery_LinkWedged(false, 600000u, 50u) == false); /* the link did end */
+    assert(SystemRecovery_LinkWedged(true, 70000u, 3u) == true);
 
     /* Timeline with the real guard: terminate at 10 s, local drops at 20 s and
      * 30 s, reset request at 70 s. */
@@ -133,10 +127,10 @@ int main(void)
         {
             (void)BmsLinkGuard_Step(&g, true, now);
             BmsLinkGuard_Accepted(&g, now);
-            assert(BmsRecovery_LinkWedged(true, BmsLinkGuard_StaleMs(&g, now), g.tries) == false);
+            assert(SystemRecovery_LinkWedged(true, BmsLinkGuard_StaleMs(&g, now), g.tries) == false);
         }
     }
 
-    printf("Reset policy, record and wedged-link timeline tests passed\n");
+    printf("Reset policy, retry guard and wedged-link timeline tests passed\n");
     return 0;
 }

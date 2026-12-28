@@ -1,6 +1,14 @@
 /**
  * @file  key_rotation.c
  * @brief Two-phase L1->L2 signed key-rotation packet handling.
+ *
+ *   service 0xFFB0 (or the key service) -> KeyRotation_ProcessPacket(): new public key, signed by the root key
+ *        | signature and sequence number good
+ *   pending key in RAM only
+ *        |
+ *   an OAD image arrives: KeyRotation_VerifyImage(): stored key fits? -> take it
+ *                                                    pending key fits? -> store the key, take the image
+ *                                                    neither -> refuse the image, keep the old key
  */
 #include "key_rotation.h"
 

@@ -1,5 +1,7 @@
 # BMS firmware architecture and debug guide
 
+> Written for older firmware: some names, periods and sizes have changed since 0.6.58. The current description is the [study guide](Firmware_Study_Guide/00_START_HERE.md).
+
 Firmware 0.6.2, branch `14_test`, CC2340R53 + BQ76952 (14S), TI SimpleLink F3 SDK 9.23.00.27, FreeRTOS, TI Clang 5.1.1.
 For a function-by-function walkthrough of the production source tree, see the [firmware reading guide](../README.md).
 

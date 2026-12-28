@@ -21,8 +21,6 @@ project = here.parents[1]
 sys.path.insert(0, str(project / "tools"))
 from bms_dashboard import protocol as p  # noqa: E402
 
-# The factory default algorithm of this branch: 1 voltage, 2 current (1_Init/bms_version.h).
-BUILD = 2 if "BMS_BUILD_VARIANT         BMS_BUILD_VARIANT_CURRENT" in (project / "1_Init/bms_version.h").read_text(encoding="utf-8") else 1
 from bms_dashboard.app import Dashboard, cleared_text, detail_text  # noqa: E402
 
 DUMP_C = r"""
@@ -68,7 +66,7 @@ int main(void)
     r.model.ready = 1; r.model.socPercent = 42; r.model.batteryState = 2;
     r.cc3Current = 2500; r.currentUnit = 3; r.currentsCycle = 9; /* 25.00 A in 10 mA */
     memset(flash, 0xFF, sizeof(flash));
-    r.currentMode = 1; r.cc3Current = -2500;
+    r.cc3Current = -2500;
     BmsFaultLog_Init(0);
     BmsFaultLog_Step(0x80001341u, 0u, &r, 0, 60, 1, 312u);   /* captured, clock not set; bits 9 and 31 never */
     for (i = 0; i < 4; i++) BmsFaultLog_Step(0u, 0u, &r, 1700000123ull + i, 70 + i, 1, 313u); /* written, one a second */
@@ -76,7 +74,7 @@ int main(void)
     for (i = 0; i < 4; i++) BmsFaultLog_Step(0u, 0u, &r, 1700000201ull + i, 148 + i, 1, 313u);
     for (unsigned age = 4; age-- > 0;) for (i = 0; i < 48; i++) printf("%02x", ((const unsigned char *)BmsFaultLog_Read((uint16_t)age))[i]);
     printf("\n");
-    r.currentMode = 0; r.cc3Current = 2500;
+    r.cc3Current = 2500;
     BmsAdv_Encode(adv, &r, 0x12, 22000u);
     for (i = 0; i < 20; i++) printf("%02x", adv[i]);
     printf("\n");
@@ -92,12 +90,13 @@ int main(void)
 """
 
 
-def c_bytes():
+def c_bytes(build):
+    """What the firmware sends and stores; build: 1 voltage, 2 current (1_Init/bms_build_config.h)."""
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "dump.c"
         exe = Path(tmp) / "dump.exe"
         src.write_text(DUMP_C)
-        subprocess.run(["gcc", "-std=c11", "-Wall", "-Werror", "-Wno-unused-parameter", "-I", str(here),
+        subprocess.run(["gcc", "-std=c11", "-Wall", "-Werror", "-Wno-unused-parameter", f"-DBMS_BUILD_MODE={build}u", "-I", str(here),
                         "-I", str(project), str(src), str(project / "5_Storage/bms_fault_log.c"),
                         str(project / "3_BLE/bms_advertise.c"), str(project / "5_Storage/bms_config.c"),
                         str(project / "5_Storage/bms_thresholds.c"), str(project / "5_Storage/bms_current_cal.c"),
@@ -106,8 +105,8 @@ def c_bytes():
     return tuple(bytes.fromhex(part) for part in out)
 
 
-def test_layouts_match_firmware():
-    fault_bytes, adv_bytes, cfg_bytes = c_bytes()
+def test_layouts_match_firmware(build):
+    fault_bytes, adv_bytes, cfg_bytes = c_bytes(build)
     cfg = p.config_record(cfg_bytes)
     assert cfg["deviceName"] == "VouwlBatt" and cfg["batteryId"] == "VOUWL_Batt_01" and cfg["chemistry"] == {12: "LiHV", 14: "LiPo"}[p.CELLS]
     assert cfg["cellCount"] == p.CELLS and cfg["capacityMah"] == {12: 22000, 14: 30000}[p.CELLS] and cfg["maxDischargeCurrentMa"] == 110000
@@ -119,7 +118,7 @@ def test_layouts_match_firmware():
     assert cfg["otWarnDc"] == 550 and cfg["utWarnDc"] == 50
     assert cfg["povWarn10mV"] == 436 * p.CELLS and cfg["puvWarn10mV"] == 300 * p.CELLS
     assert cfg["warnDetectMs"] == 2000 and cfg["warnRecoveryMs"] == 2000
-    assert cfg["flightLogEnabled"] == 0 and cfg["buildMode"] == BUILD
+    assert cfg["flightLogEnabled"] == 0 and cfg["buildMode"] == build
     assert p.config_record(cfg_bytes[:152])["passiveStopMv"] == cfg["passiveStopMv"]
     assert p.config_record(cfg_bytes[:156])["otDelayMs"] == 10000
     # One 48-byte record for each fault (firmware 0.6.56+), with only the readings that belong to it.
@@ -134,7 +133,11 @@ def test_layouts_match_firmware():
         assert detail_text(one).startswith(f"{name}, when it started\nPack state Discharge  ·  cycle 312")
     assert ov.cells == [3321, 3456] and (ov.min_cell_mv, ov.max_cell_mv) == (3321, 3456) and not ov.ntc_dc
     assert "1: 3.321 V   2: 3.456 V" in detail_text(ov) and "°C" not in detail_text(ov)
-    assert sensor.current_ca == -2500 and not sensor.cells and "Current -25.00 A" in detail_text(sensor)
+    if build == 2:
+        assert sensor.current_ca == -2500 and "Current -25.00 A" in detail_text(sensor)
+    else:
+        assert sensor.current_ca is None
+    assert not sensor.cells
     assert hot_afe.afe_dc == -15 and "AFE chip -1.5 °C" in detail_text(hot_afe)
     assert hot.ntc_dc == (-55, 0, 301, 0, 1, 2) and "NTC3 30.1" in detail_text(hot) and not hot.cells
     damaged = bytearray(fault_bytes[:48])
@@ -175,7 +178,7 @@ def test_layouts_match_firmware():
     assert summary is not None and summary.soc == 42 and summary.state == 2 and summary.measured
     assert summary.fault and not summary.reg2_on and not summary.afe_down
     assert abs(summary.stack_v - 6.77) < 1e-9 and (summary.min_cell_mv, summary.max_cell_mv) == (3321, 3456)
-    assert summary.faults == 0x102 and summary.peripheral == 0x12 and summary.build in (1, BUILD) and summary.product_id == 1
+    assert summary.faults == 0x102 and summary.peripheral == 0x12 and summary.build == build and summary.product_id == 1
     assert summary.button  # wkButtonFlag beside the algorithm
     quiet = adv_bytes[:16] + bytes((adv_bytes[16] & 0x7F,)) + adv_bytes[17:]
     assert not p.advert({p.COMPANY_ID: quiet}).button and p.advert({p.COMPANY_ID: quiet}).build == summary.build
@@ -187,9 +190,9 @@ def test_layouts_match_firmware():
         assert s5 is not None and s5.product_id == pid and p.PRODUCT_IDS[s5.product_id] == name and s5.capacity_mah == 30000
         f4 = bytes((4,)) + adv_bytes[1:17] + bytes((pid,))
         s4 = p.advert({p.COMPANY_ID: f4})
-        assert s4 is not None and s4.product_id == pid and p.PRODUCT_IDS[s4.product_id] == name and s4.build == 1 and s4.capacity_mah is None
+        assert s4 is not None and s4.product_id == pid and p.PRODUCT_IDS[s4.product_id] == name and s4.build == build and s4.capacity_mah is None
     f3 = p.advert({p.COMPANY_ID: bytes((3,)) + adv_bytes[1:17]})  # format 3 boards still decode
-    assert f3 is not None and f3.build == 1 and f3.product_id is None
+    assert f3 is not None and f3.build == build and f3.product_id is None
     old = p.advert({p.COMPANY_ID: bytes((2,)) + adv_bytes[1:16]})  # format 2 boards still decode
     assert old is not None and old.build is None and old.product_id is None and old.soc == 42
 
@@ -610,7 +613,8 @@ def test_custom_ocv_commands():
 
 
 if __name__ == "__main__":
-    test_layouts_match_firmware()
+    test_layouts_match_firmware(1)
+    test_layouts_match_firmware(2)
     test_commands_and_frames()
     test_custom_ocv_commands()
     test_dashboard_view()

@@ -1,6 +1,6 @@
 /**
  * @file  bms_soc_current.h
- * @brief Coulomb-counting SOC model with OCV correction, used when buildMode is 2.
+ * @brief Coulomb-counting SOC model with OCV correction, used by the current build.
  */
 #ifndef BMS_SOC_CURRENT_H
 #define BMS_SOC_CURRENT_H
@@ -12,8 +12,9 @@ typedef struct
 {
     uint8_t socPercent;
     uint8_t cycleState;
-    float   cycleCount;  /**< Whole cycles, starts at 1. */
-    float   capacitySum; /**< Progress to the next one: Ah in and out, a cycle at twice the capacity (voltage model: 0..50). */
+    float cycleCount; /**< Whole cycles, starts at 1. */
+    float
+        capacitySum; /**< Progress to the next one: Ah in and out, a cycle at twice the capacity (voltage model: 0..50). */
 } BmsSocCurrent_Out;
 
 /** @brief After a gap: restart the voltage filter. With newSoc also restart the SOC from the OCV. */

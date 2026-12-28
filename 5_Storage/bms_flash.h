@@ -25,27 +25,27 @@ extern "C"
 #define BMS_FLASH_LOG_SIZE  (BMS_FLASH_LOG_PAGES * BMS_FLASH_PAGE)
 
 /**
- * @brief Address of byte @p u32Offset of the fault-log region (memory mapped).
+ * @brief Address of byte @p offset of the fault-log region (memory mapped).
  */
-const uint8_t *BmsFlash_LogPtr(uint32_t u32Offset);
+const uint8_t *BmsFlash_LogPtr(uint32_t offset);
 
 /**
- * @brief Erase the page starting at @p u32Offset (a multiple of BMS_FLASH_PAGE).
+ * @brief Erase the page starting at @p offset (a multiple of BMS_FLASH_PAGE).
  *
  * @return true when the page now reads all 0xFF.
  */
-bool BmsFlash_LogErase(uint32_t u32Offset);
+bool BmsFlash_LogErase(uint32_t offset);
 
 /**
- * @brief Program @p u32Len bytes at @p u32Offset (bits only go 1 -> 0) and verify.
+ * @brief Program @p len bytes at @p offset (bits only go 1 -> 0) and verify.
  *
- * @param[in] u32Offset  Byte offset in the region.
+ * @param[in] offset  Byte offset in the region.
  * @param[in] pvSrc      Source in RAM (never flash).
- * @param[in] u32Len     Byte count.
+ * @param[in] len     Byte count.
  *
  * @return true when the flash now holds exactly @p pvSrc.
  */
-bool BmsFlash_LogProgram(uint32_t u32Offset, const void *pvSrc, uint32_t u32Len);
+bool BmsFlash_LogProgram(uint32_t offset, const void *pvSrc, uint32_t len);
 
 #ifdef __cplusplus
 }

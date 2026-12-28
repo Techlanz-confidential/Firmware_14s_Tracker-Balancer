@@ -24,27 +24,27 @@ typedef enum
 } BmsOcv_Curve;
 
 /**
- * @brief Select active OCV curve from @p pcszName (case-insensitive: LiPo or SSB, LiHV, Custom).
+ * @brief Select active OCV curve from @p name (case-insensitive: LiPo or SSB, LiHV, Custom).
  *
  * Unknown labels fall back to LiHV. Selecting "Custom" activates the custom curve if a valid
  * 21-point custom table has been loaded via BmsOcv_SetCustom(), else falls back to LiHV.
  *
- * @return Active curve after applying @p pcszName.
+ * @return Active curve after applying @p name.
  */
-BmsOcv_Curve BmsOcv_SetChemistry(const char *pcszName);
+BmsOcv_Curve BmsOcv_SetChemistry(const char *name);
 
 /**
  * @brief Validate and store the 21-point Custom OCV curve (5% SOC increments, 0%..100%).
  *
  * Each element must lie in [BMS_OCV_CUSTOM_MIN_MV, BMS_OCV_CUSTOM_MAX_MV] and be strictly ascending.
  */
-bool BmsOcv_SetCustom(const uint16_t pu16Mv[BMS_OCV_CUSTOM_POINTS]);
+bool BmsOcv_SetCustom(const uint16_t mv[BMS_OCV_CUSTOM_POINTS]);
 
 /** @brief Check whether a candidate 21-point curve is in range and strictly ascending. */
-bool BmsOcv_IsValidCustom(const uint16_t pu16Mv[BMS_OCV_CUSTOM_POINTS]);
+bool BmsOcv_IsValidCustom(const uint16_t mv[BMS_OCV_CUSTOM_POINTS]);
 
 /** @brief Copy out the stored Custom curve if valid (returns false if none stored). */
-bool BmsOcv_GetCustom(uint16_t pu16Mv[BMS_OCV_CUSTOM_POINTS]);
+bool BmsOcv_GetCustom(uint16_t mv[BMS_OCV_CUSTOM_POINTS]);
 
 /** @brief Return the currently active OCV curve (falls back to LiHV if Custom is unset). */
 BmsOcv_Curve BmsOcv_ActiveCurve(void);

@@ -62,7 +62,7 @@ Target Device: cc23xx
 
 *****************************************************************************/
 
-#if defined( HOST_CONFIG ) && ( HOST_CONFIG & ( PERIPHERAL_CFG ) )
+#if defined(HOST_CONFIG) && (HOST_CONFIG & (PERIPHERAL_CFG))
 
 //*****************************************************************************
 //! Includes
@@ -74,7 +74,7 @@ Target Device: cc23xx
 #include "ti/ble/app_util/framework/bleapputil_api.h"
 #include "ti/ble/stack_util/health_toolkit/assert.h"
 #include "1_Init/app_main.h"
-#include "7_Recovery/bms_recovery.h"
+#include "7_Recovery/system_recovery.h"
 #include "6_SOC_Indicator/bms_find.h"
 
 //*****************************************************************************
@@ -87,19 +87,16 @@ static void Peripheral_GAPAdvEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMs
 //! Globals
 //*****************************************************************************
 
-BLEAppUtil_EventHandler_t peripheralConnHandler =
-{
-    .handlerType    = BLEAPPUTIL_GAP_CONN_TYPE,
-    .pEventHandler  = Peripheral_GAPConnEventHandler,
-    .eventMask      = BLEAPPUTIL_LINK_ESTABLISHED_EVENT |
-                      BLEAPPUTIL_LINK_TERMINATED_EVENT,
+BLEAppUtil_EventHandler_t peripheralConnHandler = {
+    .handlerType = BLEAPPUTIL_GAP_CONN_TYPE,
+    .pEventHandler = Peripheral_GAPConnEventHandler,
+    .eventMask = BLEAPPUTIL_LINK_ESTABLISHED_EVENT | BLEAPPUTIL_LINK_TERMINATED_EVENT,
 };
 
-BLEAppUtil_EventHandler_t peripheralAdvHandler =
-{
-    .handlerType    = BLEAPPUTIL_GAP_ADV_TYPE,
-    .pEventHandler  = Peripheral_GAPAdvEventHandler,
-    .eventMask      = BLEAPPUTIL_ADV_INSUFFICIENT_MEMORY,
+BLEAppUtil_EventHandler_t peripheralAdvHandler = {
+    .handlerType = BLEAPPUTIL_GAP_ADV_TYPE,
+    .pEventHandler = Peripheral_GAPAdvEventHandler,
+    .eventMask = BLEAPPUTIL_ADV_INSUFFICIENT_MEMORY,
 };
 
 //! Stores adv handles
@@ -110,23 +107,23 @@ uint8_t peripheralAdvHandles[BLE_CONFIG_NUM_ADV_SETS];
  */
 static bStatus_t Peripheral_StartAdvChecked(void)
 {
-    uint8_t   u8AdvStatuses[BLE_CONFIG_NUM_ADV_SETS];
-    bStatus_t eWorst = SUCCESS;
-    int       i;
+    uint8_t advStatuses[BLE_CONFIG_NUM_ADV_SETS];
+    bStatus_t worst = SUCCESS;
+    int i;
 
     /* Ask SysConfig helper to enable all advertising sets and collect per-set results. */
-    BleConfig_startAdvSets(peripheralAdvHandles, u8AdvStatuses, BLE_CONFIG_NUM_ADV_SETS);
+    BleConfig_startAdvSets(peripheralAdvHandles, advStatuses, BLE_CONFIG_NUM_ADV_SETS);
     for (i = 0; i < BLE_CONFIG_NUM_ADV_SETS; i++)
     {
         /* Treat already-active as benign; latch BLE fault bit on any real start failure. */
-        if ((u8AdvStatuses[i] != SUCCESS) && (u8AdvStatuses[i] != bleAlreadyInRequestedMode))
+        if ((advStatuses[i] != SUCCESS) && (advStatuses[i] != bleAlreadyInRequestedMode))
         {
             BmsTelemetry_ReportRadioFault(true);
-            eWorst = u8AdvStatuses[i];
+            worst = advStatuses[i];
         }
     }
 
-    return eWorst;
+    return worst;
 }
 
 /**
@@ -144,7 +141,7 @@ static void Peripheral_GAPAdvEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMs
     {
         /* Stack heap/radio buffer exhausted during advertising: request deferred safe reset. */
         BmsTelemetry_ReportRadioFault(true);
-        BmsRecovery_Request(BMS_RECOVERY_STACK_ASSERT, HAL_ASSERT_CAUSE_OUT_OF_MEMORY, 0u);
+        SystemRecovery_RequestReset(false);
     }
 }
 
@@ -166,7 +163,7 @@ static void Peripheral_GAPAdvEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMs
  */
 void Peripheral_GAPConnEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData)
 {
-    switch(event)
+    switch (event)
     {
         case BLEAPPUTIL_LINK_ESTABLISHED_EVENT:
         {
@@ -183,19 +180,19 @@ void Peripheral_GAPConnEventHandler(uint32 event, BLEAppUtil_msgHdr_t *pMsgData)
             /* Low power (chart Sleep, slow advertising) before this link: the connection
              * itself is the wake-up, and it starts find-my-battery (REG2 + buzzer). Read
              * before SetConnected, whose SWI starts leaving low power at once. */
-            bool bWokeFromSleep = BmsCore_LowPower();
+            bool wokeFromSleep = BmsCore_LowPower();
 
             /* Notify core AFE engine and state chart that a central is now connected (exits Sleep). */
             BmsCore_SetConnected(true);
             /* Awake scheduler and telemetry cadence now, not at the next 2 s low-power wake. */
             BmsTelemetry_LinkUp();
 
-            if (bWokeFromSleep == true)
+            if (wokeFromSleep == true)
             {
                 BmsFind_Start(BMS_FIND_SRC_CONNECT, BmsCore_UptimeMs());
             }
             /* Re-advertise only if remaining connection slots exist (maxConnNum == 1 on this board). */
-            if(linkDB_NumActive() < linkDB_NumConns())
+            if (linkDB_NumActive() < linkDB_NumConns())
             {
                 /* Start advertising since there is room for more connections */
                 (void)Peripheral_StartAdvChecked();
@@ -244,17 +241,17 @@ bStatus_t Peripheral_start()
 
     /* Register GAP establish/terminate callback handler with BLEAppUtil. */
     status = BLEAppUtil_registerEventHandler(&peripheralConnHandler);
-    if(status != SUCCESS)
+    if (status != SUCCESS)
     {
         /* Propagate registration failure to Stage 3 startup policy. */
-        return(status);
+        return (status);
     }
 
     /* Register GAP advertising fault/recovery handler with BLEAppUtil. */
     status = BLEAppUtil_registerEventHandler(&peripheralAdvHandler);
-    if(status != SUCCESS)
+    if (status != SUCCESS)
     {
-        return(status);
+        return (status);
     }
 
     /* Initialize SysConfig advertising sets and inspect per-set creation status. */
@@ -265,7 +262,7 @@ bStatus_t Peripheral_start()
         /* Abort startup with first non-SUCCESS advertising init code. */
         if (peripheralAdvHandlesStatuses[i] != SUCCESS)
         {
-            return(peripheralAdvHandlesStatuses[i]);
+            return (peripheralAdvHandlesStatuses[i]);
         }
     }
 
@@ -275,7 +272,7 @@ bStatus_t Peripheral_start()
     /* Begin advertising SysConfig default payload until first BmsAdv_Service() update. */
     status = Peripheral_StartAdvChecked();
 
-    return(status);
+    return (status);
 }
 
 #endif // ( HOST_CONFIG & ( PERIPHERAL_CFG ) )

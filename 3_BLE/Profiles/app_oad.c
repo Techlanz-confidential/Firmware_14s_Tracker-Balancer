@@ -8,6 +8,19 @@
  *   signing key (3_BLE/Security, service 0xFFB0) is stored only when an image fits it.
  * - Uses ROM DriverLib HAPI calls with stack RAM buffers to write the MCUboot
  *   test-swap trailer in the secondary slot and confirm image_ok after boot.
+ *
+ *   app: OAD service writes the new image to the second slot, block by block
+ *        |
+ *   Oad_ProfileCallback(): start, and again at the end
+ *        |  pack at rest (Standby, Sleep, Storage), SOC high enough, no fault?   Oad_IsPackSafe()
+ *        |  version newer than the running one?                                  Oad_IsVersionAccepted()
+ *        |  SHA-256 and ECDSA P-256 signature of our key?                        KeyRotation_VerifyImage()
+ *        v
+ *   Oad_SetBootPending(): "try this image once" -> reset -> MCUboot checks it again and swaps the slots
+ *        |
+ *   the new firmware runs for a while -> OAD_ProcessBootConfirmation(): image_ok
+ *        | it never gets there (crash, watchdog)
+ *   MCUboot swaps back to the old firmware at the next reset
  */
 
 #if defined(OAD_CFG) && defined(OAD_DUAL_IMAGE)
@@ -35,13 +48,13 @@
 /* Set to 1 to enforce pack state, SOC, and AFE fault checks before OAD
  * (production: on; 0u only for unconstrained OAD testing). */
 #ifndef OAD_ENFORCE_BMS_SAFETY_GATE
-#define OAD_ENFORCE_BMS_SAFETY_GATE   (1u)
+#define OAD_ENFORCE_BMS_SAFETY_GATE (1u)
 #endif
 
 /* Set to 1 to reject same-version or older candidate images before OAD
  * (production: on; 0u only for unconstrained OAD testing). */
 #ifndef OAD_ENFORCE_VERSION_GATE
-#define OAD_ENFORCE_VERSION_GATE      (1u)
+#define OAD_ENFORCE_VERSION_GATE (1u)
 #endif
 
 #if OAD_ENFORCE_BMS_SAFETY_GATE
@@ -53,50 +66,46 @@
 /*============================================================================*/
 
 #ifndef APP_HDR_ADDR
-#define APP_HDR_ADDR                  (0x6000u)
+#define APP_HDR_ADDR (0x6000u)
 #endif
 
-#define OAD_PRIMARY_BASE              ((uint32_t)(APP_HDR_ADDR))
-#define OAD_SLOT_SIZE                 (0x38000u)
-#define OAD_SECONDARY_BASE            (OAD_PRIMARY_BASE + OAD_SLOT_SIZE)
-#define OAD_FLASH_SECTOR_SZ           (0x800u)
+#define OAD_PRIMARY_BASE    ((uint32_t)(APP_HDR_ADDR))
+#define OAD_SLOT_SIZE       (0x38000u)
+#define OAD_SECONDARY_BASE  (OAD_PRIMARY_BASE + OAD_SLOT_SIZE)
+#define OAD_FLASH_SECTOR_SZ (0x800u)
 
 /* BOOT_MAX_ALIGN == 8 trailer offsets relative to slot base (bootutil_priv.h). */
-#define OAD_TRAILER_INFO_OFF          (OAD_SLOT_SIZE - 40u)
-#define OAD_TRAILER_COPY_DONE_OFF     (OAD_SLOT_SIZE - 32u)
-#define OAD_TRAILER_IMAGE_OK_OFF      (OAD_SLOT_SIZE - 24u)
-#define OAD_TRAILER_MAGIC_OFF         (OAD_SLOT_SIZE - 16u)
+#define OAD_TRAILER_INFO_OFF      (OAD_SLOT_SIZE - 40u)
+#define OAD_TRAILER_COPY_DONE_OFF (OAD_SLOT_SIZE - 32u)
+#define OAD_TRAILER_IMAGE_OK_OFF  (OAD_SLOT_SIZE - 24u)
+#define OAD_TRAILER_MAGIC_OFF     (OAD_SLOT_SIZE - 16u)
 
-#define OAD_TRAILER_SIZE_BYTES        (40u)
-#define OAD_SWAP_TYPE_TEST            (2u)
-#define OAD_BOOT_FLAG_SET             (1u)
-#define OAD_BOOT_FLAG_UNSET           (0xFFu)
+#define OAD_TRAILER_SIZE_BYTES (40u)
+#define OAD_SWAP_TYPE_TEST     (2u)
+#define OAD_BOOT_FLAG_SET      (1u)
+#define OAD_BOOT_FLAG_UNSET    (0xFFu)
 
 #if OAD_ENFORCE_BMS_SAFETY_GATE
-#define OAD_MIN_SOC_PCT               (30u)
-#define OAD_CHART_STANDBY             (0u)
-#define OAD_CHART_SLEEP               (11u)
-#define OAD_CHART_STORAGE             (12u)
+#define OAD_MIN_SOC_PCT   (30u)
+#define OAD_CHART_STANDBY (0u)
+#define OAD_CHART_SLEEP   (11u)
+#define OAD_CHART_STORAGE (12u)
 #endif
 
 /* App_TaskUsageAndClock period is 1000 ms -> confirm after ~5 s of healthy runtime. */
-#define OAD_CONFIRM_DELAY_TICKS       (5u)
+#define OAD_CONFIRM_DELAY_TICKS (5u)
 
 /*============================================================================*/
 /*                              LOCAL STATE                                   */
 /*============================================================================*/
 
 /* Standard MCUboot magic for BOOT_MAX_ALIGN == 8 (little-endian bootutil_public.c). */
-static const uint8_t Oad_au8BootMagic[16] = {
-    0x77u, 0xc2u, 0x95u, 0xf3u,
-    0x60u, 0xd2u, 0xefu, 0x7fu,
-    0x35u, 0x52u, 0x50u, 0x0fu,
-    0x2cu, 0xb6u, 0x79u, 0x80u
-};
+static const uint8_t oad_bootMagic[16] = {0x77u, 0xc2u, 0x95u, 0xf3u, 0x60u, 0xd2u, 0xefu, 0x7fu,
+                                          0x35u, 0x52u, 0x50u, 0x0fu, 0x2cu, 0xb6u, 0x79u, 0x80u};
 
-static bool    Oad_bConfirmDone = false;
-static uint8_t Oad_u8ConfirmTicks = 0u;
-static bool    Oad_bCandidateRejected = false;
+static bool oad_confirmDone = false;
+static uint8_t oad_confirmTicks = 0u;
+static bool oad_candidateRejected = false;
 
 /*============================================================================*/
 /*                           SAFETY & TRAILER HELPERS                         */
@@ -113,30 +122,26 @@ static bool    Oad_bCandidateRejected = false;
 static bool Oad_IsPackSafe(void)
 {
 #if OAD_ENFORCE_BMS_SAFETY_GATE
-    BmsAfe_Reading stReading;
+    BmsAfe_Reading reading;
 
-    if ((BmsCore_GetReading(&stReading) == false) || (stReading.model.sampleValid == false))
+    if ((BmsCore_GetReading(&reading) == false) || (reading.model.sampleValid == false))
     {
         return true;
     }
 
-    if ((stReading.storageActive == false) &&
-        (stReading.model.batteryState != OAD_CHART_STANDBY) &&
-        (stReading.model.batteryState != OAD_CHART_SLEEP) &&
-        (stReading.model.batteryState != OAD_CHART_STORAGE))
+    if ((reading.storageActive == false) && (reading.model.batteryState != OAD_CHART_STANDBY) &&
+        (reading.model.batteryState != OAD_CHART_SLEEP) && (reading.model.batteryState != OAD_CHART_STORAGE))
     {
         return false;
     }
 
-    if (stReading.model.socPercent < OAD_MIN_SOC_PCT)
+    if (reading.model.socPercent < OAD_MIN_SOC_PCT)
     {
         return false;
     }
 
-    if (((stReading.activeAfeFaults & ~BMS_FAULT_AFE_LOST) != 0u) || /* a lost AFE may need the update */
-        (stReading.safety[1] != 0u) ||
-        (stReading.safety[3] != 0u) ||
-        (stReading.safety[5] != 0u))
+    if (((reading.activeAfeFaults & ~BMS_FAULT_AFE_LOST) != 0u) || /* a lost AFE may need the update */
+        (reading.safety[1] != 0u) || (reading.safety[3] != 0u) || (reading.safety[5] != 0u))
     {
         return false;
     }
@@ -161,23 +166,23 @@ void OAD_GetRunningVersion(uint8_t version[3])
 /**
  * @brief Reject downgrades or identical versions against the running primary header.
  */
-static bool Oad_IsVersionAccepted(const struct image_header *pstCandidateHdr)
+static bool Oad_IsVersionAccepted(const struct image_header *candidateHdr)
 {
-    if (pstCandidateHdr == NULL)
+    if (candidateHdr == NULL)
     {
         return false;
     }
 
 #if OAD_ENFORCE_VERSION_GATE
-    const struct image_version *pstCurrentVer;
+    const struct image_version *currentVer;
 
-    pstCurrentVer = (const struct image_version *)SwUpdate_GetSWVersion(OAD_PRIMARY_BASE);
-    if (pstCurrentVer == NULL)
+    currentVer = (const struct image_version *)SwUpdate_GetSWVersion(OAD_PRIMARY_BASE);
+    if (currentVer == NULL)
     {
         return false;
     }
 
-    return SwUpdate_IsVersionGreater(&pstCandidateHdr->ih_ver, pstCurrentVer);
+    return SwUpdate_IsVersionGreater(&candidateHdr->ih_ver, currentVer);
 #else
     return true;
 #endif
@@ -191,49 +196,45 @@ static bool Oad_IsVersionAccepted(const struct image_header *pstCandidateHdr)
  */
 static bool Oad_SetBootPending(void)
 {
-    uint32_t u32SectorAddr = OAD_SECONDARY_BASE + OAD_SLOT_SIZE - OAD_FLASH_SECTOR_SZ;
-    uint32_t u32Status;
-    uintptr_t uKey;
+    uint32_t sectorAddr = OAD_SECONDARY_BASE + OAD_SLOT_SIZE - OAD_FLASH_SECTOR_SZ;
+    uint32_t status;
+    uintptr_t key;
     /* Stack buffer in SRAM (DriverLib forbids Flash source buffers). */
-    uint8_t au8Trailer[OAD_TRAILER_SIZE_BYTES];
+    uint8_t trailer[OAD_TRAILER_SIZE_BYTES];
 
-    memset(au8Trailer, OAD_BOOT_FLAG_UNSET, sizeof(au8Trailer));
-    au8Trailer[0] = OAD_SWAP_TYPE_TEST; /* image 0, swap type TEST */
-    memcpy(&au8Trailer[OAD_TRAILER_SIZE_BYTES - sizeof(Oad_au8BootMagic)],
-           Oad_au8BootMagic,
-           sizeof(Oad_au8BootMagic));
+    memset(trailer, OAD_BOOT_FLAG_UNSET, sizeof(trailer));
+    trailer[0] = OAD_SWAP_TYPE_TEST; /* image 0, swap type TEST */
+    memcpy(&trailer[OAD_TRAILER_SIZE_BYTES - sizeof(oad_bootMagic)], oad_bootMagic, sizeof(oad_bootMagic));
 
-    uKey = HwiP_disable();
-    u32Status = FlashEraseSector(u32SectorAddr);
-    if (u32Status == FAPI_STATUS_SUCCESS)
+    key = HwiP_disable();
+    status = FlashEraseSector(sectorAddr);
+    if (status == FAPI_STATUS_SUCCESS)
     {
-        u32Status = FlashProgram(au8Trailer,
-                                 OAD_SECONDARY_BASE + OAD_TRAILER_INFO_OFF,
-                                 sizeof(au8Trailer));
+        status = FlashProgram(trailer, OAD_SECONDARY_BASE + OAD_TRAILER_INFO_OFF, sizeof(trailer));
     }
-    HwiP_restore(uKey);
+    HwiP_restore(key);
 
-    return (u32Status == FAPI_STATUS_SUCCESS);
+    return (status == FAPI_STATUS_SUCCESS);
 }
 
 /** @brief Erase the header of a refused image, so that nothing can start it. */
 static void Oad_InvalidateCandidateImage(void)
 {
-    uintptr_t uKey = HwiP_disable();
+    uintptr_t key = HwiP_disable();
 
     (void)FlashEraseSector(OAD_SECONDARY_BASE);
-    HwiP_restore(uKey);
+    HwiP_restore(key);
 }
 
 /**
  * @brief Application callback invoked by the TI OAD profile state machine.
  */
-static OADProfile_AppCommand_e Oad_ProfileCallback(OADProfile_App_Msg_e eMsg, void *pData)
+static OADProfile_AppCommand_e Oad_ProfileCallback(OADProfile_App_Msg_e msg, void *pData)
 {
-    switch (eMsg)
+    switch (msg)
     {
         case OAD_PROFILE_MSG_NEW_IMG_IDENTIFY:
-            Oad_bCandidateRejected = false;
+            oad_candidateRejected = false;
             if (Oad_IsPackSafe() && Oad_IsVersionAccepted((const struct image_header *)pData))
             {
                 return OAD_PROFILE_PROCEED;
@@ -241,17 +242,17 @@ static OADProfile_AppCommand_e Oad_ProfileCallback(OADProfile_App_Msg_e eMsg, vo
             return OAD_PROFILE_CANCEL;
 
         case OAD_PROFILE_MSG_START_DOWNLOAD:
-            Oad_bCandidateRejected = false;
+            oad_candidateRejected = false;
             return Oad_IsPackSafe() ? OAD_PROFILE_PROCEED : OAD_PROFILE_CANCEL;
 
         case OAD_PROFILE_MSG_FINISH_DOWNLOAD:
-            if (Oad_bCandidateRejected)
+            if (oad_candidateRejected)
             {
                 return OAD_PROFILE_CANCEL;
             }
             if (KeyRotation_VerifyImage(OAD_SECONDARY_BASE) != OAD_SIG_OK)
             {
-                Oad_bCandidateRejected = true;
+                oad_candidateRejected = true;
                 Oad_InvalidateCandidateImage();
                 return OAD_PROFILE_CANCEL;
             }
@@ -289,48 +290,47 @@ bStatus_t OAD_Start(void)
 
 void OAD_ProcessBootConfirmation(void)
 {
-    const uint8_t *pu8Magic;
-    uint8_t u8CopyDone;
-    uint8_t u8ImageOk;
+    const uint8_t *magic;
+    uint8_t copyDone;
+    uint8_t imageOk;
     /* Stack buffer in SRAM (DriverLib forbids Flash source buffers). */
-    uint8_t au8Flag[8];
-    uint32_t u32Status;
-    uintptr_t uKey;
+    uint8_t flag[8];
+    uint32_t status;
+    uintptr_t key;
 
-    if (Oad_bConfirmDone)
+    if (oad_confirmDone)
     {
         return;
     }
 
-    pu8Magic   = (const uint8_t *)(OAD_PRIMARY_BASE + OAD_TRAILER_MAGIC_OFF);
-    u8CopyDone = *(const volatile uint8_t *)(OAD_PRIMARY_BASE + OAD_TRAILER_COPY_DONE_OFF);
-    u8ImageOk  = *(const volatile uint8_t *)(OAD_PRIMARY_BASE + OAD_TRAILER_IMAGE_OK_OFF);
+    magic = (const uint8_t *)(OAD_PRIMARY_BASE + OAD_TRAILER_MAGIC_OFF);
+    copyDone = *(const volatile uint8_t *)(OAD_PRIMARY_BASE + OAD_TRAILER_COPY_DONE_OFF);
+    imageOk = *(const volatile uint8_t *)(OAD_PRIMARY_BASE + OAD_TRAILER_IMAGE_OK_OFF);
 
-    if ((memcmp(pu8Magic, Oad_au8BootMagic, sizeof(Oad_au8BootMagic)) != 0) ||
-        (u8CopyDone != OAD_BOOT_FLAG_SET) ||
-        (u8ImageOk == OAD_BOOT_FLAG_SET))
+    if ((memcmp(magic, oad_bootMagic, sizeof(oad_bootMagic)) != 0) || (copyDone != OAD_BOOT_FLAG_SET) ||
+        (imageOk == OAD_BOOT_FLAG_SET))
     {
         /* Not a freshly test-swapped image (or already confirmed). */
-        Oad_bConfirmDone = true;
+        oad_confirmDone = true;
         return;
     }
 
-    if (Oad_u8ConfirmTicks < OAD_CONFIRM_DELAY_TICKS)
+    if (oad_confirmTicks < OAD_CONFIRM_DELAY_TICKS)
     {
-        Oad_u8ConfirmTicks++;
+        oad_confirmTicks++;
         return;
     }
 
-    memset(au8Flag, OAD_BOOT_FLAG_UNSET, sizeof(au8Flag));
-    au8Flag[0] = OAD_BOOT_FLAG_SET;
+    memset(flag, OAD_BOOT_FLAG_UNSET, sizeof(flag));
+    flag[0] = OAD_BOOT_FLAG_SET;
 
-    uKey = HwiP_disable();
-    u32Status = FlashProgram(au8Flag, OAD_PRIMARY_BASE + OAD_TRAILER_IMAGE_OK_OFF, sizeof(au8Flag));
-    HwiP_restore(uKey);
+    key = HwiP_disable();
+    status = FlashProgram(flag, OAD_PRIMARY_BASE + OAD_TRAILER_IMAGE_OK_OFF, sizeof(flag));
+    HwiP_restore(key);
 
-    if (u32Status == FAPI_STATUS_SUCCESS)
+    if (status == FAPI_STATUS_SUCCESS)
     {
-        Oad_bConfirmDone = true;
+        oad_confirmDone = true;
     }
 }
 

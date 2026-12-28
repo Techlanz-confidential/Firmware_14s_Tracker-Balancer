@@ -1,6 +1,17 @@
 /**
  * @file  bms_soc_display.c
  * @brief SOC display over UART (see bms_soc_display.h). BLE task only.
+ *
+ *   OFF ----- SW1, find, Storage, or an alarm that needs the rail -----> WAIT_POWER
+ *    ^                                                                       | the AFE has switched REG2 on
+ *    |                                                                       v
+ *    |                                                                    BOOTING (the display's own start)
+ *    |                                                                       | BMS_SOCD_BOOT_MS
+ *    +--- 10 s after the last press, no Storage, no alarm; or REG2 lost      v
+ *         (UART closed, pin parked, then REG2 off) <--------------------- READY: LOAD message at once
+ *                                                                         after a press, else every 5 s
+ *
+ *   The pin is parked while the display has no supply: a High TX pin would feed it through its input.
  */
 #include "bms_soc_display.h"
 

@@ -26,8 +26,8 @@ extern "C"
 #define BMS_SOCD_BOOT_MS (1800u)  /* STM8 start-up after REG2 on */
 #define BMS_SOCD_LIVE_MS (10000u) /* OLED timeout */
 /* Redisplay the current screen while its live interval is open. */
-#define BMS_SOCD_REFRESH_MS (5000u)
-#define BMS_SOCD_STARTUP_MS (1500u) /* OTP initially powers REG1 and REG2 */
+#define BMS_SOCD_REFRESH_MS   (5000u)
+#define BMS_SOCD_STARTUP_MS   (1500u) /* OTP initially powers REG1 and REG2 */
 #define BMS_SOCD_OFF_RETRY_MS (6000u) /* longer than the AFE request expiry */
 
 #if (BMS_SOC_DISPLAY_UART == 1)
@@ -36,7 +36,7 @@ extern "C"
 void BmsSocDisplay_Start(void);
 void BmsSocDisplay_RequestPower(bool on, uint32_t nowMs);
 
-/** @brief BLE task, every 333 ms. @p connected: a central is connected. */
+/** @brief BLE task, every 200 ms. @p connected: a central is connected. */
 void BmsSocDisplay_Service(bool connected);
 
 #if (BMS_SW1_TEST_CMD_ENABLED == 1)

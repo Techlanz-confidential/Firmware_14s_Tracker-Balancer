@@ -25,18 +25,18 @@ extern "C"
 #ifndef BMS_TLM_FILTER_CHANNELS
 #define BMS_TLM_FILTER_CHANNELS (16u)
 #endif
-#define BMS_TLM_FILTER_DEPTH    (3u)
+#define BMS_TLM_FILTER_DEPTH (3u)
 
 /** Sliding 3-cycle history across AFE VC channels for BLE telemetry display. */
 typedef struct
 {
-    int16_t  history[BMS_TLM_FILTER_CHANNELS][BMS_TLM_FILTER_DEPTH];
+    int16_t history[BMS_TLM_FILTER_CHANNELS][BMS_TLM_FILTER_DEPTH];
     uint32_t lastCycle;
     uint16_t cellMap;
-    uint8_t  count;
-    uint8_t  head;
-    bool     hasOutput;
-    int16_t  outputMv[BMS_TLM_FILTER_CHANNELS];
+    uint8_t count;
+    uint8_t head;
+    bool hasOutput;
+    int16_t outputMv[BMS_TLM_FILTER_CHANNELS];
 } BmsTlm_CellFilter;
 
 /**
@@ -45,41 +45,41 @@ typedef struct
  * Open is a cell at or under the CUV trip next to one at or over the COV trip (TRM 5.3.24): its pin is
  * floating and still draining. Any other cell keeps its reading, also when the wire is back.
  */
-static inline void BmsTlm_ZeroOpenCells(int16_t ps16ChannelMv[BMS_TLM_FILTER_CHANNELS], uint16_t u16CellMap,
-                                        uint16_t u16CuvTripMv, uint16_t u16CovTripMv)
+static inline void BmsTlm_ZeroOpenCells(int16_t channelMv[BMS_TLM_FILTER_CHANNELS], uint16_t cellMapValue,
+                                        uint16_t cuvTripMv, uint16_t covTripMv)
 {
-    uint16_t u16Open = 0u;
-    int8_t   s8Prev  = -1; /* the used cell below this one */
-    uint8_t  u8Ch;
+    uint16_t open = 0u;
+    int8_t prev = -1; /* the used cell below this one */
+    uint8_t ch;
 
-    for (u8Ch = 0u; u8Ch < BMS_TLM_FILTER_CHANNELS; u8Ch++)
+    for (ch = 0u; ch < BMS_TLM_FILTER_CHANNELS; ch++)
     {
-        if ((u16CellMap & (uint16_t)(1u << u8Ch)) == 0u)
+        if ((cellMapValue & (uint16_t)(1u << ch)) == 0u)
         {
             continue;
         }
-        if (s8Prev >= 0)
+        if (prev >= 0)
         {
-            int32_t s32Below = ps16ChannelMv[s8Prev];
-            int32_t s32This  = ps16ChannelMv[u8Ch];
+            int32_t below = channelMv[prev];
+            int32_t this = channelMv[ch];
 
-            if ((s32Below <= (int32_t)u16CuvTripMv) && (s32This >= (int32_t)u16CovTripMv))
+            if ((below <= (int32_t)cuvTripMv) && (this >= (int32_t)covTripMv))
             {
-                u16Open |= (uint16_t)(1u << (uint8_t)s8Prev);
+                open |= (uint16_t)(1u << (uint8_t)prev);
             }
-            if ((s32This <= (int32_t)u16CuvTripMv) && (s32Below >= (int32_t)u16CovTripMv))
+            if ((this <= (int32_t)cuvTripMv) && (below >= (int32_t)covTripMv))
             {
-                u16Open |= (uint16_t)(1u << u8Ch);
+                open |= (uint16_t)(1u << ch);
             }
         }
-        s8Prev = (int8_t)u8Ch;
+        prev = (int8_t)ch;
     }
 
-    for (u8Ch = 0u; u8Ch < BMS_TLM_FILTER_CHANNELS; u8Ch++)
+    for (ch = 0u; ch < BMS_TLM_FILTER_CHANNELS; ch++)
     {
-        if ((u16Open & (uint16_t)(1u << u8Ch)) != 0u)
+        if ((open & (uint16_t)(1u << ch)) != 0u)
         {
-            ps16ChannelMv[u8Ch] = 0;
+            channelMv[ch] = 0;
         }
     }
 }
@@ -87,117 +87,117 @@ static inline void BmsTlm_ZeroOpenCells(int16_t ps16ChannelMv[BMS_TLM_FILTER_CHA
 /**
  * @brief Reset telemetry filter history and cached output snapshot.
  */
-static inline void BmsTlm_CellFilterInit(BmsTlm_CellFilter *pstFilter)
+static inline void BmsTlm_CellFilterInit(BmsTlm_CellFilter *filter)
 {
-    if (pstFilter != NULL)
+    if (filter != NULL)
     {
-        (void)memset(pstFilter, 0, sizeof(*pstFilter));
+        (void)memset(filter, 0, sizeof(*filter));
     }
 }
 
 /**
- * @brief Compute median of @p u8Count int16_t samples (1..BMS_TLM_FILTER_DEPTH).
+ * @brief Compute median of @p countValue int16_t samples (1..BMS_TLM_FILTER_DEPTH).
  */
-static inline int16_t BmsTlm_MedianSample(const int16_t *ps16Samples, uint8_t u8Count)
+static inline int16_t BmsTlm_MedianSample(const int16_t *samples, uint8_t countValue)
 {
-    int16_t as16Sorted[BMS_TLM_FILTER_DEPTH];
-    uint8_t u8I;
-    uint8_t u8J;
+    int16_t sorted[BMS_TLM_FILTER_DEPTH];
+    uint8_t i;
+    uint8_t j;
 
-    for (u8I = 0u; u8I < u8Count; u8I++)
+    for (i = 0u; i < countValue; i++)
     {
-        int16_t s16Val = ps16Samples[u8I];
-        for (u8J = u8I; (u8J > 0u) && (as16Sorted[u8J - 1u] > s16Val); u8J--)
+        int16_t val = samples[i];
+        for (j = i; (j > 0u) && (sorted[j - 1u] > val); j--)
         {
-            as16Sorted[u8J] = as16Sorted[u8J - 1u];
+            sorted[j] = sorted[j - 1u];
         }
-        as16Sorted[u8J] = s16Val;
+        sorted[j] = val;
     }
 
-    if ((u8Count & 1u) != 0u)
+    if ((countValue & 1u) != 0u)
     {
-        return as16Sorted[u8Count / 2u];
+        return sorted[countValue / 2u];
     }
 
-    return (int16_t)(((int32_t)as16Sorted[(u8Count / 2u) - 1u] + (int32_t)as16Sorted[u8Count / 2u]) / 2);
+    return (int16_t)(((int32_t)sorted[(countValue / 2u) - 1u] + (int32_t)sorted[countValue / 2u]) / 2);
 }
 
 /**
- * @brief Push one completed AFE scan into the telemetry median window if @p u32Cycle is new.
+ * @brief Push one completed AFE scan into the telemetry median window if @p cycle is new.
  *
- * Ignores duplicate polls where @p u32Cycle matches the previous sample or is 0 (before first scan).
- * Resets history automatically if @p u16CellMap changes or @p u32Cycle wraps/restarts.
+ * Ignores duplicate polls where @p cycle matches the previous sample or is 0 (before first scan).
+ * Resets history automatically if @p cellMapValue changes or @p cycle wraps/restarts.
  */
-static inline void BmsTlm_CellFilterPush(BmsTlm_CellFilter *pstFilter, uint32_t u32Cycle, uint16_t u16CellMap,
-                                         const int16_t ps16ChannelMv[BMS_TLM_FILTER_CHANNELS])
+static inline void BmsTlm_CellFilterPush(BmsTlm_CellFilter *filter, uint32_t cycle, uint16_t cellMapValue,
+                                         const int16_t channelMv[BMS_TLM_FILTER_CHANNELS])
 {
-    uint8_t u8Ch;
+    uint8_t ch;
 
-    if ((pstFilter == NULL) || (ps16ChannelMv == NULL) || (u32Cycle == 0u) || (u16CellMap == 0u))
+    if ((filter == NULL) || (channelMv == NULL) || (cycle == 0u) || (cellMapValue == 0u))
     {
         return;
     }
 
-    if ((pstFilter->lastCycle != 0u) && ((u16CellMap != pstFilter->cellMap) || (u32Cycle < pstFilter->lastCycle)))
+    if ((filter->lastCycle != 0u) && ((cellMapValue != filter->cellMap) || (cycle < filter->lastCycle)))
     {
-        BmsTlm_CellFilterInit(pstFilter);
+        BmsTlm_CellFilterInit(filter);
     }
 
-    if (u32Cycle == pstFilter->lastCycle)
+    if (cycle == filter->lastCycle)
     {
         return;
     }
 
-    pstFilter->lastCycle = u32Cycle;
-    pstFilter->cellMap   = u16CellMap;
+    filter->lastCycle = cycle;
+    filter->cellMap = cellMapValue;
 
-    for (u8Ch = 0u; u8Ch < BMS_TLM_FILTER_CHANNELS; u8Ch++)
+    for (ch = 0u; ch < BMS_TLM_FILTER_CHANNELS; ch++)
     {
-        if ((u16CellMap & (uint16_t)(1u << u8Ch)) != 0u)
+        if ((cellMapValue & (uint16_t)(1u << ch)) != 0u)
         {
-            pstFilter->history[u8Ch][pstFilter->head] = ps16ChannelMv[u8Ch];
+            filter->history[ch][filter->head] = channelMv[ch];
         }
         else
         {
-            pstFilter->history[u8Ch][pstFilter->head] = 0;
+            filter->history[ch][filter->head] = 0;
         }
     }
 
-    pstFilter->head = (uint8_t)((pstFilter->head + 1u) % BMS_TLM_FILTER_DEPTH);
-    if (pstFilter->count < BMS_TLM_FILTER_DEPTH)
+    filter->head = (uint8_t)((filter->head + 1u) % BMS_TLM_FILTER_DEPTH);
+    if (filter->count < BMS_TLM_FILTER_DEPTH)
     {
-        pstFilter->count++;
+        filter->count++;
     }
 }
 
 /**
- * @brief Refresh @c pstFilter->outputMv from the current sliding window.
+ * @brief Refresh @c filter->outputMv from the current sliding window.
  *
  * Called at the start of a telemetry frame set (slot 0) so 0xA1, 0xA2, and 0xAF all
  * reflect the exact same smoothed cell set for that @c setSeq.
  */
-static inline void BmsTlm_CellFilterLatch(BmsTlm_CellFilter *pstFilter, uint16_t u16CellMap)
+static inline void BmsTlm_CellFilterLatch(BmsTlm_CellFilter *filter, uint16_t cellMapValue)
 {
-    uint8_t u8Ch;
+    uint8_t ch;
 
-    if ((pstFilter == NULL) || (pstFilter->count == 0u) || (u16CellMap != pstFilter->cellMap))
+    if ((filter == NULL) || (filter->count == 0u) || (cellMapValue != filter->cellMap))
     {
         return;
     }
 
-    for (u8Ch = 0u; u8Ch < BMS_TLM_FILTER_CHANNELS; u8Ch++)
+    for (ch = 0u; ch < BMS_TLM_FILTER_CHANNELS; ch++)
     {
-        if ((u16CellMap & (uint16_t)(1u << u8Ch)) != 0u)
+        if ((cellMapValue & (uint16_t)(1u << ch)) != 0u)
         {
-            pstFilter->outputMv[u8Ch] = BmsTlm_MedianSample(pstFilter->history[u8Ch], pstFilter->count);
+            filter->outputMv[ch] = BmsTlm_MedianSample(filter->history[ch], filter->count);
         }
         else
         {
-            pstFilter->outputMv[u8Ch] = 0;
+            filter->outputMv[ch] = 0;
         }
     }
 
-    pstFilter->hasOutput = true;
+    filter->hasOutput = true;
 }
 
 #ifdef __cplusplus

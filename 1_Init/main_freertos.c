@@ -53,7 +53,7 @@
 #include <stdint.h>
 #include <task.h>
 #ifdef __ICCARM__
-    #include <DLib_Threads.h>
+#include <DLib_Threads.h>
 #endif
 #include <ti/drivers/Power.h>
 #include <ti/devices/DeviceFamily.h>
@@ -71,7 +71,6 @@ icall_userCfg_t user0Cfg = BLE_USER_CFG;
 #ifdef MS_OAD
 #include "ti/ble/profiles/oad/ms_oad_profile.h"
 #endif
-
 
 /*******************************************************************************
  * MACROS
@@ -99,77 +98,72 @@ icall_userCfg_t user0Cfg = BLE_USER_CFG;
 extern void appMain(void);
 extern void AssertHandler(uint8 assertCause, uint8 assertSubcause);
 
-#include "7_Recovery/bms_recovery.h" /* why the previous run reset itself; resets on fatal asserts */
+#include "7_Recovery/system_recovery.h" /* clock retention and fatal resets */
 #include "6_SOC_Indicator/bms_soc_display.h"
 
-/*******************************************************************************
- * @fn          Main
+/*
+ * Reset vector -> C runtime (copies .data, clears .bss, skips .TI.noinit) -> main()
  *
- * @brief       Application Main
+ *   main()
+ *     |-- SystemRecovery_Init()    take over the clock kept in SRAM, consume the startup retry marker
+ *     |-- assert callbacks         a fatal BLE stack error ends in AssertHandler() -> reset
+ *     |-- Board_init()             SysConfig pins, power driver
+ *     |-- BmsSocDisplay_Start()    hold the display's UART pin Low while the display has no supply
+ *     |-- appMain()                create the BLE application task (app_main.c)
+ *     +-- vTaskStartScheduler()    never returns
  *
- * input parameters
- *
- * @param       None.
- *
- * output parameters
- *
- * @param       None.
- *
- * @return      None.
+ * The rest of the start-up continues in App_StackInitDoneHandler() (app_main.c).
  */
-int main()
+int main(void)
 {
-  /* Step 1 (before TI drivers/BLE init): capture .TI.noinit self-reset reason
-   * from BmsRecovery_Last() and clear the magic word so a later POR starts clean. */
-  BmsRecovery_Boot();
+    /* Restore the clock and consume the one-shot startup retry guard. */
+    SystemRecovery_Init();
 
-  /* Step 2: hook TI BLE5-Stack HAL assert pointers into AssertHandler() so
-   * stack OOM / ICall / RF fatal faults log BmsRecovery_Record instead of spinning. */
-  halAssertCback = AssertHandler;
-  RegisterAssertCback(AssertHandler);
+    /* Forward fatal BLE errors to the reset handler. */
+    halAssertCback = AssertHandler;
+    RegisterAssertCback(AssertHandler);
 
-  /* Step 3: initialize SysConfig GPIOs (including DIO23 High, DIO10 PullDown, I2C, UART2),
+    /* Initialize SysConfig GPIOs (including DIO23 High, DIO10 PullDown, I2C, UART2),
    * Power driver, and RTC clock domain from Board_init(). */
-  Board_init();
-  /* Hold DIO20/UART2 SOC display TX parked in low state immediately after GPIO init. */
-  BmsSocDisplay_Start();
+    Board_init();
+    /* Hold DIO20/UART2 SOC display TX parked in low state immediately after GPIO init. */
+    BmsSocDisplay_Start();
 
-  /* Step 4: populate user0Cfg (icall_userCfg_t from ble_user_config.c) with DPL timer scale. */
-  user0Cfg.appServiceInfo->timerTickPeriod = ICall_getTickPeriod();
-  user0Cfg.appServiceInfo->timerMaxMillisecond  = ICall_getMaxMSecs();
+    /* Populate user0Cfg (icall_userCfg_t from ble_user_config.c) with DPL timer scale. */
+    user0Cfg.appServiceInfo->timerTickPeriod = ICall_getTickPeriod();
+    user0Cfg.appServiceInfo->timerMaxMillisecond = ICall_getMaxMSecs();
 
-  /* Step 5: initialize BLEAppUtil task (and register App_StackInitDoneHandler). */
+    /* Initialize BLEAppUtil task (and register App_StackInitDoneHandler). */
 #if defined(MS_OAD)
-  if (MSOAD_InitIfRequired() == false)
-  {
+    if (MSOAD_InitIfRequired() == false)
+    {
 #ifndef MS_OAD_HALF_MODE_BUILD
+        appMain();
+#endif
+    }
+#else // !defined(MS_OAD)
     appMain();
 #endif
-  }
-#else // !defined(MS_OAD)
-  appMain();
-#endif
 
-  /* Step 6: hand control to FreeRTOS scheduler (never returns). */
-  vTaskStartScheduler();
+    /* Hand control to FreeRTOS scheduler (never returns). */
+    vTaskStartScheduler();
 
-  return 0;
-
+    return 0;
 }
 
 /**
  * @brief FreeRTOS stack overflow callback forwarding to AssertHandler().
  *
  * @param[in] pxTask      Task handle of the overflowing FreeRTOS task.
- * @param[in] pcTaskName  Null-terminated task name string (first character logged as subcause).
+ * @param[in] taskName    Null-terminated task name string.
  */
-void vApplicationStackOverflowHook(TaskHandle_t pxTask, char *pcTaskName)
+void vApplicationStackOverflowHook(TaskHandle_t pxTask, char *taskName)
 {
     (void)pxTask;
 
     /* Forward task overflow to AssertHandler with HAL_ASSERT_CAUSE_STACK_OVERFLOW_ERROR
      * and the overflowing task name's first ASCII character as assertSubcause. */
-    AssertHandler(HAL_ASSERT_CAUSE_STACK_OVERFLOW_ERROR, (pcTaskName != NULL) ? (uint8_t)pcTaskName[0] : 0u);
+    AssertHandler(HAL_ASSERT_CAUSE_STACK_OVERFLOW_ERROR, (taskName != NULL) ? (uint8_t)taskName[0] : 0u);
 }
 
 /**
@@ -195,7 +189,7 @@ void AssertHandler(uint8_t assertCause, uint8_t assertSubcause)
      * UNEXPECTED_ERROR, STACK_OVERFLOW_ERROR (vApplicationStackOverflowHook)
      * and LL_INIT_RNG_NOISE_FAILURE ("Device must be reset ... Power_reset()
      * MUST be called"). TI's example spins in all of them; for production TI
-     * recommends removing the spin locks. So: record the cause and reset.
+     * recommends removing the spin locks. Reset immediately.
      * The BQ76952 keeps protecting meanwhile (no AFE command is sent).
      *
      * TI's own halAssertHandler does the same when built with HAL_ASSERT_RESET.
@@ -209,8 +203,9 @@ void AssertHandler(uint8_t assertCause, uint8_t assertSubcause)
     (void)assertSubcause;
     HAL_ASSERT_SPINLOCK;
 #else
-    /* Production build: latch assert cause/subcause in retained RAM and reset MCU cleanly. */
-    BmsRecovery_ResetNow(BMS_RECOVERY_STACK_ASSERT, assertCause, assertSubcause);
+    (void)assertCause;
+    (void)assertSubcause;
+    SystemRecovery_ResetNow(false);
 #endif
 }
 

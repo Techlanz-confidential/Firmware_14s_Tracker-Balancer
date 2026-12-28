@@ -1,0 +1,1988 @@
+[curve LiPo] full at 4200 mV
+2500.0 mV 0 % (0.000)
+2855.0 mV 1 % (0.501)
+2941.7 mV 2 % (1.503)
+2995.5 mV 3 % (2.500)
+3043.9 mV 4 % (3.501)
+3090.2 mV 5 % (4.501)
+3129.9 mV 6 % (5.503)
+3174.6 mV 7 % (6.503)
+3210.4 mV 8 % (7.501)
+3238.8 mV 9 % (8.501)
+3272.1 mV 10 % (9.502)
+3296.8 mV 11 % (10.503)
+3319.7 mV 12 % (11.500)
+3339.4 mV 13 % (12.505)
+3355.1 mV 14 % (13.500)
+3368.5 mV 15 % (14.504)
+3382.5 mV 16 % (15.507)
+3392.7 mV 17 % (16.506)
+3403.4 mV 18 % (17.504)
+3412.9 mV 19 % (18.505)
+3423.9 mV 20 % (19.506)
+3434.6 mV 21 % (20.504)
+3445.1 mV 22 % (21.505)
+3455.6 mV 23 % (22.504)
+3465.5 mV 24 % (23.502)
+3474.6 mV 25 % (24.502)
+3483.1 mV 26 % (25.504)
+3491.4 mV 27 % (26.506)
+3499.2 mV 28 % (27.508)
+3507.0 mV 29 % (28.512)
+3514.3 mV 30 % (29.502)
+3521.0 mV 31 % (30.504)
+3527.7 mV 32 % (31.506)
+3534.2 mV 33 % (32.512)
+3540.4 mV 34 % (33.516)
+3546.9 mV 35 % (34.504)
+3553.2 mV 36 % (35.513)
+3559.1 mV 37 % (36.503)
+3565.6 mV 38 % (37.503)
+3571.1 mV 39 % (38.514)
+3577.7 mV 40 % (39.512)
+3583.9 mV 41 % (40.510)
+3590.8 mV 42 % (41.510)
+3597.2 mV 43 % (42.506)
+3603.6 mV 44 % (43.513)
+3610.0 mV 45 % (44.505)
+3617.0 mV 46 % (45.507)
+3624.0 mV 47 % (46.512)
+3632.1 mV 48 % (47.504)
+3640.1 mV 49 % (48.501)
+3648.5 mV 50 % (49.508)
+3657.4 mV 51 % (50.506)
+3667.0 mV 52 % (51.508)
+3676.3 mV 53 % (52.501)
+3685.6 mV 54 % (53.503)
+3695.4 mV 55 % (54.509)
+3705.4 mV 56 % (55.503)
+3715.2 mV 57 % (56.503)
+3725.4 mV 58 % (57.501)
+3735.6 mV 59 % (58.506)
+3744.8 mV 60 % (59.505)
+3754.5 mV 61 % (60.506)
+3764.8 mV 62 % (61.506)
+3774.6 mV 63 % (62.504)
+3785.2 mV 64 % (63.503)
+3794.2 mV 65 % (64.510)
+3803.1 mV 66 % (65.501)
+3811.9 mV 67 % (66.503)
+3820.7 mV 68 % (67.503)
+3830.2 mV 69 % (68.503)
+3839.2 mV 70 % (69.510)
+3847.8 mV 71 % (70.511)
+3856.5 mV 72 % (71.508)
+3865.6 mV 73 % (72.505)
+3875.0 mV 74 % (73.509)
+3884.2 mV 75 % (74.509)
+3893.7 mV 76 % (75.508)
+3903.9 mV 77 % (76.502)
+3914.5 mV 78 % (77.505)
+3925.3 mV 79 % (78.500)
+3936.1 mV 80 % (79.504)
+3946.9 mV 81 % (80.508)
+3957.8 mV 82 % (81.504)
+3968.7 mV 83 % (82.504)
+3979.9 mV 84 % (83.506)
+3989.5 mV 85 % (84.510)
+3997.8 mV 86 % (85.510)
+4005.6 mV 87 % (86.514)
+4012.2 mV 88 % (87.502)
+4019.9 mV 89 % (88.501)
+4026.9 mV 90 % (89.512)
+4032.7 mV 91 % (90.501)
+4038.7 mV 92 % (91.517)
+4044.4 mV 93 % (92.506)
+4050.6 mV 94 % (93.505)
+4057.0 mV 95 % (94.506)
+4063.9 mV 96 % (95.512)
+4072.7 mV 97 % (96.503)
+4084.4 mV 98 % (97.506)
+4101.1 mV 99 % (98.500)
+4114.3 mV 100 % (99.500)
+curve check 6126BEC7
+[curve SSB] full at 4200 mV
+2500.0 mV 0 % (0.000)
+2855.0 mV 1 % (0.501)
+2941.7 mV 2 % (1.503)
+2995.5 mV 3 % (2.500)
+3043.9 mV 4 % (3.501)
+3090.2 mV 5 % (4.501)
+3129.9 mV 6 % (5.503)
+3174.6 mV 7 % (6.503)
+3210.4 mV 8 % (7.501)
+3238.8 mV 9 % (8.501)
+3272.1 mV 10 % (9.502)
+3296.8 mV 11 % (10.503)
+3319.7 mV 12 % (11.500)
+3339.4 mV 13 % (12.505)
+3355.1 mV 14 % (13.500)
+3368.5 mV 15 % (14.504)
+3382.5 mV 16 % (15.507)
+3392.7 mV 17 % (16.506)
+3403.4 mV 18 % (17.504)
+3412.9 mV 19 % (18.505)
+3423.9 mV 20 % (19.506)
+3434.6 mV 21 % (20.504)
+3445.1 mV 22 % (21.505)
+3455.6 mV 23 % (22.504)
+3465.5 mV 24 % (23.502)
+3474.6 mV 25 % (24.502)
+3483.1 mV 26 % (25.504)
+3491.4 mV 27 % (26.506)
+3499.2 mV 28 % (27.508)
+3507.0 mV 29 % (28.512)
+3514.3 mV 30 % (29.502)
+3521.0 mV 31 % (30.504)
+3527.7 mV 32 % (31.506)
+3534.2 mV 33 % (32.512)
+3540.4 mV 34 % (33.516)
+3546.9 mV 35 % (34.504)
+3553.2 mV 36 % (35.513)
+3559.1 mV 37 % (36.503)
+3565.6 mV 38 % (37.503)
+3571.1 mV 39 % (38.514)
+3577.7 mV 40 % (39.512)
+3583.9 mV 41 % (40.510)
+3590.8 mV 42 % (41.510)
+3597.2 mV 43 % (42.506)
+3603.6 mV 44 % (43.513)
+3610.0 mV 45 % (44.505)
+3617.0 mV 46 % (45.507)
+3624.0 mV 47 % (46.512)
+3632.1 mV 48 % (47.504)
+3640.1 mV 49 % (48.501)
+3648.5 mV 50 % (49.508)
+3657.4 mV 51 % (50.506)
+3667.0 mV 52 % (51.508)
+3676.3 mV 53 % (52.501)
+3685.6 mV 54 % (53.503)
+3695.4 mV 55 % (54.509)
+3705.4 mV 56 % (55.503)
+3715.2 mV 57 % (56.503)
+3725.4 mV 58 % (57.501)
+3735.6 mV 59 % (58.506)
+3744.8 mV 60 % (59.505)
+3754.5 mV 61 % (60.506)
+3764.8 mV 62 % (61.506)
+3774.6 mV 63 % (62.504)
+3785.2 mV 64 % (63.503)
+3794.2 mV 65 % (64.510)
+3803.1 mV 66 % (65.501)
+3811.9 mV 67 % (66.503)
+3820.7 mV 68 % (67.503)
+3830.2 mV 69 % (68.503)
+3839.2 mV 70 % (69.510)
+3847.8 mV 71 % (70.511)
+3856.5 mV 72 % (71.508)
+3865.6 mV 73 % (72.505)
+3875.0 mV 74 % (73.509)
+3884.2 mV 75 % (74.509)
+3893.7 mV 76 % (75.508)
+3903.9 mV 77 % (76.502)
+3914.5 mV 78 % (77.505)
+3925.3 mV 79 % (78.500)
+3936.1 mV 80 % (79.504)
+3946.9 mV 81 % (80.508)
+3957.8 mV 82 % (81.504)
+3968.7 mV 83 % (82.504)
+3979.9 mV 84 % (83.506)
+3989.5 mV 85 % (84.510)
+3997.8 mV 86 % (85.510)
+4005.6 mV 87 % (86.514)
+4012.2 mV 88 % (87.502)
+4019.9 mV 89 % (88.501)
+4026.9 mV 90 % (89.512)
+4032.7 mV 91 % (90.501)
+4038.7 mV 92 % (91.517)
+4044.4 mV 93 % (92.506)
+4050.6 mV 94 % (93.505)
+4057.0 mV 95 % (94.506)
+4063.9 mV 96 % (95.512)
+4072.7 mV 97 % (96.503)
+4084.4 mV 98 % (97.506)
+4101.1 mV 99 % (98.500)
+4114.3 mV 100 % (99.500)
+curve check 6126BEC7
+[curve LiHV] full at 4350 mV
+2500.0 mV 0 % (0.000)
+3087.3 mV 1 % (0.500)
+3254.6 mV 2 % (1.501)
+3323.8 mV 3 % (2.500)
+3365.1 mV 4 % (3.501)
+3388.0 mV 5 % (4.503)
+3405.0 mV 6 % (5.501)
+3418.9 mV 7 % (6.505)
+3430.8 mV 8 % (7.507)
+3441.3 mV 9 % (8.502)
+3451.4 mV 10 % (9.506)
+3460.9 mV 11 % (10.503)
+3470.2 mV 12 % (11.500)
+3478.7 mV 13 % (12.503)
+3486.1 mV 14 % (13.504)
+3493.0 mV 15 % (14.510)
+3499.7 mV 16 % (15.502)
+3506.4 mV 17 % (16.510)
+3512.8 mV 18 % (17.503)
+3518.8 mV 19 % (18.518)
+3524.0 mV 20 % (19.513)
+3530.0 mV 21 % (20.512)
+3535.6 mV 22 % (21.518)
+3540.4 mV 23 % (22.502)
+3545.5 mV 24 % (23.516)
+3550.1 mV 25 % (24.500)
+3554.3 mV 26 % (25.519)
+3558.7 mV 27 % (26.509)
+3563.2 mV 28 % (27.511)
+3567.7 mV 29 % (28.507)
+3572.7 mV 30 % (29.509)
+3577.7 mV 31 % (30.512)
+3582.6 mV 32 % (31.517)
+3586.4 mV 33 % (32.505)
+3590.6 mV 34 % (33.515)
+3595.5 mV 35 % (34.520)
+3600.2 mV 36 % (35.516)
+3604.8 mV 37 % (36.513)
+3609.3 mV 38 % (37.519)
+3614.6 mV 39 % (38.514)
+3620.0 mV 40 % (39.502)
+3625.5 mV 41 % (40.502)
+3631.0 mV 42 % (41.511)
+3636.6 mV 43 % (42.513)
+3642.4 mV 44 % (43.505)
+3648.9 mV 45 % (44.507)
+3655.8 mV 46 % (45.510)
+3663.2 mV 47 % (46.510)
+3670.6 mV 48 % (47.511)
+3678.0 mV 49 % (48.503)
+3685.6 mV 50 % (49.506)
+3693.8 mV 51 % (50.502)
+3702.4 mV 52 % (51.507)
+3711.3 mV 53 % (52.502)
+3720.6 mV 54 % (53.505)
+3730.2 mV 55 % (54.506)
+3740.3 mV 56 % (55.505)
+3750.4 mV 57 % (56.506)
+3760.7 mV 58 % (57.507)
+3771.3 mV 59 % (58.500)
+3783.0 mV 60 % (59.507)
+3794.4 mV 61 % (60.501)
+3804.9 mV 62 % (61.501)
+3816.0 mV 63 % (62.502)
+3827.4 mV 64 % (63.503)
+3839.1 mV 65 % (64.507)
+3850.6 mV 66 % (65.503)
+3862.1 mV 67 % (66.501)
+3874.0 mV 68 % (67.502)
+3885.8 mV 69 % (68.501)
+3897.7 mV 70 % (69.507)
+3909.3 mV 71 % (70.503)
+3921.6 mV 72 % (71.505)
+3934.0 mV 73 % (72.504)
+3946.4 mV 74 % (73.500)
+3958.8 mV 75 % (74.508)
+3971.0 mV 76 % (75.506)
+3983.2 mV 77 % (76.504)
+3995.8 mV 78 % (77.507)
+4008.3 mV 79 % (78.507)
+4020.5 mV 80 % (79.501)
+4032.8 mV 81 % (80.506)
+4045.0 mV 82 % (81.500)
+4057.5 mV 83 % (82.507)
+4069.8 mV 84 % (83.504)
+4081.8 mV 85 % (84.505)
+4092.9 mV 86 % (85.508)
+4104.6 mV 87 % (86.502)
+4116.5 mV 88 % (87.506)
+4127.6 mV 89 % (88.507)
+4138.3 mV 90 % (89.501)
+4149.1 mV 91 % (90.500)
+4160.4 mV 92 % (91.504)
+4171.8 mV 93 % (92.500)
+4183.5 mV 94 % (93.500)
+4196.4 mV 95 % (94.505)
+4210.1 mV 96 % (95.501)
+4225.0 mV 97 % (96.506)
+4242.8 mV 98 % (97.502)
+4265.4 mV 99 % (98.501)
+4297.0 mV 100 % (99.501)
+curve check 3695D081
+[curve something] full at 4350 mV
+2500.0 mV 0 % (0.000)
+3087.3 mV 1 % (0.500)
+3254.6 mV 2 % (1.501)
+3323.8 mV 3 % (2.500)
+3365.1 mV 4 % (3.501)
+3388.0 mV 5 % (4.503)
+3405.0 mV 6 % (5.501)
+3418.9 mV 7 % (6.505)
+3430.8 mV 8 % (7.507)
+3441.3 mV 9 % (8.502)
+3451.4 mV 10 % (9.506)
+3460.9 mV 11 % (10.503)
+3470.2 mV 12 % (11.500)
+3478.7 mV 13 % (12.503)
+3486.1 mV 14 % (13.504)
+3493.0 mV 15 % (14.510)
+3499.7 mV 16 % (15.502)
+3506.4 mV 17 % (16.510)
+3512.8 mV 18 % (17.503)
+3518.8 mV 19 % (18.518)
+3524.0 mV 20 % (19.513)
+3530.0 mV 21 % (20.512)
+3535.6 mV 22 % (21.518)
+3540.4 mV 23 % (22.502)
+3545.5 mV 24 % (23.516)
+3550.1 mV 25 % (24.500)
+3554.3 mV 26 % (25.519)
+3558.7 mV 27 % (26.509)
+3563.2 mV 28 % (27.511)
+3567.7 mV 29 % (28.507)
+3572.7 mV 30 % (29.509)
+3577.7 mV 31 % (30.512)
+3582.6 mV 32 % (31.517)
+3586.4 mV 33 % (32.505)
+3590.6 mV 34 % (33.515)
+3595.5 mV 35 % (34.520)
+3600.2 mV 36 % (35.516)
+3604.8 mV 37 % (36.513)
+3609.3 mV 38 % (37.519)
+3614.6 mV 39 % (38.514)
+3620.0 mV 40 % (39.502)
+3625.5 mV 41 % (40.502)
+3631.0 mV 42 % (41.511)
+3636.6 mV 43 % (42.513)
+3642.4 mV 44 % (43.505)
+3648.9 mV 45 % (44.507)
+3655.8 mV 46 % (45.510)
+3663.2 mV 47 % (46.510)
+3670.6 mV 48 % (47.511)
+3678.0 mV 49 % (48.503)
+3685.6 mV 50 % (49.506)
+3693.8 mV 51 % (50.502)
+3702.4 mV 52 % (51.507)
+3711.3 mV 53 % (52.502)
+3720.6 mV 54 % (53.505)
+3730.2 mV 55 % (54.506)
+3740.3 mV 56 % (55.505)
+3750.4 mV 57 % (56.506)
+3760.7 mV 58 % (57.507)
+3771.3 mV 59 % (58.500)
+3783.0 mV 60 % (59.507)
+3794.4 mV 61 % (60.501)
+3804.9 mV 62 % (61.501)
+3816.0 mV 63 % (62.502)
+3827.4 mV 64 % (63.503)
+3839.1 mV 65 % (64.507)
+3850.6 mV 66 % (65.503)
+3862.1 mV 67 % (66.501)
+3874.0 mV 68 % (67.502)
+3885.8 mV 69 % (68.501)
+3897.7 mV 70 % (69.507)
+3909.3 mV 71 % (70.503)
+3921.6 mV 72 % (71.505)
+3934.0 mV 73 % (72.504)
+3946.4 mV 74 % (73.500)
+3958.8 mV 75 % (74.508)
+3971.0 mV 76 % (75.506)
+3983.2 mV 77 % (76.504)
+3995.8 mV 78 % (77.507)
+4008.3 mV 79 % (78.507)
+4020.5 mV 80 % (79.501)
+4032.8 mV 81 % (80.506)
+4045.0 mV 82 % (81.500)
+4057.5 mV 83 % (82.507)
+4069.8 mV 84 % (83.504)
+4081.8 mV 85 % (84.505)
+4092.9 mV 86 % (85.508)
+4104.6 mV 87 % (86.502)
+4116.5 mV 88 % (87.506)
+4127.6 mV 89 % (88.507)
+4138.3 mV 90 % (89.501)
+4149.1 mV 91 % (90.500)
+4160.4 mV 92 % (91.504)
+4171.8 mV 93 % (92.500)
+4183.5 mV 94 % (93.500)
+4196.4 mV 95 % (94.505)
+4210.1 mV 96 % (95.501)
+4225.0 mV 97 % (96.506)
+4242.8 mV 98 % (97.502)
+4265.4 mV 99 % (98.501)
+4297.0 mV 100 % (99.501)
+curve check 3695D081
+[rest LiHV C3FF] check 811C9DC5
+1010 state 0 soc 70 ready 0 cycles 17
+1200 state 0 soc 70 ready 1 cycles 17
+[charge LiHV C3FF] check 8F9425C5
+7610 state 3 soc 70 ready 1 cycles 17
+8940 state 3 soc 71 ready 1 cycles 17
+10600 state 3 soc 72 ready 1 cycles 17
+12270 state 3 soc 73 ready 1 cycles 17
+15420 state 3 soc 74 ready 1 cycles 17
+18440 state 3 soc 75 ready 1 cycles 17
+21470 state 3 soc 76 ready 1 cycles 17
+24540 state 3 soc 77 ready 1 cycles 17
+27650 state 3 soc 78 ready 1 cycles 17
+30730 state 3 soc 79 ready 1 cycles 17
+33930 state 3 soc 80 ready 1 cycles 17
+36950 state 3 soc 81 ready 1 cycles 17
+39960 state 3 soc 82 ready 1 cycles 17
+43130 state 3 soc 83 ready 1 cycles 17
+46120 state 3 soc 84 ready 1 cycles 17
+49190 state 3 soc 85 ready 1 cycles 17
+51950 state 3 soc 86 ready 1 cycles 17
+54920 state 3 soc 87 ready 1 cycles 17
+57840 state 3 soc 88 ready 1 cycles 17
+60560 state 3 soc 89 ready 1 cycles 17
+63250 state 3 soc 90 ready 1 cycles 17
+66020 state 3 soc 91 ready 1 cycles 17
+68810 state 3 soc 92 ready 1 cycles 17
+71660 state 3 soc 93 ready 1 cycles 17
+74660 state 3 soc 94 ready 1 cycles 17
+77910 state 3 soc 95 ready 1 cycles 17
+81210 state 3 soc 96 ready 1 cycles 17
+84970 state 3 soc 97 ready 1 cycles 17
+89470 state 3 soc 98 ready 1 cycles 17
+95210 state 3 soc 99 ready 1 cycles 17
+[cv LiHV C3FF] check 2CEF7EE3
+133610 state 0 soc 99 ready 1 cycles 17
+[relax LiHV C3FF] check F45D7C37
+[load LiHV C3FF] check 8AFA9A67
+167360 state 2 soc 99 ready 1 cycles 17
+167590 state 2 soc 98 ready 1 cycles 17
+168090 state 2 soc 97 ready 1 cycles 17
+168590 state 2 soc 96 ready 1 cycles 17
+170910 state 2 soc 95 ready 1 cycles 17
+173620 state 2 soc 94 ready 1 cycles 17
+176220 state 2 soc 93 ready 1 cycles 17
+178420 state 2 soc 92 ready 1 cycles 17
+180820 state 2 soc 91 ready 1 cycles 17
+183010 state 2 soc 90 ready 1 cycles 17
+185150 state 2 soc 89 ready 1 cycles 17
+187430 state 2 soc 88 ready 1 cycles 17
+189620 state 2 soc 87 ready 1 cycles 17
+191930 state 2 soc 86 ready 1 cycles 17
+194410 state 2 soc 85 ready 1 cycles 17
+196530 state 2 soc 84 ready 1 cycles 17
+198840 state 2 soc 83 ready 1 cycles 17
+201420 state 2 soc 82 ready 1 cycles 17
+203910 state 2 soc 81 ready 1 cycles 17
+206250 state 2 soc 80 ready 1 cycles 17
+208640 state 2 soc 79 ready 1 cycles 17
+211230 state 2 soc 78 ready 1 cycles 17
+213810 state 2 soc 77 ready 1 cycles 17
+216240 state 2 soc 76 ready 1 cycles 17
+218710 state 2 soc 75 ready 1 cycles 17
+221110 state 2 soc 74 ready 1 cycles 17
+223610 state 2 soc 73 ready 1 cycles 17
+226130 state 2 soc 72 ready 1 cycles 17
+[throttle LiHV C3FF] check FC7948EF
+235220 state 2 soc 71 ready 1 cycles 17
+[landing LiHV C3FF] check 0F06CAB1
+248810 state 0 soc 71 ready 1 cycles 17
+[pulses LiHV C3FF] check 47A42139
+288110 state 3 soc 71 ready 1 cycles 17
+289910 state 3 soc 72 ready 1 cycles 17
+[stale LiHV C3FF] check A153A761
+291580 state 3 soc 73 ready 1 cycles 17
+293191 state 3 soc 73 ready 0 cycles 17
+293341 state 3 soc 74 ready 0 cycles 17
+293381 state 3 soc 74 ready 1 cycles 17
+295011 state 3 soc 75 ready 1 cycles 17
+295301 state 3 soc 75 ready 0 cycles 17
+295491 state 3 soc 75 ready 1 cycles 17
+306301 state 3 soc 75 ready 0 cycles 17
+306491 state 3 soc 75 ready 1 cycles 17
+320291 state 3 soc 75 ready 0 cycles 17
+320481 state 3 soc 75 ready 1 cycles 17
+334282 state 3 soc 75 ready 0 cycles 17
+334472 state 3 soc 75 ready 1 cycles 17
+354282 state 3 soc 75 ready 0 cycles 17
+354472 state 3 soc 75 ready 1 cycles 17
+536272 state 3 soc 75 ready 0 cycles 17
+536462 state 3 soc 75 ready 1 cycles 17
+718263 state 3 soc 75 ready 0 cycles 17
+718453 state 3 soc 75 ready 1 cycles 17
+[invalid LiHV C3FF] check 1AC77469
+720363 state 3 soc 75 ready 0 cycles 17
+720653 state 3 soc 75 ready 1 cycles 17
+[sleep LiHV C3FF] check A8500269
+735563 state 0 soc 75 ready 1 cycles 17
+741953 state 0 soc 75 ready 0 cycles 17
+751453 state 0 soc 75 ready 1 cycles 17
+841653 state 0 soc 75 ready 0 cycles 17
+845453 state 0 soc 75 ready 1 cycles 17
+[wake LiHV C3FF] check A9963B1B
+853953 state 0 soc 75 ready 0 cycles 17
+855153 state 0 soc 75 ready 1 cycles 17
+856353 state 0 soc 74 ready 1 cycles 17
+858443 state 11 soc 74 ready 1 cycles 17
+[button LiHV C3FF] check 6B048B32
+862333 state 11 soc 73 ready 1 cycles 17
+868323 state 11 soc 72 ready 1 cycles 17
+892453 state 0 soc 72 ready 0 cycles 17
+894653 state 0 soc 72 ready 1 cycles 17
+[config LiHV C3FF] check 768F0BD9
+895473 state 5 soc 72 ready 1 cycles 17
+895783 state 0 soc 72 ready 1 cycles 17
+895803 state 5 soc 72 ready 1 cycles 17
+896113 state 0 soc 72 ready 1 cycles 17
+896133 state 5 soc 72 ready 1 cycles 17
+896443 state 0 soc 72 ready 1 cycles 17
+[awake LiHV C3FF] check BF9EBF76
+[rest SSB C3FF] check 8DC8829A
+925463 state 0 soc 60 ready 0 cycles 17
+925653 state 0 soc 60 ready 1 cycles 17
+[charge SSB C3FF] check F316AD22
+931683 state 3 soc 60 ready 1 cycles 17
+931693 state 0 soc 60 ready 1 cycles 17
+931703 state 3 soc 60 ready 1 cycles 17
+932513 state 3 soc 61 ready 1 cycles 17
+934183 state 3 soc 62 ready 1 cycles 17
+935843 state 3 soc 63 ready 1 cycles 17
+937513 state 3 soc 64 ready 1 cycles 17
+939193 state 3 soc 65 ready 1 cycles 17
+941433 state 3 soc 66 ready 1 cycles 17
+943613 state 3 soc 67 ready 1 cycles 17
+945913 state 3 soc 68 ready 1 cycles 17
+948203 state 3 soc 69 ready 1 cycles 17
+950413 state 3 soc 70 ready 1 cycles 17
+952603 state 3 soc 71 ready 1 cycles 17
+954763 state 3 soc 72 ready 1 cycles 17
+957073 state 3 soc 73 ready 1 cycles 17
+959413 state 3 soc 74 ready 1 cycles 17
+961633 state 3 soc 75 ready 1 cycles 17
+964093 state 3 soc 76 ready 1 cycles 17
+966623 state 3 soc 77 ready 1 cycles 17
+969213 state 3 soc 78 ready 1 cycles 17
+972063 state 3 soc 79 ready 1 cycles 17
+974693 state 3 soc 80 ready 1 cycles 17
+977413 state 3 soc 81 ready 1 cycles 17
+980093 state 3 soc 82 ready 1 cycles 17
+982893 state 3 soc 83 ready 1 cycles 17
+985643 state 3 soc 84 ready 1 cycles 17
+987993 state 3 soc 85 ready 1 cycles 17
+990113 state 3 soc 86 ready 1 cycles 17
+992123 state 3 soc 87 ready 1 cycles 17
+993793 state 3 soc 88 ready 1 cycles 17
+995693 state 3 soc 89 ready 1 cycles 17
+997523 state 3 soc 90 ready 1 cycles 17
+999193 state 3 soc 91 ready 1 cycles 17
+1000853 state 3 soc 92 ready 1 cycles 17
+1002523 state 3 soc 93 ready 1 cycles 17
+1004193 state 3 soc 94 ready 1 cycles 17
+1005863 state 3 soc 95 ready 1 cycles 17
+1007523 state 3 soc 96 ready 1 cycles 17
+1009193 state 3 soc 97 ready 1 cycles 17
+1011683 state 3 soc 98 ready 1 cycles 17
+1015953 state 3 soc 99 ready 1 cycles 17
+[cv SSB C3FF] check 03667426
+1028783 state 0 soc 99 ready 1 cycles 17
+[relax SSB C3FF] check 9035F59A
+1061683 state 2 soc 99 ready 1 cycles 17
+1061693 state 0 soc 99 ready 1 cycles 17
+1061703 state 2 soc 99 ready 1 cycles 17
+1084663 state 2 soc 98 ready 1 cycles 17
+[load SSB C3FF] check 761134F8
+1093273 state 2 soc 97 ready 1 cycles 17
+1095563 state 2 soc 96 ready 1 cycles 17
+1097363 state 2 soc 95 ready 1 cycles 17
+1098683 state 2 soc 94 ready 1 cycles 17
+1100063 state 2 soc 93 ready 1 cycles 17
+1100073 state 2 soc 93 ready 1 cycles 18
+1101183 state 2 soc 92 ready 1 cycles 18
+1102353 state 2 soc 91 ready 1 cycles 18
+1103523 state 2 soc 90 ready 1 cycles 18
+1104693 state 2 soc 89 ready 1 cycles 18
+1106113 state 2 soc 88 ready 1 cycles 18
+1107683 state 2 soc 87 ready 1 cycles 18
+1109063 state 2 soc 86 ready 1 cycles 18
+1110423 state 2 soc 85 ready 1 cycles 18
+1112263 state 2 soc 84 ready 1 cycles 18
+1114163 state 2 soc 83 ready 1 cycles 18
+1116393 state 2 soc 82 ready 1 cycles 18
+1118583 state 2 soc 81 ready 1 cycles 18
+1120693 state 2 soc 80 ready 1 cycles 18
+1122963 state 2 soc 79 ready 1 cycles 18
+1125063 state 2 soc 78 ready 1 cycles 18
+1127183 state 2 soc 77 ready 1 cycles 18
+1129363 state 2 soc 76 ready 1 cycles 18
+1131373 state 2 soc 75 ready 1 cycles 18
+1133283 state 2 soc 74 ready 1 cycles 18
+1135163 state 2 soc 73 ready 1 cycles 18
+1137093 state 2 soc 72 ready 1 cycles 18
+1138863 state 2 soc 71 ready 1 cycles 18
+1140563 state 2 soc 70 ready 1 cycles 18
+1142363 state 2 soc 69 ready 1 cycles 18
+1144083 state 2 soc 68 ready 1 cycles 18
+1145913 state 2 soc 67 ready 1 cycles 18
+1147673 state 2 soc 66 ready 1 cycles 18
+1149573 state 2 soc 65 ready 1 cycles 18
+1151283 state 2 soc 64 ready 1 cycles 18
+[throttle SSB C3FF] check 1803426C
+1159663 state 2 soc 63 ready 1 cycles 18
+1170163 state 2 soc 62 ready 1 cycles 18
+[landing SSB C3FF] check CD755B8C
+[pulses SSB C3FF] check 580CE58C
+[stale SSB C3FF] check 5687048C
+1217644 state 2 soc 62 ready 0 cycles 18
+1217834 state 2 soc 62 ready 1 cycles 18
+1219754 state 2 soc 62 ready 0 cycles 18
+1219944 state 2 soc 62 ready 1 cycles 18
+1230754 state 2 soc 62 ready 0 cycles 18
+1230944 state 2 soc 62 ready 1 cycles 18
+1244744 state 2 soc 62 ready 0 cycles 18
+1244934 state 2 soc 62 ready 1 cycles 18
+1258735 state 2 soc 62 ready 0 cycles 18
+1258925 state 2 soc 62 ready 1 cycles 18
+1278735 state 2 soc 62 ready 0 cycles 18
+1278925 state 2 soc 62 ready 1 cycles 18
+1460725 state 2 soc 62 ready 0 cycles 18
+1460915 state 2 soc 62 ready 1 cycles 18
+1642716 state 2 soc 67 ready 0 cycles 18
+1642906 state 2 soc 67 ready 1 cycles 18
+[invalid SSB C3FF] check 85473D4C
+1644816 state 2 soc 67 ready 0 cycles 18
+1645106 state 2 soc 67 ready 1 cycles 18
+[sleep SSB C3FF] check 3E66B28C
+1648726 state 0 soc 67 ready 1 cycles 18
+1660736 state 11 soc 67 ready 1 cycles 18
+1666406 state 11 soc 67 ready 0 cycles 18
+1675906 state 11 soc 67 ready 1 cycles 18
+1766106 state 11 soc 67 ready 0 cycles 18
+1769906 state 11 soc 67 ready 1 cycles 18
+[wake SSB C3FF] check A9C5D100
+1778406 state 11 soc 67 ready 0 cycles 18
+1779606 state 11 soc 67 ready 1 cycles 18
+1779696 state 0 soc 67 ready 1 cycles 18
+1779896 state 0 soc 66 ready 1 cycles 18
+1785886 state 0 soc 65 ready 1 cycles 18
+[button SSB C3FF] check C00D6A59
+1791706 state 11 soc 65 ready 1 cycles 18
+1791866 state 11 soc 64 ready 1 cycles 18
+1797856 state 11 soc 63 ready 1 cycles 18
+1803836 state 11 soc 62 ready 1 cycles 18
+1816906 state 0 soc 62 ready 0 cycles 18
+1819106 state 0 soc 62 ready 1 cycles 18
+[config SSB C3FF] check E1EB4402
+1819926 state 5 soc 62 ready 1 cycles 18
+1820236 state 0 soc 62 ready 1 cycles 18
+1820256 state 5 soc 62 ready 1 cycles 18
+1820566 state 0 soc 62 ready 1 cycles 18
+1820586 state 5 soc 62 ready 1 cycles 18
+1820896 state 0 soc 62 ready 1 cycles 18
+[awake SSB C3FF] check 3393B9BD
+[rest LiPo CFFF] check D1E5C1FD
+1849916 state 0 soc 60 ready 0 cycles 18
+1850106 state 0 soc 60 ready 1 cycles 18
+[charge LiPo CFFF] check 9F4710AD
+1856136 state 3 soc 60 ready 1 cycles 18
+1857016 state 3 soc 61 ready 1 cycles 18
+1858686 state 3 soc 62 ready 1 cycles 18
+1860346 state 3 soc 63 ready 1 cycles 18
+1862016 state 3 soc 64 ready 1 cycles 18
+1863686 state 3 soc 65 ready 1 cycles 18
+1865916 state 3 soc 66 ready 1 cycles 18
+1868066 state 3 soc 67 ready 1 cycles 18
+1870336 state 3 soc 68 ready 1 cycles 18
+1872626 state 3 soc 69 ready 1 cycles 18
+1874886 state 3 soc 70 ready 1 cycles 18
+1877036 state 3 soc 71 ready 1 cycles 18
+1879146 state 3 soc 72 ready 1 cycles 18
+1881516 state 3 soc 73 ready 1 cycles 18
+1883856 state 3 soc 74 ready 1 cycles 18
+1886086 state 3 soc 75 ready 1 cycles 18
+1888526 state 3 soc 76 ready 1 cycles 18
+1891046 state 3 soc 77 ready 1 cycles 18
+1893656 state 3 soc 78 ready 1 cycles 18
+1896406 state 3 soc 79 ready 1 cycles 18
+1899106 state 3 soc 80 ready 1 cycles 18
+1901836 state 3 soc 81 ready 1 cycles 18
+1904516 state 3 soc 82 ready 1 cycles 18
+1907356 state 3 soc 83 ready 1 cycles 18
+1910106 state 3 soc 84 ready 1 cycles 18
+1912476 state 3 soc 85 ready 1 cycles 18
+1914566 state 3 soc 86 ready 1 cycles 18
+1916516 state 3 soc 87 ready 1 cycles 18
+1918206 state 3 soc 88 ready 1 cycles 18
+1920116 state 3 soc 89 ready 1 cycles 18
+1921946 state 3 soc 90 ready 1 cycles 18
+1923616 state 3 soc 91 ready 1 cycles 18
+1925286 state 3 soc 92 ready 1 cycles 18
+1926946 state 3 soc 93 ready 1 cycles 18
+1928616 state 3 soc 94 ready 1 cycles 18
+1930286 state 3 soc 95 ready 1 cycles 18
+1931956 state 3 soc 96 ready 1 cycles 18
+1933616 state 3 soc 97 ready 1 cycles 18
+1936166 state 3 soc 98 ready 1 cycles 18
+1940396 state 3 soc 99 ready 1 cycles 18
+[cv LiPo CFFF] check 88ACEE51
+1953236 state 0 soc 99 ready 1 cycles 18
+[relax LiPo CFFF] check BA2991F5
+1986136 state 2 soc 99 ready 1 cycles 18
+2009216 state 2 soc 98 ready 1 cycles 18
+[load LiPo CFFF] check A4858659
+2017726 state 2 soc 97 ready 1 cycles 18
+2019926 state 2 soc 96 ready 1 cycles 18
+2021746 state 2 soc 95 ready 1 cycles 18
+2023126 state 2 soc 94 ready 1 cycles 18
+2024346 state 2 soc 93 ready 1 cycles 18
+2025726 state 2 soc 92 ready 1 cycles 18
+2026746 state 2 soc 91 ready 1 cycles 18
+2027936 state 2 soc 90 ready 1 cycles 18
+2029136 state 2 soc 89 ready 1 cycles 18
+2030526 state 2 soc 88 ready 1 cycles 18
+2032116 state 2 soc 87 ready 1 cycles 18
+2033416 state 2 soc 86 ready 1 cycles 18
+2034956 state 2 soc 85 ready 1 cycles 18
+2036646 state 2 soc 84 ready 1 cycles 18
+2038556 state 2 soc 83 ready 1 cycles 18
+2040816 state 2 soc 82 ready 1 cycles 18
+2042936 state 2 soc 81 ready 1 cycles 18
+2045146 state 2 soc 80 ready 1 cycles 18
+2047226 state 2 soc 79 ready 1 cycles 18
+2049516 state 2 soc 78 ready 1 cycles 18
+2051716 state 2 soc 77 ready 1 cycles 18
+2053726 state 2 soc 76 ready 1 cycles 18
+2055716 state 2 soc 75 ready 1 cycles 18
+2057726 state 2 soc 74 ready 1 cycles 18
+2059526 state 2 soc 73 ready 1 cycles 18
+2061346 state 2 soc 72 ready 1 cycles 18
+2063236 state 2 soc 71 ready 1 cycles 18
+2064916 state 2 soc 70 ready 1 cycles 18
+2066676 state 2 soc 69 ready 1 cycles 18
+2068436 state 2 soc 68 ready 1 cycles 18
+2070416 state 2 soc 67 ready 1 cycles 18
+2072126 state 2 soc 66 ready 1 cycles 18
+2073926 state 2 soc 65 ready 1 cycles 18
+2075646 state 2 soc 64 ready 1 cycles 18
+[throttle LiPo CFFF] check 9E259345
+2083136 state 2 soc 63 ready 1 cycles 18
+2094226 state 2 soc 62 ready 1 cycles 18
+[landing LiPo CFFF] check B5332C13
+[pulses LiPo CFFF] check C46F8DF3
+2137726 state 0 soc 62 ready 1 cycles 18
+[stale LiPo CFFF] check A1E6E8C1
+2142097 state 0 soc 62 ready 0 cycles 18
+2142287 state 0 soc 62 ready 1 cycles 18
+2144207 state 0 soc 62 ready 0 cycles 18
+2144397 state 0 soc 62 ready 1 cycles 18
+2155207 state 0 soc 62 ready 0 cycles 18
+2155397 state 0 soc 62 ready 1 cycles 18
+2169197 state 0 soc 62 ready 0 cycles 18
+2169387 state 0 soc 62 ready 1 cycles 18
+2183188 state 0 soc 62 ready 0 cycles 18
+2183378 state 0 soc 62 ready 1 cycles 18
+2203188 state 0 soc 62 ready 0 cycles 18
+2203378 state 0 soc 62 ready 1 cycles 18
+2385178 state 0 soc 62 ready 0 cycles 18
+2385368 state 0 soc 62 ready 1 cycles 18
+2567169 state 0 soc 67 ready 0 cycles 18
+2567359 state 0 soc 67 ready 1 cycles 18
+[invalid LiPo CFFF] check CD088289
+2569269 state 0 soc 67 ready 0 cycles 18
+2569559 state 0 soc 67 ready 1 cycles 18
+[sleep LiPo CFFF] check 5D8F7141
+2570369 state 11 soc 67 ready 1 cycles 18
+2590859 state 11 soc 67 ready 0 cycles 18
+2600359 state 11 soc 67 ready 1 cycles 18
+2690559 state 11 soc 67 ready 0 cycles 18
+2694359 state 11 soc 67 ready 1 cycles 18
+[wake LiPo CFFF] check 5A7FA829
+2702859 state 11 soc 67 ready 0 cycles 18
+2704059 state 11 soc 67 ready 1 cycles 18
+2704139 state 11 soc 66 ready 1 cycles 18
+2704149 state 0 soc 66 ready 1 cycles 18
+2710119 state 0 soc 65 ready 1 cycles 18
+[button LiPo CFFF] check B9FC5637
+2716109 state 0 soc 64 ready 1 cycles 18
+2716159 state 11 soc 64 ready 1 cycles 18
+2722089 state 11 soc 63 ready 1 cycles 18
+2728079 state 11 soc 62 ready 1 cycles 18
+2741359 state 0 soc 62 ready 0 cycles 18
+2743559 state 0 soc 62 ready 1 cycles 18
+[config LiPo CFFF] check FEECD791
+2744379 state 5 soc 62 ready 1 cycles 18
+2744689 state 0 soc 62 ready 1 cycles 18
+2744709 state 5 soc 62 ready 1 cycles 18
+2745019 state 0 soc 62 ready 1 cycles 18
+2745039 state 5 soc 62 ready 1 cycles 18
+2745349 state 0 soc 62 ready 1 cycles 18
+[awake LiPo CFFF] check A33CE226
+[rest LiHV CFFF] check C5C33672
+2774369 state 0 soc 70 ready 0 cycles 18
+2774559 state 0 soc 70 ready 1 cycles 18
+[charge LiHV CFFF] check D91CE4FA
+2780969 state 3 soc 70 ready 1 cycles 18
+2782259 state 3 soc 71 ready 1 cycles 18
+2783929 state 3 soc 72 ready 1 cycles 18
+2785599 state 3 soc 73 ready 1 cycles 18
+2788769 state 3 soc 74 ready 1 cycles 18
+2791789 state 3 soc 75 ready 1 cycles 18
+2794799 state 3 soc 76 ready 1 cycles 18
+2797839 state 3 soc 77 ready 1 cycles 18
+2800989 state 3 soc 78 ready 1 cycles 18
+2804089 state 3 soc 79 ready 1 cycles 18
+2807279 state 3 soc 80 ready 1 cycles 18
+2810279 state 3 soc 81 ready 1 cycles 18
+2813359 state 3 soc 82 ready 1 cycles 18
+2816479 state 3 soc 83 ready 1 cycles 18
+2819499 state 3 soc 84 ready 1 cycles 18
+2822499 state 3 soc 85 ready 1 cycles 18
+2825319 state 3 soc 86 ready 1 cycles 18
+2828309 state 3 soc 87 ready 1 cycles 18
+2831179 state 3 soc 88 ready 1 cycles 18
+2833979 state 3 soc 89 ready 1 cycles 18
+2836579 state 3 soc 90 ready 1 cycles 18
+2839379 state 3 soc 91 ready 1 cycles 18
+2842059 state 3 soc 92 ready 1 cycles 18
+2844989 state 3 soc 93 ready 1 cycles 18
+2847969 state 3 soc 94 ready 1 cycles 18
+2851099 state 3 soc 95 ready 1 cycles 18
+2854569 state 3 soc 96 ready 1 cycles 18
+2858339 state 3 soc 97 ready 1 cycles 18
+2862829 state 3 soc 98 ready 1 cycles 18
+2868489 state 3 soc 99 ready 1 cycles 18
+[cv LiHV CFFF] check E9AB7054
+2906969 state 0 soc 99 ready 1 cycles 18
+[relax LiHV CFFF] check 0CF1F0A0
+[load LiHV CFFF] check 967FA3C0
+2940719 state 2 soc 99 ready 1 cycles 18
+2940949 state 2 soc 98 ready 1 cycles 18
+2941449 state 2 soc 97 ready 1 cycles 18
+2941949 state 2 soc 96 ready 1 cycles 18
+2944169 state 2 soc 95 ready 1 cycles 18
+2946979 state 2 soc 94 ready 1 cycles 18
+2949579 state 2 soc 93 ready 1 cycles 18
+2951789 state 2 soc 92 ready 1 cycles 18
+2954019 state 2 soc 91 ready 1 cycles 18
+2956389 state 2 soc 90 ready 1 cycles 18
+2958469 state 2 soc 89 ready 1 cycles 18
+2960689 state 2 soc 88 ready 1 cycles 18
+2962809 state 2 soc 87 ready 1 cycles 18
+2965269 state 2 soc 86 ready 1 cycles 18
+2967589 state 2 soc 85 ready 1 cycles 18
+2969799 state 2 soc 84 ready 1 cycles 18
+2972189 state 2 soc 83 ready 1 cycles 18
+2974769 state 2 soc 82 ready 1 cycles 18
+2977169 state 2 soc 81 ready 1 cycles 18
+2979599 state 2 soc 80 ready 1 cycles 18
+2982169 state 2 soc 79 ready 1 cycles 18
+2984569 state 2 soc 78 ready 1 cycles 18
+2986989 state 2 soc 77 ready 1 cycles 18
+2989569 state 2 soc 76 ready 1 cycles 18
+2992169 state 2 soc 75 ready 1 cycles 18
+2994379 state 2 soc 74 ready 1 cycles 18
+2996879 state 2 soc 73 ready 1 cycles 18
+2999379 state 2 soc 72 ready 1 cycles 18
+[throttle LiHV CFFF] check A7D406C6
+3007599 state 2 soc 71 ready 1 cycles 18
+[landing LiHV CFFF] check 31556FA8
+3020669 state 2 soc 70 ready 1 cycles 18
+3022169 state 0 soc 70 ready 1 cycles 18
+[pulses LiHV CFFF] check 65E9DB80
+3061469 state 3 soc 70 ready 1 cycles 18
+3061669 state 3 soc 71 ready 1 cycles 18
+3063339 state 3 soc 72 ready 1 cycles 18
+[stale LiHV CFFF] check CD57B797
+3064999 state 3 soc 73 ready 1 cycles 18
+3066550 state 3 soc 73 ready 0 cycles 18
+3066740 state 3 soc 73 ready 1 cycles 18
+3066760 state 3 soc 74 ready 1 cycles 18
+3068430 state 3 soc 75 ready 1 cycles 18
+3068660 state 3 soc 75 ready 0 cycles 18
+3068850 state 3 soc 75 ready 1 cycles 18
+3079660 state 3 soc 75 ready 0 cycles 18
+3079850 state 3 soc 75 ready 1 cycles 18
+3093650 state 3 soc 75 ready 0 cycles 18
+3093840 state 3 soc 75 ready 1 cycles 18
+3107641 state 3 soc 75 ready 0 cycles 18
+3107831 state 3 soc 75 ready 1 cycles 18
+3127641 state 3 soc 75 ready 0 cycles 18
+3127831 state 3 soc 75 ready 1 cycles 18
+3309631 state 3 soc 75 ready 0 cycles 18
+3309821 state 3 soc 75 ready 1 cycles 18
+3491622 state 3 soc 75 ready 0 cycles 18
+3491812 state 3 soc 75 ready 1 cycles 18
+[invalid LiHV CFFF] check 4DF7233A
+3493722 state 3 soc 75 ready 0 cycles 18
+3494012 state 3 soc 75 ready 1 cycles 18
+[sleep LiHV CFFF] check 4AC370BA
+3508922 state 0 soc 75 ready 1 cycles 18
+3515312 state 0 soc 75 ready 0 cycles 18
+3524812 state 0 soc 75 ready 1 cycles 18
+3615012 state 0 soc 75 ready 0 cycles 18
+3618812 state 0 soc 75 ready 1 cycles 18
+[wake LiHV CFFF] check FEBB9BCC
+3627312 state 0 soc 75 ready 0 cycles 18
+3628512 state 0 soc 75 ready 1 cycles 18
+3629742 state 0 soc 74 ready 1 cycles 18
+3631802 state 11 soc 74 ready 1 cycles 18
+[button LiHV CFFF] check DD5B931B
+3635732 state 11 soc 73 ready 1 cycles 18
+3641712 state 11 soc 72 ready 1 cycles 18
+3665812 state 0 soc 72 ready 0 cycles 18
+3668012 state 0 soc 72 ready 1 cycles 18
+[config LiHV CFFF] check 00C92ABA
+3668832 state 5 soc 72 ready 1 cycles 18
+3669142 state 0 soc 72 ready 1 cycles 18
+3669162 state 5 soc 72 ready 1 cycles 18
+3669472 state 0 soc 72 ready 1 cycles 18
+3669492 state 5 soc 72 ready 1 cycles 18
+3669802 state 0 soc 72 ready 1 cycles 18
+[awake LiHV CFFF] check 0F9F53B9
+[curve Custom] full at 4200 mV
+2500.0 mV 0 % (0.000)
+3006.0 mV 1 % (0.500)
+3018.0 mV 2 % (1.500)
+3030.0 mV 3 % (2.500)
+3042.0 mV 4 % (3.500)
+3054.0 mV 5 % (4.500)
+3066.0 mV 6 % (5.500)
+3078.0 mV 7 % (6.500)
+3090.0 mV 8 % (7.500)
+3102.0 mV 9 % (8.500)
+3114.0 mV 10 % (9.500)
+3126.0 mV 11 % (10.500)
+3138.0 mV 12 % (11.500)
+3150.0 mV 13 % (12.500)
+3162.0 mV 14 % (13.500)
+3174.0 mV 15 % (14.500)
+3186.0 mV 16 % (15.500)
+3198.0 mV 17 % (16.500)
+3210.0 mV 18 % (17.500)
+3222.0 mV 19 % (18.500)
+3234.0 mV 20 % (19.500)
+3246.0 mV 21 % (20.500)
+3258.0 mV 22 % (21.500)
+3270.0 mV 23 % (22.500)
+3282.0 mV 24 % (23.500)
+3294.0 mV 25 % (24.500)
+3306.0 mV 26 % (25.500)
+3318.0 mV 27 % (26.500)
+3330.0 mV 28 % (27.500)
+3342.0 mV 29 % (28.500)
+3354.0 mV 30 % (29.500)
+3366.0 mV 31 % (30.500)
+3378.0 mV 32 % (31.500)
+3390.0 mV 33 % (32.500)
+3402.0 mV 34 % (33.500)
+3414.0 mV 35 % (34.500)
+3426.0 mV 36 % (35.500)
+3438.0 mV 37 % (36.500)
+3450.0 mV 38 % (37.500)
+3462.0 mV 39 % (38.500)
+3474.0 mV 40 % (39.500)
+3486.0 mV 41 % (40.500)
+3498.0 mV 42 % (41.500)
+3510.0 mV 43 % (42.500)
+3522.0 mV 44 % (43.500)
+3534.0 mV 45 % (44.500)
+3546.0 mV 46 % (45.500)
+3558.0 mV 47 % (46.500)
+3570.0 mV 48 % (47.500)
+3582.0 mV 49 % (48.500)
+3594.0 mV 50 % (49.500)
+3606.0 mV 51 % (50.500)
+3618.0 mV 52 % (51.500)
+3630.0 mV 53 % (52.500)
+3642.0 mV 54 % (53.500)
+3654.0 mV 55 % (54.500)
+3666.0 mV 56 % (55.500)
+3678.0 mV 57 % (56.500)
+3690.0 mV 58 % (57.500)
+3702.0 mV 59 % (58.500)
+3714.0 mV 60 % (59.500)
+3726.0 mV 61 % (60.500)
+3738.0 mV 62 % (61.500)
+3750.0 mV 63 % (62.500)
+3762.0 mV 64 % (63.500)
+3774.0 mV 65 % (64.500)
+3786.0 mV 66 % (65.500)
+3798.0 mV 67 % (66.500)
+3810.0 mV 68 % (67.500)
+3822.0 mV 69 % (68.500)
+3834.0 mV 70 % (69.500)
+3846.0 mV 71 % (70.500)
+3858.0 mV 72 % (71.500)
+3870.0 mV 73 % (72.500)
+3882.0 mV 74 % (73.500)
+3894.0 mV 75 % (74.500)
+3906.0 mV 76 % (75.500)
+3918.0 mV 77 % (76.500)
+3930.0 mV 78 % (77.500)
+3942.0 mV 79 % (78.500)
+3954.0 mV 80 % (79.500)
+3966.0 mV 81 % (80.500)
+3978.0 mV 82 % (81.500)
+3990.0 mV 83 % (82.500)
+4002.1 mV 84 % (83.508)
+4014.0 mV 85 % (84.500)
+4026.0 mV 86 % (85.500)
+4038.0 mV 87 % (86.500)
+4050.0 mV 88 % (87.500)
+4062.1 mV 89 % (88.508)
+4074.0 mV 90 % (89.500)
+4086.0 mV 91 % (90.500)
+4098.0 mV 92 % (91.500)
+4110.0 mV 93 % (92.500)
+4122.0 mV 94 % (93.500)
+4134.0 mV 95 % (94.500)
+4146.0 mV 96 % (95.500)
+4158.0 mV 97 % (96.500)
+4170.0 mV 98 % (97.500)
+4182.0 mV 99 % (98.500)
+4194.0 mV 100 % (99.500)
+curve check B457D0AA
+[rest Custom 0007] check CB28C09D
+3698822 state 0 soc 63 ready 0 cycles 18
+3699012 state 0 soc 63 ready 1 cycles 18
+[charge Custom 0007] check D6A191D5
+3705032 state 3 soc 63 ready 1 cycles 18
+3705042 state 0 soc 63 ready 1 cycles 18
+3705052 state 3 soc 63 ready 1 cycles 18
+3706742 state 3 soc 64 ready 1 cycles 18
+3708402 state 3 soc 65 ready 1 cycles 18
+3710342 state 3 soc 66 ready 1 cycles 18
+3713452 state 3 soc 67 ready 1 cycles 18
+3716402 state 3 soc 68 ready 1 cycles 18
+3719452 state 3 soc 69 ready 1 cycles 18
+3722552 state 3 soc 70 ready 1 cycles 18
+3725552 state 3 soc 71 ready 1 cycles 18
+3728452 state 3 soc 72 ready 1 cycles 18
+3731402 state 3 soc 73 ready 1 cycles 18
+3734352 state 3 soc 74 ready 1 cycles 18
+3737392 state 3 soc 75 ready 1 cycles 18
+3737402 state 3 soc 75 ready 1 cycles 19
+3740352 state 3 soc 76 ready 1 cycles 19
+3743502 state 3 soc 77 ready 1 cycles 19
+3746392 state 3 soc 78 ready 1 cycles 19
+3749352 state 3 soc 79 ready 1 cycles 19
+3752452 state 3 soc 80 ready 1 cycles 19
+3755452 state 3 soc 81 ready 1 cycles 19
+3758452 state 3 soc 82 ready 1 cycles 19
+3761502 state 3 soc 83 ready 1 cycles 19
+3764502 state 3 soc 84 ready 1 cycles 19
+3767452 state 3 soc 85 ready 1 cycles 19
+3770452 state 3 soc 86 ready 1 cycles 19
+3773452 state 3 soc 87 ready 1 cycles 19
+3776452 state 3 soc 88 ready 1 cycles 19
+3779452 state 3 soc 89 ready 1 cycles 19
+3782452 state 3 soc 90 ready 1 cycles 19
+3785502 state 3 soc 91 ready 1 cycles 19
+3788352 state 3 soc 92 ready 1 cycles 19
+3791402 state 3 soc 93 ready 1 cycles 19
+3794452 state 3 soc 94 ready 1 cycles 19
+[cv Custom 0007] check 0BD702E8
+3807942 state 0 soc 94 ready 1 cycles 19
+[relax Custom 0007] check 6988EA88
+3835042 state 2 soc 94 ready 1 cycles 19
+3835052 state 0 soc 94 ready 1 cycles 19
+3835062 state 2 soc 94 ready 1 cycles 19
+3838032 state 2 soc 93 ready 1 cycles 19
+3850122 state 2 soc 92 ready 1 cycles 19
+3862032 state 2 soc 91 ready 1 cycles 19
+[load Custom 0007] check 0C8C6242
+3866432 state 2 soc 90 ready 1 cycles 19
+3868822 state 2 soc 89 ready 1 cycles 19
+3871122 state 2 soc 88 ready 1 cycles 19
+3873622 state 2 soc 87 ready 1 cycles 19
+3876022 state 2 soc 86 ready 1 cycles 19
+3878222 state 2 soc 85 ready 1 cycles 19
+3880722 state 2 soc 84 ready 1 cycles 19
+3883232 state 2 soc 83 ready 1 cycles 19
+3885622 state 2 soc 82 ready 1 cycles 19
+3887742 state 2 soc 81 ready 1 cycles 19
+3890422 state 2 soc 80 ready 1 cycles 19
+3892832 state 2 soc 79 ready 1 cycles 19
+3895232 state 2 soc 78 ready 1 cycles 19
+3897532 state 2 soc 77 ready 1 cycles 19
+3899862 state 2 soc 76 ready 1 cycles 19
+3902432 state 2 soc 75 ready 1 cycles 19
+3904832 state 2 soc 74 ready 1 cycles 19
+3907222 state 2 soc 73 ready 1 cycles 19
+3909462 state 2 soc 72 ready 1 cycles 19
+3911942 state 2 soc 71 ready 1 cycles 19
+3914232 state 2 soc 70 ready 1 cycles 19
+3916642 state 2 soc 69 ready 1 cycles 19
+3919032 state 2 soc 68 ready 1 cycles 19
+3921632 state 2 soc 67 ready 1 cycles 19
+3923962 state 2 soc 66 ready 1 cycles 19
+[throttle Custom 0007] check B1A39E5E
+3932132 state 2 soc 65 ready 1 cycles 19
+3944632 state 2 soc 64 ready 1 cycles 19
+[landing Custom 0007] check AD2D2222
+[pulses Custom 0007] check BA01DE22
+3985232 state 0 soc 64 ready 1 cycles 19
+[stale Custom 0007] check 5A8D2740
+3991003 state 0 soc 64 ready 0 cycles 19
+3991193 state 0 soc 64 ready 1 cycles 19
+3993113 state 0 soc 64 ready 0 cycles 19
+3993303 state 0 soc 64 ready 1 cycles 19
+4004113 state 0 soc 64 ready 0 cycles 19
+4004303 state 0 soc 64 ready 1 cycles 19
+4018103 state 0 soc 64 ready 0 cycles 19
+4018293 state 0 soc 64 ready 1 cycles 19
+4032094 state 0 soc 64 ready 0 cycles 19
+4032284 state 0 soc 64 ready 1 cycles 19
+4052094 state 0 soc 64 ready 0 cycles 19
+4052284 state 0 soc 64 ready 1 cycles 19
+4234084 state 0 soc 64 ready 0 cycles 19
+4234274 state 0 soc 64 ready 1 cycles 19
+4416075 state 0 soc 68 ready 0 cycles 19
+4416265 state 0 soc 68 ready 1 cycles 19
+[invalid Custom 0007] check EF8CA9C0
+4418175 state 0 soc 68 ready 0 cycles 19
+4418465 state 0 soc 68 ready 1 cycles 19
+[sleep Custom 0007] check CE1A3040
+4419275 state 11 soc 68 ready 1 cycles 19
+4439765 state 11 soc 68 ready 0 cycles 19
+4449265 state 11 soc 68 ready 1 cycles 19
+4539465 state 11 soc 68 ready 0 cycles 19
+4543265 state 11 soc 68 ready 1 cycles 19
+[wake Custom 0007] check BE164CDC
+4551765 state 11 soc 68 ready 0 cycles 19
+4552965 state 11 soc 68 ready 1 cycles 19
+4553055 state 0 soc 68 ready 1 cycles 19
+4553395 state 0 soc 67 ready 1 cycles 19
+4555655 state 2 soc 67 ready 1 cycles 19
+4555965 state 2 soc 66 ready 1 cycles 19
+4556465 state 2 soc 65 ready 1 cycles 19
+4559355 state 2 soc 64 ready 1 cycles 19
+[button Custom 0007] check 71F82A37
+4562555 state 0 soc 64 ready 1 cycles 19
+4574565 state 11 soc 64 ready 1 cycles 19
+4590265 state 0 soc 64 ready 0 cycles 19
+4592465 state 0 soc 64 ready 1 cycles 19
+[config Custom 0007] check 843DFB46
+4593285 state 5 soc 64 ready 1 cycles 19
+4593595 state 0 soc 64 ready 1 cycles 19
+4593615 state 5 soc 64 ready 1 cycles 19
+4593925 state 0 soc 64 ready 1 cycles 19
+4593945 state 5 soc 64 ready 1 cycles 19
+4594255 state 0 soc 64 ready 1 cycles 19
+[awake Custom 0007] check 27A8780D
+[rest Custom FFFF] check 29650F15
+4623275 state 0 soc 66 ready 0 cycles 19
+4623465 state 0 soc 66 ready 1 cycles 19
+[charge Custom FFFF] check 33F3FB35
+4629875 state 3 soc 66 ready 1 cycles 19
+4630855 state 3 soc 67 ready 1 cycles 19
+4632525 state 3 soc 68 ready 1 cycles 19
+4634475 state 3 soc 69 ready 1 cycles 19
+4637895 state 3 soc 70 ready 1 cycles 19
+4641185 state 3 soc 71 ready 1 cycles 19
+4644445 state 3 soc 72 ready 1 cycles 19
+4647745 state 3 soc 73 ready 1 cycles 19
+4651005 state 3 soc 74 ready 1 cycles 19
+4654375 state 3 soc 75 ready 1 cycles 19
+4657715 state 3 soc 76 ready 1 cycles 19
+4660915 state 3 soc 77 ready 1 cycles 19
+4664265 state 3 soc 78 ready 1 cycles 19
+4667485 state 3 soc 79 ready 1 cycles 19
+4670875 state 3 soc 80 ready 1 cycles 19
+4674215 state 3 soc 81 ready 1 cycles 19
+4677425 state 3 soc 82 ready 1 cycles 19
+4680765 state 3 soc 83 ready 1 cycles 19
+4683995 state 3 soc 84 ready 1 cycles 19
+4687375 state 3 soc 85 ready 1 cycles 19
+4690715 state 3 soc 86 ready 1 cycles 19
+4693925 state 3 soc 87 ready 1 cycles 19
+4697375 state 3 soc 88 ready 1 cycles 19
+4700675 state 3 soc 89 ready 1 cycles 19
+4703885 state 3 soc 90 ready 1 cycles 19
+4707175 state 3 soc 91 ready 1 cycles 19
+4710425 state 3 soc 92 ready 1 cycles 19
+4713745 state 3 soc 93 ready 1 cycles 19
+4717005 state 3 soc 94 ready 1 cycles 19
+[cv Custom FFFF] check 0C7E6077
+4755875 state 0 soc 94 ready 1 cycles 19
+[relax Custom FFFF] check D4F7BC43
+[load Custom FFFF] check 0FCAE483
+4789625 state 2 soc 94 ready 1 cycles 19
+4790075 state 2 soc 93 ready 1 cycles 19
+4790575 state 2 soc 92 ready 1 cycles 19
+4791075 state 2 soc 91 ready 1 cycles 19
+4791575 state 2 soc 90 ready 1 cycles 19
+4792775 state 2 soc 89 ready 1 cycles 19
+4795575 state 2 soc 88 ready 1 cycles 19
+4798095 state 2 soc 87 ready 1 cycles 19
+4800595 state 2 soc 86 ready 1 cycles 19
+4803475 state 2 soc 85 ready 1 cycles 19
+4805985 state 2 soc 84 ready 1 cycles 19
+4808675 state 2 soc 83 ready 1 cycles 19
+4811285 state 2 soc 82 ready 1 cycles 19
+4813975 state 2 soc 81 ready 1 cycles 19
+4816495 state 2 soc 80 ready 1 cycles 19
+4819185 state 2 soc 79 ready 1 cycles 19
+4821885 state 2 soc 78 ready 1 cycles 19
+4824495 state 2 soc 77 ready 1 cycles 19
+4827175 state 2 soc 76 ready 1 cycles 19
+4829775 state 2 soc 75 ready 1 cycles 19
+4832375 state 2 soc 74 ready 1 cycles 19
+4835085 state 2 soc 73 ready 1 cycles 19
+4837695 state 2 soc 72 ready 1 cycles 19
+4840385 state 2 soc 71 ready 1 cycles 19
+4843075 state 2 soc 70 ready 1 cycles 19
+4845685 state 2 soc 69 ready 1 cycles 19
+4848285 state 2 soc 68 ready 1 cycles 19
+[throttle Custom FFFF] check 823BC8C1
+4856495 state 2 soc 67 ready 1 cycles 19
+[landing Custom FFFF] check F3FDA1CD
+4870875 state 0 soc 67 ready 1 cycles 19
+[pulses Custom FFFF] check D4F2354D
+4910375 state 3 soc 67 ready 1 cycles 19
+4912085 state 3 soc 68 ready 1 cycles 19
+[stale Custom FFFF] check 23E6BF06
+4913745 state 3 soc 69 ready 1 cycles 19
+4915456 state 3 soc 69 ready 0 cycles 19
+4915506 state 3 soc 70 ready 0 cycles 19
+4915646 state 3 soc 70 ready 1 cycles 19
+4917176 state 3 soc 71 ready 1 cycles 19
+4917566 state 3 soc 71 ready 0 cycles 19
+4917756 state 3 soc 71 ready 1 cycles 19
+4928566 state 3 soc 71 ready 0 cycles 19
+4928756 state 3 soc 71 ready 1 cycles 19
+4942556 state 3 soc 71 ready 0 cycles 19
+4942746 state 3 soc 71 ready 1 cycles 19
+4956547 state 3 soc 71 ready 0 cycles 19
+4956737 state 3 soc 71 ready 1 cycles 19
+4976547 state 3 soc 71 ready 0 cycles 19
+4976737 state 3 soc 71 ready 1 cycles 19
+5158537 state 3 soc 71 ready 0 cycles 19
+5158727 state 3 soc 71 ready 1 cycles 19
+5340528 state 3 soc 71 ready 0 cycles 19
+5340718 state 3 soc 71 ready 1 cycles 19
+[invalid Custom FFFF] check 38FCC64E
+5342628 state 3 soc 71 ready 0 cycles 19
+5342918 state 3 soc 71 ready 1 cycles 19
+[sleep Custom FFFF] check 03BA74EE
+5357828 state 0 soc 71 ready 1 cycles 19
+5364218 state 0 soc 71 ready 0 cycles 19
+5373718 state 0 soc 71 ready 1 cycles 19
+5463918 state 0 soc 71 ready 0 cycles 19
+5467718 state 0 soc 71 ready 1 cycles 19
+[wake Custom FFFF] check C1E91434
+5476218 state 0 soc 71 ready 0 cycles 19
+5477368 state 0 soc 70 ready 0 cycles 19
+5477418 state 0 soc 70 ready 1 cycles 19
+5480708 state 11 soc 70 ready 1 cycles 19
+5483348 state 11 soc 69 ready 1 cycles 19
+[button Custom FFFF] check 490C5061
+5489338 state 11 soc 68 ready 1 cycles 19
+5514718 state 0 soc 68 ready 0 cycles 19
+5516918 state 0 soc 68 ready 1 cycles 19
+[config Custom FFFF] check D2869A94
+5517738 state 5 soc 68 ready 1 cycles 19
+5518048 state 0 soc 68 ready 1 cycles 19
+5518068 state 5 soc 68 ready 1 cycles 19
+5518378 state 0 soc 68 ready 1 cycles 19
+5518398 state 5 soc 68 ready 1 cycles 19
+5518708 state 0 soc 68 ready 1 cycles 19
+[awake Custom FFFF] check CAC9F84B
+[slope LiHV -1]
+5547728 state 0 soc 61 ready 0 cycles 19
+5547918 state 0 soc 61 ready 1 cycles 19
+[slope LiHV -2]
+5578378 state 0 soc 60 ready 1 cycles 19
+[slope LiHV -3]
+5588528 state 3 soc 60 ready 1 cycles 19
+5588838 state 3 soc 61 ready 1 cycles 19
+5606528 state 0 soc 61 ready 1 cycles 19
+[slope LiHV -4]
+5608328 state 3 soc 61 ready 1 cycles 19
+5618518 state 0 soc 61 ready 1 cycles 19
+[slope LiHV -5]
+5628328 state 3 soc 61 ready 1 cycles 19
+5638018 state 0 soc 61 ready 1 cycles 19
+[slope LiHV -6]
+5648328 state 3 soc 61 ready 1 cycles 19
+5657618 state 0 soc 61 ready 1 cycles 19
+[slope LiHV -7]
+5668228 state 3 soc 61 ready 1 cycles 19
+5677318 state 0 soc 61 ready 1 cycles 19
+[slope LiHV -10]
+5688228 state 3 soc 61 ready 1 cycles 19
+5696818 state 0 soc 61 ready 1 cycles 19
+[slope LiHV -12]
+5708228 state 3 soc 61 ready 1 cycles 19
+5716618 state 0 soc 61 ready 1 cycles 19
+[slope LiHV -100]
+5728228 state 3 soc 61 ready 1 cycles 19
+5735618 state 0 soc 61 ready 1 cycles 19
+5736768 state 2 soc 61 ready 1 cycles 19
+5737058 state 2 soc 60 ready 1 cycles 19
+5737558 state 2 soc 59 ready 1 cycles 19
+5738058 state 2 soc 58 ready 1 cycles 19
+5738558 state 2 soc 57 ready 1 cycles 19
+5739058 state 2 soc 56 ready 1 cycles 19
+5739558 state 2 soc 55 ready 1 cycles 19
+5740058 state 2 soc 54 ready 1 cycles 19
+5740558 state 2 soc 53 ready 1 cycles 19
+5741058 state 2 soc 52 ready 1 cycles 19
+5741558 state 2 soc 51 ready 1 cycles 19
+5742058 state 2 soc 50 ready 1 cycles 19
+5742558 state 2 soc 49 ready 1 cycles 19
+5743058 state 2 soc 48 ready 1 cycles 19
+5743558 state 2 soc 47 ready 1 cycles 19
+5744058 state 2 soc 46 ready 1 cycles 19
+5744558 state 2 soc 45 ready 1 cycles 19
+5745058 state 2 soc 44 ready 1 cycles 19
+5745558 state 2 soc 43 ready 1 cycles 19
+5746058 state 2 soc 42 ready 1 cycles 19
+5746558 state 2 soc 41 ready 1 cycles 19
+5747058 state 2 soc 40 ready 1 cycles 19
+5747558 state 2 soc 39 ready 1 cycles 19
+[slope LiHV -101]
+5748028 state 0 soc 39 ready 1 cycles 19
+5755778 state 2 soc 39 ready 1 cycles 19
+5758358 state 2 soc 38 ready 1 cycles 19
+5758858 state 2 soc 37 ready 1 cycles 19
+5759358 state 2 soc 36 ready 1 cycles 19
+5759858 state 2 soc 35 ready 1 cycles 19
+5760358 state 2 soc 34 ready 1 cycles 19
+5760858 state 2 soc 33 ready 1 cycles 19
+5761358 state 2 soc 32 ready 1 cycles 19
+5761858 state 2 soc 31 ready 1 cycles 19
+5762358 state 2 soc 30 ready 1 cycles 19
+5762858 state 2 soc 29 ready 1 cycles 19
+5763358 state 2 soc 28 ready 1 cycles 19
+5763858 state 2 soc 27 ready 1 cycles 19
+5764358 state 2 soc 26 ready 1 cycles 19
+5764858 state 2 soc 25 ready 1 cycles 19
+5765358 state 2 soc 24 ready 1 cycles 19
+5765858 state 2 soc 23 ready 1 cycles 19
+5766358 state 2 soc 22 ready 1 cycles 19
+5766858 state 2 soc 21 ready 1 cycles 19
+5767358 state 2 soc 20 ready 1 cycles 19
+[current LiHV -99 for 14]
+5767858 state 2 soc 19 ready 1 cycles 19
+5768028 state 0 soc 19 ready 1 cycles 19
+[current LiHV -99 for 15]
+[current LiHV -99 for 16]
+[current LiHV -99 for 29]
+[current LiHV -99 for 30]
+[current LiHV -99 for 31]
+[current LiHV -99 for 40]
+[current LiHV -99 for 99]
+[current LiHV -99 for 100]
+[current LiHV -99 for 101]
+[current LiHV -99 for 299]
+[current LiHV -99 for 300]
+[current LiHV -99 for 301]
+[current LiHV -100 for 14]
+[current LiHV -100 for 15]
+[current LiHV -100 for 16]
+[current LiHV -100 for 29]
+[current LiHV -100 for 30]
+[current LiHV -100 for 31]
+[current LiHV -100 for 40]
+[current LiHV -100 for 99]
+[current LiHV -100 for 100]
+[current LiHV -100 for 101]
+[current LiHV -100 for 299]
+[current LiHV -100 for 300]
+[current LiHV -100 for 301]
+[current LiHV -101 for 14]
+[current LiHV -101 for 15]
+[current LiHV -101 for 16]
+[current LiHV -101 for 29]
+[current LiHV -101 for 30]
+[current LiHV -101 for 31]
+[current LiHV -101 for 40]
+5829368 state 0 soc 20 ready 1 cycles 19
+[current LiHV -101 for 99]
+[current LiHV -101 for 100]
+[current LiHV -101 for 101]
+5835358 state 0 soc 21 ready 1 cycles 19
+[current LiHV -101 for 299]
+[current LiHV -101 for 300]
+5841338 state 0 soc 22 ready 1 cycles 19
+[current LiHV -101 for 301]
+5847328 state 0 soc 23 ready 1 cycles 19
+[current LiHV -199 for 14]
+[current LiHV -199 for 15]
+[current LiHV -199 for 16]
+[current LiHV -199 for 29]
+[current LiHV -199 for 30]
+5853308 state 0 soc 24 ready 1 cycles 19
+[current LiHV -199 for 31]
+[current LiHV -199 for 40]
+[current LiHV -199 for 99]
+[current LiHV -199 for 100]
+5859298 state 0 soc 25 ready 1 cycles 19
+[current LiHV -199 for 101]
+[current LiHV -199 for 299]
+5865278 state 0 soc 26 ready 1 cycles 19
+[current LiHV -199 for 300]
+[current LiHV -199 for 301]
+5871268 state 0 soc 27 ready 1 cycles 19
+[current LiHV -200 for 14]
+[current LiHV -200 for 15]
+[current LiHV -200 for 16]
+5877248 state 0 soc 28 ready 1 cycles 19
+[current LiHV -200 for 29]
+[current LiHV -200 for 30]
+[current LiHV -200 for 31]
+[current LiHV -200 for 40]
+5883238 state 0 soc 29 ready 1 cycles 19
+[current LiHV -200 for 99]
+[current LiHV -200 for 100]
+[current LiHV -200 for 101]
+5889218 state 0 soc 30 ready 1 cycles 19
+[current LiHV -200 for 299]
+[current LiHV -200 for 300]
+5895208 state 0 soc 31 ready 1 cycles 19
+[current LiHV -200 for 301]
+5901188 state 0 soc 32 ready 1 cycles 19
+[current LiHV -201 for 14]
+[current LiHV -201 for 15]
+[current LiHV -201 for 16]
+[current LiHV -201 for 29]
+[current LiHV -201 for 30]
+5907178 state 0 soc 33 ready 1 cycles 19
+[current LiHV -201 for 31]
+[current LiHV -201 for 40]
+[current LiHV -201 for 99]
+[current LiHV -201 for 100]
+5913158 state 0 soc 34 ready 1 cycles 19
+[current LiHV -201 for 101]
+[current LiHV -201 for 299]
+5919148 state 0 soc 35 ready 1 cycles 19
+[current LiHV -201 for 300]
+[current LiHV -201 for 301]
+5925128 state 0 soc 36 ready 1 cycles 19
+[current LiHV -500 for 14]
+[current LiHV -500 for 15]
+[current LiHV -500 for 16]
+5931118 state 0 soc 37 ready 1 cycles 19
+[current LiHV -500 for 29]
+[current LiHV -500 for 30]
+[current LiHV -500 for 31]
+[current LiHV -500 for 40]
+[current LiHV -500 for 99]
+5937098 state 0 soc 38 ready 1 cycles 19
+[current LiHV -500 for 100]
+[current LiHV -500 for 101]
+[current LiHV -500 for 299]
+5943088 state 0 soc 39 ready 1 cycles 19
+[current LiHV -500 for 300]
+5949068 state 0 soc 40 ready 1 cycles 19
+[current LiHV -500 for 301]
+[slope LiHV 1]
+5955058 state 0 soc 41 ready 1 cycles 19
+5961038 state 0 soc 42 ready 1 cycles 19
+5967028 state 0 soc 43 ready 1 cycles 19
+5973008 state 0 soc 44 ready 1 cycles 19
+[slope LiHV 2]
+5978998 state 0 soc 45 ready 1 cycles 19
+5984978 state 0 soc 46 ready 1 cycles 19
+5986528 state 3 soc 46 ready 1 cycles 19
+5987768 state 3 soc 47 ready 1 cycles 19
+5989438 state 3 soc 48 ready 1 cycles 19
+5991098 state 3 soc 49 ready 1 cycles 19
+5992768 state 3 soc 50 ready 1 cycles 19
+5994428 state 3 soc 51 ready 1 cycles 19
+[slope LiHV 3]
+5996098 state 3 soc 52 ready 1 cycles 19
+5997768 state 3 soc 53 ready 1 cycles 19
+5999428 state 3 soc 54 ready 1 cycles 19
+6001098 state 3 soc 55 ready 1 cycles 19
+6002768 state 3 soc 56 ready 1 cycles 19
+6004428 state 3 soc 57 ready 1 cycles 19
+6004438 state 3 soc 57 ready 1 cycles 20
+6004528 state 0 soc 57 ready 1 cycles 20
+6004838 state 3 soc 57 ready 1 cycles 20
+6006408 state 3 soc 58 ready 1 cycles 20
+6008078 state 3 soc 59 ready 1 cycles 20
+6009738 state 3 soc 60 ready 1 cycles 20
+6011408 state 3 soc 61 ready 1 cycles 20
+6013078 state 3 soc 62 ready 1 cycles 20
+[slope LiHV 4]
+6022838 state 0 soc 62 ready 1 cycles 20
+6024228 state 3 soc 62 ready 1 cycles 20
+[slope LiHV 5]
+6036118 state 0 soc 62 ready 1 cycles 20
+6044028 state 3 soc 62 ready 1 cycles 20
+6045618 state 3 soc 63 ready 1 cycles 20
+[slope LiHV 6]
+6055918 state 0 soc 63 ready 1 cycles 20
+6063828 state 3 soc 63 ready 1 cycles 20
+[slope LiHV 7]
+6075818 state 0 soc 63 ready 1 cycles 20
+6083628 state 3 soc 63 ready 1 cycles 20
+[slope LiHV 10]
+6095718 state 0 soc 63 ready 1 cycles 20
+6103428 state 3 soc 63 ready 1 cycles 20
+6105028 state 3 soc 64 ready 1 cycles 20
+6106698 state 3 soc 65 ready 1 cycles 20
+[slope LiHV 12]
+6115618 state 0 soc 65 ready 1 cycles 20
+6123328 state 3 soc 65 ready 1 cycles 20
+[slope LiHV 100]
+6135618 state 0 soc 65 ready 1 cycles 20
+6142628 state 3 soc 65 ready 1 cycles 20
+6143098 state 3 soc 66 ready 1 cycles 20
+6144768 state 3 soc 67 ready 1 cycles 20
+6146438 state 3 soc 68 ready 1 cycles 20
+6148098 state 3 soc 69 ready 1 cycles 20
+6149768 state 3 soc 70 ready 1 cycles 20
+6151438 state 3 soc 71 ready 1 cycles 20
+6153108 state 3 soc 72 ready 1 cycles 20
+6154768 state 3 soc 73 ready 1 cycles 20
+[slope LiHV 101]
+6155518 state 0 soc 73 ready 1 cycles 20
+6156668 state 2 soc 73 ready 1 cycles 20
+6156828 state 2 soc 72 ready 1 cycles 20
+6157328 state 2 soc 71 ready 1 cycles 20
+6163528 state 0 soc 71 ready 1 cycles 20
+6169548 state 3 soc 71 ready 1 cycles 20
+6170248 state 3 soc 72 ready 1 cycles 20
+6171918 state 3 soc 73 ready 1 cycles 20
+6173588 state 3 soc 74 ready 1 cycles 20
+[current LiHV 99 for 14]
+6175518 state 0 soc 74 ready 1 cycles 20
+[current LiHV 99 for 15]
+6176668 state 2 soc 74 ready 1 cycles 20
+6177188 state 2 soc 73 ready 1 cycles 20
+[current LiHV 99 for 16]
+6177688 state 2 soc 72 ready 1 cycles 20
+6178188 state 2 soc 71 ready 1 cycles 20
+[current LiHV 99 for 29]
+[current LiHV 99 for 30]
+[current LiHV 99 for 31]
+[current LiHV 99 for 40]
+[current LiHV 99 for 99]
+[current LiHV 99 for 100]
+[current LiHV 99 for 101]
+[current LiHV 99 for 299]
+[current LiHV 99 for 300]
+6195528 state 0 soc 71 ready 1 cycles 20
+[current LiHV 99 for 301]
+[current LiHV 100 for 14]
+[current LiHV 100 for 15]
+[current LiHV 100 for 16]
+[current LiHV 100 for 29]
+[current LiHV 100 for 30]
+[current LiHV 100 for 31]
+[current LiHV 100 for 40]
+[current LiHV 100 for 99]
+[current LiHV 100 for 100]
+[current LiHV 100 for 101]
+[current LiHV 100 for 299]
+[current LiHV 100 for 300]
+[current LiHV 100 for 301]
+[current LiHV 101 for 14]
+[current LiHV 101 for 15]
+[current LiHV 101 for 16]
+[current LiHV 101 for 29]
+[current LiHV 101 for 30]
+[current LiHV 101 for 31]
+[current LiHV 101 for 40]
+[current LiHV 101 for 99]
+[current LiHV 101 for 100]
+[current LiHV 101 for 101]
+[current LiHV 101 for 299]
+[current LiHV 101 for 300]
+[current LiHV 101 for 301]
+[current LiHV 199 for 14]
+[current LiHV 199 for 15]
+[current LiHV 199 for 16]
+[current LiHV 199 for 29]
+[current LiHV 199 for 30]
+6260078 state 0 soc 70 ready 1 cycles 20
+[current LiHV 199 for 31]
+[current LiHV 199 for 40]
+[current LiHV 199 for 99]
+[current LiHV 199 for 100]
+6266068 state 0 soc 69 ready 1 cycles 20
+[current LiHV 199 for 101]
+[current LiHV 199 for 299]
+6272048 state 0 soc 68 ready 1 cycles 20
+[current LiHV 199 for 300]
+[current LiHV 199 for 301]
+6278038 state 0 soc 67 ready 1 cycles 20
+[current LiHV 200 for 14]
+[current LiHV 200 for 15]
+6284018 state 0 soc 66 ready 1 cycles 20
+[current LiHV 200 for 16]
+[current LiHV 200 for 29]
+[current LiHV 200 for 30]
+[current LiHV 200 for 31]
+[current LiHV 200 for 40]
+6290008 state 0 soc 65 ready 1 cycles 20
+[current LiHV 200 for 99]
+[current LiHV 200 for 100]
+[current LiHV 200 for 101]
+6295988 state 0 soc 64 ready 1 cycles 20
+[current LiHV 200 for 299]
+[current LiHV 200 for 300]
+6301978 state 0 soc 63 ready 1 cycles 20
+[current LiHV 200 for 301]
+6307958 state 0 soc 62 ready 1 cycles 20
+[current LiHV 201 for 14]
+[current LiHV 201 for 15]
+[current LiHV 201 for 16]
+[current LiHV 201 for 29]
+[current LiHV 201 for 30]
+6313948 state 0 soc 61 ready 1 cycles 20
+[current LiHV 201 for 31]
+[current LiHV 201 for 40]
+[current LiHV 201 for 99]
+[current LiHV 201 for 100]
+[current LiHV 201 for 101]
+[current LiHV 201 for 299]
+[current LiHV 201 for 300]
+[current LiHV 201 for 301]
+[current LiHV 500 for 14]
+[current LiHV 500 for 15]
+[current LiHV 500 for 16]
+[current LiHV 500 for 29]
+[current LiHV 500 for 30]
+[current LiHV 500 for 31]
+[current LiHV 500 for 40]
+[current LiHV 500 for 99]
+[current LiHV 500 for 100]
+[current LiHV 500 for 101]
+[current LiHV 500 for 299]
+[current LiHV 500 for 300]
+[current LiHV 500 for 301]
+[slope LiPo -1]
+6362228 state 0 soc 65 ready 0 cycles 20
+6362418 state 0 soc 65 ready 1 cycles 20
+[slope LiPo -2]
+6393588 state 0 soc 64 ready 1 cycles 20
+[slope LiPo -3]
+6404188 state 0 soc 65 ready 1 cycles 20
+6413588 state 0 soc 64 ready 1 cycles 20
+[slope LiPo -4]
+6422448 state 3 soc 64 ready 1 cycles 20
+6422458 state 0 soc 64 ready 1 cycles 20
+6422468 state 3 soc 64 ready 1 cycles 20
+6423688 state 3 soc 65 ready 1 cycles 20
+6429478 state 0 soc 65 ready 1 cycles 20
+[slope LiPo -5]
+6442448 state 3 soc 65 ready 1 cycles 20
+6449458 state 0 soc 65 ready 1 cycles 20
+[slope LiPo -6]
+6462448 state 3 soc 65 ready 1 cycles 20
+6469458 state 0 soc 65 ready 1 cycles 20
+[slope LiPo -7]
+6482448 state 3 soc 65 ready 1 cycles 20
+6489458 state 0 soc 65 ready 1 cycles 20
+6492738 state 2 soc 65 ready 1 cycles 20
+6492748 state 0 soc 65 ready 1 cycles 20
+[slope LiPo -10]
+6502448 state 3 soc 65 ready 1 cycles 20
+6509458 state 0 soc 65 ready 1 cycles 20
+6512268 state 2 soc 65 ready 1 cycles 20
+6512608 state 2 soc 64 ready 1 cycles 20
+6513108 state 2 soc 63 ready 1 cycles 20
+6513608 state 2 soc 62 ready 1 cycles 20
+6514108 state 2 soc 61 ready 1 cycles 20
+6515938 state 0 soc 61 ready 1 cycles 20
+[slope LiPo -12]
+6522448 state 3 soc 61 ready 1 cycles 20
+6523308 state 3 soc 62 ready 1 cycles 20
+6524978 state 3 soc 63 ready 1 cycles 20
+6526638 state 3 soc 64 ready 1 cycles 20
+6528308 state 3 soc 65 ready 1 cycles 20
+6529458 state 0 soc 65 ready 1 cycles 20
+6532268 state 2 soc 65 ready 1 cycles 20
+6532608 state 2 soc 64 ready 1 cycles 20
+6533108 state 2 soc 63 ready 1 cycles 20
+6533608 state 2 soc 62 ready 1 cycles 20
+6534108 state 2 soc 61 ready 1 cycles 20
+6534608 state 2 soc 60 ready 1 cycles 20
+6535938 state 0 soc 60 ready 1 cycles 20
+[slope LiPo -100]
+6542448 state 3 soc 60 ready 1 cycles 20
+6542638 state 3 soc 61 ready 1 cycles 20
+6544308 state 3 soc 62 ready 1 cycles 20
+6545978 state 3 soc 63 ready 1 cycles 20
+6547638 state 3 soc 64 ready 1 cycles 20
+6549308 state 3 soc 65 ready 1 cycles 20
+6549458 state 0 soc 65 ready 1 cycles 20
+6552268 state 2 soc 65 ready 1 cycles 20
+6552358 state 2 soc 64 ready 1 cycles 20
+6552858 state 2 soc 63 ready 1 cycles 20
+6553358 state 2 soc 62 ready 1 cycles 20
+6553858 state 2 soc 61 ready 1 cycles 20
+6554358 state 2 soc 60 ready 1 cycles 20
+6554858 state 2 soc 59 ready 1 cycles 20
+6555358 state 2 soc 58 ready 1 cycles 20
+6555858 state 2 soc 57 ready 1 cycles 20
+6556038 state 0 soc 57 ready 1 cycles 20
+[slope LiPo -101]
+6562448 state 3 soc 57 ready 1 cycles 20
+6563198 state 3 soc 58 ready 1 cycles 20
+6564868 state 3 soc 59 ready 1 cycles 20
+6566528 state 3 soc 60 ready 1 cycles 20
+6568198 state 3 soc 61 ready 1 cycles 20
+6569548 state 0 soc 61 ready 1 cycles 20
+6572358 state 2 soc 61 ready 1 cycles 20
+6572808 state 2 soc 60 ready 1 cycles 20
+6573308 state 2 soc 59 ready 1 cycles 20
+6573808 state 2 soc 58 ready 1 cycles 20
+6574308 state 2 soc 57 ready 1 cycles 20
+6574808 state 2 soc 56 ready 1 cycles 20
+6575308 state 2 soc 55 ready 1 cycles 20
+6575808 state 2 soc 54 ready 1 cycles 20
+6576038 state 0 soc 54 ready 1 cycles 20
+[current LiPo -99 for 14]
+6582448 state 3 soc 54 ready 1 cycles 20
+[current LiPo -99 for 15]
+6583368 state 3 soc 55 ready 1 cycles 20
+[current LiPo -99 for 16]
+6585028 state 3 soc 56 ready 1 cycles 20
+[current LiPo -99 for 29]
+6586698 state 3 soc 57 ready 1 cycles 20
+[current LiPo -99 for 30]
+[current LiPo -99 for 31]
+6588368 state 3 soc 58 ready 1 cycles 20
+6589548 state 0 soc 58 ready 1 cycles 20
+[current LiPo -99 for 40]
+[current LiPo -99 for 99]
+[current LiPo -99 for 100]
+[current LiPo -99 for 101]
+[current LiPo -99 for 299]
+[current LiPo -99 for 300]
+[current LiPo -99 for 301]
+[current LiPo -100 for 14]
+[current LiPo -100 for 15]
+[current LiPo -100 for 16]
+[current LiPo -100 for 29]
+[current LiPo -100 for 30]
+[current LiPo -100 for 31]
+[current LiPo -100 for 40]
+[current LiPo -100 for 99]
+[current LiPo -100 for 100]
+[current LiPo -100 for 101]
+[current LiPo -100 for 299]
+[current LiPo -100 for 300]
+[current LiPo -100 for 301]
+[current LiPo -101 for 14]
+[current LiPo -101 for 15]
+[current LiPo -101 for 16]
+[current LiPo -101 for 29]
+[current LiPo -101 for 30]
+[current LiPo -101 for 31]
+[current LiPo -101 for 40]
+[current LiPo -101 for 99]
+[current LiPo -101 for 100]
+[current LiPo -101 for 101]
+[current LiPo -101 for 299]
+6651298 state 0 soc 59 ready 1 cycles 20
+[current LiPo -101 for 300]
+6657278 state 0 soc 60 ready 1 cycles 20
+[current LiPo -101 for 301]
+[current LiPo -199 for 14]
+6663268 state 0 soc 61 ready 1 cycles 20
+[current LiPo -199 for 15]
+[current LiPo -199 for 16]
+[current LiPo -199 for 29]
+[current LiPo -199 for 30]
+[current LiPo -199 for 31]
+6669248 state 0 soc 62 ready 1 cycles 20
+[current LiPo -199 for 40]
+[current LiPo -199 for 99]
+[current LiPo -199 for 100]
+[current LiPo -199 for 101]
+6675238 state 0 soc 63 ready 1 cycles 20
+[current LiPo -199 for 299]
+[current LiPo -199 for 300]
+6681218 state 0 soc 64 ready 1 cycles 20
+[current LiPo -199 for 301]
+6687208 state 0 soc 65 ready 1 cycles 20
+[current LiPo -200 for 14]
+[current LiPo -200 for 15]
+[current LiPo -200 for 16]
+[current LiPo -200 for 29]
+[current LiPo -200 for 30]
+[current LiPo -200 for 31]
+[current LiPo -200 for 40]
+[current LiPo -200 for 99]
+[current LiPo -200 for 100]
+[current LiPo -200 for 101]
+[current LiPo -200 for 299]
+[current LiPo -200 for 300]
+[current LiPo -200 for 301]
+[current LiPo -201 for 14]
+[current LiPo -201 for 15]
+[current LiPo -201 for 16]
+[current LiPo -201 for 29]
+[current LiPo -201 for 30]
+[current LiPo -201 for 31]
+[current LiPo -201 for 40]
+[current LiPo -201 for 99]
+[current LiPo -201 for 100]
+[current LiPo -201 for 101]
+[current LiPo -201 for 299]
+[current LiPo -201 for 300]
+[current LiPo -201 for 301]
+[current LiPo -500 for 14]
+[current LiPo -500 for 15]
+[current LiPo -500 for 16]
+[current LiPo -500 for 29]
+[current LiPo -500 for 30]
+[current LiPo -500 for 31]
+[current LiPo -500 for 40]
+[current LiPo -500 for 99]
+[current LiPo -500 for 100]
+[current LiPo -500 for 101]
+[current LiPo -500 for 299]
+[current LiPo -500 for 300]
+[current LiPo -500 for 301]
+[slope LiPo 1]
+6781038 state 0 soc 66 ready 1 cycles 20
+[slope LiPo 2]
+6790478 state 0 soc 65 ready 1 cycles 20
+6799548 state 0 soc 66 ready 1 cycles 20
+[slope LiPo 3]
+6813148 state 0 soc 65 ready 1 cycles 20
+6819348 state 0 soc 66 ready 1 cycles 20
+[slope LiPo 4]
+6829648 state 2 soc 66 ready 1 cycles 20
+6832338 state 0 soc 66 ready 1 cycles 20
+[slope LiPo 5]
+6849648 state 2 soc 66 ready 1 cycles 20
+6852338 state 0 soc 66 ready 1 cycles 20
+[slope LiPo 6]
+6869648 state 2 soc 66 ready 1 cycles 20
+6872338 state 0 soc 66 ready 1 cycles 20
+[slope LiPo 7]
+6889648 state 2 soc 66 ready 1 cycles 20
+6892338 state 0 soc 66 ready 1 cycles 20
+6898838 state 3 soc 66 ready 1 cycles 20
+6899978 state 3 soc 67 ready 1 cycles 20
+6901648 state 3 soc 68 ready 1 cycles 20
+6907648 state 0 soc 68 ready 1 cycles 20
+[slope LiPo 10]
+6917038 state 3 soc 68 ready 1 cycles 20
+6920018 state 3 soc 69 ready 1 cycles 20
+6921688 state 3 soc 70 ready 1 cycles 20
+6927748 state 0 soc 70 ready 1 cycles 20
+[slope LiPo 12]
+6937038 state 3 soc 70 ready 1 cycles 20
+6947748 state 0 soc 70 ready 1 cycles 20
+[slope LiPo 100]
+6956938 state 3 soc 70 ready 1 cycles 20
+6957168 state 3 soc 71 ready 1 cycles 20
+6958828 state 3 soc 72 ready 1 cycles 20
+6960498 state 3 soc 73 ready 1 cycles 20
+6962168 state 3 soc 74 ready 1 cycles 20
+6963338 state 0 soc 74 ready 1 cycles 20
+[slope LiPo 101]
+6969648 state 2 soc 74 ready 1 cycles 20
+6972438 state 0 soc 74 ready 1 cycles 20
+6978638 state 3 soc 74 ready 1 cycles 20
+6979398 state 3 soc 75 ready 1 cycles 20
+6981068 state 3 soc 76 ready 1 cycles 20
+6982738 state 3 soc 77 ready 1 cycles 20
+6983338 state 0 soc 77 ready 1 cycles 20
+[current LiPo 99 for 14]
+6989648 state 2 soc 77 ready 1 cycles 20
+[current LiPo 99 for 15]
+[current LiPo 99 for 16]
+6992438 state 0 soc 77 ready 1 cycles 20
+[current LiPo 99 for 29]
+[current LiPo 99 for 30]
+[current LiPo 99 for 31]
+[current LiPo 99 for 40]
+[current LiPo 99 for 99]
+[current LiPo 99 for 100]
+[current LiPo 99 for 101]
+[current LiPo 99 for 299]
+[current LiPo 99 for 300]
+[current LiPo 99 for 301]
+[current LiPo 100 for 14]
+[current LiPo 100 for 15]
+[current LiPo 100 for 16]
+[current LiPo 100 for 29]
+[current LiPo 100 for 30]
+[current LiPo 100 for 31]
+[current LiPo 100 for 40]
+[current LiPo 100 for 99]
+[current LiPo 100 for 100]
+[current LiPo 100 for 101]
+[current LiPo 100 for 299]
+[current LiPo 100 for 300]
+[current LiPo 100 for 301]
+[current LiPo 101 for 14]
+[current LiPo 101 for 15]
+[current LiPo 101 for 16]
+[current LiPo 101 for 29]
+[current LiPo 101 for 30]
+[current LiPo 101 for 31]
+[current LiPo 101 for 40]
+[current LiPo 101 for 99]
+[current LiPo 101 for 100]
+7054208 state 0 soc 76 ready 1 cycles 20
+[current LiPo 101 for 101]
+[current LiPo 101 for 299]
+7060198 state 0 soc 75 ready 1 cycles 20
+[current LiPo 101 for 300]
+[current LiPo 101 for 301]
+7066178 state 0 soc 74 ready 1 cycles 20
+[current LiPo 199 for 14]
+[current LiPo 199 for 15]
+[current LiPo 199 for 16]
+7072168 state 0 soc 73 ready 1 cycles 20
+[current LiPo 199 for 29]
+[current LiPo 199 for 30]
+[current LiPo 199 for 31]
+[current LiPo 199 for 40]
+7078148 state 0 soc 72 ready 1 cycles 20
+[current LiPo 199 for 99]
+[current LiPo 199 for 100]
+[current LiPo 199 for 101]
+7084138 state 0 soc 71 ready 1 cycles 20
+[current LiPo 199 for 299]
+[current LiPo 199 for 300]
+7090118 state 0 soc 70 ready 1 cycles 20
+[current LiPo 199 for 301]
+7096108 state 0 soc 69 ready 1 cycles 20
+[current LiPo 200 for 14]
+[current LiPo 200 for 15]
+[current LiPo 200 for 16]
+[current LiPo 200 for 29]
+[current LiPo 200 for 30]
+7102088 state 0 soc 68 ready 1 cycles 20
+[current LiPo 200 for 31]
+[current LiPo 200 for 40]
+[current LiPo 200 for 99]
+[current LiPo 200 for 100]
+7108078 state 0 soc 67 ready 1 cycles 20
+[current LiPo 200 for 101]
+[current LiPo 200 for 299]
+7114058 state 0 soc 66 ready 1 cycles 20
+[current LiPo 200 for 300]
+[current LiPo 200 for 301]
+7120048 state 0 soc 65 ready 1 cycles 20
+[current LiPo 201 for 14]
+[current LiPo 201 for 15]
+[current LiPo 201 for 16]
+[current LiPo 201 for 29]
+[current LiPo 201 for 30]
+[current LiPo 201 for 31]
+[current LiPo 201 for 40]
+[current LiPo 201 for 99]
+[current LiPo 201 for 100]
+[current LiPo 201 for 101]
+[current LiPo 201 for 299]
+[current LiPo 201 for 300]
+[current LiPo 201 for 301]
+[current LiPo 500 for 14]
+[current LiPo 500 for 15]
+[current LiPo 500 for 16]
+[current LiPo 500 for 29]
+[current LiPo 500 for 30]
+[current LiPo 500 for 31]
+[current LiPo 500 for 40]
+[current LiPo 500 for 99]
+[current LiPo 500 for 100]
+[current LiPo 500 for 101]
+[current LiPo 500 for 299]
+[current LiPo 500 for 300]
+[current LiPo 500 for 301]
+end check B81C3B42

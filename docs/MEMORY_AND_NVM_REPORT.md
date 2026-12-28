@@ -1,5 +1,7 @@
 # Memory, linker and NVM report
 
+> Written for older firmware: some names, periods and sizes have changed since 0.6.58. The current description is the [study guide](Firmware_Study_Guide/00_START_HERE.md).
+
 Firmware 0.6.2 (`14_test`), Release build, TI Clang 5.1.1 `-Oz -flto`, `--rom_model`, `-ffunction-sections`. Region and section sizes come from the Release linker map.
 
 ## 1. Device and linker regions

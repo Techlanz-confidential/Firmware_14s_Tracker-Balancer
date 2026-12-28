@@ -89,9 +89,16 @@ extern uint8_T rtVnx_asw_batt_stt;     /* '<Root>/Vnx_asw_batt_stt' */
 extern uint8_T rtVnx_asw_mode;         /* '<Root>/Vnx_asw_mode' */
 
 /* Data with Imported storage */
+/* HAND EDIT: bms_chart.c may define an input as a constant of the build (then there is no variable). */
+#ifndef rtVxx_asw_load_sag
 extern real32_T rtVxx_asw_load_sag;    /* HAND EDIT: voltage drop of the present load, V */
+#endif
+#ifndef rtVbx_asw_chem_lipo
 extern boolean_T rtVbx_asw_chem_lipo;  /* HAND EDIT: 4.2 V cells: the original conditions */
+#endif
+#ifndef rtVbx_asw_current_based
 extern boolean_T rtVbx_asw_current_based;/* HAND EDIT: true = use the current     */
+#endif
 extern real32_T rtVxx_bsw_batt_current;/* HAND EDIT: '<Root>/Vxx_bsw_batt_current' */
 extern boolean_T rtVbx_asw_ble_conn;   /* '<Root>/Vbx_asw_ble_conn' */
 extern boolean_T rtVbx_bsw_act_bal_en; /* '<Root>/Vbx_bsw_act_bal_en' */
@@ -103,9 +110,11 @@ extern boolean_T rtVbx_bsw_shipping_mode_input;
 extern uint8_T rtVnx_asw_soc_percent;  /* '<Root>/Vnx_asw_soc_percent' */
 extern uint16_T rtVnx_bsw_button_time; /* '<Root>/Vnx_bsw_button_time' */
 extern uint8_T rtVnx_bsw_storage_time_input;/* '<Root>/Vnx_bsw_storage_time_input' */
+#ifndef rtVxx_asw_filtered_voltage     /* HAND EDIT */
 extern real32_T rtVxx_asw_filtered_voltage;/* '<Root>/Vxx_asw_filtered_voltage' */
 extern real32_T rtVxx_asw_filtered_voltage_deri;
                               /* '<Root>/Vxx_asw_filtered_voltage_derivative' */
+#endif
 extern real32_T rtVxx_bsw_max_cell_volt;/* '<Root>/Vxx_bsw_max_cell_volt' */
 extern real32_T rtVxx_bsw_min_cell_volt;/* '<Root>/Vxx_bsw_min_cell_volt' */
 extern real32_T rtVxx_bsw_storage_mode_volt;/* '<Root>/Vxx_bsw_storage_mode_volt' */

@@ -5,7 +5,7 @@
 
 typedef struct
 {
-    /* SOC in percent: voltage-based or coulomb counting (BmsModels_SetPack). Check ready first. */
+    /* SOC in percent: voltage-based or coulomb counting (BMS_BUILD_MODE). Check ready first. */
     uint8_t socPercent;
     /* V002 battery chart output. Sleep and Storage are 11 and 12. */
     uint8_t batteryState;
@@ -49,7 +49,7 @@ uint16_t BmsModels_CycleProgress(void);
 void BmsModels_ClearCycleProgress(void);
 
 /** @brief Select active OCV-to-SOC curve from configuration chemistry name and re-seed on change. */
-void BmsModels_SetChemistry(const char *pcszChemistry);
+void BmsModels_SetChemistry(const char *chemistry);
 
 /** @brief Schedule an OCV re-seed on the next valid step after updating the Custom OCV table. */
 void BmsModels_NotifyOcvUpdated(void);
@@ -73,16 +73,14 @@ void BmsChart_SetPassiveBalancing(bool active);
 void BmsChart_SetAwake(bool hold);
 
 /**
- * @brief Any task: select the algorithm (configuration field buildMode) and the pack data it needs.
- * @param currentBased   true: state from the pack current, SOC by coulomb counting with OCV
- *                       correction. false: both from the cell voltages.
- * @param capacityMah    Pack capacity (coulomb counting only).
+ * @brief Any task: the pack data the coulomb counting needs. Used by the current build only.
+ * @param capacityMah    Pack capacity.
  * @param cellIrMilliOhm Cell resistance used to remove the I x R drop, 0 = none.
  */
-void BmsModels_SetPack(bool currentBased, uint16_t capacityMah, uint16_t cellIrMilliOhm);
+void BmsModels_SetPack(uint16_t capacityMah, uint16_t cellIrMilliOhm);
 
 /** @param periodTicks 10 ms ticks between readings (10 awake, 200 in low power).
- *  @param currentMa   pack current, + charging; ignored unless current based. */
-void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, uint32_t periodTicks, int32_t currentMa, bool connected,
-                    uint16_t buttonSeconds, BmsModel_Result *result);
+ *  @param currentMa   pack current, + charging; ignored by the voltage build. */
+void BmsModels_Step(const int16_t cells[16], uint16_t cellMap, uint32_t tick, uint32_t periodTicks, int32_t currentMa,
+                    bool connected, uint16_t buttonSeconds, BmsModel_Result *result);
 #endif

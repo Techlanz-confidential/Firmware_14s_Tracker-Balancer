@@ -5,9 +5,34 @@
  * This file includes the chart's .c, supplies its inputs, steps it, and reads its
  * outputs. Detection thresholds live in the generated file (its HAND EDITS block),
  * never here.
+ *
+ *                     current or slope: charging                current or slope: a load
+ *        CHARGE (3) <----------------------------- STANDBY (0) -----------------------------> DISCHARGE (2)
+ *             |  ended                              ^  |  ^  |                          ended      |
+ *             +-------------------------------------+  |  |  +---------------------------<---------+
+ *                                                      |  |
+ *          a change waits and SW1 for 3 s (or auto)    |  |  SW1, a phone, or a load
+ *        CONFIGURATION (5) <---------------------------+  +---------- SLEEP (11) <-- 120 s idle, no phone,
+ *                                                                                    no balancing, no fault
+ *
+ *   The limits are in the generated file, block HAND EDITS. The chart's own Storage state (12) is not used:
+ *   its target is parked at 5.0 V, and bms_core.c runs Storage.
  */
 #include <stdbool.h> /* bool for the wrapper API                                  */
 #include <stdint.h>  /* fixed-width types used by the wrapper API                 */
+#include "1_Init/bms_build_config.h"
+
+/* The build decides what the chart detects by, so these inputs are constants and the compiler drops the
+ * other branches. The current build has no voltage model: its slope inputs are 0, its SOC is the coulomb
+ * counter's. In the voltage build bms_models.c and soc_v003 own them. */
+#define rtVbx_asw_current_based ((boolean_T)BMS_CURRENT_SENSING)
+#if BMS_CURRENT_SENSING
+#define rtVbx_asw_chem_lipo             ((boolean_T)0)
+#define rtVxx_asw_filtered_voltage      (0.0F)
+#define rtVxx_asw_filtered_voltage_deri (0.0F)
+#define rtVxx_asw_load_sag              (0.0F)
+#define rtVnx_asw_soc_percent           rtVnx_soccur_percent
+#endif
 
 /* Both generated models (chart and SOC estimator) export the same private
  * state names (rtDW_l, rtM_j, ...). These defines rename the chart's copies
@@ -38,8 +63,6 @@ real32_T rtVxx_bsw_max_cell_volt;        /* highest used cell, volts            
 real32_T rtVxx_bsw_min_cell_volt;        /* lowest used cell, volts                        */
 real32_T rtVxx_bsw_storage_mode_volt;    /* storage target, volts (5.0 = storage off)      */
 boolean_T rtasw_batt_stt_machine_enable; /* run the chart this step                        */
-boolean_T rtVbx_asw_chem_lipo;           /* 4.2 V cells in voltage mode: original detection */
-boolean_T rtVbx_asw_current_based;       /* detect by current (buildMode 2), else voltage  */
 real32_T rtVxx_bsw_batt_current;         /* pack current, A, + charging                    */
 
 /* Set by the BLE task, read in the SWI (one byte each). */
@@ -60,7 +83,7 @@ bool BmsChart_InSleep(void)
     /* Read single-byte atomic output published by asw_batt_stt_machine_V002_step(). */
     uint8_T state = rtVnx_asw_batt_stt; /* one-byte read of the chart output */
 
-    /* Both states allow MCU 5 s low-power standby pacing while BLE is disconnected. */
+    /* Both states allow MCU standby between readings (2 s) while BLE is disconnected. */
     return (state == 11u) || (state == 12u); /* NORMAL_SLEEP or STORAGE */
 }
 
@@ -74,14 +97,14 @@ bool BmsChart_InSleep(void)
  */
 void BmsChart_SetPassiveBalancing(bool active)
 {
-    bmsChart_levelling   = active;
+    bmsChart_levelling = active;
     rtVbx_bsw_pas_bal_en = bmsChart_levelling || bmsChart_awake;
 }
 
 /** @brief A BMS fault holds the chart out of Sleep, by the same input (core SWI). */
 void BmsChart_SetAwake(bool hold)
 {
-    bmsChart_awake       = hold;
+    bmsChart_awake = hold;
     rtVbx_bsw_pas_bal_en = bmsChart_levelling || bmsChart_awake;
 }
 
@@ -125,16 +148,16 @@ void BmsChart_Step(uint16_t minMv, uint16_t maxMv, bool connected, uint16_t butt
     }
 
     /* Supply debounced SW1 seconds; >0 wakes chart from Sleep, >=3 confirms staged config. */
-    rtVnx_bsw_button_time = buttonSeconds;     /* chart leaves Sleep when > 0, confirms config at >= 3 */
+    rtVnx_bsw_button_time = buttonSeconds; /* chart leaves Sleep when > 0, confirms config at >= 3 */
     /* Inform chart of active BLE link so connected sessions never enter Sleep. */
-    rtVbx_asw_ble_conn = connected;            /* chart leaves Sleep on a connection                   */
+    rtVbx_asw_ble_conn = connected; /* chart leaves Sleep on a connection                   */
     /* Convert millivolts to Volts for Simulink real32_T inputs. */
     rtVxx_bsw_min_cell_volt = minMv / 1000.0F; /* mV -> V, the chart's unit                            */
     rtVxx_bsw_max_cell_volt = maxMv / 1000.0F; /* mV -> V                                              */
     /* Park chart storage target at 5.0 V so external bms_core.c Storage SM owns bleed control. */
-    rtVxx_bsw_storage_mode_volt = 5.0F;        /* storage off: no cell ever exceeds 5.0 V + 0.5 V      */
+    rtVxx_bsw_storage_mode_volt = 5.0F; /* storage off: no cell ever exceeds 5.0 V + 0.5 V      */
     /* Keep enabled subsystem active on every valid AFE cell burst. */
-    rtasw_batt_stt_machine_enable = true;      /* enabled every step                                   */
+    rtasw_batt_stt_machine_enable = true; /* enabled every step                                   */
     /* Step the MATLAB Stateflow state machine V002. */
-    asw_batt_stt_machine_V002_step();          /* the generated chart step                             */
+    asw_batt_stt_machine_V002_step(); /* the generated chart step                             */
 }

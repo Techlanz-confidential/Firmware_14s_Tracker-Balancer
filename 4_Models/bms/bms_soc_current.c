@@ -4,6 +4,16 @@
  *        the voltage-based one (soc_v003), which exports the same symbol names.
  *
  * Only renames and glue. Tuning lives in the generated file (its HAND EDITS block).
+ *
+ *   BmsSocCurrent_Step(cell voltage without I x R, capacity, step length)
+ *        |
+ *   coulomb counter: SOC += A x h / Ah x 100      example: 30 A for 0.1 s of 30 Ah = +0.00278 %
+ *        |
+ *   at most 0.5 A for 30 min (rest)? -- yes --> the counter moves to the SOC of the OCV curve
+ *        |
+ *   full (Charge, top of the curve, current tapered) -> 100 %;  empty (Discharge, bottom) -> 0 %
+ *        |
+ *   displayed SOC with hysteresis, cycle count: 2 x capacity in Ah moved = one cycle
  */
 #define rtDW_l                          rtDW_soccur
 #define rtM_j                           rtM_soccur
