@@ -2507,6 +2507,7 @@ void BmsTelemetry_ServiceFaultLog(uint32_t nowMs)
 
 void BmsTelemetry_SaveBeforeReset(void)
 {
+    BmsTlm_StopLog(); /* flt_read is reused by Commit/CommitClear; end any mid-flight 0x16 readout cleanly */
     BmsTelemetry_ServiceFaultLog(0u); /* what the core has seen since the last pass */
     BmsFaultLog_SaveNow(BmsUsage_Epoch(), BmsCore_UptimeSeconds());
 }
