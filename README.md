@@ -2,6 +2,8 @@
 
 Battery management for 12S and 14S packs: TI CC2340R52 (Bluetooth LE) with a BQ76952 analog front end.
 
+**First release test (`0.6.58`, `28/12/2026`):** See [Release Notes](RELEASE_NOTES.md).
+
 **New here? Open [the study guide](docs/Firmware_Study_Guide/00_START_HERE.md).** It leads from the reset to the last byte on the air.
 
 ## Build
