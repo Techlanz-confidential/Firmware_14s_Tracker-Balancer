@@ -285,9 +285,9 @@ int main(void)
         assert(!BmsCore_TakeFaultEvent(&ev, &age));
         /* A blocked task: nothing is lost, the oldest readings stay. */
         for (int16_t n = 0; n < 5; n++) { reading.channelMv[0] = (int16_t)(3700 + n); afeRise = 1u << (8 + n); cycle(); }
-        for (uint32_t n = 0; n < 3u; n++) {
+        for (uint32_t n = 0; n < 2u; n++) {
             assert(BmsCore_TakeFaultEvent(&ev, &age) && ev.reading.channelMv[0] == (int16_t)(3700 + n));
-            assert(ev.risen == ((n < 2u) ? (1u << (8 + n)) : ((1u << 10) | (1u << 11) | (1u << 12))));
+            assert(ev.risen == ((n < 1u) ? (1u << 8) : ((1u << 9) | (1u << 10) | (1u << 11) | (1u << 12))));
         }
         assert(!BmsCore_TakeFaultEvent(&ev, &age));
         reading.channelMv[0] = old; reading.batteryStatus = oldPack; cycle();

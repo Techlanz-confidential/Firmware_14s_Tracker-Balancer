@@ -400,12 +400,12 @@ int main(void)
     assert(sum().lastSeq == 3 && at(1)->clearEpoch == E0 + 300 && at(0)->clearEpoch == 0); BmsFaultLog_Release();
     assert(at(0)->epoch == E0 + 300 && at(0)->snap.cellMv[0] == 3900); BmsFaultLog_Release();
 
-    /* The queue holds 14 without the clock; the first ones stay, further ones are counted. */
+    /* The queue holds 11 without the clock; the first ones stay, further ones are counted. */
     memset(flash, 0xFF, sizeof(flash)); BmsFaultLog_Init(0); step6(0, NULL, 0, 60, 0, true);
     for (i = 0; i < 20; i++) step8(1u << 1, 0, &r, 0, 100 + 10 * i, 0, true, i), step8(0, 1u << 1, &r, 0, 105 + 10 * i, 0, true, i);
-    assert(sum().lostTotal == 6);
+    assert(sum().lostTotal == 9);
     for (t = 400; t < 420; t++) step6(0, NULL, E0 + t, t, 0, true);
-    assert(sum().stored == 14 && at(0)->epoch == E0 + 230 && at(0)->clearEpoch == E0 + 235); BmsFaultLog_Release();
+    assert(sum().stored == 11 && at(0)->epoch == E0 + 200 && at(0)->clearEpoch == E0 + 205); BmsFaultLog_Release();
 
     /* Wear: a flickering fault writes at most the burst and then one record in 10 min. */
     memset(flash, 0xFF, sizeof(flash)); BmsFaultLog_Init(0); programs = 0;

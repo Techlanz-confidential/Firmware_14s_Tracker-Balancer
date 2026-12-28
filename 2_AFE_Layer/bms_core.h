@@ -236,7 +236,7 @@ bool BmsCore_HasActiveFault(void);
 uint8_t BmsCore_WarningMask(void);
 
 /** @brief Fault events kept for the log task (it runs far more often than faults come). */
-#define BMS_CORE_FAULT_EVENTS (3u)
+#define BMS_CORE_FAULT_EVENTS (2u)
 
 /** @brief Faults that rose or cleared in one AFE cycle, with that cycle's own reading. */
 typedef struct

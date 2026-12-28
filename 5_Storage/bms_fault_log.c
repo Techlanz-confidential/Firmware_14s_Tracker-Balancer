@@ -51,7 +51,7 @@
 #define FLT_CLEAR_CRC_LEN (offsetof(BmsFaultLog_Record, clearCrc) - FLT_CLEAR_OFFSET)
 #define FLT_BIT(fault)    (1u << (fault))
 #define FLT_BITS          (14u) /* bits 0..13 of the fault map can be in BMS_FAULT_MASK_LOG */
-#define FLT_PENDING       (14u) /* snapshots waiting for the clock, a token or a read-out   */
+#define FLT_PENDING       (11u) /* snapshots waiting for the clock, a token or a read-out   */
 #define FLT_OPEN          (11u) /* written records of active faults: one per loggable fault */
 
 /* The 96-byte records of firmware up to 0.6.55, in the same pages: only their sequence is used. */

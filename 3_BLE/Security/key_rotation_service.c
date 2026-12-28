@@ -26,7 +26,7 @@
 #define KEY_ROTATION_STATUS_UUID    (0xFFB2u)
 
 #define KEY_ROT_CHAR_CNT            (2u)
-#define KEY_ROT_ACC_MAX             (200u)
+#define KEY_ROT_ACC_MAX             (152u) /* 2-byte length + KEY_ROT_MAX_PACKET (148 B) + 2 B spare */
 
 typedef enum
 {

@@ -13,7 +13,7 @@
  *   BmsTlm_WriteAttr() (BLE stack callback)            not connected: BmsAdv_Service() advertises, return
  *     length and id ok? else an ATT error                    |
  *        |                                             link stalled? BmsLinkGuard_Step(): disconnect, reset
- *   bmsTlm_cmdQueue[16]                                      |
+ *   bmsTlm_cmdQueue[8]                                       |
  *        |                                             last frame refused? send it again, return
  *        |                                                   |
  *        |                                             BmsTlm_GetReading(): copy of the core's snapshot
@@ -198,7 +198,7 @@ static const gattAttrType_t bmsTlm_service = {ATT_BT_UUID_SIZE, bmsTlm_servUuid}
 static uint8 bmsTlm_cmdProps = GATT_PROP_WRITE; /* write with response              */
 static uint8 bmsTlm_cmdValue[BMS_TLM_CMD_MAX];  /* GATT attribute placeholder buffer */
 
-#define BMS_TLM_CMD_QUEUE_SIZE       (16u)
+#define BMS_TLM_CMD_QUEUE_SIZE       (8u)
 #define BMS_TLM_AFE_CFG_PAUSE_MAX_MS (4000u) /* cap stream pause below BmsLinkGuard 10 s limit */
 
 typedef struct
