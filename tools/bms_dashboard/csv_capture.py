@@ -28,7 +28,7 @@ LIVE_FIELDS = (
     "drops disconnect_reason reset_register epoch thermistors peripheral_faults ntc_mask ntc_cycle"
 ).split()
 NTC_PINS = p.NTC_NAMES
-BODY_TYPES = (p.Status, p.Peripheral, p.FaultMap, p.AdvertisingStats)
+BODY_TYPES = (p.Status, p.Memory, p.Peripheral, p.FaultMap, p.AdvertisingStats)
 
 
 class CsvCapture:

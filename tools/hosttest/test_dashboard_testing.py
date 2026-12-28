@@ -213,6 +213,18 @@ def test_gui_pages_enabled():
         assert isinstance(f_a8.body, p.Memory)
         assert f_a8.body.heap_free == 9000 and f_a8.body.heap_min_free == 8200
         assert f_a8.body.heap_largest_block == 8000 and f_a8.body.heap_free_blocks == 3
+        view.frame(f_a8)
+        view.pump()
+        heap_row = view.recovery.get("Heap (FreeRTOS)")
+        assert "used 5,592 B (peak 6,392 B) / 14,592 B" in heap_row
+        assert "free 9,000 B (min 8,200 B)" in heap_row and "largest 8,000 B" in heap_row
+        import io
+        from bms_dashboard.csv_capture import CsvCapture
+        buf = io.StringIO()
+        cap = CsvCapture(buf)
+        cap.write("AA:BB", "notification", cap.snapshot(view.live, (None, view.memory, None, None, None)), frame=f_a8)
+        header = buf.getvalue().splitlines()[0]
+        assert "Memory_heap_free" in header and "Memory_heap_min_free" in header and "Memory_heap_largest_block" in header
 
         # Calibration page 5+5 entry + shunt + Apply
         page = view.calibration_page
