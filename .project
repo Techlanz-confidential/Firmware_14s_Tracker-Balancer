@@ -354,11 +354,6 @@
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/services/oad/oad_service.h</locationURI>
 		</link>
 		<link>
-			<name>8_TI_SDK/common/Profiles/oad/oad_profile.c</name>
-			<type>1</type>
-			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/profiles/oad/src/oad_profile.c</locationURI>
-		</link>
-		<link>
 			<name>8_TI_SDK/common/Profiles/oad/oad_profile.h</name>
 			<type>1</type>
 			<locationURI>COM_TI_SIMPLELINK_LOWPOWER_F3_SDK_INSTALL_DIR/source/ti/ble/profiles/oad/oad_profile.h</locationURI>
