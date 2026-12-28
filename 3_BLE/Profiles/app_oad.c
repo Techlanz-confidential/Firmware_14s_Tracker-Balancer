@@ -36,6 +36,7 @@
 #include <stdbool.h>
 #include <string.h>
 
+#include <ti/drivers/dpl/ClockP.h>
 #include <ti/drivers/dpl/HwiP.h>
 #include <ti/devices/DeviceFamily.h>
 /* clang-format off */
@@ -44,6 +45,9 @@
 
 #include "ti/ble/profiles/oad/oad_profile.h"
 #include "ti/ble/app_util/sw_update/sw_update.h"
+#include "6_SOC_Indicator/bms_soc_display.h"
+
+extern void OADProfile_SetProgressCallback(void (*cb)(uint8_t percent));
 
 /* Set to 1 to enforce pack state, SOC, and AFE fault checks before OAD
  * (production: on; 0u only for unconstrained OAD testing). */
@@ -243,27 +247,50 @@ static OADProfile_AppCommand_e Oad_ProfileCallback(OADProfile_App_Msg_e msg, voi
 
         case OAD_PROFILE_MSG_START_DOWNLOAD:
             oad_candidateRejected = false;
-            return Oad_IsPackSafe() ? OAD_PROFILE_PROCEED : OAD_PROFILE_CANCEL;
+            if (Oad_IsPackSafe())
+            {
+                BmsSocDisplay_SetOtaState(true, 0u);
+                return OAD_PROFILE_PROCEED;
+            }
+            BmsSocDisplay_FlushOta(false, 0u);
+            return OAD_PROFILE_CANCEL;
 
         case OAD_PROFILE_MSG_FINISH_DOWNLOAD:
             if (oad_candidateRejected)
             {
+                BmsSocDisplay_FlushOta(false, 0u);
                 return OAD_PROFILE_CANCEL;
             }
             if (KeyRotation_VerifyImage(OAD_SECONDARY_BASE) != OAD_SIG_OK)
             {
                 oad_candidateRejected = true;
                 Oad_InvalidateCandidateImage();
+                BmsSocDisplay_FlushOta(false, 0u);
                 return OAD_PROFILE_CANCEL;
             }
+            BmsSocDisplay_FlushOta(true, 100u); /* show 100% while preparing MCUboot swap */
             BmsTelemetry_SaveBeforeReset(); /* the board restarts into the new image */
-            return Oad_SetBootPending() ? OAD_PROFILE_PROCEED : OAD_PROFILE_CANCEL;
+            if (Oad_SetBootPending())
+            {
+                return OAD_PROFILE_PROCEED;
+            }
+            BmsSocDisplay_FlushOta(false, 0u);
+            return OAD_PROFILE_CANCEL;
 
-        case OAD_PROFILE_MSG_REVOKE_IMG_HDR:
-        case OAD_PROFILE_MSG_CANCEL_DOWNLOAD:
         case OAD_PROFILE_MSG_RESET_REQ:
+            if (BmsSocDisplay_IsOtaTxActive())
+            {
+                ClockP_usleep(15000u); /* let final 100% frame finish at 115200 8N1 (~5 ms) */
+            }
+            return OAD_PROFILE_PROCEED;
+
+        case OAD_PROFILE_MSG_CANCEL_DOWNLOAD:
         case OAD_PROFILE_MSG_DOWNLOAD_FAILED:
         case OAD_PROFILE_MSG_TIMEOUT:
+            BmsSocDisplay_FlushOta(false, 0u);
+            return OAD_PROFILE_PROCEED;
+
+        case OAD_PROFILE_MSG_REVOKE_IMG_HDR:
         default:
             return OAD_PROFILE_PROCEED;
     }
@@ -272,6 +299,11 @@ static OADProfile_AppCommand_e Oad_ProfileCallback(OADProfile_App_Msg_e msg, voi
 /*============================================================================*/
 /*                              PUBLIC API                                    */
 /*============================================================================*/
+
+static void Oad_OnProgress(uint8_t percent)
+{
+    BmsSocDisplay_SetOtaState(true, percent);
+}
 
 bStatus_t OAD_Start(void)
 {
@@ -284,6 +316,7 @@ bStatus_t OAD_Start(void)
     (void)OadSigVerify_Init();
     KeyRotation_SetPolicyCheck(Oad_IsPackSafe);
     (void)KeyRotation_AddService();
+    OADProfile_SetProgressCallback(Oad_OnProgress);
 
     return OADProfile_start(&Oad_ProfileCallback);
 }

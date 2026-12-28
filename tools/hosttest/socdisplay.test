@@ -3,6 +3,7 @@
 #include <string.h>
 #include "6_SOC_Indicator/bms_soc_display.h"
 #include "2_AFE_Layer/bms_core.h"
+#include "2_AFE_Layer/bms_faults.h"
 #include "6_SOC_Indicator/indicator/protocol_build.h"
 #include "ti/drivers/GPIO.h"
 #include "ti/drivers/UART2.h"
@@ -61,12 +62,18 @@ static void service(bool connected, uint32_t now)
 
 static void checkLoad(uint8_t counter)
 {
-    assert(lastLen == 22u + 2u * 14u && last[0] == 5 && last[1] == 1 && last[2] == lastLen && last[3] == counter);
+    assert(lastLen == 29u + 2u * 14u && last[0] == 8 && last[1] == 1 && last[2] == lastLen && last[3] == counter);
     assert(last[lastLen - 1] == protocol_crc8(last, (uint8_t)(lastLen - 1)));
     assert(last[4] == 14 && last[5] == 64 && (last[7] | (last[8] << 8)) == 4620);   /* cells, SOC, pack cV */
     assert((last[9] | (last[10] << 8)) == 42); /* cycle count, as telemetry 0xB1 */
     assert((int8_t)last[11] == 31 && (int8_t)last[12] == 20 && (last[13] | (last[14] << 8)) == 2);
-    assert((last[21] | (last[22] << 8)) == 330);                                   /* cell 1, cV */
+    assert((last[26] | (last[27] << 8)) == 83);                                    /* flight time placeholder */
+    assert((last[28] | (last[29] << 8)) == 330);                                   /* cell 1, cV */
+}
+
+static uint32_t readU32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
 int main(void)
@@ -113,7 +120,7 @@ int main(void)
     assert(!port.open);
     service(false, t += 1800);
     checkLoad(0);
-    assert(writes == 1 && used.baudRate == 9600 && used.stopBits == UART2_StopBits_2 &&
+    assert(writes == 1 && used.baudRate == 115200 && used.stopBits == UART2_StopBits_1 &&
            used.writeMode == UART2_Mode_NONBLOCKING);
     service(false, t += 5000);
     checkLoad(0);
@@ -216,18 +223,29 @@ int main(void)
         rail = BMS_AFE_REG2_LIVE_OFF;
     }
 
-    /* Warning keeps REG2 ON while awake without driving UART display traffic, and drops in Sleep/clear. */
+    /* Warning keeps REG2 ON while awake, sends v8 LOAD with warning_flags, refreshes on clear while open,
+     * and powers REG2 off when no alert/window holds it or on entering Sleep. */
     {
         uint32_t prevWrites = writes;
         uint32_t prevOn = onRequests;
         uint32_t prevOff = offRequests;
-        warnMask = 0x01u;
+        warnMask = BMS_CORE_WARN_COV;
         service(false, t += 200u);
         assert(onRequests == prevOn + 1u);
         rail = BMS_AFE_REG2_LIVE_ON;
         service(false, t += 200u);
         service(false, t += BMS_SOCD_BOOT_MS);
-        assert(writes == prevWrites); /* no LOAD spam on UART just for warning rail */
+        assert(writes == prevWrites + 1u && last[25] == BMS_CORE_WARN_COV && readU32(&last[21]) == 0u);
+        /* While another condition (manual press / Storage / fault) keeps display open, clear updates immediately. */
+        pressMs = (t += 50u);
+        presses++;
+        warnMask = 0u;
+        service(false, t += BMS_SOCD_MIN_GAP_MS);
+        assert(writes == prevWrites + 2u && last[25] == 0u);
+        /* Re-assert warning and enter Sleep: drops REG2 immediately. */
+        warnMask = BMS_CORE_WARN_COV;
+        service(false, t += BMS_SOCD_LIVE_MS);
+        assert(port.open && last[25] == BMS_CORE_WARN_COV);
         lowPowerMode = true;
         service(false, t += 200u);
         assert(offRequests == prevOff + 1u);
@@ -288,23 +306,64 @@ int main(void)
     service(false, t += BMS_SOCD_LIVE_MS);
     rail = BMS_AFE_REG2_LIVE_OFF;
 
-    /* Active fault keeps REG2 ON while awake, and turns REG2 OFF on entering Sleep. */
+    /* Active fault keeps REG2 ON (even if buzzer muted), sends frozen fault bits, handles COMM sentinels,
+     * and masks out status/non-AFE bits. */
     {
-        uint32_t prevOn = onRequests, prevOff = offRequests;
+        uint32_t prevOn = onRequests, prevOff = offRequests, prevWrites = writes;
         activeFault = true;
+        buzzerOn = false;
         lowPowerMode = true;
         service(false, t += 200u);
         assert(onRequests == prevOn); /* Sleep never powers REG2 for a fault */
         lowPowerMode = false;
+        reading.activeAfeFaults = BMS_FAULT_OVERTEMP | BMS_FAULT_AFE_SEALED | BMS_FAULT_BLE_SEND;
         service(false, t += 200u);
-        assert(onRequests == prevOn + 1u); /* waking with fault powers REG2 for buzzer */
+        assert(onRequests == prevOn + 1u); /* waking with fault powers REG2 even with buzzer muted */
         rail = BMS_AFE_REG2_LIVE_ON;
         service(false, t += 200u);
-        assert(offRequests == prevOff);
+        service(false, t += BMS_SOCD_BOOT_MS);
+        assert(writes == prevWrites + 1u && readU32(&last[21]) == BMS_FAULT_OVERTEMP);
+        reading.activeAfeFaults = BMS_FAULT_AFE_LOST;
+        service(false, t += BMS_SOCD_MIN_GAP_MS);
+        assert(writes == prevWrites + 2u && readU32(&last[21]) == BMS_FAULT_AFE_LOST);
+        assert((last[7] | (last[8] << 8)) == 0xFFFFu && (last[13] | (last[14] << 8)) == 0xFFFFu);
+        assert((int8_t)last[11] == -128 && (int8_t)last[12] == -128 && last[5] == 64);
+        assert((last[28] | (last[29] << 8)) == 0xFFFFu);
+        reading.activeAfeFaults = 0u;
         lowPowerMode = true;
         service(false, t += 200u);
         assert(offRequests == prevOff + 1u); /* returning to Sleep powers REG2 off */
         activeFault = false;
+        buzzerOn = true;
+        lowPowerMode = false;
+        rail = BMS_AFE_REG2_LIVE_OFF;
+    }
+
+    /* OTA status + progress %: keeps REG2 ON past 10 s, throttles >=2%, clamps >100%, flushes 100%, clears cleanly. */
+    {
+        uint32_t prevOn = onRequests, prevOff = offRequests, prevWrites = writes;
+        lowPowerMode = true;
+        BmsSocDisplay_SetOtaState(true, 0u);
+        service(true, t += 200u);
+        assert(onRequests == prevOn + 1u);
+        rail = BMS_AFE_REG2_LIVE_ON;
+        service(true, t += 200u);
+        service(true, t += BMS_SOCD_BOOT_MS);
+        assert(port.open && writes == prevWrites + 1u && (last[15] & 0x04u) != 0u && last[18] == 0u);
+        BmsSocDisplay_SetOtaState(true, 1u); /* < 2% delta does not trigger extra frame */
+        service(true, t += BMS_SOCD_MIN_GAP_MS);
+        assert(writes == prevWrites + 1u);
+        BmsSocDisplay_SetOtaState(true, 45u);
+        service(true, t += BMS_SOCD_MIN_GAP_MS);
+        assert(writes == prevWrites + 2u && (last[15] & 0x04u) != 0u && last[18] == 45u);
+        service(true, t += BMS_SOCD_LIVE_MS); /* stays on beyond 10 s */
+        assert(port.open && BmsSocDisplay_IsOtaTxActive());
+        BmsSocDisplay_FlushOta(true, 120u); /* clamps to 100% and sends immediately */
+        assert(last[18] == 100u && (last[15] & 0x04u) != 0u);
+        BmsSocDisplay_FlushOta(false, 0u);
+        assert(last[18] == 0u && (last[15] & 0x04u) == 0u && !BmsSocDisplay_IsOtaTxActive());
+        service(true, t += 200u);
+        assert(!port.open && offRequests == prevOff + 1u);
         lowPowerMode = false;
         rail = BMS_AFE_REG2_LIVE_OFF;
     }
