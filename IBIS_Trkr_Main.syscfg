@@ -317,12 +317,12 @@ bmsAlert.gpioPin.$assign = "DIO5_A2";
  * BTN-1 to GND, DIO20/DIO22 are the XDS110 back-channel UART TX/RX, DIO7 and
  * DIO23 are header pins only).
  */
-/* DIO7 -> R39 10k -> Q4 BC847 base -> buzzer J14 (on +3.3V_LOAD): held off. */
+/* DIO11 -> R39 10k -> Q4 BC847 base -> buzzer J14 (on +3.3V_LOAD): held off. */
 const bmsBuzzer = bmsGpio.addInstance();
 bmsBuzzer.$name = "CONFIG_GPIO_BUZZER";
 bmsBuzzer.mode = "Output";
 bmsBuzzer.initialOutputState = "Low";
-bmsBuzzer.gpioPin.$assign = "DIO7_A0_AR-";
+bmsBuzzer.gpioPin.$assign = "DIO11";
 /* DIO23 High allows charging at startup. */
 const bmsMosSw = bmsGpio.addInstance();
 bmsMosSw.$name = "CONFIG_GPIO_MOS_SW";
@@ -354,8 +354,8 @@ if (bmsSocDisplayUart)
     const bmsSocUart = scripting.addModule("/ti/drivers/UART2", {}, false);
     const bmsSocUart1 = bmsSocUart.addInstance();
     bmsSocUart1.$name = "CONFIG_UART2_SOC";
-    bmsSocUart1.baudRates = [9600];
-    bmsSocUart1.txRingBufferSize = 64; /* queue one full indicator frame (up to 58 bytes) */
+    bmsSocUart1.baudRates = [115200];
+    bmsSocUart1.txRingBufferSize = 80; /* queue one full v8 indicator frame (up to 65 bytes) */
     bmsSocUart1.dataDirection = "Send Only";
     bmsSocUart1.uart.txPin.$assign = "DIO20_A11";
     bmsSocUart1.txPinInstance.$name = "CONFIG_GPIO_UART2_SOC_TX";
